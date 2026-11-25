@@ -191,7 +191,7 @@ Token lexer_next(Lexer *lexer) {
     while (peek(lexer) != '\0') {
         char c = peek(lexer);
 
-        if (c == ' ' || c == '\t' || c == '\r') {
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
             advance(lexer);
             continue;
         }
@@ -202,32 +202,25 @@ Token lexer_next(Lexer *lexer) {
     size_t start_pos = lexer->position;
     uint32_t line = lexer->line;
     uint32_t column = lexer->column;
-    if (peek(lexer) == '\0') {
-    return make_token(
-        lexer,
-        TOKEN_EOF,
-        lexer->source + lexer->position,
-        0,
-        lexer->line,
-        lexer->column
-    );
-    }
-    char c = advance(lexer);
 
-    if (c == '\0') {
-        lexer->position--;
+    if (peek(lexer) == '\0') {
         return make_token(
-            lexer, TOKEN_EOF,
+            lexer,
+            TOKEN_EOF,
             lexer->source + lexer->position,
-            0, line, column
+            0,
+            lexer->line,
+            lexer->column
         );
     }
 
-if (isalpha((unsigned char)c) || c == '_') {
-    lexer->position--;
-    lexer->column--;
-    return scan_identifier(lexer);
-};
+    char c = advance(lexer);
+
+    if (isalpha((unsigned char)c) || c == '_') {
+        lexer->position--;
+        lexer->column--;
+        return scan_identifier(lexer);
+    }
 
     if (isdigit((unsigned char)c)) {
         lexer->position--;
@@ -242,13 +235,6 @@ if (isalpha((unsigned char)c) || c == '_') {
     }
 
     switch (c) {
-        case '\n':
-            return make_token(
-                lexer, TOKEN_NEWLINE,
-                lexer->source + start_pos,
-                1, line, column
-            );
-
         case '+':
             return make_token(lexer, TOKEN_PLUS,
                 lexer->source + start_pos, 1, line, column);

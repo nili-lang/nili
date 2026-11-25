@@ -1,5 +1,5 @@
-name = "Tuna"
-mut money = 123
+name = "Tuna";
+mut money = 123;
 
 ikwid func print() {
 }

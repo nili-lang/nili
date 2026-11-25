@@ -8,7 +8,6 @@
 typedef enum {
     TOKEN_ERROR,
     TOKEN_EOF,
-    TOKEN_NEWLINE,
 
     // Identifiers and literals
     TOKEN_IDENTIFIER,

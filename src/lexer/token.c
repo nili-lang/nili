@@ -5,7 +5,6 @@ const char *token_type_name(TokenType type) {
     static const char *names[] = {
         [TOKEN_ERROR] = "ERROR",
         [TOKEN_EOF] = "EOF",
-        [TOKEN_NEWLINE] = "NEWLINE",
 
         [TOKEN_IDENTIFIER] = "IDENTIFIER",
         [TOKEN_INTEGER] = "INTEGER",

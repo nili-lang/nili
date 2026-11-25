@@ -21,8 +21,8 @@ static void expect_token(
 
 static void test_basic_declarations(void) {
     const char *source =
-        "name = \"Tuna\"\n"
-        "mut money = 123\n"
+        "name = \"Tuna\";\n"
+        "mut money = 123;\n"
         "ikwid func print() {}\n";
 
     Lexer lexer;
@@ -31,13 +31,13 @@ static void test_basic_declarations(void) {
     expect_token(&lexer, TOKEN_IDENTIFIER, "name", 1, 1);
     expect_token(&lexer, TOKEN_EQUAL, "=", 1, 6);
     expect_token(&lexer, TOKEN_STRING, "\"Tuna\"", 1, 8);
-    expect_token(&lexer, TOKEN_NEWLINE, "\n", 1, 14);
+    expect_token(&lexer, TOKEN_SEMICOLON, ";", 1, 14);
 
     expect_token(&lexer, TOKEN_KW_MUT, "mut", 2, 1);
     expect_token(&lexer, TOKEN_IDENTIFIER, "money", 2, 5);
     expect_token(&lexer, TOKEN_EQUAL, "=", 2, 11);
     expect_token(&lexer, TOKEN_INTEGER, "123", 2, 13);
-    expect_token(&lexer, TOKEN_NEWLINE, "\n", 2, 16);
+    expect_token(&lexer, TOKEN_SEMICOLON, ";", 2, 16);
 
     expect_token(&lexer, TOKEN_KW_IKWID, "ikwid", 3, 1);
     expect_token(&lexer, TOKEN_KW_FUNC, "func", 3, 7);
@@ -46,7 +46,6 @@ static void test_basic_declarations(void) {
     expect_token(&lexer, TOKEN_RIGHT_PAREN, ")", 3, 18);
     expect_token(&lexer, TOKEN_LEFT_BRACE, "{", 3, 20);
     expect_token(&lexer, TOKEN_RIGHT_BRACE, "}", 3, 21);
-    expect_token(&lexer, TOKEN_NEWLINE, "\n", 3, 22);
     expect_token(&lexer, TOKEN_EOF, "", 4, 1);
 }
 
@@ -97,7 +96,6 @@ static void test_operators_numbers_and_comments(void) {
     expect_token(&lexer, TOKEN_PERCENT, "%", 1, 26);
     expect_token(&lexer, TOKEN_INTEGER, "3", 1, 28);
     expect_token(&lexer, TOKEN_SEMICOLON, ";", 1, 29);
-    expect_token(&lexer, TOKEN_NEWLINE, "\n", 1, 38);
 
     expect_token(&lexer, TOKEN_IDENTIFIER, "a", 2, 1);
     expect_token(&lexer, TOKEN_EQUAL_EQUAL, "==", 2, 3);
