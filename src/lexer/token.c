@@ -1,0 +1,59 @@
+
+#include <nili/token.h>
+
+const char *token_type_name(TokenType type) {
+    static const char *names[] = {
+        [TOKEN_ERROR] = "ERROR",
+        [TOKEN_EOF] = "EOF",
+        [TOKEN_NEWLINE] = "NEWLINE",
+
+        [TOKEN_IDENTIFIER] = "IDENTIFIER",
+        [TOKEN_INTEGER] = "INTEGER",
+        [TOKEN_FLOAT] = "FLOAT",
+        [TOKEN_STRING] = "STRING",
+
+        [TOKEN_KW_FUNC] = "KW_FUNC",
+        [TOKEN_KW_IKWID] = "KW_IKWID",
+        [TOKEN_KW_MUT] = "KW_MUT",
+        [TOKEN_KW_IF] = "KW_IF",
+        [TOKEN_KW_ELSE] = "KW_ELSE",
+        [TOKEN_KW_RETURN] = "KW_RETURN",
+        [TOKEN_KW_TRUE] = "KW_TRUE",
+        [TOKEN_KW_FALSE] = "KW_FALSE",
+
+        [TOKEN_TYPE_INT] = "TYPE_INT",
+        [TOKEN_TYPE_UINT] = "TYPE_UINT",
+        [TOKEN_TYPE_FLOAT] = "TYPE_FLOAT",
+        [TOKEN_TYPE_STR] = "TYPE_STR",
+        [TOKEN_TYPE_BOOL] = "TYPE_BOOL",
+        [TOKEN_TYPE_CHAR] = "TYPE_CHAR",
+
+        [TOKEN_PLUS] = "PLUS",
+        [TOKEN_MINUS] = "MINUS",
+        [TOKEN_STAR] = "STAR",
+        [TOKEN_SLASH] = "SLASH",
+        [TOKEN_PERCENT] = "PERCENT",
+
+        [TOKEN_EQUAL] = "EQUAL",
+        [TOKEN_EQUAL_EQUAL] = "EQUAL_EQUAL",
+        [TOKEN_BANG_EQUAL] = "BANG_EQUAL",
+        [TOKEN_LESS] = "LESS",
+        [TOKEN_GREATER] = "GREATER",
+        [TOKEN_LESS_EQUAL] = "LESS_EQUAL",
+        [TOKEN_GREATER_EQUAL] = "GREATER_EQUAL",
+
+        [TOKEN_LEFT_BRACE] = "LEFT_BRACE",
+        [TOKEN_RIGHT_BRACE] = "RIGHT_BRACE",
+        [TOKEN_LEFT_PAREN] = "LEFT_PAREN",
+        [TOKEN_RIGHT_PAREN] = "RIGHT_PAREN",
+        [TOKEN_COMMA] = "COMMA",
+        [TOKEN_COLON] = "COLON",
+        [TOKEN_SEMICOLON] = "SEMICOLON",
+        [TOKEN_ARROW] = "ARROW"
+    };
+
+    if ((unsigned)type >= sizeof(names) / sizeof(names[0]))
+        return "UNKNOWN";
+
+    return names[type] ? names[type] : "UNKNOWN";
+}

@@ -1,0 +1,77 @@
+
+#ifndef NILI_TOKEN_H
+#define NILI_TOKEN_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+typedef enum {
+    TOKEN_ERROR,
+    TOKEN_EOF,
+    TOKEN_NEWLINE,
+
+    // Identifiers and literals
+    TOKEN_IDENTIFIER,
+    TOKEN_INTEGER,
+    TOKEN_FLOAT,
+    TOKEN_STRING,
+
+    // Keywords
+    TOKEN_KW_FUNC,
+    TOKEN_KW_IKWID,
+    TOKEN_KW_MUT,
+    TOKEN_KW_IF,
+    TOKEN_KW_ELSE,
+    TOKEN_KW_RETURN,
+    TOKEN_KW_TRUE,
+    TOKEN_KW_FALSE,
+
+    // Types
+    TOKEN_TYPE_INT,
+    TOKEN_TYPE_UINT,
+    TOKEN_TYPE_FLOAT,
+    TOKEN_TYPE_STR,
+    TOKEN_TYPE_BOOL,
+    TOKEN_TYPE_CHAR,
+
+    // Arithmetic operators
+    TOKEN_PLUS,
+    TOKEN_MINUS,
+    TOKEN_STAR,
+    TOKEN_SLASH,
+    TOKEN_PERCENT,
+
+    // Comparison operators
+    TOKEN_EQUAL,
+    TOKEN_EQUAL_EQUAL,
+    TOKEN_BANG_EQUAL,
+    TOKEN_LESS,
+    TOKEN_GREATER,
+    TOKEN_LESS_EQUAL,
+    TOKEN_GREATER_EQUAL,
+
+    // Punctuation
+    TOKEN_LEFT_BRACE,
+    TOKEN_RIGHT_BRACE,
+    TOKEN_LEFT_PAREN,
+    TOKEN_RIGHT_PAREN,
+    TOKEN_COMMA,
+    TOKEN_COLON,
+    TOKEN_SEMICOLON,
+    TOKEN_ARROW
+
+} TokenType;
+
+typedef struct {
+    TokenType type;
+
+    const char *start;
+    size_t length;
+
+    uint32_t line;
+    uint32_t column;
+} Token;
+
+const char *token_type_name(TokenType type);
+
+#endif
