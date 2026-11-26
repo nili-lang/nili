@@ -1,0 +1,608 @@
+#include <nili/parser.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+
+static void set_error(Parser *parser, Token token, const char *message) {
+    if (parser->had_error)
+        return;
+
+    parser->had_error = true;
+    parser->error_line = token.line;
+    parser->error_column = token.column;
+    snprintf(parser->error_message, sizeof(parser->error_message), "%s", message);
+}
+
+static void advance_token(Parser *parser) {
+    parser->previous = parser->current;
+    parser->current = parser->next;
+    parser->next = lexer_next(parser->lexer);
+
+    if (parser->current.type == TOKEN_ERROR)
+        set_error(parser, parser->current, "invalid token");
+}
+
+static bool check(Parser *parser, TokenType type) {
+    return parser->current.type == type;
+}
+
+static bool match(Parser *parser, TokenType type) {
+    if (!check(parser, type))
+        return false;
+
+    advance_token(parser);
+    return true;
+}
+
+static bool consume(Parser *parser, TokenType type, const char *message) {
+    if (check(parser, type)) {
+        advance_token(parser);
+        return true;
+    }
+
+    set_error(parser, parser->current, message);
+    return false;
+}
+
+static bool is_type_token(TokenType type) {
+    switch (type) {
+        case TOKEN_TYPE_INT:
+        case TOKEN_TYPE_UINT:
+        case TOKEN_TYPE_FLOAT:
+        case TOKEN_TYPE_STR:
+        case TOKEN_TYPE_BOOL:
+        case TOKEN_TYPE_CHAR:
+        case TOKEN_IDENTIFIER:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static bool consume_type(Parser *parser, Token *out_type) {
+    if (!is_type_token(parser->current.type)) {
+        set_error(parser, parser->current, "expected type name");
+        return false;
+    }
+
+    *out_type = parser->current;
+    advance_token(parser);
+    return true;
+}
+
+static void *grow_array(void *ptr, size_t elem_size, size_t *capacity) {
+    size_t new_cap = (*capacity == 0) ? 4 : (*capacity * 2);
+    void *new_ptr = realloc(ptr, new_cap * elem_size);
+    if (!new_ptr)
+        return NULL;
+
+    *capacity = new_cap;
+    return new_ptr;
+}
+
+static AstExpr *alloc_expr(Parser *parser, AstExprKind kind, Token token) {
+    AstExpr *expr = calloc(1, sizeof(AstExpr));
+    if (!expr) {
+        set_error(parser, token, "out of memory");
+        return NULL;
+    }
+
+    expr->kind = kind;
+    expr->line = token.line;
+    expr->column = token.column;
+    return expr;
+}
+
+static AstStmt *alloc_stmt(Parser *parser, AstStmtKind kind, Token token) {
+    AstStmt *stmt = calloc(1, sizeof(AstStmt));
+    if (!stmt) {
+        set_error(parser, token, "out of memory");
+        return NULL;
+    }
+
+    stmt->kind = kind;
+    stmt->line = token.line;
+    stmt->column = token.column;
+    return stmt;
+}
+
+static AstExpr *parse_expression(Parser *parser);
+static AstStmt *parse_statement(Parser *parser);
+
+static AstExpr *parse_primary(Parser *parser) {
+    Token token = parser->current;
+
+    if (match(parser, TOKEN_INTEGER)) {
+        AstExpr *expr = alloc_expr(parser, AST_EXPR_INT, token);
+        if (expr)
+            expr->as.literal.token = token;
+        return expr;
+    }
+
+    if (match(parser, TOKEN_FLOAT)) {
+        AstExpr *expr = alloc_expr(parser, AST_EXPR_FLOAT, token);
+        if (expr)
+            expr->as.literal.token = token;
+        return expr;
+    }
+
+    if (match(parser, TOKEN_STRING)) {
+        AstExpr *expr = alloc_expr(parser, AST_EXPR_STRING, token);
+        if (expr)
+            expr->as.literal.token = token;
+        return expr;
+    }
+
+    if (match(parser, TOKEN_KW_TRUE) || match(parser, TOKEN_KW_FALSE)) {
+        AstExpr *expr = alloc_expr(parser, AST_EXPR_BOOL, token);
+        if (expr)
+            expr->as.literal.token = token;
+        return expr;
+    }
+
+    if (match(parser, TOKEN_IDENTIFIER)) {
+        AstExpr *expr = alloc_expr(parser, AST_EXPR_IDENT, token);
+        if (expr)
+            expr->as.ident.name = token;
+        return expr;
+    }
+
+    if (match(parser, TOKEN_LEFT_PAREN)) {
+        AstExpr *inner = parse_expression(parser);
+        if (!inner)
+            return NULL;
+
+        if (!consume(parser, TOKEN_RIGHT_PAREN, "expected ')' after expression")) {
+            ast_expr_free(inner);
+            return NULL;
+        }
+        return inner;
+    }
+
+    set_error(parser, token, "expected expression");
+    return NULL;
+}
+
+static AstExpr *parse_call(Parser *parser) {
+    AstExpr *callee = parse_primary(parser);
+    if (!callee)
+        return NULL;
+
+    while (match(parser, TOKEN_LEFT_PAREN)) {
+        Token paren = parser->previous;
+        AstExpr **args = NULL;
+        size_t count = 0;
+        size_t cap = 0;
+
+        if (!check(parser, TOKEN_RIGHT_PAREN)) {
+            do {
+                AstExpr *arg = parse_expression(parser);
+                if (!arg) {
+                    for (size_t i = 0; i < count; i++)
+                        ast_expr_free(args[i]);
+                    free(args);
+                    ast_expr_free(callee);
+                    return NULL;
+                }
+
+                if (count == cap) {
+                    AstExpr **grown = grow_array(args, sizeof(AstExpr *), &cap);
+                    if (!grown) {
+                        ast_expr_free(arg);
+                        for (size_t i = 0; i < count; i++)
+                            ast_expr_free(args[i]);
+                        free(args);
+                        ast_expr_free(callee);
+                        set_error(parser, paren, "out of memory");
+                        return NULL;
+                    }
+                    args = grown;
+                }
+
+                args[count++] = arg;
+            } while (match(parser, TOKEN_COMMA));
+        }
+
+        if (!consume(parser, TOKEN_RIGHT_PAREN, "expected ')' after arguments")) {
+            for (size_t i = 0; i < count; i++)
+                ast_expr_free(args[i]);
+            free(args);
+            ast_expr_free(callee);
+            return NULL;
+        }
+
+        AstExpr *call = alloc_expr(parser, AST_EXPR_CALL, paren);
+        if (!call) {
+            for (size_t i = 0; i < count; i++)
+                ast_expr_free(args[i]);
+            free(args);
+            ast_expr_free(callee);
+            return NULL;
+        }
+
+        call->as.call.callee = callee;
+        call->as.call.args = args;
+        call->as.call.arg_count = count;
+        callee = call;
+    }
+
+    return callee;
+}
+
+static AstExpr *parse_unary(Parser *parser) {
+    if (match(parser, TOKEN_MINUS)) {
+        Token op = parser->previous;
+        AstExpr *operand = parse_unary(parser);
+        if (!operand)
+            return NULL;
+
+        AstExpr *expr = alloc_expr(parser, AST_EXPR_UNARY, op);
+        if (!expr) {
+            ast_expr_free(operand);
+            return NULL;
+        }
+
+        expr->as.unary.op = op.type;
+        expr->as.unary.operand = operand;
+        return expr;
+    }
+
+    return parse_call(parser);
+}
+
+static AstExpr *parse_binary(
+    Parser *parser,
+    AstExpr *(*sub_parse)(Parser *),
+    const TokenType *ops,
+    size_t op_count
+) {
+    AstExpr *left = sub_parse(parser);
+    if (!left)
+        return NULL;
+
+    for (;;) {
+        bool matched = false;
+        for (size_t i = 0; i < op_count; i++) {
+            if (match(parser, ops[i])) {
+                matched = true;
+                break;
+            }
+        }
+        if (!matched)
+            break;
+
+        Token op = parser->previous;
+        AstExpr *right = sub_parse(parser);
+        if (!right) {
+            ast_expr_free(left);
+            return NULL;
+        }
+
+        AstExpr *bin = alloc_expr(parser, AST_EXPR_BINARY, op);
+        if (!bin) {
+            ast_expr_free(left);
+            ast_expr_free(right);
+            return NULL;
+        }
+
+        bin->as.binary.op = op.type;
+        bin->as.binary.left = left;
+        bin->as.binary.right = right;
+        left = bin;
+    }
+
+    return left;
+}
+
+static AstExpr *parse_factor(Parser *parser) {
+    static const TokenType ops[] = {TOKEN_STAR, TOKEN_SLASH, TOKEN_PERCENT};
+    return parse_binary(parser, parse_unary, ops, sizeof(ops) / sizeof(ops[0]));
+}
+
+static AstExpr *parse_term(Parser *parser) {
+    static const TokenType ops[] = {TOKEN_PLUS, TOKEN_MINUS};
+    return parse_binary(parser, parse_factor, ops, sizeof(ops) / sizeof(ops[0]));
+}
+
+static AstExpr *parse_comparison(Parser *parser) {
+    static const TokenType ops[] = {
+        TOKEN_LESS, TOKEN_LESS_EQUAL, TOKEN_GREATER, TOKEN_GREATER_EQUAL
+    };
+    return parse_binary(parser, parse_term, ops, sizeof(ops) / sizeof(ops[0]));
+}
+
+static AstExpr *parse_equality(Parser *parser) {
+    static const TokenType ops[] = {TOKEN_EQUAL_EQUAL, TOKEN_BANG_EQUAL};
+    return parse_binary(parser, parse_comparison, ops, sizeof(ops) / sizeof(ops[0]));
+}
+
+static AstExpr *parse_expression(Parser *parser) {
+    return parse_equality(parser);
+}
+
+static AstStmt *parse_block(Parser *parser) {
+    Token open = parser->previous;
+    AstStmt *block = alloc_stmt(parser, AST_STMT_BLOCK, open);
+    if (!block)
+        return NULL;
+
+    size_t cap = 0;
+    while (!check(parser, TOKEN_RIGHT_BRACE) && !check(parser, TOKEN_EOF)) {
+        AstStmt *stmt = parse_statement(parser);
+        if (!stmt) {
+            ast_stmt_free(block);
+            return NULL;
+        }
+
+        if (block->as.block.count == cap) {
+            AstStmt **grown = grow_array(
+                block->as.block.stmts, sizeof(AstStmt *), &cap
+            );
+            if (!grown) {
+                ast_stmt_free(stmt);
+                ast_stmt_free(block);
+                set_error(parser, parser->current, "out of memory");
+                return NULL;
+            }
+            block->as.block.stmts = grown;
+        }
+
+        block->as.block.stmts[block->as.block.count++] = stmt;
+    }
+
+    if (!consume(parser, TOKEN_RIGHT_BRACE, "expected '}' after block")) {
+        ast_stmt_free(block);
+        return NULL;
+    }
+
+    return block;
+}
+
+static AstStmt *parse_var_decl(Parser *parser, bool is_mutable, Token start_tok) {
+    if (!consume(parser, TOKEN_IDENTIFIER, "expected variable name"))
+        return NULL;
+
+    Token name = parser->previous;
+    bool has_type = false;
+    Token type_name = {0};
+
+    if (match(parser, TOKEN_COLON)) {
+        if (!consume_type(parser, &type_name))
+            return NULL;
+        has_type = true;
+    }
+
+    if (!consume(parser, TOKEN_EQUAL, "expected '=' in variable declaration"))
+        return NULL;
+
+    AstExpr *value = parse_expression(parser);
+    if (!value)
+        return NULL;
+
+    if (!consume(parser, TOKEN_SEMICOLON, "expected ';' after variable declaration")) {
+        ast_expr_free(value);
+        return NULL;
+    }
+
+    AstStmt *stmt = alloc_stmt(parser, AST_STMT_VAR_DECL, start_tok);
+    if (!stmt) {
+        ast_expr_free(value);
+        return NULL;
+    }
+
+    stmt->as.var_decl.is_mutable = is_mutable;
+    stmt->as.var_decl.has_type = has_type;
+    stmt->as.var_decl.name = name;
+    stmt->as.var_decl.type_name = type_name;
+    stmt->as.var_decl.value = value;
+    return stmt;
+}
+
+static AstStmt *parse_func_decl(Parser *parser, bool is_ikwid, Token start_tok) {
+    if (!consume(parser, TOKEN_IDENTIFIER, "expected function name"))
+        return NULL;
+
+    Token name = parser->previous;
+
+    if (!consume(parser, TOKEN_LEFT_PAREN, "expected '(' after function name"))
+        return NULL;
+
+    AstParam *params = NULL;
+    size_t param_count = 0;
+    size_t param_cap = 0;
+
+    if (!check(parser, TOKEN_RIGHT_PAREN)) {
+        do {
+            if (!consume(parser, TOKEN_IDENTIFIER, "expected parameter name")) {
+                free(params);
+                return NULL;
+            }
+
+            AstParam param = {0};
+            param.name = parser->previous;
+
+            if (!consume(parser, TOKEN_COLON, "expected ':' after parameter name") ||
+                !consume_type(parser, &param.type_name)) {
+                free(params);
+                return NULL;
+            }
+
+            if (param_count == param_cap) {
+                AstParam *grown = grow_array(params, sizeof(AstParam), &param_cap);
+                if (!grown) {
+                    free(params);
+                    set_error(parser, param.name, "out of memory");
+                    return NULL;
+                }
+                params = grown;
+            }
+
+            params[param_count++] = param;
+        } while (match(parser, TOKEN_COMMA));
+    }
+
+    if (!consume(parser, TOKEN_RIGHT_PAREN, "expected ')' after parameters")) {
+        free(params);
+        return NULL;
+    }
+
+    bool has_return_type = false;
+    Token return_type = {0};
+    if (match(parser, TOKEN_ARROW)) {
+        if (!consume_type(parser, &return_type)) {
+            free(params);
+            return NULL;
+        }
+        has_return_type = true;
+    }
+
+    if (!consume(parser, TOKEN_LEFT_BRACE, "expected '{' before function body")) {
+        free(params);
+        return NULL;
+    }
+
+    AstStmt *body = parse_block(parser);
+    if (!body) {
+        free(params);
+        return NULL;
+    }
+
+    AstStmt *stmt = alloc_stmt(parser, AST_STMT_FUNC_DECL, start_tok);
+    if (!stmt) {
+        free(params);
+        ast_stmt_free(body);
+        return NULL;
+    }
+
+    stmt->as.func_decl.is_ikwid = is_ikwid;
+    stmt->as.func_decl.has_return_type = has_return_type;
+    stmt->as.func_decl.name = name;
+    stmt->as.func_decl.params = params;
+    stmt->as.func_decl.param_count = param_count;
+    stmt->as.func_decl.return_type = return_type;
+    stmt->as.func_decl.body = body;
+    return stmt;
+}
+
+static AstStmt *parse_return_stmt(Parser *parser, Token start_tok) {
+    AstExpr *value = NULL;
+    if (!check(parser, TOKEN_SEMICOLON)) {
+        value = parse_expression(parser);
+        if (!value)
+            return NULL;
+    }
+
+    if (!consume(parser, TOKEN_SEMICOLON, "expected ';' after return")) {
+        ast_expr_free(value);
+        return NULL;
+    }
+
+    AstStmt *stmt = alloc_stmt(parser, AST_STMT_RETURN, start_tok);
+    if (!stmt) {
+        ast_expr_free(value);
+        return NULL;
+    }
+
+    stmt->as.ret.value = value;
+    return stmt;
+}
+
+static AstStmt *parse_expr_stmt(Parser *parser) {
+    Token start_tok = parser->current;
+    AstExpr *expr = parse_expression(parser);
+    if (!expr)
+        return NULL;
+
+    if (!consume(parser, TOKEN_SEMICOLON, "expected ';' after expression")) {
+        ast_expr_free(expr);
+        return NULL;
+    }
+
+    AstStmt *stmt = alloc_stmt(parser, AST_STMT_EXPR, start_tok);
+    if (!stmt) {
+        ast_expr_free(expr);
+        return NULL;
+    }
+
+    stmt->as.expr.expr = expr;
+    return stmt;
+}
+
+static AstStmt *parse_statement(Parser *parser) {
+    if (match(parser, TOKEN_KW_IKWID)) {
+        Token start_tok = parser->previous;
+        if (!consume(parser, TOKEN_KW_FUNC, "expected 'func' after 'ikwid'"))
+            return NULL;
+        return parse_func_decl(parser, true, start_tok);
+    }
+
+    if (match(parser, TOKEN_KW_FUNC))
+        return parse_func_decl(parser, false, parser->previous);
+
+    if (match(parser, TOKEN_KW_MUT))
+        return parse_var_decl(parser, true, parser->previous);
+
+    if (match(parser, TOKEN_KW_RETURN))
+        return parse_return_stmt(parser, parser->previous);
+
+    if (match(parser, TOKEN_LEFT_BRACE))
+        return parse_block(parser);
+
+    // ident followed by '=' or ':' starts a variable binding
+    if (check(parser, TOKEN_IDENTIFIER) &&
+        (parser->next.type == TOKEN_EQUAL || parser->next.type == TOKEN_COLON)) {
+        return parse_var_decl(parser, false, parser->current);
+    }
+
+    return parse_expr_stmt(parser);
+}
+
+void parser_init(Parser *parser, Lexer *lexer) {
+    parser->lexer = lexer;
+    parser->had_error = false;
+    parser->error_line = 0;
+    parser->error_column = 0;
+    parser->error_message[0] = '\0';
+    parser->previous = (Token){0};
+
+    parser->current = lexer_next(lexer);
+    if (parser->current.type == TOKEN_ERROR) {
+        set_error(parser, parser->current, "invalid token");
+        parser->next = parser->current;
+        return;
+    }
+
+    parser->next = lexer_next(lexer);
+}
+
+AstProgram *parser_parse(Parser *parser) {
+    AstProgram *program = calloc(1, sizeof(AstProgram));
+    if (!program) {
+        set_error(parser, parser->current, "out of memory");
+        return NULL;
+    }
+
+    size_t cap = 0;
+    while (!check(parser, TOKEN_EOF)) {
+        AstStmt *stmt = parse_statement(parser);
+        if (!stmt) {
+            ast_program_free(program);
+            return NULL;
+        }
+
+        if (program->count == cap) {
+            AstStmt **grown = grow_array(program->stmts, sizeof(AstStmt *), &cap);
+            if (!grown) {
+                ast_stmt_free(stmt);
+                ast_program_free(program);
+                set_error(parser, parser->current, "out of memory");
+                return NULL;
+            }
+            program->stmts = grown;
+        }
+
+        program->stmts[program->count++] = stmt;
+    }
+
+    return program;
+}

@@ -1,0 +1,136 @@
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#include <nili/parser.h>
+
+static void assert_token_text(Token token, const char *expected) {
+    assert(token.length == strlen(expected));
+    assert(memcmp(token.start, expected, token.length) == 0);
+}
+
+static void test_basic_program(void) {
+    const char *source =
+        "name = \"Tuna\";\n"
+        "mut money: int = 123;\n"
+        "ikwid func print(msg: str) {\n"
+        "    return;\n"
+        "}\n";
+
+    Lexer lexer;
+    lexer_init(&lexer, source);
+
+    Parser parser;
+    parser_init(&parser, &lexer);
+
+    AstProgram *program = parser_parse(&parser);
+    assert(program != NULL);
+    assert(!parser.had_error);
+    assert(program->count == 3);
+
+    AstStmt *s0 = program->stmts[0];
+    assert(s0->kind == AST_STMT_VAR_DECL);
+    assert(!s0->as.var_decl.is_mutable);
+    assert(!s0->as.var_decl.has_type);
+    assert_token_text(s0->as.var_decl.name, "name");
+    assert(s0->as.var_decl.value->kind == AST_EXPR_STRING);
+    assert_token_text(s0->as.var_decl.value->as.literal.token, "\"Tuna\"");
+
+    AstStmt *s1 = program->stmts[1];
+    assert(s1->kind == AST_STMT_VAR_DECL);
+    assert(s1->as.var_decl.is_mutable);
+    assert(s1->as.var_decl.has_type);
+    assert_token_text(s1->as.var_decl.name, "money");
+    assert(s1->as.var_decl.type_name.type == TOKEN_TYPE_INT);
+    assert(s1->as.var_decl.value->kind == AST_EXPR_INT);
+    assert_token_text(s1->as.var_decl.value->as.literal.token, "123");
+
+    AstStmt *s2 = program->stmts[2];
+    assert(s2->kind == AST_STMT_FUNC_DECL);
+    assert(s2->as.func_decl.is_ikwid);
+    assert(!s2->as.func_decl.has_return_type);
+    assert_token_text(s2->as.func_decl.name, "print");
+    assert(s2->as.func_decl.param_count == 1);
+    assert_token_text(s2->as.func_decl.params[0].name, "msg");
+    assert(s2->as.func_decl.params[0].type_name.type == TOKEN_TYPE_STR);
+    assert(s2->as.func_decl.body->kind == AST_STMT_BLOCK);
+    assert(s2->as.func_decl.body->as.block.count == 1);
+    assert(s2->as.func_decl.body->as.block.stmts[0]->kind == AST_STMT_RETURN);
+    assert(s2->as.func_decl.body->as.block.stmts[0]->as.ret.value == NULL);
+
+    ast_program_free(program);
+}
+
+static void test_function_expressions_and_precedence(void) {
+    const char *source =
+        "func add(a: int, b: int) -> int {\n"
+        "    print(\"hello\");\n"
+        "    return -a + b * 2;\n"
+        "}\n";
+
+    Lexer lexer;
+    lexer_init(&lexer, source);
+
+    Parser parser;
+    parser_init(&parser, &lexer);
+
+    AstProgram *program = parser_parse(&parser);
+    assert(program != NULL);
+    assert(!parser.had_error);
+    assert(program->count == 1);
+
+    AstStmt *fn = program->stmts[0];
+    assert(fn->kind == AST_STMT_FUNC_DECL);
+    assert(!fn->as.func_decl.is_ikwid);
+    assert(fn->as.func_decl.has_return_type);
+    assert(fn->as.func_decl.return_type.type == TOKEN_TYPE_INT);
+    assert(fn->as.func_decl.param_count == 2);
+
+    AstStmt *call_stmt = fn->as.func_decl.body->as.block.stmts[0];
+    assert(call_stmt->kind == AST_STMT_EXPR);
+    AstExpr *call = call_stmt->as.expr.expr;
+    assert(call->kind == AST_EXPR_CALL);
+    assert(call->as.call.callee->kind == AST_EXPR_IDENT);
+    assert_token_text(call->as.call.callee->as.ident.name, "print");
+    assert(call->as.call.arg_count == 1);
+    assert(call->as.call.args[0]->kind == AST_EXPR_STRING);
+
+    AstStmt *ret_stmt = fn->as.func_decl.body->as.block.stmts[1];
+    assert(ret_stmt->kind == AST_STMT_RETURN);
+    AstExpr *add = ret_stmt->as.ret.value;
+    assert(add->kind == AST_EXPR_BINARY);
+    assert(add->as.binary.op == TOKEN_PLUS);
+    assert(add->as.binary.left->kind == AST_EXPR_UNARY);
+    assert(add->as.binary.left->as.unary.op == TOKEN_MINUS);
+    assert(add->as.binary.right->kind == AST_EXPR_BINARY);
+    assert(add->as.binary.right->as.binary.op == TOKEN_STAR);
+
+    ast_program_free(program);
+}
+
+static void test_syntax_errors(void) {
+    const char *missing_semi = "x = 1\n";
+    Lexer l1;
+    lexer_init(&l1, missing_semi);
+    Parser p1;
+    parser_init(&p1, &l1);
+    assert(parser_parse(&p1) == NULL);
+    assert(p1.had_error);
+
+    const char *ikwid_without_func = "ikwid mut x = 1;";
+    Lexer l2;
+    lexer_init(&l2, ikwid_without_func);
+    Parser p2;
+    parser_init(&p2, &l2);
+    assert(parser_parse(&p2) == NULL);
+    assert(p2.had_error);
+}
+
+int main(void) {
+    test_basic_program();
+    test_function_expressions_and_precedence();
+    test_syntax_errors();
+
+    printf("parser tests passed\n");
+    return 0;
+}

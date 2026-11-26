@@ -1,0 +1,118 @@
+#ifndef NILI_AST_H
+#define NILI_AST_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include <nili/token.h>
+
+typedef struct AstExpr AstExpr;
+typedef struct AstStmt AstStmt;
+
+typedef enum {
+    AST_EXPR_INT,
+    AST_EXPR_FLOAT,
+    AST_EXPR_STRING,
+    AST_EXPR_BOOL,
+    AST_EXPR_IDENT,
+    AST_EXPR_UNARY,
+    AST_EXPR_BINARY,
+    AST_EXPR_CALL
+} AstExprKind;
+
+struct AstExpr {
+    AstExprKind kind;
+    uint32_t line;
+    uint32_t column;
+
+    union {
+        struct {
+            Token token;
+        } literal;
+
+        struct {
+            Token name;
+        } ident;
+
+        struct {
+            TokenType op;
+            AstExpr *operand;
+        } unary;
+
+        struct {
+            TokenType op;
+            AstExpr *left;
+            AstExpr *right;
+        } binary;
+
+        struct {
+            AstExpr *callee;
+            AstExpr **args;
+            size_t arg_count;
+        } call;
+    } as;
+};
+
+typedef struct {
+    Token name;
+    Token type_name;
+} AstParam;
+
+typedef enum {
+    AST_STMT_VAR_DECL,
+    AST_STMT_FUNC_DECL,
+    AST_STMT_RETURN,
+    AST_STMT_EXPR,
+    AST_STMT_BLOCK
+} AstStmtKind;
+
+struct AstStmt {
+    AstStmtKind kind;
+    uint32_t line;
+    uint32_t column;
+
+    union {
+        struct {
+            bool is_mutable;
+            bool has_type;
+            Token name;
+            Token type_name;
+            AstExpr *value;
+        } var_decl;
+
+        struct {
+            bool is_ikwid;
+            bool has_return_type;
+            Token name;
+            AstParam *params;
+            size_t param_count;
+            Token return_type;
+            AstStmt *body;
+        } func_decl;
+
+        struct {
+            AstExpr *value;
+        } ret;
+
+        struct {
+            AstExpr *expr;
+        } expr;
+
+        struct {
+            AstStmt **stmts;
+            size_t count;
+        } block;
+    } as;
+};
+
+typedef struct {
+    AstStmt **stmts;
+    size_t count;
+} AstProgram;
+
+void ast_expr_free(AstExpr *expr);
+void ast_stmt_free(AstStmt *stmt);
+void ast_program_free(AstProgram *program);
+
+#endif
