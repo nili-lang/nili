@@ -1,7 +1,9 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <nili/lexer.h>
+#include <nili/parser.h>
 
 static char *read_file(const char *path) {
     FILE *file = fopen(path, "rb");
@@ -68,11 +70,47 @@ static int tokenize(const char *path) {
     return 0;
 }
 
-int main(int argc, char **argv) {
-    if (argc != 3 || argv[1][0] != '-' || argv[1][1] != 't') {
-        fprintf(stderr, "usage: nili -t <file>\n");
+static int print_ast(const char *path) {
+    char *source = read_file(path);
+
+    if (!source)
+        return 1;
+
+    Lexer lexer;
+    lexer_init(&lexer, source);
+
+    Parser parser;
+    parser_init(&parser, &lexer);
+
+    AstProgram *program = parser_parse(&parser);
+
+    if (!program) {
+        fprintf(
+            stderr,
+            "%s:%u:%u: %s\n",
+            path,
+            parser.error_line,
+            parser.error_column,
+            parser.error_message
+        );
+        free(source);
         return 1;
     }
 
-    return tokenize(argv[2]);
+    ast_program_print(stdout, program);
+
+    ast_program_free(program);
+    free(source);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 3 && strcmp(argv[1], "-t") == 0)
+        return tokenize(argv[2]);
+
+    if (argc == 3 && strcmp(argv[1], "-p") == 0)
+        return print_ast(argv[2]);
+
+    fprintf(stderr, "usage: nili -t|-p <file>\n");
+    return 1;
 }

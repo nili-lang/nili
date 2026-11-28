@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #include <nili/token.h>
 
@@ -114,5 +115,7 @@ typedef struct {
 void ast_expr_free(AstExpr *expr);
 void ast_stmt_free(AstStmt *stmt);
 void ast_program_free(AstProgram *program);
+
+void ast_program_print(FILE *out, const AstProgram *program);
 
 #endif

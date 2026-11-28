@@ -126,10 +126,57 @@ static void test_syntax_errors(void) {
     assert(p2.had_error);
 }
 
+static void test_ast_print(void) {
+    const char *source =
+        "mut x: int = 1 + 2;\n"
+        "ikwid func print(msg: str) -> int {\n"
+        "    print(-x);\n"
+        "    return;\n"
+        "}\n";
+
+    const char *expected =
+        "mut x: int\n"
+        "  binary PLUS\n"
+        "    literal 1\n"
+        "    literal 2\n"
+        "ikwid func print(msg: str) -> int\n"
+        "  block\n"
+        "    expr\n"
+        "      call\n"
+        "        ident print\n"
+        "        unary MINUS\n"
+        "          ident x\n"
+        "    return\n";
+
+    Lexer lexer;
+    lexer_init(&lexer, source);
+
+    Parser parser;
+    parser_init(&parser, &lexer);
+
+    AstProgram *program = parser_parse(&parser);
+    assert(program != NULL);
+
+    FILE *out = tmpfile();
+    assert(out != NULL);
+    ast_program_print(out, program);
+
+    char buffer[512];
+    rewind(out);
+    size_t read = fread(buffer, 1, sizeof(buffer) - 1, out);
+    buffer[read] = '\0';
+    fclose(out);
+
+    assert(strcmp(buffer, expected) == 0);
+
+    ast_program_free(program);
+}
+
 int main(void) {
     test_basic_program();
     test_function_expressions_and_precedence();
     test_syntax_errors();
+    test_ast_print();
 
     printf("parser tests passed\n");
     return 0;

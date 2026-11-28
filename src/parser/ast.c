@@ -76,3 +76,112 @@ void ast_program_free(AstProgram *program) {
     free(program->stmts);
     free(program);
 }
+
+static void print_indent(FILE *out, int depth) {
+    for (int i = 0; i < depth; i++)
+        fputs("  ", out);
+}
+
+static void print_token(FILE *out, Token token) {
+    fprintf(out, "%.*s", (int)token.length, token.start);
+}
+
+static void print_expr(FILE *out, const AstExpr *expr, int depth) {
+    print_indent(out, depth);
+
+    switch (expr->kind) {
+        case AST_EXPR_INT:
+        case AST_EXPR_FLOAT:
+        case AST_EXPR_STRING:
+        case AST_EXPR_BOOL:
+            fputs("literal ", out);
+            print_token(out, expr->as.literal.token);
+            fputc('\n', out);
+            break;
+
+        case AST_EXPR_IDENT:
+            fputs("ident ", out);
+            print_token(out, expr->as.ident.name);
+            fputc('\n', out);
+            break;
+
+        case AST_EXPR_UNARY:
+            fprintf(out, "unary %s\n", token_type_name(expr->as.unary.op));
+            print_expr(out, expr->as.unary.operand, depth + 1);
+            break;
+
+        case AST_EXPR_BINARY:
+            fprintf(out, "binary %s\n", token_type_name(expr->as.binary.op));
+            print_expr(out, expr->as.binary.left, depth + 1);
+            print_expr(out, expr->as.binary.right, depth + 1);
+            break;
+
+        case AST_EXPR_CALL:
+            fputs("call\n", out);
+            print_expr(out, expr->as.call.callee, depth + 1);
+            for (size_t i = 0; i < expr->as.call.arg_count; i++)
+                print_expr(out, expr->as.call.args[i], depth + 1);
+            break;
+    }
+}
+
+static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
+    print_indent(out, depth);
+
+    switch (stmt->kind) {
+        case AST_STMT_VAR_DECL:
+            fputs(stmt->as.var_decl.is_mutable ? "mut " : "var ", out);
+            print_token(out, stmt->as.var_decl.name);
+            if (stmt->as.var_decl.has_type) {
+                fputs(": ", out);
+                print_token(out, stmt->as.var_decl.type_name);
+            }
+            fputc('\n', out);
+            print_expr(out, stmt->as.var_decl.value, depth + 1);
+            break;
+
+        case AST_STMT_FUNC_DECL:
+            if (stmt->as.func_decl.is_ikwid)
+                fputs("ikwid ", out);
+            fputs("func ", out);
+            print_token(out, stmt->as.func_decl.name);
+            fputc('(', out);
+            for (size_t i = 0; i < stmt->as.func_decl.param_count; i++) {
+                if (i > 0)
+                    fputs(", ", out);
+                print_token(out, stmt->as.func_decl.params[i].name);
+                fputs(": ", out);
+                print_token(out, stmt->as.func_decl.params[i].type_name);
+            }
+            fputc(')', out);
+            if (stmt->as.func_decl.has_return_type) {
+                fputs(" -> ", out);
+                print_token(out, stmt->as.func_decl.return_type);
+            }
+            fputc('\n', out);
+            print_stmt(out, stmt->as.func_decl.body, depth + 1);
+            break;
+
+        case AST_STMT_RETURN:
+            fputs("return\n", out);
+            if (stmt->as.ret.value)
+                print_expr(out, stmt->as.ret.value, depth + 1);
+            break;
+
+        case AST_STMT_EXPR:
+            fputs("expr\n", out);
+            print_expr(out, stmt->as.expr.expr, depth + 1);
+            break;
+
+        case AST_STMT_BLOCK:
+            fputs("block\n", out);
+            for (size_t i = 0; i < stmt->as.block.count; i++)
+                print_stmt(out, stmt->as.block.stmts[i], depth + 1);
+            break;
+    }
+}
+
+void ast_program_print(FILE *out, const AstProgram *program) {
+    for (size_t i = 0; i < program->count; i++)
+        print_stmt(out, program->stmts[i], 0);
+}
