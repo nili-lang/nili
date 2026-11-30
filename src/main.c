@@ -4,6 +4,7 @@
 
 #include <nili/lexer.h>
 #include <nili/parser.h>
+#include <nili/sema.h>
 
 static char *read_file(const char *path) {
     FILE *file = fopen(path, "rb");
@@ -70,7 +71,7 @@ static int tokenize(const char *path) {
     return 0;
 }
 
-static int print_ast(const char *path) {
+static int run_frontend(const char *path, bool print_tree) {
     char *source = read_file(path);
 
     if (!source)
@@ -97,7 +98,28 @@ static int print_ast(const char *path) {
         return 1;
     }
 
-    ast_program_print(stdout, program);
+    if (print_tree) {
+        ast_program_print(stdout, program);
+        ast_program_free(program);
+        free(source);
+        return 0;
+    }
+
+    Sema sema;
+
+    if (!sema_check(&sema, program)) {
+        fprintf(
+            stderr,
+            "%s:%u:%u: %s\n",
+            path,
+            sema.error_line,
+            sema.error_column,
+            sema.error_message
+        );
+        ast_program_free(program);
+        free(source);
+        return 1;
+    }
 
     ast_program_free(program);
     free(source);
@@ -109,8 +131,11 @@ int main(int argc, char **argv) {
         return tokenize(argv[2]);
 
     if (argc == 3 && strcmp(argv[1], "-p") == 0)
-        return print_ast(argv[2]);
+        return run_frontend(argv[2], true);
 
-    fprintf(stderr, "usage: nili -t|-p <file>\n");
+    if (argc == 3 && strcmp(argv[1], "-c") == 0)
+        return run_frontend(argv[2], false);
+
+    fprintf(stderr, "usage: nili -t|-p|-c <file>\n");
     return 1;
 }
