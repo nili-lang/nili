@@ -7,6 +7,7 @@
 #include <stdio.h>
 
 #include <nili/token.h>
+#include <nili/type.h>
 
 typedef struct AstExpr AstExpr;
 typedef struct AstStmt AstStmt;
@@ -24,6 +25,7 @@ typedef enum {
 
 struct AstExpr {
     AstExprKind kind;
+    Type type;
     uint32_t line;
     uint32_t column;
 

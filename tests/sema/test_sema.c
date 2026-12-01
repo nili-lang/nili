@@ -70,6 +70,56 @@ static void test_ikwid(void) {
     expect_error("ikwid func foo() { }", "ikwid func 'foo' overrides nothing");
 }
 
+static void test_valid_types(void) {
+    expect_ok("a: int = 1; b: float = 2.5; c: str = \"hi\"; d: bool = true;");
+    expect_ok("u: uint = 18446744073709551615; i: int = 9223372036854775807;");
+    expect_ok("mut x = 1; x = x * 2 - 3;");
+    expect_ok("u: uint = 3; ok = 1 < u; same = u == 2;");
+    expect_ok("f = -1.5; b = 1 + 2 == 3; s = \"a\" == \"b\";");
+    expect_ok("func f(a: int, b: float) -> bool { x: int = a; y = b + 1.0; return x < 2; }");
+    expect_ok("x = print(\"hi\");");
+}
+
+static void test_type_errors(void) {
+    expect_error("x: int = \"a\";", "expected int, found str");
+    expect_error("mut x = 1; x = true;", "expected int, found bool");
+    expect_error("x: float = 1;", "expected float, found int");
+    expect_error("x = 1 + 2.0;", "mismatched types int and float");
+    expect_error("a = 1; b: uint = 2; c = a + b;", "mismatched types int and uint");
+    expect_error("x = \"a\" + \"b\";", "operator not supported for str");
+    expect_error("x = true < false;", "operator not supported for bool");
+    expect_error("u: uint = 1; x = -u;", "cannot negate uint");
+    expect_error("x = -true;", "cannot negate bool");
+    expect_error("x: int = 9223372036854775808;", "integer literal out of range for int");
+    expect_error("x: uint = 18446744073709551616;", "integer literal out of range for uint");
+    expect_error("x: Foo = 1;", "unknown type 'Foo'");
+    expect_error("func f(a: Foo) { }", "unknown type 'Foo'");
+    expect_error("func f() -> Foo { }", "unknown type 'Foo'");
+    expect_error("func f() { } x = f;", "function 'f' is not a value");
+    expect_error("x = 1; x();", "only functions can be called");
+    expect_error("func f(a: int) { b: str = a; }", "expected str, found int");
+}
+
+static void test_expr_types(void) {
+    const char *source = "u: uint = 2; x = 1 + u;";
+    Lexer lexer;
+    lexer_init(&lexer, source);
+    Parser parser;
+    parser_init(&parser, &lexer);
+    AstProgram *program = parser_parse(&parser);
+    assert(program != NULL);
+
+    Sema sema;
+    assert(sema_check(&sema, program));
+
+    AstExpr *sum = program->stmts[1]->as.var_decl.value;
+    assert(sum->type == TYPE_UINT);
+    assert(sum->as.binary.left->type == TYPE_UINT);
+    assert(sum->as.binary.right->type == TYPE_UINT);
+
+    ast_program_free(program);
+}
+
 static void test_error_position(void) {
     Sema sema;
     assert(!check_source("a = 1;\nprint(b);", &sema));
@@ -82,6 +132,9 @@ int main(void) {
     test_name_errors();
     test_declaration_errors();
     test_ikwid();
+    test_valid_types();
+    test_type_errors();
+    test_expr_types();
     test_error_position();
 
     printf("sema tests passed\n");

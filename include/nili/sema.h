@@ -13,6 +13,6 @@ typedef struct {
     char error_message[128];
 } Sema;
 
-bool sema_check(Sema *sema, const AstProgram *program);
+bool sema_check(Sema *sema, AstProgram *program);
 
 #endif
