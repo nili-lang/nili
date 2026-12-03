@@ -334,6 +334,11 @@ static bool stmt_returns(const AstStmt *stmt) {
         case AST_STMT_RETURN:
             return true;
 
+        case AST_STMT_IF:
+            return stmt->as.if_stmt.else_branch != NULL &&
+                   stmt_returns(stmt->as.if_stmt.then_branch) &&
+                   stmt_returns(stmt->as.if_stmt.else_branch);
+
         case AST_STMT_BLOCK:
             for (size_t i = 0; i < stmt->as.block.count; i++) {
                 if (stmt_returns(stmt->as.block.stmts[i]))
@@ -445,6 +450,20 @@ static bool check_return(Sema *sema, Scope *scope, AstStmt *stmt, Type current_r
     return check_value(sema, scope, value, current_return);
 }
 
+static bool check_if_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current_return) {
+    if (!check_value(sema, scope, stmt->as.if_stmt.condition, TYPE_BOOL))
+        return false;
+
+    if (!check_stmt(sema, scope, stmt->as.if_stmt.then_branch, current_return))
+        return false;
+
+    if (stmt->as.if_stmt.else_branch &&
+        !check_stmt(sema, scope, stmt->as.if_stmt.else_branch, current_return))
+        return false;
+
+    return true;
+}
+
 static bool check_block(Sema *sema, Scope *scope, AstStmt *stmt, Type current_return) {
     Scope block = {.parent = scope};
     bool ok = true;
@@ -472,6 +491,9 @@ static bool check_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current_ret
 
         case AST_STMT_FUNC_DECL:
             return check_func_body(sema, scope, stmt);
+
+        case AST_STMT_IF:
+            return check_if_stmt(sema, scope, stmt, current_return);
 
         case AST_STMT_RETURN:
             return check_return(sema, scope, stmt, current_return);

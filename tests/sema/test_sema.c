@@ -80,6 +80,8 @@ static void test_valid_types(void) {
     expect_ok("func add(a: int, b: int) -> int { return a + b; } x: int = add(1, 2);");
     expect_ok("func take_u(u: uint) { } func main() { take_u(1); }");
     expect_ok("func f() -> uint { return 1; }");
+    expect_ok("func max(a: int, b: int) -> int { if a > b { return a; } else { return b; } }");
+    expect_ok("func sign(x: int) -> int { if x > 0 { return 1; } else if x < 0 { return -1; } else { return 0; } }");
 }
 
 static void test_type_errors(void) {
@@ -111,6 +113,11 @@ static void test_type_errors(void) {
     expect_error("func f() -> int { return; }", "expected return value");
     expect_error("func f() -> int { return \"a\"; }", "expected int, found str");
     expect_error("func f() -> int { }", "missing return in function 'f'");
+    expect_error("if 1 { }", "expected bool, found int");
+    expect_error("func f() { } if f() { }", "expected bool, found void");
+    expect_error("if true { a = 1; } print(a);", "undefined name 'a'");
+    expect_error("func f(a: int) -> int { if a > 0 { return 1; } }", "missing return in function 'f'");
+    expect_error("func f(a: int) -> int { if a > 0 { return 1; } else { x = 2; } }", "missing return in function 'f'");
 }
 
 static void test_expr_types(void) {

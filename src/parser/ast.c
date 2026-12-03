@@ -48,6 +48,12 @@ void ast_stmt_free(AstStmt *stmt) {
             ast_stmt_free(stmt->as.func_decl.body);
             break;
 
+        case AST_STMT_IF:
+            ast_expr_free(stmt->as.if_stmt.condition);
+            ast_stmt_free(stmt->as.if_stmt.then_branch);
+            ast_stmt_free(stmt->as.if_stmt.else_branch);
+            break;
+
         case AST_STMT_RETURN:
             ast_expr_free(stmt->as.ret.value);
             break;
@@ -160,6 +166,17 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
             }
             fputc('\n', out);
             print_stmt(out, stmt->as.func_decl.body, depth + 1);
+            break;
+
+        case AST_STMT_IF:
+            fputs("if\n", out);
+            print_expr(out, stmt->as.if_stmt.condition, depth + 1);
+            print_stmt(out, stmt->as.if_stmt.then_branch, depth + 1);
+            if (stmt->as.if_stmt.else_branch) {
+                print_indent(out, depth);
+                fputs("else\n", out);
+                print_stmt(out, stmt->as.if_stmt.else_branch, depth + 1);
+            }
             break;
 
         case AST_STMT_RETURN:

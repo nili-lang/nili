@@ -484,6 +484,51 @@ static AstStmt *parse_func_decl(Parser *parser, bool is_ikwid, Token start_tok) 
     return stmt;
 }
 
+static AstStmt *parse_if_stmt(Parser *parser, Token start_tok) {
+    AstExpr *condition = parse_expression(parser);
+    if (!condition)
+        return NULL;
+
+    if (!consume(parser, TOKEN_LEFT_BRACE, "expected '{' after if condition")) {
+        ast_expr_free(condition);
+        return NULL;
+    }
+
+    AstStmt *then_branch = parse_block(parser);
+    if (!then_branch) {
+        ast_expr_free(condition);
+        return NULL;
+    }
+
+    AstStmt *else_branch = NULL;
+    if (match(parser, TOKEN_KW_ELSE)) {
+        if (match(parser, TOKEN_KW_IF)) {
+            else_branch = parse_if_stmt(parser, parser->previous);
+        } else if (consume(parser, TOKEN_LEFT_BRACE, "expected '{' or 'if' after 'else'")) {
+            else_branch = parse_block(parser);
+        }
+
+        if (!else_branch) {
+            ast_expr_free(condition);
+            ast_stmt_free(then_branch);
+            return NULL;
+        }
+    }
+
+    AstStmt *stmt = alloc_stmt(parser, AST_STMT_IF, start_tok);
+    if (!stmt) {
+        ast_expr_free(condition);
+        ast_stmt_free(then_branch);
+        ast_stmt_free(else_branch);
+        return NULL;
+    }
+
+    stmt->as.if_stmt.condition = condition;
+    stmt->as.if_stmt.then_branch = then_branch;
+    stmt->as.if_stmt.else_branch = else_branch;
+    return stmt;
+}
+
 static AstStmt *parse_return_stmt(Parser *parser, Token start_tok) {
     AstExpr *value = NULL;
     if (!check(parser, TOKEN_SEMICOLON)) {
@@ -541,6 +586,9 @@ static AstStmt *parse_statement(Parser *parser) {
 
     if (match(parser, TOKEN_KW_MUT))
         return parse_var_decl(parser, true, parser->previous);
+
+    if (match(parser, TOKEN_KW_IF))
+        return parse_if_stmt(parser, parser->previous);
 
     if (match(parser, TOKEN_KW_RETURN))
         return parse_return_stmt(parser, parser->previous);

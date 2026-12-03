@@ -124,6 +124,47 @@ static void test_syntax_errors(void) {
     parser_init(&p2, &l2);
     assert(parser_parse(&p2) == NULL);
     assert(p2.had_error);
+
+    const char *if_without_brace = "if x > 0 return 1;";
+    Lexer l3;
+    lexer_init(&l3, if_without_brace);
+    Parser p3;
+    parser_init(&p3, &l3);
+    assert(parser_parse(&p3) == NULL);
+    assert(p3.had_error);
+}
+
+static void test_if_else(void) {
+    const char *source =
+        "if (a < b) {\n"
+        "    return 1;\n"
+        "} else if a == b {\n"
+        "    return 0;\n"
+        "} else {\n"
+        "    return -1;\n"
+        "}\n";
+
+    Lexer lexer;
+    lexer_init(&lexer, source);
+
+    Parser parser;
+    parser_init(&parser, &lexer);
+
+    AstProgram *program = parser_parse(&parser);
+    assert(program != NULL);
+    assert(!parser.had_error);
+    assert(program->count == 1);
+
+    AstStmt *s = program->stmts[0];
+    assert(s->kind == AST_STMT_IF);
+    assert(s->as.if_stmt.condition->kind == AST_EXPR_BINARY);
+    assert(s->as.if_stmt.then_branch->kind == AST_STMT_BLOCK);
+    assert(s->as.if_stmt.else_branch != NULL);
+    assert(s->as.if_stmt.else_branch->kind == AST_STMT_IF);
+    assert(s->as.if_stmt.else_branch->as.if_stmt.else_branch != NULL);
+    assert(s->as.if_stmt.else_branch->as.if_stmt.else_branch->kind == AST_STMT_BLOCK);
+
+    ast_program_free(program);
 }
 
 static void test_ast_print(void) {
@@ -176,6 +217,7 @@ int main(void) {
     test_basic_program();
     test_function_expressions_and_precedence();
     test_syntax_errors();
+    test_if_else();
     test_ast_print();
 
     printf("parser tests passed\n");

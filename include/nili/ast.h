@@ -65,6 +65,7 @@ typedef struct {
 typedef enum {
     AST_STMT_VAR_DECL,
     AST_STMT_FUNC_DECL,
+    AST_STMT_IF,
     AST_STMT_RETURN,
     AST_STMT_EXPR,
     AST_STMT_BLOCK
@@ -93,6 +94,12 @@ struct AstStmt {
             Token return_type;
             AstStmt *body;
         } func_decl;
+
+        struct {
+            AstExpr *condition;
+            AstStmt *then_branch;
+            AstStmt *else_branch;
+        } if_stmt;
 
         struct {
             AstExpr *value;
