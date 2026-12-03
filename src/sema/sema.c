@@ -8,7 +8,11 @@
 typedef struct {
     Token name;
     bool is_mutable;
+    bool is_variadic;
     Type type;
+    Type return_type;
+    Type *param_types;
+    size_t param_count;
 } Symbol;
 
 typedef struct Scope Scope;
@@ -37,6 +41,7 @@ static void set_error(Sema *sema, uint32_t line, uint32_t column, const char *fo
 static const char *type_name(Type type) {
     switch (type) {
         case TYPE_UNKNOWN: return "unknown";
+        case TYPE_VOID: return "void";
         case TYPE_INT: return "int";
         case TYPE_UINT: return "uint";
         case TYPE_FLOAT: return "float";
@@ -76,29 +81,43 @@ static Symbol *lookup(Scope *scope, Token name) {
     return NULL;
 }
 
-static bool scope_add(Sema *sema, Scope *scope, Token name, bool is_mutable, Type type) {
-    if (scope_find(scope, name)) {
-        set_error(sema, name.line, name.column, "'%.*s' is already declared", (int)name.length, name.start);
-        return false;
+static Symbol *scope_add_symbol(Sema *sema, Scope *scope, Symbol symbol) {
+    if (scope_find(scope, symbol.name)) {
+        set_error(
+            sema,
+            symbol.name.line,
+            symbol.name.column,
+            "'%.*s' is already declared",
+            (int)symbol.name.length,
+            symbol.name.start
+        );
+        return NULL;
     }
 
     if (scope->count == scope->capacity) {
         size_t new_cap = scope->capacity == 0 ? 8 : scope->capacity * 2;
         Symbol *grown = realloc(scope->symbols, new_cap * sizeof(Symbol));
         if (!grown) {
-            set_error(sema, name.line, name.column, "out of memory");
-            return false;
+            set_error(sema, symbol.name.line, symbol.name.column, "out of memory");
+            return NULL;
         }
 
         scope->symbols = grown;
         scope->capacity = new_cap;
     }
 
-    scope->symbols[scope->count++] = (Symbol){name, is_mutable, type};
-    return true;
+    scope->symbols[scope->count] = symbol;
+    return &scope->symbols[scope->count++];
+}
+
+static bool scope_add(Sema *sema, Scope *scope, Token name, bool is_mutable, Type type) {
+    Symbol symbol = {.name = name, .is_mutable = is_mutable, .type = type};
+    return scope_add_symbol(sema, scope, symbol) != NULL;
 }
 
 static void scope_free(Scope *scope) {
+    for (size_t i = 0; i < scope->count; i++)
+        free(scope->symbols[i].param_types);
     free(scope->symbols);
 }
 
@@ -143,6 +162,7 @@ static bool check_int_literal(Sema *sema, AstExpr *expr, Type expected) {
 }
 
 static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected);
+static bool check_value(Sema *sema, Scope *scope, AstExpr *value, Type expected);
 
 static bool check_unary(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
     AstExpr *operand = expr->as.unary.operand;
@@ -191,7 +211,7 @@ static bool check_binary(Sema *sema, Scope *scope, AstExpr *expr, Type expected)
 
     bool is_equality = op == TOKEN_EQUAL_EQUAL || op == TOKEN_BANG_EQUAL;
     bool allowed = is_arithmetic ? is_numeric(left)
-                 : is_equality ? true
+                 : is_equality ? (left != TYPE_VOID && left != TYPE_FUNC)
                  : is_numeric(left) || left == TYPE_CHAR;
 
     if (!allowed) {
@@ -216,13 +236,32 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr) {
         return false;
     }
 
-    for (size_t i = 0; i < expr->as.call.arg_count; i++) {
-        if (!check_expr(sema, scope, expr->as.call.args[i], TYPE_UNKNOWN))
-            return false;
+    if (!symbol->is_variadic && expr->as.call.arg_count != symbol->param_count) {
+        set_error(
+            sema,
+            expr->line,
+            expr->column,
+            "expected %zu arguments, got %zu",
+            symbol->param_count,
+            expr->as.call.arg_count
+        );
+        return false;
     }
 
-    // shortcut: call results are untyped until function signatures are checked
-    expr->type = TYPE_UNKNOWN;
+    for (size_t i = 0; i < expr->as.call.arg_count; i++) {
+        AstExpr *arg = expr->as.call.args[i];
+        Type expected_arg = symbol->is_variadic ? TYPE_UNKNOWN : symbol->param_types[i];
+
+        if (!check_value(sema, scope, arg, expected_arg))
+            return false;
+
+        if (arg->type == TYPE_VOID) {
+            set_error(sema, arg->line, arg->column, "cannot pass void value");
+            return false;
+        }
+    }
+
+    expr->type = symbol->return_type;
     return true;
 }
 
@@ -287,7 +326,31 @@ static bool check_value(Sema *sema, Scope *scope, AstExpr *value, Type expected)
     return true;
 }
 
-static bool check_stmt(Sema *sema, Scope *scope, AstStmt *stmt);
+static bool stmt_returns(const AstStmt *stmt) {
+    if (!stmt)
+        return false;
+
+    switch (stmt->kind) {
+        case AST_STMT_RETURN:
+            return true;
+
+        case AST_STMT_BLOCK:
+            for (size_t i = 0; i < stmt->as.block.count; i++) {
+                if (stmt_returns(stmt->as.block.stmts[i]))
+                    return true;
+            }
+            return false;
+
+        case AST_STMT_VAR_DECL:
+        case AST_STMT_FUNC_DECL:
+        case AST_STMT_EXPR:
+            return false;
+    }
+
+    return false;
+}
+
+static bool check_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current_return);
 
 static bool check_var_decl(Sema *sema, Scope *scope, AstStmt *stmt) {
     Token name = stmt->as.var_decl.name;
@@ -319,6 +382,11 @@ static bool check_var_decl(Sema *sema, Scope *scope, AstStmt *stmt) {
     if (!check_value(sema, scope, value, type))
         return false;
 
+    if (value->type == TYPE_VOID) {
+        set_error(sema, value->line, value->column, "cannot assign void value");
+        return false;
+    }
+
     if (!stmt->as.var_decl.has_type)
         type = value->type;
 
@@ -326,24 +394,58 @@ static bool check_var_decl(Sema *sema, Scope *scope, AstStmt *stmt) {
 }
 
 static bool check_func_body(Sema *sema, Scope *scope, AstStmt *stmt) {
+    Symbol *func_sym = lookup(scope, stmt->as.func_decl.name);
+    Type return_type = func_sym ? func_sym->return_type : TYPE_VOID;
+
     Scope params = {.parent = scope};
     bool ok = true;
 
     for (size_t i = 0; ok && i < stmt->as.func_decl.param_count; i++) {
         AstParam param = stmt->as.func_decl.params[i];
-        Type type;
-        ok = resolve_type(sema, param.type_name, &type) &&
-             scope_add(sema, &params, param.name, false, type);
+        Type type = func_sym ? func_sym->param_types[i] : TYPE_UNKNOWN;
+        ok = scope_add(sema, &params, param.name, false, type);
     }
 
     if (ok)
-        ok = check_stmt(sema, &params, stmt->as.func_decl.body);
+        ok = check_stmt(sema, &params, stmt->as.func_decl.body, return_type);
+
+    if (ok && return_type != TYPE_VOID && !stmt_returns(stmt->as.func_decl.body)) {
+        Token name = stmt->as.func_decl.name;
+        set_error(sema, name.line, name.column, "missing return in function '%.*s'", (int)name.length, name.start);
+        ok = false;
+    }
 
     scope_free(&params);
     return ok;
 }
 
-static bool check_block(Sema *sema, Scope *scope, AstStmt *stmt) {
+static bool check_return(Sema *sema, Scope *scope, AstStmt *stmt, Type current_return) {
+    if (current_return == TYPE_UNKNOWN) {
+        set_error(sema, stmt->line, stmt->column, "return outside function");
+        return false;
+    }
+
+    AstExpr *value = stmt->as.ret.value;
+
+    if (current_return == TYPE_VOID) {
+        if (value) {
+            if (!check_expr(sema, scope, value, TYPE_UNKNOWN))
+                return false;
+            set_error(sema, value->line, value->column, "cannot return value from void function");
+            return false;
+        }
+        return true;
+    }
+
+    if (!value) {
+        set_error(sema, stmt->line, stmt->column, "expected return value");
+        return false;
+    }
+
+    return check_value(sema, scope, value, current_return);
+}
+
+static bool check_block(Sema *sema, Scope *scope, AstStmt *stmt, Type current_return) {
     Scope block = {.parent = scope};
     bool ok = true;
 
@@ -355,7 +457,7 @@ static bool check_block(Sema *sema, Scope *scope, AstStmt *stmt) {
             set_error(sema, name.line, name.column, "functions can only be declared at top level");
             ok = false;
         } else {
-            ok = check_stmt(sema, &block, inner);
+            ok = check_stmt(sema, &block, inner, current_return);
         }
     }
 
@@ -363,7 +465,7 @@ static bool check_block(Sema *sema, Scope *scope, AstStmt *stmt) {
     return ok;
 }
 
-static bool check_stmt(Sema *sema, Scope *scope, AstStmt *stmt) {
+static bool check_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current_return) {
     switch (stmt->kind) {
         case AST_STMT_VAR_DECL:
             return check_var_decl(sema, scope, stmt);
@@ -372,13 +474,13 @@ static bool check_stmt(Sema *sema, Scope *scope, AstStmt *stmt) {
             return check_func_body(sema, scope, stmt);
 
         case AST_STMT_RETURN:
-            return !stmt->as.ret.value || check_expr(sema, scope, stmt->as.ret.value, TYPE_UNKNOWN);
+            return check_return(sema, scope, stmt, current_return);
 
         case AST_STMT_EXPR:
             return check_expr(sema, scope, stmt->as.expr.expr, TYPE_UNKNOWN);
 
         case AST_STMT_BLOCK:
-            return check_block(sema, scope, stmt);
+            return check_block(sema, scope, stmt, current_return);
     }
 
     return true;
@@ -404,13 +506,40 @@ static bool declare_funcs(Sema *sema, Scope *builtins, Scope *globals, const Ast
             return false;
         }
 
-        Type return_type;
+        Type return_type = TYPE_VOID;
         if (stmt->as.func_decl.has_return_type &&
             !resolve_type(sema, stmt->as.func_decl.return_type, &return_type))
             return false;
 
-        if (!scope_add(sema, globals, name, false, TYPE_FUNC))
+        size_t param_count = stmt->as.func_decl.param_count;
+        Type *param_types = NULL;
+        if (param_count > 0) {
+            param_types = malloc(param_count * sizeof(Type));
+            if (!param_types) {
+                set_error(sema, name.line, name.column, "out of memory");
+                return false;
+            }
+
+            for (size_t p = 0; p < param_count; p++) {
+                if (!resolve_type(sema, stmt->as.func_decl.params[p].type_name, &param_types[p])) {
+                    free(param_types);
+                    return false;
+                }
+            }
+        }
+
+        Symbol sym = {
+            .name = name,
+            .type = TYPE_FUNC,
+            .return_type = return_type,
+            .param_types = param_types,
+            .param_count = param_count
+        };
+
+        if (!scope_add_symbol(sema, globals, sym)) {
+            free(param_types);
             return false;
+        }
     }
 
     return true;
@@ -424,13 +553,18 @@ bool sema_check(Sema *sema, AstProgram *program) {
 
     Scope builtins = {0};
     Scope globals = {.parent = &builtins};
-    Token print_name = {TOKEN_IDENTIFIER, "print", 5, 0, 0};
+    Symbol print_sym = {
+        .name = {TOKEN_IDENTIFIER, "print", 5, 0, 0},
+        .is_variadic = true,
+        .type = TYPE_FUNC,
+        .return_type = TYPE_VOID
+    };
 
-    bool ok = scope_add(sema, &builtins, print_name, false, TYPE_FUNC) &&
+    bool ok = scope_add_symbol(sema, &builtins, print_sym) != NULL &&
               declare_funcs(sema, &builtins, &globals, program);
 
     for (size_t i = 0; ok && i < program->count; i++)
-        ok = check_stmt(sema, &globals, program->stmts[i]);
+        ok = check_stmt(sema, &globals, program->stmts[i], TYPE_UNKNOWN);
 
     scope_free(&globals);
     scope_free(&builtins);

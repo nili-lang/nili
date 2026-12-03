@@ -77,7 +77,9 @@ static void test_valid_types(void) {
     expect_ok("u: uint = 3; ok = 1 < u; same = u == 2;");
     expect_ok("f = -1.5; b = 1 + 2 == 3; s = \"a\" == \"b\";");
     expect_ok("func f(a: int, b: float) -> bool { x: int = a; y = b + 1.0; return x < 2; }");
-    expect_ok("x = print(\"hi\");");
+    expect_ok("func add(a: int, b: int) -> int { return a + b; } x: int = add(1, 2);");
+    expect_ok("func take_u(u: uint) { } func main() { take_u(1); }");
+    expect_ok("func f() -> uint { return 1; }");
 }
 
 static void test_type_errors(void) {
@@ -98,6 +100,17 @@ static void test_type_errors(void) {
     expect_error("func f() { } x = f;", "function 'f' is not a value");
     expect_error("x = 1; x();", "only functions can be called");
     expect_error("func f(a: int) { b: str = a; }", "expected str, found int");
+    expect_error("x = print(\"hi\");", "cannot assign void value");
+    expect_error("func f() { } x = f() == f();", "operator not supported for void");
+    expect_error("func f() { } print(f());", "cannot pass void value");
+    expect_error("func add(a: int, b: int) -> int { return a + b; } x = add(1);", "expected 2 arguments, got 1");
+    expect_error("func add(a: int, b: int) -> int { return a + b; } x = add(1, \"a\");", "expected int, found str");
+    expect_error("func add(a: int, b: int) -> int { return a + b; } s: str = add(1, 2);", "expected str, found int");
+    expect_error("return 1;", "return outside function");
+    expect_error("func f() { return 1; }", "cannot return value from void function");
+    expect_error("func f() -> int { return; }", "expected return value");
+    expect_error("func f() -> int { return \"a\"; }", "expected int, found str");
+    expect_error("func f() -> int { }", "missing return in function 'f'");
 }
 
 static void test_expr_types(void) {

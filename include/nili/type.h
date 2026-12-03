@@ -3,6 +3,7 @@
 
 typedef enum {
     TYPE_UNKNOWN,
+    TYPE_VOID,
     TYPE_INT,
     TYPE_UINT,
     TYPE_FLOAT,
