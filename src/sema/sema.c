@@ -375,8 +375,10 @@ static bool check_var_decl(Sema *sema, Scope *scope, AstStmt *stmt) {
             return false;
         }
 
-        if (existing)
+        if (existing) {
+            stmt->as.var_decl.is_assignment = true;
             return check_value(sema, scope, value, existing->type);
+        }
     }
 
     Type type = TYPE_UNKNOWN;

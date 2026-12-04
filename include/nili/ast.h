@@ -80,6 +80,8 @@ struct AstStmt {
         struct {
             bool is_mutable;
             bool has_type;
+            // set by sema, the parser cant tell a declaration from an assignment
+            bool is_assignment;
             Token name;
             Token type_name;
             AstExpr *value;

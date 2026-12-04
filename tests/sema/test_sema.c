@@ -140,6 +140,34 @@ static void test_expr_types(void) {
     ast_program_free(program);
 }
 
+static void test_assignment_flag(void) {
+    const char *source =
+        "mut x = 1;\n"
+        "x = 2;\n"
+        "y = 3;\n"
+        "func f() { mut x = 4; x = 5; }\n";
+
+    Lexer lexer;
+    lexer_init(&lexer, source);
+    Parser parser;
+    parser_init(&parser, &lexer);
+    AstProgram *program = parser_parse(&parser);
+    assert(program != NULL);
+
+    Sema sema;
+    assert(sema_check(&sema, program));
+
+    assert(!program->stmts[0]->as.var_decl.is_assignment);
+    assert(program->stmts[1]->as.var_decl.is_assignment);
+    assert(!program->stmts[2]->as.var_decl.is_assignment);
+
+    AstStmt *body = program->stmts[3]->as.func_decl.body;
+    assert(!body->as.block.stmts[0]->as.var_decl.is_assignment);
+    assert(body->as.block.stmts[1]->as.var_decl.is_assignment);
+
+    ast_program_free(program);
+}
+
 static void test_error_position(void) {
     Sema sema;
     assert(!check_source("a = 1;\nprint(b);", &sema));
@@ -155,6 +183,7 @@ int main(void) {
     test_valid_types();
     test_type_errors();
     test_expr_types();
+    test_assignment_flag();
     test_error_position();
 
     printf("sema tests passed\n");
