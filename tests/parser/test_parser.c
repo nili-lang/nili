@@ -328,6 +328,20 @@ static void test_for_loop(void) {
     }
 }
 
+// a variable always starts with a value, so reading one before it is set cannot happen
+static void test_declarations_need_values(void) {
+    const char *sources[] = {"x: int;", "mut x;", "mut x: int;", "func f() { y: str; }"};
+
+    for (size_t i = 0; i < 4; i++) {
+        Lexer lexer;
+        lexer_init(&lexer, sources[i]);
+        Parser parser;
+        parser_init(&parser, &lexer);
+        assert(parser_parse(&parser) == NULL);
+        assert(strcmp(parser.error_message, "expected '=' in variable declaration") == 0);
+    }
+}
+
 static void test_ast_print(void) {
     const char *source =
         "mut x: int = 1 + 2;\n"
@@ -384,6 +398,7 @@ int main(void) {
     test_compound_assign();
     test_conversions();
     test_for_loop();
+    test_declarations_need_values();
     test_ast_print();
 
     printf("parser tests passed\n");

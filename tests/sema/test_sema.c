@@ -263,6 +263,12 @@ static void test_panic(void) {
     );
 }
 
+static void test_no_reads_before_declaration(void) {
+    expect_error("func f() { print(x); x = 1; }", "undefined name 'x'");
+    expect_error("func f() { if true { x = 1; } print(x); }", "undefined name 'x'");
+    expect_error("func f() { mut x = x + 1; }", "undefined name 'x'");
+}
+
 static void test_error_position(void) {
     Sema sema;
     assert(!check_source("a = 1;\nprint(b);", &sema));
@@ -287,6 +293,7 @@ int main(void) {
     test_number_literals();
     test_for_loops();
     test_panic();
+    test_no_reads_before_declaration();
     test_error_position();
 
     printf("sema tests passed\n");
