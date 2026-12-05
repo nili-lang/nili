@@ -1,0 +1,29 @@
+func main() -> int {
+    mut sum = 0;
+    mut i = 0;
+    while i < 100 {
+        i = i + 1;
+        if i % 2 == 0 {
+            continue;
+        }
+        if i > 15 {
+            break;
+        }
+        sum = sum + i;
+    }
+    print("odd sum", sum, "stopped at", i);
+
+    mut row = 0;
+    while row < 3 {
+        mut col = 0;
+        while true {
+            if col == row {
+                break;
+            }
+            col = col + 1;
+        }
+        print("row", row, "col", col);
+        row = row + 1;
+    }
+    return sum;
+}

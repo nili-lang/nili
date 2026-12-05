@@ -11,6 +11,8 @@ typedef struct {
     uint32_t error_line;
     uint32_t error_column;
     char error_message[128];
+
+    uint32_t loop_depth;
 } Sema;
 
 bool sema_check(Sema *sema, AstProgram *program);

@@ -167,6 +167,44 @@ static void test_if_else(void) {
     ast_program_free(program);
 }
 
+static void test_while_break_continue(void) {
+    const char *source =
+        "while i < 10 {\n"
+        "    if i == 5 { break; }\n"
+        "    continue;\n"
+        "}\n";
+
+    Lexer lexer;
+    lexer_init(&lexer, source);
+
+    Parser parser;
+    parser_init(&parser, &lexer);
+
+    AstProgram *program = parser_parse(&parser);
+    assert(program != NULL);
+    assert(program->count == 1);
+
+    AstStmt *loop = program->stmts[0];
+    assert(loop->kind == AST_STMT_WHILE);
+    assert(loop->as.while_stmt.condition->kind == AST_EXPR_BINARY);
+    assert(loop->as.while_stmt.body->kind == AST_STMT_BLOCK);
+    assert(loop->as.while_stmt.body->as.block.count == 2);
+
+    AstStmt *inner_if = loop->as.while_stmt.body->as.block.stmts[0];
+    assert(inner_if->as.if_stmt.then_branch->as.block.stmts[0]->kind == AST_STMT_BREAK);
+    assert(loop->as.while_stmt.body->as.block.stmts[1]->kind == AST_STMT_CONTINUE);
+
+    ast_program_free(program);
+
+    const char *missing_semi = "while true { break }";
+    Lexer l2;
+    lexer_init(&l2, missing_semi);
+    Parser p2;
+    parser_init(&p2, &l2);
+    assert(parser_parse(&p2) == NULL);
+    assert(strcmp(p2.error_message, "expected ';' after break") == 0);
+}
+
 static void test_ast_print(void) {
     const char *source =
         "mut x: int = 1 + 2;\n"
@@ -218,6 +256,7 @@ int main(void) {
     test_function_expressions_and_precedence();
     test_syntax_errors();
     test_if_else();
+    test_while_break_continue();
     test_ast_print();
 
     printf("parser tests passed\n");

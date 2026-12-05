@@ -72,6 +72,29 @@ void lexer_init(Lexer *lexer, const char *source) {
     lexer->column = 1;
 }
 
+static const struct {
+    const char *text;
+    TokenType type;
+} keywords[] = {
+    {"func", TOKEN_KW_FUNC},
+    {"ikwid", TOKEN_KW_IKWID},
+    {"mut", TOKEN_KW_MUT},
+    {"if", TOKEN_KW_IF},
+    {"else", TOKEN_KW_ELSE},
+    {"return", TOKEN_KW_RETURN},
+    {"true", TOKEN_KW_TRUE},
+    {"false", TOKEN_KW_FALSE},
+    {"while", TOKEN_KW_WHILE},
+    {"break", TOKEN_KW_BREAK},
+    {"continue", TOKEN_KW_CONTINUE},
+    {"int", TOKEN_TYPE_INT},
+    {"uint", TOKEN_TYPE_UINT},
+    {"float", TOKEN_TYPE_FLOAT},
+    {"str", TOKEN_TYPE_STR},
+    {"bool", TOKEN_TYPE_BOOL},
+    {"char", TOKEN_TYPE_CHAR},
+};
+
 static Token scan_identifier(Lexer *lexer) {
     size_t start_pos = lexer->position;
     uint32_t line = lexer->line;
@@ -85,34 +108,12 @@ static Token scan_identifier(Lexer *lexer) {
 
     TokenType type = TOKEN_IDENTIFIER;
 
-    if (length == 4 && memcmp(start, "func", 4) == 0)
-        type = TOKEN_KW_FUNC;
-    else if (length == 5 && memcmp(start, "ikwid", 5) == 0)
-        type = TOKEN_KW_IKWID;
-    else if (length == 3 && memcmp(start, "mut", 3) == 0)
-        type = TOKEN_KW_MUT;
-    else if (length == 2 && memcmp(start, "if", 2) == 0)
-        type = TOKEN_KW_IF;
-    else if (length == 4 && memcmp(start, "else", 4) == 0)
-        type = TOKEN_KW_ELSE;
-    else if (length == 6 && memcmp(start, "return", 6) == 0)
-        type = TOKEN_KW_RETURN;
-    else if (length == 4 && memcmp(start, "true", 4) == 0)
-        type = TOKEN_KW_TRUE;
-    else if (length == 5 && memcmp(start, "false", 5) == 0)
-        type = TOKEN_KW_FALSE;
-    else if (length == 3 && memcmp(start, "int", 3) == 0)
-        type = TOKEN_TYPE_INT;
-    else if (length == 4 && memcmp(start, "uint", 4) == 0)
-        type = TOKEN_TYPE_UINT;
-    else if (length == 5 && memcmp(start, "float", 5) == 0)
-        type = TOKEN_TYPE_FLOAT;
-    else if (length == 3 && memcmp(start, "str", 3) == 0)
-        type = TOKEN_TYPE_STR;
-    else if (length == 4 && memcmp(start, "bool", 4) == 0)
-        type = TOKEN_TYPE_BOOL;
-    else if (length == 4 && memcmp(start, "char", 4) == 0)
-        type = TOKEN_TYPE_CHAR;
+    for (size_t i = 0; i < sizeof(keywords) / sizeof(keywords[0]); i++) {
+        if (strlen(keywords[i].text) == length && memcmp(start, keywords[i].text, length) == 0) {
+            type = keywords[i].type;
+            break;
+        }
+    }
 
     return make_token(
         lexer, type, start, length, line, column

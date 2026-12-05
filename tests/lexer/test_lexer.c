@@ -74,6 +74,17 @@ static void test_keywords_and_types(void) {
     expect_token(&lexer, TOKEN_EOF, "", 1, 70);
 }
 
+static void test_loop_keywords(void) {
+    Lexer lexer;
+    lexer_init(&lexer, "while break continue whiles");
+
+    expect_token(&lexer, TOKEN_KW_WHILE, "while", 1, 1);
+    expect_token(&lexer, TOKEN_KW_BREAK, "break", 1, 7);
+    expect_token(&lexer, TOKEN_KW_CONTINUE, "continue", 1, 13);
+    expect_token(&lexer, TOKEN_IDENTIFIER, "whiles", 1, 22);
+    expect_token(&lexer, TOKEN_EOF, "", 1, 28);
+}
+
 static void test_operators_numbers_and_comments(void) {
     const char *source =
         "x = 3.14 + 2 - 1 * 4 / 2 % 3; // math\n"
@@ -135,6 +146,7 @@ static void test_strings_and_errors(void) {
 int main(void) {
     test_basic_declarations();
     test_keywords_and_types();
+    test_loop_keywords();
     test_operators_numbers_and_comments();
     test_strings_and_errors();
 

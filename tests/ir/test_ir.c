@@ -245,6 +245,47 @@ static void test_top_level_if(void) {
     );
 }
 
+static void test_while_loop(void) {
+    expect_ir(
+        "func f() {\n"
+        "    mut i = 0;\n"
+        "    while i < 10 {\n"
+        "        i = i + 1;\n"
+        "        if i == 2 { continue; }\n"
+        "        if i == 5 { break; }\n"
+        "    }\n"
+        "}\n",
+        "func f()\n"
+        "  slot i: int\n"
+        "bb0:\n"
+        "  store i, 0\n"
+        "  jmp bb1\n"
+        "bb1:\n"
+        "  %0: int = load i\n"
+        "  %1: bool = lt %0, 10\n"
+        "  br %1, bb2, bb3\n"
+        "bb2:\n"
+        "  %2: int = load i\n"
+        "  %3: int = add %2, 1\n"
+        "  store i, %3\n"
+        "  %4: int = load i\n"
+        "  %5: bool = eq %4, 2\n"
+        "  br %5, bb4, bb5\n"
+        "bb3:\n"
+        "  ret\n"
+        "bb4:\n"
+        "  jmp bb1\n"
+        "bb5:\n"
+        "  %6: int = load i\n"
+        "  %7: bool = eq %6, 5\n"
+        "  br %7, bb6, bb7\n"
+        "bb6:\n"
+        "  jmp bb3\n"
+        "bb7:\n"
+        "  jmp bb1\n"
+    );
+}
+
 int main(void) {
     test_return_constant();
     test_globals_and_init();
@@ -255,6 +296,7 @@ int main(void) {
     test_calls();
     test_code_after_return();
     test_top_level_if();
+    test_while_loop();
 
     printf("ir tests passed\n");
     return 0;

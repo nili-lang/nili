@@ -9,6 +9,11 @@ typedef struct {
 } Binding;
 
 typedef struct {
+    uint32_t continue_block;
+    uint32_t break_block;
+} Loop;
+
+typedef struct {
     IrModule *module;
     size_t func;
     uint32_t block;
@@ -20,6 +25,10 @@ typedef struct {
     Binding *bindings;
     size_t binding_count;
     size_t binding_capacity;
+
+    Loop *loops;
+    size_t loop_count;
+    size_t loop_capacity;
 } Lowerer;
 
 static bool grow(void **items, size_t *capacity, size_t count, size_t item_size) {
@@ -341,6 +350,45 @@ static bool lower_if(Lowerer *lowerer, const AstStmt *stmt) {
     return true;
 }
 
+static bool lower_while(Lowerer *lowerer, const AstStmt *stmt) {
+    uint32_t cond_block;
+    uint32_t body_block;
+    uint32_t exit_block;
+
+    if (!new_block(lowerer, &cond_block) || !new_block(lowerer, &body_block) || !new_block(lowerer, &exit_block))
+        return false;
+
+    if (!emit(lowerer, (IrInstr){.op = IR_JMP, .then_block = cond_block}))
+        return false;
+
+    lowerer->block = cond_block;
+    IrInstr br = {.op = IR_BR, .then_block = body_block, .else_block = exit_block};
+    if (!lower_expr(lowerer, stmt->as.while_stmt.condition, &br.a) || !emit(lowerer, br))
+        return false;
+
+    if (!grow((void **)&lowerer->loops, &lowerer->loop_capacity, lowerer->loop_count, sizeof(Loop)))
+        return false;
+    lowerer->loops[lowerer->loop_count++] = (Loop){cond_block, exit_block};
+
+    lowerer->block = body_block;
+    bool ok = lower_stmt(lowerer, stmt->as.while_stmt.body);
+    lowerer->loop_count--;
+
+    if (!ok)
+        return false;
+    if (!block_terminated(lowerer) && !emit(lowerer, (IrInstr){.op = IR_JMP, .then_block = cond_block}))
+        return false;
+
+    lowerer->block = exit_block;
+    return true;
+}
+
+static bool lower_jump(Lowerer *lowerer, const AstStmt *stmt) {
+    Loop loop = lowerer->loops[lowerer->loop_count - 1];
+    uint32_t target = stmt->kind == AST_STMT_BREAK ? loop.break_block : loop.continue_block;
+    return emit(lowerer, (IrInstr){.op = IR_JMP, .then_block = target});
+}
+
 static bool lower_stmt(Lowerer *lowerer, const AstStmt *stmt) {
     switch (stmt->kind) {
         case AST_STMT_VAR_DECL:
@@ -352,6 +400,13 @@ static bool lower_stmt(Lowerer *lowerer, const AstStmt *stmt) {
 
         case AST_STMT_IF:
             return lower_if(lowerer, stmt);
+
+        case AST_STMT_WHILE:
+            return lower_while(lowerer, stmt);
+
+        case AST_STMT_BREAK:
+        case AST_STMT_CONTINUE:
+            return lower_jump(lowerer, stmt);
 
         case AST_STMT_RETURN: {
             IrInstr instr = {.op = IR_RET};
@@ -493,6 +548,7 @@ IrModule *ir_lower(const AstProgram *program) {
     Lowerer lowerer = {.module = module};
     bool ok = lower_program(&lowerer, program);
     free(lowerer.bindings);
+    free(lowerer.loops);
 
     if (!ok) {
         ir_module_free(module);

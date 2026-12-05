@@ -324,6 +324,10 @@ static bool stmt_returns(const AstStmt *stmt) {
             }
             return false;
 
+        // shortcut: a loop never counts as returning, even `while true`
+        case AST_STMT_WHILE:
+        case AST_STMT_BREAK:
+        case AST_STMT_CONTINUE:
         case AST_STMT_VAR_DECL:
         case AST_STMT_FUNC_DECL:
         case AST_STMT_EXPR:
@@ -444,6 +448,24 @@ static bool check_if_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current_
     return true;
 }
 
+static bool check_while_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current_return) {
+    if (!check_value(sema, scope, stmt->as.while_stmt.condition, TYPE_BOOL))
+        return false;
+
+    sema->loop_depth++;
+    bool ok = check_stmt(sema, scope, stmt->as.while_stmt.body, current_return);
+    sema->loop_depth--;
+    return ok;
+}
+
+static bool check_jump(Sema *sema, AstStmt *stmt) {
+    if (sema->loop_depth > 0)
+        return true;
+
+    set_error(sema, stmt->line, stmt->column, "%s outside loop", stmt->kind == AST_STMT_BREAK ? "break" : "continue");
+    return false;
+}
+
 static bool check_block(Sema *sema, Scope *scope, AstStmt *stmt, Type current_return) {
     Scope block = {.parent = scope};
     bool ok = true;
@@ -474,6 +496,13 @@ static bool check_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current_ret
 
         case AST_STMT_IF:
             return check_if_stmt(sema, scope, stmt, current_return);
+
+        case AST_STMT_WHILE:
+            return check_while_stmt(sema, scope, stmt, current_return);
+
+        case AST_STMT_BREAK:
+        case AST_STMT_CONTINUE:
+            return check_jump(sema, stmt);
 
         case AST_STMT_RETURN:
             return check_return(sema, scope, stmt, current_return);
@@ -552,6 +581,7 @@ bool sema_check(Sema *sema, AstProgram *program) {
     sema->error_line = 0;
     sema->error_column = 0;
     sema->error_message[0] = '\0';
+    sema->loop_depth = 0;
 
     Scope builtins = {0};
     Scope globals = {.parent = &builtins};

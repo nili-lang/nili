@@ -168,6 +168,17 @@ static void test_assignment_flag(void) {
     ast_program_free(program);
 }
 
+static void test_loops(void) {
+    expect_ok("func f() { mut i = 0; while i < 10 { i = i + 1; if i == 3 { continue; } if i == 8 { break; } } }");
+    expect_ok("func f() { while true { while false { break; } continue; } }");
+    expect_ok("mut n = 0; while n < 3 { n = n + 1; }");
+    expect_error("func f() { while 1 { } }", "expected bool, found int");
+    expect_error("func f() { break; }", "break outside loop");
+    expect_error("func f() { if true { continue; } }", "continue outside loop");
+    expect_error("func f() -> int { while true { return 1; } }", "missing return in function 'f'");
+    expect_error("func f() { while true { x = 1; } print(x); }", "undefined name 'x'");
+}
+
 static void test_error_position(void) {
     Sema sema;
     assert(!check_source("a = 1;\nprint(b);", &sema));
@@ -184,6 +195,7 @@ int main(void) {
     test_type_errors();
     test_expr_types();
     test_assignment_flag();
+    test_loops();
     test_error_position();
 
     printf("sema tests passed\n");

@@ -24,6 +24,9 @@ typedef enum {
     TOKEN_KW_RETURN,
     TOKEN_KW_TRUE,
     TOKEN_KW_FALSE,
+    TOKEN_KW_WHILE,
+    TOKEN_KW_BREAK,
+    TOKEN_KW_CONTINUE,
 
     // Types
     TOKEN_TYPE_INT,

@@ -529,6 +529,41 @@ static AstStmt *parse_if_stmt(Parser *parser, Token start_tok) {
     return stmt;
 }
 
+static AstStmt *parse_while_stmt(Parser *parser, Token start_tok) {
+    AstExpr *condition = parse_expression(parser);
+    if (!condition)
+        return NULL;
+
+    if (!consume(parser, TOKEN_LEFT_BRACE, "expected '{' after while condition")) {
+        ast_expr_free(condition);
+        return NULL;
+    }
+
+    AstStmt *body = parse_block(parser);
+    if (!body) {
+        ast_expr_free(condition);
+        return NULL;
+    }
+
+    AstStmt *stmt = alloc_stmt(parser, AST_STMT_WHILE, start_tok);
+    if (!stmt) {
+        ast_expr_free(condition);
+        ast_stmt_free(body);
+        return NULL;
+    }
+
+    stmt->as.while_stmt.condition = condition;
+    stmt->as.while_stmt.body = body;
+    return stmt;
+}
+
+static AstStmt *parse_jump_stmt(Parser *parser, AstStmtKind kind, Token start_tok) {
+    if (!consume(parser, TOKEN_SEMICOLON, kind == AST_STMT_BREAK ? "expected ';' after break" : "expected ';' after continue"))
+        return NULL;
+
+    return alloc_stmt(parser, kind, start_tok);
+}
+
 static AstStmt *parse_return_stmt(Parser *parser, Token start_tok) {
     AstExpr *value = NULL;
     if (!check(parser, TOKEN_SEMICOLON)) {
@@ -589,6 +624,15 @@ static AstStmt *parse_statement(Parser *parser) {
 
     if (match(parser, TOKEN_KW_IF))
         return parse_if_stmt(parser, parser->previous);
+
+    if (match(parser, TOKEN_KW_WHILE))
+        return parse_while_stmt(parser, parser->previous);
+
+    if (match(parser, TOKEN_KW_BREAK))
+        return parse_jump_stmt(parser, AST_STMT_BREAK, parser->previous);
+
+    if (match(parser, TOKEN_KW_CONTINUE))
+        return parse_jump_stmt(parser, AST_STMT_CONTINUE, parser->previous);
 
     if (match(parser, TOKEN_KW_RETURN))
         return parse_return_stmt(parser, parser->previous);

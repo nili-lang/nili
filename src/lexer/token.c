@@ -19,6 +19,9 @@ const char *token_type_name(TokenType type) {
         [TOKEN_KW_RETURN] = "KW_RETURN",
         [TOKEN_KW_TRUE] = "KW_TRUE",
         [TOKEN_KW_FALSE] = "KW_FALSE",
+        [TOKEN_KW_WHILE] = "KW_WHILE",
+        [TOKEN_KW_BREAK] = "KW_BREAK",
+        [TOKEN_KW_CONTINUE] = "KW_CONTINUE",
 
         [TOKEN_TYPE_INT] = "TYPE_INT",
         [TOKEN_TYPE_UINT] = "TYPE_UINT",
