@@ -333,6 +333,22 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
 
         case AST_EXPR_CALL:
             return lower_call(lowerer, expr, out);
+
+        case AST_EXPR_CAST: {
+            IrInstr instr = {.op = IR_CONVERT};
+            if (!lower_expr(lowerer, expr->as.cast.value, &instr.a))
+                return false;
+
+            // a conversion to the same type is a no-op
+            if (instr.a.type == expr->type) {
+                *out = instr.a;
+                return true;
+            }
+
+            instr.dst = new_temp(lowerer, expr->type);
+            *out = instr.dst;
+            return emit(lowerer, instr);
+        }
     }
 
     return true;

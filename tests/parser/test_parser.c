@@ -263,6 +263,32 @@ static void test_compound_assign(void) {
     assert(strcmp(p2.error_message, "expected ';' after assignment") == 0);
 }
 
+static void test_conversions(void) {
+    const char *source = "x = float(n + 1) * 2.0;";
+
+    Lexer lexer;
+    lexer_init(&lexer, source);
+    Parser parser;
+    parser_init(&parser, &lexer);
+    AstProgram *program = parser_parse(&parser);
+    assert(program != NULL);
+
+    AstExpr *mul = program->stmts[0]->as.var_decl.value;
+    assert(mul->kind == AST_EXPR_BINARY);
+    assert(mul->as.binary.left->kind == AST_EXPR_CAST);
+    assert(mul->as.binary.left->as.cast.target.type == TOKEN_TYPE_FLOAT);
+    assert(mul->as.binary.left->as.cast.value->kind == AST_EXPR_BINARY);
+
+    ast_program_free(program);
+
+    Lexer l2;
+    lexer_init(&l2, "x = int;");
+    Parser p2;
+    parser_init(&p2, &l2);
+    assert(parser_parse(&p2) == NULL);
+    assert(strcmp(p2.error_message, "expected '(' after type name in expression") == 0);
+}
+
 static void test_ast_print(void) {
     const char *source =
         "mut x: int = 1 + 2;\n"
@@ -317,6 +343,7 @@ int main(void) {
     test_while_break_continue();
     test_logical_precedence();
     test_compound_assign();
+    test_conversions();
     test_ast_print();
 
     printf("parser tests passed\n");

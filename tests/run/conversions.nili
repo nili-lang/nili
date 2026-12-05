@@ -1,0 +1,15 @@
+func average(a: int, b: int) -> float {
+    return float(a + b) / 2.0;
+}
+
+func main() -> int {
+    print(average(3, 4), int(7.9), int(-7.9));
+    print(uint(-1), int(uint(-1)), uint(42));
+    big = 100000000000000000000000.0;
+    print(int(big), int(-big), uint(-5.5), uint(big));
+    nan = 0.0 / 0.0;
+    print(int(nan), uint(nan));
+    print(int(true), int(false), uint('A'), int('ğ'), float('a'));
+    print(float(uint(-1)), float(-3));
+    return int(average(5, 6));
+}

@@ -321,6 +321,37 @@ static LLVMValueRef emit_utf8(Codegen *gen, LLVMValueRef value, LLVMValueRef buf
     return length;
 }
 
+static LLVMValueRef call_intrinsic(Codegen *gen, const char *name, LLVMTypeRef *types, size_t type_count,
+                                   LLVMValueRef *args, unsigned arg_count) {
+    unsigned id = LLVMLookupIntrinsicID(name, strlen(name));
+    LLVMValueRef func = LLVMGetIntrinsicDeclaration(gen->module, id, types, type_count);
+    LLVMTypeRef func_type = LLVMIntrinsicGetType(gen->context, id, types, type_count);
+    return LLVMBuildCall2(gen->builder, func_type, func, args, arg_count, "");
+}
+
+// int <-> uint keep their bits, float -> int saturates and nan becomes 0, like rust's `as`
+static LLVMValueRef convert(Codegen *gen, Type from, Type to, LLVMValueRef value) {
+    LLVMBuilderRef builder = gen->builder;
+    LLVMTypeRef target = llvm_type(gen, to);
+
+    if (to == TYPE_FLOAT) {
+        if (from == TYPE_INT)
+            return LLVMBuildSIToFP(builder, value, target, "");
+        return LLVMBuildUIToFP(builder, value, target, "");
+    }
+
+    if (from == TYPE_FLOAT) {
+        LLVMTypeRef types[] = {target, llvm_type(gen, TYPE_FLOAT)};
+        const char *name = to == TYPE_INT ? "llvm.fptosi.sat" : "llvm.fptoui.sat";
+        return call_intrinsic(gen, name, types, 2, &value, 1);
+    }
+
+    if (from == TYPE_BOOL || from == TYPE_CHAR)
+        return LLVMBuildZExt(builder, value, target, "");
+
+    return value;
+}
+
 // print writes its arguments separated by spaces and ends the line, like one printf call
 static bool emit_print(Codegen *gen, const IrInstr *instr) {
     LLVMBuilderRef builder = gen->builder;
@@ -453,6 +484,10 @@ static bool emit_instr(Codegen *gen, const IrFunction *func, const IrInstr *inst
 
         case IR_NOT:
             result = LLVMBuildNot(builder, a, "");
+            break;
+
+        case IR_CONVERT:
+            result = convert(gen, instr->a.type, instr->dst.type, a);
             break;
 
         case IR_ADD:

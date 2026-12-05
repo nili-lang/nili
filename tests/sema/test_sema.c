@@ -211,6 +211,18 @@ static void test_chars(void) {
     expect_error("x = 'a' == 97;", "mismatched types char and int");
 }
 
+static void test_conversions(void) {
+    expect_ok("a = 5; b = float(a) / 2.0; c = int(b); d = uint(-1); e = int(d);");
+    expect_ok("f = int(true); g = uint('a'); h = float('z'); i = int(int(3));");
+    expect_ok("func half(n: int) -> float { return float(n) / 2.0; }");
+    expect_ok("c = char('x'); s = str(\"same\"); b = bool(true);");
+    expect_error("x = int(\"5\");", "cannot convert str to int");
+    expect_error("x = char(97);", "cannot convert int to char");
+    expect_error("x = bool(1);", "cannot convert int to bool");
+    expect_error("x = str(1);", "cannot convert int to str");
+    expect_error("x: int = float(1);", "expected int, found float");
+}
+
 static void test_error_position(void) {
     Sema sema;
     assert(!check_source("a = 1;\nprint(b);", &sema));
@@ -231,6 +243,7 @@ int main(void) {
     test_logical();
     test_compound_assign();
     test_chars();
+    test_conversions();
     test_error_position();
 
     printf("sema tests passed\n");

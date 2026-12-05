@@ -154,6 +154,33 @@ static AstExpr *parse_primary(Parser *parser) {
         return expr;
     }
 
+    // a type name used like a call converts its argument, e.g. float(n)
+    if (token.type == TOKEN_TYPE_INT || token.type == TOKEN_TYPE_UINT || token.type == TOKEN_TYPE_FLOAT ||
+        token.type == TOKEN_TYPE_CHAR || token.type == TOKEN_TYPE_BOOL || token.type == TOKEN_TYPE_STR) {
+        advance_token(parser);
+        if (!consume(parser, TOKEN_LEFT_PAREN, "expected '(' after type name in expression"))
+            return NULL;
+
+        AstExpr *value = parse_expression(parser);
+        if (!value)
+            return NULL;
+
+        if (!consume(parser, TOKEN_RIGHT_PAREN, "expected ')' after conversion")) {
+            ast_expr_free(value);
+            return NULL;
+        }
+
+        AstExpr *expr = alloc_expr(parser, AST_EXPR_CAST, token);
+        if (!expr) {
+            ast_expr_free(value);
+            return NULL;
+        }
+
+        expr->as.cast.target = token;
+        expr->as.cast.value = value;
+        return expr;
+    }
+
     if (match(parser, TOKEN_LEFT_PAREN)) {
         AstExpr *inner = parse_expression(parser);
         if (!inner)

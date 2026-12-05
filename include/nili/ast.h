@@ -21,7 +21,8 @@ typedef enum {
     AST_EXPR_IDENT,
     AST_EXPR_UNARY,
     AST_EXPR_BINARY,
-    AST_EXPR_CALL
+    AST_EXPR_CALL,
+    AST_EXPR_CAST
 } AstExprKind;
 
 struct AstExpr {
@@ -55,6 +56,11 @@ struct AstExpr {
             AstExpr **args;
             size_t arg_count;
         } call;
+
+        struct {
+            Token target;
+            AstExpr *value;
+        } cast;
     } as;
 };
 

@@ -262,6 +262,32 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr) {
     return true;
 }
 
+static bool convertible(Type from, Type to) {
+    if (from == to)
+        return true;
+
+    bool from_ok = is_numeric(from) || from == TYPE_BOOL || from == TYPE_CHAR;
+    return from_ok && is_numeric(to);
+}
+
+static bool check_cast(Sema *sema, Scope *scope, AstExpr *expr) {
+    Type target;
+    if (!resolve_type(sema, expr->as.cast.target, &target))
+        return false;
+
+    AstExpr *value = expr->as.cast.value;
+    if (!check_expr(sema, scope, value, TYPE_UNKNOWN))
+        return false;
+
+    if (!convertible(value->type, target)) {
+        set_error(sema, expr->line, expr->column, "cannot convert %s to %s", type_name(value->type), type_name(target));
+        return false;
+    }
+
+    expr->type = target;
+    return true;
+}
+
 // expected is only a hint for integer literals, callers compare the result
 static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
     switch (expr->kind) {
@@ -310,6 +336,9 @@ static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
 
         case AST_EXPR_CALL:
             return check_call(sema, scope, expr);
+
+        case AST_EXPR_CAST:
+            return check_cast(sema, scope, expr);
     }
 
     return true;

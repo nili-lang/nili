@@ -23,6 +23,10 @@ void ast_expr_free(AstExpr *expr) {
             free(expr->as.call.args);
             break;
 
+        case AST_EXPR_CAST:
+            ast_expr_free(expr->as.cast.value);
+            break;
+
         case AST_EXPR_INT:
         case AST_EXPR_FLOAT:
         case AST_EXPR_STRING:
@@ -136,6 +140,13 @@ static void print_expr(FILE *out, const AstExpr *expr, int depth) {
             fprintf(out, "binary %s\n", token_type_name(expr->as.binary.op));
             print_expr(out, expr->as.binary.left, depth + 1);
             print_expr(out, expr->as.binary.right, depth + 1);
+            break;
+
+        case AST_EXPR_CAST:
+            fputs("cast ", out);
+            print_token(out, expr->as.cast.target);
+            fputc('\n', out);
+            print_expr(out, expr->as.cast.value, depth + 1);
             break;
 
         case AST_EXPR_CALL:

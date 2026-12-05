@@ -358,6 +358,22 @@ static void test_char_values(void) {
     );
 }
 
+static void test_conversions(void) {
+    expect_ir(
+        "func f(n: int) -> float { same = int(n); return float(same); }",
+        "func f(int) -> float\n"
+        "  slot n: int\n"
+        "  slot same: int\n"
+        "bb0:\n"
+        "  store n, arg0\n"
+        "  %0: int = load n\n"
+        "  store same, %0\n"
+        "  %1: int = load same\n"
+        "  %2: float = convert %1\n"
+        "  ret %2\n"
+    );
+}
+
 int main(void) {
     test_return_constant();
     test_globals_and_init();
@@ -372,6 +388,7 @@ int main(void) {
     test_short_circuit();
     test_compound_assign();
     test_char_values();
+    test_conversions();
 
     printf("ir tests passed\n");
     return 0;

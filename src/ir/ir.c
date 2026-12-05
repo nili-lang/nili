@@ -34,6 +34,7 @@ static const char *op_name(IrOp op) {
         case IR_STORE: return "store";
         case IR_NEG: return "neg";
         case IR_NOT: return "not";
+        case IR_CONVERT: return "convert";
         case IR_ADD: return "add";
         case IR_SUB: return "sub";
         case IR_MUL: return "mul";
@@ -136,6 +137,7 @@ static void print_instr(FILE *out, const IrModule *module, const IrFunction *fun
 
         case IR_NEG:
         case IR_NOT:
+        case IR_CONVERT:
         case IR_RET:
             if (instr->a.kind != IR_OPERAND_NONE) {
                 fputc(' ', out);
