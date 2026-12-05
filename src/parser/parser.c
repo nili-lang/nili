@@ -59,15 +59,28 @@ static bool is_type_token(TokenType type) {
     }
 }
 
-static bool consume_type(Parser *parser, Token *out_type) {
+static AstType *parse_type(Parser *parser) {
     if (!is_type_token(parser->current.type)) {
         set_error(parser, parser->current, "expected type name");
-        return false;
+        return NULL;
     }
 
-    *out_type = parser->current;
+    AstType *type = calloc(1, sizeof(AstType));
+    if (!type) {
+        set_error(parser, parser->current, "out of memory");
+        return NULL;
+    }
+
+    type->kind = AST_TYPE_NAME;
+    type->name = parser->current;
     advance_token(parser);
-    return true;
+    return type;
+}
+
+static void free_params(AstParam *params, size_t count) {
+    for (size_t i = 0; i < count; i++)
+        ast_type_free(params[i].type);
+    free(params);
 }
 
 static void *grow_array(void *ptr, size_t elem_size, size_t *capacity) {
@@ -407,39 +420,84 @@ static AstStmt *parse_var_decl(Parser *parser, bool is_mutable, Token start_tok)
         return NULL;
 
     Token name = parser->previous;
-    bool has_type = false;
-    Token type_name = {0};
+    AstType *type = NULL;
 
-    if (match(parser, TOKEN_COLON)) {
-        if (!consume_type(parser, &type_name))
-            return NULL;
-        has_type = true;
-    }
-
-    if (!consume(parser, TOKEN_EQUAL, "expected '=' in variable declaration"))
+    if (match(parser, TOKEN_COLON) && !(type = parse_type(parser)))
         return NULL;
 
-    AstExpr *value = parse_expression(parser);
-    if (!value)
-        return NULL;
+    AstExpr *value = NULL;
+    if (consume(parser, TOKEN_EQUAL, "expected '=' in variable declaration"))
+        value = parse_expression(parser);
 
-    if (!consume(parser, TOKEN_SEMICOLON, "expected ';' after variable declaration")) {
+    if (!value || !consume(parser, TOKEN_SEMICOLON, "expected ';' after variable declaration")) {
+        ast_type_free(type);
         ast_expr_free(value);
         return NULL;
     }
 
     AstStmt *stmt = alloc_stmt(parser, AST_STMT_VAR_DECL, start_tok);
     if (!stmt) {
+        ast_type_free(type);
         ast_expr_free(value);
         return NULL;
     }
 
     stmt->as.var_decl.is_mutable = is_mutable;
-    stmt->as.var_decl.has_type = has_type;
+    stmt->as.var_decl.has_type = type != NULL;
     stmt->as.var_decl.name = name;
-    stmt->as.var_decl.type_name = type_name;
+    stmt->as.var_decl.type = type;
     stmt->as.var_decl.value = value;
     return stmt;
+}
+
+static bool add_param(Parser *parser, AstParam **params, size_t *count, size_t *capacity, AstParam param) {
+    if (*count == *capacity) {
+        AstParam *grown = grow_array(*params, sizeof(AstParam), capacity);
+        if (!grown) {
+            set_error(parser, param.name, "out of memory");
+            return false;
+        }
+        *params = grown;
+    }
+
+    (*params)[(*count)++] = param;
+    return true;
+}
+
+// reads `name: type, ...` up to and including the closing paren
+static bool parse_params(Parser *parser, AstParam **out_params, size_t *out_count) {
+    AstParam *params = NULL;
+    size_t count = 0;
+    size_t capacity = 0;
+
+    if (!check(parser, TOKEN_RIGHT_PAREN)) {
+        do {
+            if (!consume(parser, TOKEN_IDENTIFIER, "expected parameter name"))
+                goto fail;
+
+            AstParam param = {.name = parser->previous};
+
+            if (!consume(parser, TOKEN_COLON, "expected ':' after parameter name") ||
+                !(param.type = parse_type(parser)))
+                goto fail;
+
+            if (!add_param(parser, &params, &count, &capacity, param)) {
+                ast_type_free(param.type);
+                goto fail;
+            }
+        } while (match(parser, TOKEN_COMMA));
+    }
+
+    if (!consume(parser, TOKEN_RIGHT_PAREN, "expected ')' after parameters"))
+        goto fail;
+
+    *out_params = params;
+    *out_count = count;
+    return true;
+
+fail:
+    free_params(params, count);
+    return false;
 }
 
 static AstStmt *parse_func_decl(Parser *parser, bool is_ikwid, Token start_tok) {
@@ -447,79 +505,31 @@ static AstStmt *parse_func_decl(Parser *parser, bool is_ikwid, Token start_tok) 
         return NULL;
 
     Token name = parser->previous;
-
-    if (!consume(parser, TOKEN_LEFT_PAREN, "expected '(' after function name"))
-        return NULL;
-
     AstParam *params = NULL;
     size_t param_count = 0;
-    size_t param_cap = 0;
 
-    if (!check(parser, TOKEN_RIGHT_PAREN)) {
-        do {
-            if (!consume(parser, TOKEN_IDENTIFIER, "expected parameter name")) {
-                free(params);
-                return NULL;
-            }
-
-            AstParam param = {0};
-            param.name = parser->previous;
-
-            if (!consume(parser, TOKEN_COLON, "expected ':' after parameter name") ||
-                !consume_type(parser, &param.type_name)) {
-                free(params);
-                return NULL;
-            }
-
-            if (param_count == param_cap) {
-                AstParam *grown = grow_array(params, sizeof(AstParam), &param_cap);
-                if (!grown) {
-                    free(params);
-                    set_error(parser, param.name, "out of memory");
-                    return NULL;
-                }
-                params = grown;
-            }
-
-            params[param_count++] = param;
-        } while (match(parser, TOKEN_COMMA));
-    }
-
-    if (!consume(parser, TOKEN_RIGHT_PAREN, "expected ')' after parameters")) {
-        free(params);
+    if (!consume(parser, TOKEN_LEFT_PAREN, "expected '(' after function name") ||
+        !parse_params(parser, &params, &param_count))
         return NULL;
-    }
 
-    bool has_return_type = false;
-    Token return_type = {0};
-    if (match(parser, TOKEN_ARROW)) {
-        if (!consume_type(parser, &return_type)) {
-            free(params);
-            return NULL;
-        }
-        has_return_type = true;
-    }
+    AstType *return_type = NULL;
+    AstStmt *body = NULL;
+    AstStmt *stmt = NULL;
 
-    if (!consume(parser, TOKEN_LEFT_BRACE, "expected '{' before function body")) {
-        free(params);
-        return NULL;
-    }
+    if ((!match(parser, TOKEN_ARROW) || (return_type = parse_type(parser))) &&
+        consume(parser, TOKEN_LEFT_BRACE, "expected '{' before function body") &&
+        (body = parse_block(parser)))
+        stmt = alloc_stmt(parser, AST_STMT_FUNC_DECL, start_tok);
 
-    AstStmt *body = parse_block(parser);
-    if (!body) {
-        free(params);
-        return NULL;
-    }
-
-    AstStmt *stmt = alloc_stmt(parser, AST_STMT_FUNC_DECL, start_tok);
     if (!stmt) {
-        free(params);
+        free_params(params, param_count);
+        ast_type_free(return_type);
         ast_stmt_free(body);
         return NULL;
     }
 
     stmt->as.func_decl.is_ikwid = is_ikwid;
-    stmt->as.func_decl.has_return_type = has_return_type;
+    stmt->as.func_decl.has_return_type = return_type != NULL;
     stmt->as.func_decl.name = name;
     stmt->as.func_decl.params = params;
     stmt->as.func_decl.param_count = param_count;

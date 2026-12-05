@@ -11,6 +11,17 @@
 
 typedef struct AstExpr AstExpr;
 typedef struct AstStmt AstStmt;
+typedef struct AstType AstType;
+
+typedef enum {
+    AST_TYPE_NAME
+} AstTypeKind;
+
+// a type as written in the source, sema turns it into a Type
+struct AstType {
+    AstTypeKind kind;
+    Token name;
+};
 
 typedef enum {
     AST_EXPR_INT,
@@ -66,7 +77,9 @@ struct AstExpr {
 
 typedef struct {
     Token name;
-    Token type_name;
+    AstType *type;
+    // set by sema
+    Type resolved_type;
 } AstParam;
 
 typedef enum {
@@ -95,8 +108,10 @@ struct AstStmt {
             // set by sema, the parser cant tell a declaration from an assignment
             bool is_assignment;
             Token name;
-            Token type_name;
+            AstType *type;
             AstExpr *value;
+            // set by sema, the declared type or the one taken from the value
+            Type resolved_type;
         } var_decl;
 
         struct {
@@ -105,8 +120,10 @@ struct AstStmt {
             Token name;
             AstParam *params;
             size_t param_count;
-            Token return_type;
+            AstType *return_type;
             AstStmt *body;
+            // set by sema, void when there is no return type
+            Type resolved_return;
         } func_decl;
 
         struct {
@@ -155,6 +172,7 @@ typedef struct {
     size_t count;
 } AstProgram;
 
+void ast_type_free(AstType *type);
 void ast_expr_free(AstExpr *expr);
 void ast_stmt_free(AstStmt *stmt);
 void ast_program_free(AstProgram *program);

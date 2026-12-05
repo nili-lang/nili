@@ -41,7 +41,7 @@ static void test_basic_program(void) {
     assert(s1->as.var_decl.is_mutable);
     assert(s1->as.var_decl.has_type);
     assert_token_text(s1->as.var_decl.name, "money");
-    assert(s1->as.var_decl.type_name.type == TOKEN_TYPE_INT);
+    assert(s1->as.var_decl.type->name.type == TOKEN_TYPE_INT);
     assert(s1->as.var_decl.value->kind == AST_EXPR_INT);
     assert_token_text(s1->as.var_decl.value->as.literal.token, "123");
 
@@ -52,7 +52,7 @@ static void test_basic_program(void) {
     assert_token_text(s2->as.func_decl.name, "print");
     assert(s2->as.func_decl.param_count == 1);
     assert_token_text(s2->as.func_decl.params[0].name, "msg");
-    assert(s2->as.func_decl.params[0].type_name.type == TOKEN_TYPE_STR);
+    assert(s2->as.func_decl.params[0].type->name.type == TOKEN_TYPE_STR);
     assert(s2->as.func_decl.body->kind == AST_STMT_BLOCK);
     assert(s2->as.func_decl.body->as.block.count == 1);
     assert(s2->as.func_decl.body->as.block.stmts[0]->kind == AST_STMT_RETURN);
@@ -83,7 +83,7 @@ static void test_function_expressions_and_precedence(void) {
     assert(fn->kind == AST_STMT_FUNC_DECL);
     assert(!fn->as.func_decl.is_ikwid);
     assert(fn->as.func_decl.has_return_type);
-    assert(fn->as.func_decl.return_type.type == TOKEN_TYPE_INT);
+    assert(fn->as.func_decl.return_type->name.type == TOKEN_TYPE_INT);
     assert(fn->as.func_decl.param_count == 2);
 
     AstStmt *call_stmt = fn->as.func_decl.body->as.block.stmts[0];

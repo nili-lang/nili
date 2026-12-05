@@ -362,7 +362,7 @@ static bool lower_var_decl(Lowerer *lowerer, const AstStmt *stmt) {
     // the value is lowered first so `mut x = x + 1` reads the outer x
     if (stmt->as.var_decl.is_assignment)
         instr.slot = lookup(lowerer, stmt->as.var_decl.name);
-    else if (!declare_slot(lowerer, stmt->as.var_decl.name, stmt->as.var_decl.value->type, &instr.slot))
+    else if (!declare_slot(lowerer, stmt->as.var_decl.name, stmt->as.var_decl.resolved_type, &instr.slot))
         return false;
 
     return emit(lowerer, instr);
@@ -671,8 +671,7 @@ static bool declare_func(IrModule *module, const AstStmt *stmt) {
     Token name = stmt->as.func_decl.name;
     IrFunction func = {.name = name, .return_type = TYPE_VOID, .line = name.line, .column = name.column};
 
-    if (stmt->as.func_decl.has_return_type)
-        type_from_token(stmt->as.func_decl.return_type.type, &func.return_type);
+    func.return_type = stmt->as.func_decl.resolved_return;
 
     func.param_count = stmt->as.func_decl.param_count;
     if (func.param_count > 0) {
@@ -681,7 +680,7 @@ static bool declare_func(IrModule *module, const AstStmt *stmt) {
             return false;
 
         for (size_t i = 0; i < func.param_count; i++)
-            type_from_token(stmt->as.func_decl.params[i].type_name.type, &func.param_types[i]);
+            func.param_types[i] = stmt->as.func_decl.params[i].resolved_type;
     }
 
     if (!add_func(module, func)) {

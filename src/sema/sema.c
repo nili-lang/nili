@@ -106,11 +106,20 @@ static void scope_free(Scope *scope) {
     free(scope->symbols);
 }
 
-static bool resolve_type(Sema *sema, Token token, Type *out) {
-    if (type_from_token(token.type, out))
+static bool resolve_name(Sema *sema, Token name, Type *out) {
+    if (type_from_token(name.type, out))
         return true;
 
-    set_error(sema, token.line, token.column, "unknown type '%.*s'", (int)token.length, token.start);
+    set_error(sema, name.line, name.column, "unknown type '%.*s'", (int)name.length, name.start);
+    return false;
+}
+
+static bool resolve_type(Sema *sema, const AstType *type, Type *out) {
+    switch (type->kind) {
+        case AST_TYPE_NAME:
+            return resolve_name(sema, type->name, out);
+    }
+
     return false;
 }
 
@@ -273,7 +282,7 @@ static bool convertible(Type from, Type to) {
 
 static bool check_cast(Sema *sema, Scope *scope, AstExpr *expr) {
     Type target;
-    if (!resolve_type(sema, expr->as.cast.target, &target))
+    if (!resolve_name(sema, expr->as.cast.target, &target))
         return false;
 
     AstExpr *value = expr->as.cast.value;
@@ -425,13 +434,14 @@ static bool check_var_decl(Sema *sema, Scope *scope, AstStmt *stmt) {
 
         if (existing) {
             stmt->as.var_decl.is_assignment = true;
+            stmt->as.var_decl.resolved_type = existing->type;
             return check_value(sema, scope, value, existing->type);
         }
     }
 
     Type type = TYPE_UNKNOWN;
 
-    if (stmt->as.var_decl.has_type && !resolve_type(sema, stmt->as.var_decl.type_name, &type))
+    if (stmt->as.var_decl.has_type && !resolve_type(sema, stmt->as.var_decl.type, &type))
         return false;
 
     if (!check_value(sema, scope, value, type))
@@ -445,6 +455,7 @@ static bool check_var_decl(Sema *sema, Scope *scope, AstStmt *stmt) {
     if (!stmt->as.var_decl.has_type)
         type = value->type;
 
+    stmt->as.var_decl.resolved_type = type;
     return scope_add(sema, scope, name, stmt->as.var_decl.is_mutable, type);
 }
 
@@ -688,9 +699,9 @@ static bool add_builtin(Sema *sema, Scope *scope, const char *name, bool is_vari
 }
 
 // functions are collected first so they can be called before they appear
-static bool declare_funcs(Sema *sema, Scope *builtins, Scope *globals, const AstProgram *program) {
+static bool declare_funcs(Sema *sema, Scope *builtins, Scope *globals, AstProgram *program) {
     for (size_t i = 0; i < program->count; i++) {
-        const AstStmt *stmt = program->stmts[i];
+        AstStmt *stmt = program->stmts[i];
         if (stmt->kind != AST_STMT_FUNC_DECL)
             continue;
 
@@ -714,6 +725,7 @@ static bool declare_funcs(Sema *sema, Scope *builtins, Scope *globals, const Ast
         if (stmt->as.func_decl.has_return_type &&
             !resolve_type(sema, stmt->as.func_decl.return_type, &return_type))
             return false;
+        stmt->as.func_decl.resolved_return = return_type;
 
         size_t param_count = stmt->as.func_decl.param_count;
         Type *param_types = NULL;
@@ -725,10 +737,11 @@ static bool declare_funcs(Sema *sema, Scope *builtins, Scope *globals, const Ast
             }
 
             for (size_t p = 0; p < param_count; p++) {
-                if (!resolve_type(sema, stmt->as.func_decl.params[p].type_name, &param_types[p])) {
+                if (!resolve_type(sema, stmt->as.func_decl.params[p].type, &param_types[p])) {
                     free(param_types);
                     return false;
                 }
+                stmt->as.func_decl.params[p].resolved_type = param_types[p];
             }
         }
 

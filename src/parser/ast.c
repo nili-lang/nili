@@ -2,6 +2,10 @@
 
 #include <stdlib.h>
 
+void ast_type_free(AstType *type) {
+    free(type);
+}
+
 void ast_expr_free(AstExpr *expr) {
     if (!expr)
         return;
@@ -45,11 +49,15 @@ void ast_stmt_free(AstStmt *stmt) {
 
     switch (stmt->kind) {
         case AST_STMT_VAR_DECL:
+            ast_type_free(stmt->as.var_decl.type);
             ast_expr_free(stmt->as.var_decl.value);
             break;
 
         case AST_STMT_FUNC_DECL:
+            for (size_t i = 0; i < stmt->as.func_decl.param_count; i++)
+                ast_type_free(stmt->as.func_decl.params[i].type);
             free(stmt->as.func_decl.params);
+            ast_type_free(stmt->as.func_decl.return_type);
             ast_stmt_free(stmt->as.func_decl.body);
             break;
 
@@ -117,6 +125,14 @@ static void print_token(FILE *out, Token token) {
     fprintf(out, "%.*s", (int)token.length, token.start);
 }
 
+static void print_type(FILE *out, const AstType *type) {
+    switch (type->kind) {
+        case AST_TYPE_NAME:
+            print_token(out, type->name);
+            break;
+    }
+}
+
 static void print_expr(FILE *out, const AstExpr *expr, int depth) {
     print_indent(out, depth);
 
@@ -173,7 +189,7 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
             print_token(out, stmt->as.var_decl.name);
             if (stmt->as.var_decl.has_type) {
                 fputs(": ", out);
-                print_token(out, stmt->as.var_decl.type_name);
+                print_type(out, stmt->as.var_decl.type);
             }
             fputc('\n', out);
             print_expr(out, stmt->as.var_decl.value, depth + 1);
@@ -190,12 +206,12 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
                     fputs(", ", out);
                 print_token(out, stmt->as.func_decl.params[i].name);
                 fputs(": ", out);
-                print_token(out, stmt->as.func_decl.params[i].type_name);
+                print_type(out, stmt->as.func_decl.params[i].type);
             }
             fputc(')', out);
             if (stmt->as.func_decl.has_return_type) {
                 fputs(" -> ", out);
-                print_token(out, stmt->as.func_decl.return_type);
+                print_type(out, stmt->as.func_decl.return_type);
             }
             fputc('\n', out);
             print_stmt(out, stmt->as.func_decl.body, depth + 1);
