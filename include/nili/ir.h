@@ -109,6 +109,9 @@ typedef struct {
     Token name;
     bool is_init;
     Type return_type;
+    // where the function is declared, for panics that belong to the whole function
+    uint32_t line;
+    uint32_t column;
 
     Type *param_types;
     size_t param_count;

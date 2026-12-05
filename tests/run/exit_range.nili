@@ -1,0 +1,4 @@
+func main() -> int {
+    print("returning 300");
+    return 300;
+}

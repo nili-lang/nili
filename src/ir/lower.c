@@ -668,7 +668,8 @@ static bool add_func(IrModule *module, IrFunction func) {
 }
 
 static bool declare_func(IrModule *module, const AstStmt *stmt) {
-    IrFunction func = {.name = stmt->as.func_decl.name, .return_type = TYPE_VOID};
+    Token name = stmt->as.func_decl.name;
+    IrFunction func = {.name = name, .return_type = TYPE_VOID, .line = name.line, .column = name.column};
 
     if (stmt->as.func_decl.has_return_type)
         type_from_token(stmt->as.func_decl.return_type.type, &func.return_type);

@@ -1,0 +1,4 @@
+returning 300
+exit 101
+stderr:
+panic at tests/run/exit_range.nili:1:6: main returned an exit code outside 0..255

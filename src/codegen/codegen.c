@@ -718,10 +718,17 @@ static bool emit_entry(Codegen *gen) {
         gen->builder, gen->func_types[main_index], gen->funcs[main_index], NULL, 0, ""
     );
 
-    if (nili_main->return_type == TYPE_INT)
+    // exit codes are one byte, so 256 would silently become 0
+    if (nili_main->return_type == TYPE_INT) {
+        IrInstr where = {.line = nili_main->line, .column = nili_main->column};
+        gen->func = entry;
+        LLVMValueRef too_big = LLVMBuildICmp(gen->builder, LLVMIntUGT, result,
+                                             LLVMConstInt(LLVMInt64TypeInContext(gen->context), 255, false), "");
+        emit_check(gen, &where, too_big, "main returned an exit code outside 0..255");
         LLVMBuildRet(gen->builder, LLVMBuildTrunc(gen->builder, result, i32, ""));
-    else
+    } else {
         LLVMBuildRet(gen->builder, LLVMConstInt(i32, 0, false));
+    }
 
     return true;
 }
