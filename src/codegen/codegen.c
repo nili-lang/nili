@@ -1,4 +1,5 @@
 #include <nili/codegen.h>
+#include <nili/lexer.h>
 
 #include <stdarg.h>
 #include <stdlib.h>
@@ -74,31 +75,46 @@ static char *symbol_name(Token name) {
     return text;
 }
 
+static size_t encode_utf8(uint32_t value, char *out) {
+    if (value < 0x80) {
+        out[0] = (char)value;
+        return 1;
+    }
+    if (value < 0x800) {
+        out[0] = (char)(0xC0 | (value >> 6));
+        out[1] = (char)(0x80 | (value & 0x3F));
+        return 2;
+    }
+    if (value < 0x10000) {
+        out[0] = (char)(0xE0 | (value >> 12));
+        out[1] = (char)(0x80 | ((value >> 6) & 0x3F));
+        out[2] = (char)(0x80 | (value & 0x3F));
+        return 3;
+    }
+    out[0] = (char)(0xF0 | (value >> 18));
+    out[1] = (char)(0x80 | ((value >> 12) & 0x3F));
+    out[2] = (char)(0x80 | ((value >> 6) & 0x3F));
+    out[3] = (char)(0x80 | (value & 0x3F));
+    return 4;
+}
+
+// escapes never decode to more bytes than they are written with, so raw.length is enough
 static bool decode_string(Codegen *gen, Token raw, char **out, size_t *out_length) {
     char *text = malloc(raw.length + 1);
     if (!text)
         return fail(gen, "out of memory");
 
     size_t length = 0;
-    for (size_t i = 0; i < raw.length; i++) {
-        char c = raw.start[i];
-
-        if (c == '\\' && i + 1 < raw.length) {
-            char escape = raw.start[++i];
-            switch (escape) {
-                case 'n': c = '\n'; break;
-                case 't': c = '\t'; break;
-                case 'r': c = '\r'; break;
-                case '0': c = '\0'; break;
-                case '"': c = '"'; break;
-                case '\\': c = '\\'; break;
-                default:
-                    free(text);
-                    return fail(gen, "unknown escape '\\%c' in string", escape);
-            }
+    for (size_t i = 0; i < raw.length;) {
+        uint32_t value;
+        size_t used = lexer_decode_char(raw.start + i, raw.length - i, &value);
+        if (used == 0) {
+            free(text);
+            return fail(gen, "invalid string literal");
         }
 
-        text[length++] = c;
+        i += used;
+        length += encode_utf8(value, text + length);
     }
 
     *out = text;
@@ -247,6 +263,64 @@ static LLVMValueRef arithmetic(Codegen *gen, IrOp op, Type type, LLVMValueRef a,
     }
 }
 
+// allocas go to the top of the entry block so a loop does not grow the stack
+static LLVMValueRef entry_alloca(Codegen *gen, LLVMTypeRef type) {
+    LLVMBasicBlockRef entry = LLVMGetEntryBasicBlock(gen->func);
+    LLVMBuilderRef builder = LLVMCreateBuilderInContext(gen->context);
+    LLVMValueRef first = LLVMGetFirstInstruction(entry);
+
+    if (first)
+        LLVMPositionBuilderBefore(builder, first);
+    else
+        LLVMPositionBuilderAtEnd(builder, entry);
+
+    LLVMValueRef slot = LLVMBuildAlloca(builder, type, "");
+    LLVMDisposeBuilder(builder);
+    return slot;
+}
+
+static LLVMValueRef i32_const(Codegen *gen, uint32_t value) {
+    return LLVMConstInt(LLVMInt32TypeInContext(gen->context), value, false);
+}
+
+// writes the utf-8 bytes of a char into a 4 byte buffer and returns the byte count
+static LLVMValueRef emit_utf8(Codegen *gen, LLVMValueRef value, LLVMValueRef buffer) {
+    LLVMBuilderRef builder = gen->builder;
+    LLVMTypeRef i32 = LLVMInt32TypeInContext(gen->context);
+    LLVMTypeRef i8 = LLVMInt8TypeInContext(gen->context);
+
+    LLVMValueRef extra2 = LLVMBuildZExt(builder, LLVMBuildICmp(builder, LLVMIntUGE, value, i32_const(gen, 0x80), ""), i32, "");
+    LLVMValueRef extra3 = LLVMBuildZExt(builder, LLVMBuildICmp(builder, LLVMIntUGE, value, i32_const(gen, 0x800), ""), i32, "");
+    LLVMValueRef extra4 = LLVMBuildZExt(builder, LLVMBuildICmp(builder, LLVMIntUGE, value, i32_const(gen, 0x10000), ""), i32, "");
+    LLVMValueRef length = LLVMBuildAdd(builder, i32_const(gen, 1),
+        LLVMBuildAdd(builder, extra2, LLVMBuildAdd(builder, extra3, extra4, ""), ""), "");
+
+    // byte 0 is a length prefix plus the highest bits
+    LLVMValueRef prefix = LLVMBuildSelect(builder, LLVMBuildICmp(builder, LLVMIntEQ, length, i32_const(gen, 1), ""), i32_const(gen, 0),
+        LLVMBuildSelect(builder, LLVMBuildICmp(builder, LLVMIntEQ, length, i32_const(gen, 2), ""), i32_const(gen, 0xC0),
+        LLVMBuildSelect(builder, LLVMBuildICmp(builder, LLVMIntEQ, length, i32_const(gen, 3), ""), i32_const(gen, 0xE0), i32_const(gen, 0xF0), ""), ""), "");
+    LLVMValueRef shift0 = LLVMBuildMul(builder, LLVMBuildSub(builder, length, i32_const(gen, 1), ""), i32_const(gen, 6), "");
+    LLVMValueRef bytes[4];
+    bytes[0] = LLVMBuildOr(builder, prefix, LLVMBuildLShr(builder, value, shift0, ""), "");
+
+    // the other bytes carry six bits each, bytes past the length are never printed
+    for (unsigned k = 1; k < 4; k++) {
+        LLVMValueRef left = LLVMBuildSub(builder, length, i32_const(gen, 1 + k), "");
+        LLVMValueRef positive = LLVMBuildICmp(builder, LLVMIntSGT, left, i32_const(gen, 0), "");
+        LLVMValueRef shift = LLVMBuildSelect(builder, positive, LLVMBuildMul(builder, left, i32_const(gen, 6), ""), i32_const(gen, 0), "");
+        LLVMValueRef bits = LLVMBuildAnd(builder, LLVMBuildLShr(builder, value, shift, ""), i32_const(gen, 0x3F), "");
+        bytes[k] = LLVMBuildOr(builder, bits, i32_const(gen, 0x80), "");
+    }
+
+    for (unsigned k = 0; k < 4; k++) {
+        LLVMValueRef index = LLVMConstInt(LLVMInt64TypeInContext(gen->context), k, false);
+        LLVMValueRef ptr = LLVMBuildGEP2(builder, i8, buffer, &index, 1, "");
+        LLVMBuildStore(builder, LLVMBuildTrunc(builder, bytes[k], i8, ""), ptr);
+    }
+
+    return length;
+}
+
 // print writes its arguments separated by spaces and ends the line, like one printf call
 static bool emit_print(Codegen *gen, const IrInstr *instr) {
     LLVMBuilderRef builder = gen->builder;
@@ -296,6 +370,13 @@ static bool emit_print(Codegen *gen, const IrInstr *instr) {
                 LLVMValueRef length = LLVMBuildExtractValue(builder, value, 1, "");
                 args[arg_count++] = LLVMBuildTrunc(builder, length, LLVMInt32TypeInContext(gen->context), "");
                 args[arg_count++] = LLVMBuildExtractValue(builder, value, 0, "");
+                break;
+            }
+            case TYPE_CHAR: {
+                strcat(format, "%.*s");
+                LLVMValueRef buffer = entry_alloca(gen, LLVMArrayType2(LLVMInt8TypeInContext(gen->context), 4));
+                args[arg_count++] = emit_utf8(gen, value, buffer);
+                args[arg_count++] = buffer;
                 break;
             }
             default:

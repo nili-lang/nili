@@ -1,4 +1,5 @@
 #include <nili/ir.h>
+#include <nili/lexer.h>
 
 #include <stdlib.h>
 #include <string.h>
@@ -283,6 +284,16 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
             out->as.str = token;
             out->as.str.start = token.start + 1;
             out->as.str.length = token.length - 2;
+            return true;
+        }
+
+        case AST_EXPR_CHAR: {
+            // the lexer already checked that the body is exactly one char
+            Token token = expr->as.literal.token;
+            uint32_t value = 0;
+            lexer_decode_char(token.start + 1, token.length - 2, &value);
+            *out = (IrOperand){.kind = IR_OPERAND_INT, .type = TYPE_CHAR};
+            out->as.int_value = value;
             return true;
         }
 

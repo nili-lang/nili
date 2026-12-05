@@ -2,6 +2,7 @@
 #include <nili/lexer.h>
 
 #include <ctype.h>
+#include <stdbool.h>
 #include <string.h>
 
 static char peek(Lexer *lexer) {
@@ -148,6 +149,127 @@ static Token scan_number(Lexer *lexer) {
     );
 }
 
+static bool is_scalar(uint32_t value) {
+    return value <= 0x10FFFF && (value < 0xD800 || value > 0xDFFF);
+}
+
+static size_t decode_escape(const char *text, size_t length, uint32_t *out) {
+    if (length < 2)
+        return 0;
+
+    switch (text[1]) {
+        case 'n': *out = '\n'; return 2;
+        case 't': *out = '\t'; return 2;
+        case 'r': *out = '\r'; return 2;
+        case '0': *out = '\0'; return 2;
+        case '\'': *out = '\''; return 2;
+        case '"': *out = '"'; return 2;
+        case '\\': *out = '\\'; return 2;
+        case 'u': break;
+        default: return 0;
+    }
+
+    // \u{1f600} takes one to six hex digits
+    if (length < 4 || text[2] != '{')
+        return 0;
+
+    uint32_t value = 0;
+    size_t i = 3;
+    for (; i < length && text[i] != '}'; i++) {
+        if (!isxdigit((unsigned char)text[i]) || i - 3 >= 6)
+            return 0;
+        value = value * 16 + (uint32_t)(isdigit((unsigned char)text[i]) ? text[i] - '0' : (tolower((unsigned char)text[i]) - 'a' + 10));
+    }
+
+    if (i >= length || i == 3 || !is_scalar(value))
+        return 0;
+
+    *out = value;
+    return i + 1;
+}
+
+size_t lexer_decode_char(const char *text, size_t length, uint32_t *out) {
+    if (length == 0)
+        return 0;
+
+    if (text[0] == '\\')
+        return decode_escape(text, length, out);
+
+    unsigned char lead = (unsigned char)text[0];
+    size_t size;
+    uint32_t value;
+    uint32_t min;
+
+    if (lead < 0x80) {
+        *out = lead;
+        return 1;
+    } else if ((lead & 0xE0) == 0xC0) {
+        size = 2; value = lead & 0x1F; min = 0x80;
+    } else if ((lead & 0xF0) == 0xE0) {
+        size = 3; value = lead & 0x0F; min = 0x800;
+    } else if ((lead & 0xF8) == 0xF0) {
+        size = 4; value = lead & 0x07; min = 0x10000;
+    } else {
+        return 0;
+    }
+
+    if (length < size)
+        return 0;
+
+    for (size_t i = 1; i < size; i++) {
+        unsigned char next = (unsigned char)text[i];
+        if ((next & 0xC0) != 0x80)
+            return 0;
+        value = (value << 6) | (next & 0x3F);
+    }
+
+    // overlong forms would let one char have two spellings
+    if (value < min || !is_scalar(value))
+        return 0;
+
+    *out = value;
+    return size;
+}
+
+static bool valid_literal_body(const char *text, size_t length, size_t *char_count) {
+    size_t count = 0;
+
+    for (size_t i = 0; i < length; count++) {
+        uint32_t value;
+        size_t used = lexer_decode_char(text + i, length - i, &value);
+        if (used == 0)
+            return false;
+        i += used;
+    }
+
+    *char_count = count;
+    return true;
+}
+
+static Token scan_char(Lexer *lexer) {
+    size_t start_pos = lexer->position;
+    uint32_t line = lexer->line;
+    uint32_t column = lexer->column;
+
+    advance(lexer);
+
+    while (peek(lexer) != '\'' && peek(lexer) != '\n' && peek(lexer) != '\0') {
+        if (peek(lexer) == '\\' && lexer->source[lexer->position + 1] != '\0')
+            advance(lexer);
+        advance(lexer);
+    }
+
+    bool closed = match(lexer, '\'');
+    const char *start = lexer->source + start_pos;
+    size_t length = lexer->position - start_pos;
+    size_t char_count = 0;
+
+    if (!closed || !valid_literal_body(start + 1, length - 2, &char_count) || char_count != 1)
+        return error_token(lexer, start, length, line, column);
+
+    return make_token(lexer, TOKEN_CHAR, start, length, line, column);
+}
+
 static Token scan_string(Lexer *lexer) {
     size_t start_pos = lexer->position;
     uint32_t line = lexer->line;
@@ -178,14 +300,14 @@ static Token scan_string(Lexer *lexer) {
 
     advance(lexer);
 
-    return make_token(
-        lexer,
-        TOKEN_STRING,
-        lexer->source + start_pos,
-        lexer->position - start_pos,
-        line,
-        column
-    );
+    const char *start = lexer->source + start_pos;
+    size_t length = lexer->position - start_pos;
+    size_t char_count;
+
+    if (!valid_literal_body(start + 1, length - 2, &char_count))
+        return error_token(lexer, start, length, line, column);
+
+    return make_token(lexer, TOKEN_STRING, start, length, line, column);
 }
 
 Token lexer_next(Lexer *lexer) {
@@ -233,6 +355,12 @@ Token lexer_next(Lexer *lexer) {
         lexer->position--;
         lexer->column--;
         return scan_string(lexer);
+    }
+
+    if (c == '\'') {
+        lexer->position--;
+        lexer->column--;
+        return scan_char(lexer);
     }
 
     switch (c) {

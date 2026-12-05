@@ -342,6 +342,22 @@ static void test_compound_assign(void) {
     );
 }
 
+static void test_char_values(void) {
+    expect_ir(
+        "c = 'a';\nd = '\\n';\ne = '€';\n",
+        "global @c: char\n"
+        "global @d: char\n"
+        "global @e: char\n"
+        "\n"
+        "func .init()\n"
+        "bb0:\n"
+        "  store @c, 97\n"
+        "  store @d, 10\n"
+        "  store @e, 8364\n"
+        "  ret\n"
+    );
+}
+
 int main(void) {
     test_return_constant();
     test_globals_and_init();
@@ -355,6 +371,7 @@ int main(void) {
     test_while_loop();
     test_short_circuit();
     test_compound_assign();
+    test_char_values();
 
     printf("ir tests passed\n");
     return 0;

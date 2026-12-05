@@ -16,6 +16,7 @@ typedef enum {
     AST_EXPR_INT,
     AST_EXPR_FLOAT,
     AST_EXPR_STRING,
+    AST_EXPR_CHAR,
     AST_EXPR_BOOL,
     AST_EXPR_IDENT,
     AST_EXPR_UNARY,

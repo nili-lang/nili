@@ -133,6 +133,13 @@ static AstExpr *parse_primary(Parser *parser) {
         return expr;
     }
 
+    if (match(parser, TOKEN_CHAR)) {
+        AstExpr *expr = alloc_expr(parser, AST_EXPR_CHAR, token);
+        if (expr)
+            expr->as.literal.token = token;
+        return expr;
+    }
+
     if (match(parser, TOKEN_KW_TRUE) || match(parser, TOKEN_KW_FALSE)) {
         AstExpr *expr = alloc_expr(parser, AST_EXPR_BOOL, token);
         if (expr)

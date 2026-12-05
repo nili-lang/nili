@@ -26,6 +26,7 @@ void ast_expr_free(AstExpr *expr) {
         case AST_EXPR_INT:
         case AST_EXPR_FLOAT:
         case AST_EXPR_STRING:
+        case AST_EXPR_CHAR:
         case AST_EXPR_BOOL:
         case AST_EXPR_IDENT:
             break;
@@ -113,6 +114,7 @@ static void print_expr(FILE *out, const AstExpr *expr, int depth) {
         case AST_EXPR_INT:
         case AST_EXPR_FLOAT:
         case AST_EXPR_STRING:
+        case AST_EXPR_CHAR:
         case AST_EXPR_BOOL:
             fputs("literal ", out);
             print_token(out, expr->as.literal.token);

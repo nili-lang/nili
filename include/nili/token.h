@@ -14,6 +14,7 @@ typedef enum {
     TOKEN_INTEGER,
     TOKEN_FLOAT,
     TOKEN_STRING,
+    TOKEN_CHAR,
 
     // Keywords
     TOKEN_KW_FUNC,

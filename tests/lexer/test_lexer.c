@@ -180,6 +180,66 @@ static void test_strings_and_errors(void) {
     expect_token(&bad_char, TOKEN_ERROR, "@", 1, 1);
 }
 
+static void expect_single(const char *source, TokenType type) {
+    Lexer lexer;
+    lexer_init(&lexer, source);
+    Token token = lexer_next(&lexer);
+    if (token.type != type) {
+        fprintf(stderr, "%s: expected %s, got %s\n", source, token_type_name(type), token_type_name(token.type));
+        assert(0);
+    }
+    assert(token.length == strlen(source));
+}
+
+static void expect_char_value(const char *source, uint32_t expected) {
+    uint32_t value = 0;
+    size_t length = strlen(source);
+    assert(lexer_decode_char(source, length, &value) == length);
+    assert(value == expected);
+}
+
+static void test_char_literals(void) {
+    expect_single("'a'", TOKEN_CHAR);
+    expect_single("'\\n'", TOKEN_CHAR);
+    expect_single("'\\''", TOKEN_CHAR);
+    expect_single("'\"'", TOKEN_CHAR);
+    expect_single("'ğ'", TOKEN_CHAR);
+    expect_single("'€'", TOKEN_CHAR);
+    expect_single("'😀'", TOKEN_CHAR);
+    expect_single("'\\u{1F600}'", TOKEN_CHAR);
+
+    expect_single("''", TOKEN_ERROR);
+    expect_single("'ab'", TOKEN_ERROR);
+    expect_single("'\\q'", TOKEN_ERROR);
+    expect_single("'\\u{}'", TOKEN_ERROR);
+    expect_single("'\\u{D800}'", TOKEN_ERROR);
+    expect_single("'\\u{110000}'", TOKEN_ERROR);
+    expect_single("'\\u{1234567}'", TOKEN_ERROR);
+    expect_single("'\\u1234'", TOKEN_ERROR);
+    expect_single("'\xff'", TOKEN_ERROR);
+    expect_single("'\xc0\x80'", TOKEN_ERROR);
+    expect_single("'\xed\xa0\x80'", TOKEN_ERROR);
+
+    Lexer unterminated;
+    lexer_init(&unterminated, "'a\n'");
+    expect_token(&unterminated, TOKEN_ERROR, "'a", 1, 1);
+
+    expect_char_value("a", 'a');
+    expect_char_value("\\0", 0);
+    expect_char_value("ğ", 0x11F);
+    expect_char_value("€", 0x20AC);
+    expect_char_value("😀", 0x1F600);
+    expect_char_value("\\u{20ac}", 0x20AC);
+}
+
+static void test_string_escapes(void) {
+    expect_single("\"tab\\t \\u{1F600} ğ\"", TOKEN_STRING);
+    expect_single("\"it\\'s\"", TOKEN_STRING);
+    expect_single("\"bad \\q\"", TOKEN_ERROR);
+    expect_single("\"bad \\u{D800}\"", TOKEN_ERROR);
+    expect_single("\"bad \xff\"", TOKEN_ERROR);
+}
+
 int main(void) {
     test_basic_declarations();
     test_keywords_and_types();
@@ -188,6 +248,8 @@ int main(void) {
     test_compound_assignment();
     test_operators_numbers_and_comments();
     test_strings_and_errors();
+    test_char_literals();
+    test_string_escapes();
 
     printf("lexer tests passed\n");
     return 0;

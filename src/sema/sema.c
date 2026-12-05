@@ -276,6 +276,10 @@ static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
             expr->type = TYPE_STR;
             return true;
 
+        case AST_EXPR_CHAR:
+            expr->type = TYPE_CHAR;
+            return true;
+
         case AST_EXPR_BOOL:
             expr->type = TYPE_BOOL;
             return true;

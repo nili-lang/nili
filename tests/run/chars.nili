@@ -1,0 +1,11 @@
+func is_lower(c: char) -> bool {
+    return c >= 'a' && c <= 'z';
+}
+
+func main() -> int {
+    print('a', 'ğ', '€', '😀', '\u{1F600}', '\'', '"');
+    print("mixed", 'x', 1, '\t', "end");
+    print(is_lower('q'), is_lower('Q'), 'a' < 'b', 'z' == 'z');
+    print("tab\tunicode \u{20AC} quote \' done");
+    return 0;
+}

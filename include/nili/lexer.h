@@ -18,4 +18,8 @@ typedef struct {
 void lexer_init(Lexer *lexer, const char *source);
 Token lexer_next(Lexer *lexer);
 
+// decodes one char of a string or char literal body, either an escape or one utf-8 char.
+// returns how many bytes it used, or 0 when the text there is not valid
+size_t lexer_decode_char(const char *text, size_t length, uint32_t *out);
+
 #endif

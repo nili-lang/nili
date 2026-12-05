@@ -201,6 +201,16 @@ static void test_compound_assign(void) {
     expect_error("mut x = 1; (x + 1) += 1;", "invalid assignment target");
 }
 
+static void test_chars(void) {
+    expect_ok("c = 'a'; d: char = '😀'; e = c < d; f = c == 'a';");
+    expect_ok("func f(c: char) -> bool { return c >= 'a' && c <= 'z'; }");
+    expect_error("x: char = \"a\";", "expected char, found str");
+    expect_error("x: int = 'a';", "expected int, found char");
+    expect_error("x = 'a' + 'b';", "operator not supported for char");
+    expect_error("mut c = 'a'; c += 'b';", "operator not supported for char");
+    expect_error("x = 'a' == 97;", "mismatched types char and int");
+}
+
 static void test_error_position(void) {
     Sema sema;
     assert(!check_source("a = 1;\nprint(b);", &sema));
@@ -220,6 +230,7 @@ int main(void) {
     test_loops();
     test_logical();
     test_compound_assign();
+    test_chars();
     test_error_position();
 
     printf("sema tests passed\n");

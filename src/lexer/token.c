@@ -10,6 +10,7 @@ const char *token_type_name(TokenType type) {
         [TOKEN_INTEGER] = "INTEGER",
         [TOKEN_FLOAT] = "FLOAT",
         [TOKEN_STRING] = "STRING",
+        [TOKEN_CHAR] = "CHAR",
 
         [TOKEN_KW_FUNC] = "KW_FUNC",
         [TOKEN_KW_IKWID] = "KW_IKWID",
