@@ -258,6 +258,19 @@ static void check_division(Codegen *gen, const IrInstr *instr, Type type, LLVMVa
     }
 }
 
+static LLVMValueRef call_intrinsic(Codegen *gen, const char *name, LLVMTypeRef *types, size_t type_count,
+                                   LLVMValueRef *args, unsigned arg_count);
+
+// +, - and * panic when the result does not fit, the same as rust in debug builds
+static LLVMValueRef checked(Codegen *gen, const IrInstr *instr, const char *name, LLVMValueRef a, LLVMValueRef b) {
+    LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
+    LLVMValueRef args[] = {a, b};
+    LLVMValueRef pair = call_intrinsic(gen, name, &i64, 1, args, 2);
+
+    emit_check(gen, instr, LLVMBuildExtractValue(gen->builder, pair, 1, ""), "integer overflow");
+    return LLVMBuildExtractValue(gen->builder, pair, 0, "");
+}
+
 static LLVMValueRef arithmetic(Codegen *gen, const IrInstr *instr, IrOp op, Type type, LLVMValueRef a, LLVMValueRef b) {
     LLVMBuilderRef builder = gen->builder;
 
@@ -276,9 +289,9 @@ static LLVMValueRef arithmetic(Codegen *gen, const IrInstr *instr, IrOp op, Type
         check_division(gen, instr, type, a, b);
 
     switch (op) {
-        case IR_ADD: return LLVMBuildAdd(builder, a, b, "");
-        case IR_SUB: return LLVMBuildSub(builder, a, b, "");
-        case IR_MUL: return LLVMBuildMul(builder, a, b, "");
+        case IR_ADD: return checked(gen, instr, is_signed ? "llvm.sadd.with.overflow" : "llvm.uadd.with.overflow", a, b);
+        case IR_SUB: return checked(gen, instr, is_signed ? "llvm.ssub.with.overflow" : "llvm.usub.with.overflow", a, b);
+        case IR_MUL: return checked(gen, instr, is_signed ? "llvm.smul.with.overflow" : "llvm.umul.with.overflow", a, b);
         case IR_DIV: return is_signed ? LLVMBuildSDiv(builder, a, b, "") : LLVMBuildUDiv(builder, a, b, "");
         default: return is_signed ? LLVMBuildSRem(builder, a, b, "") : LLVMBuildURem(builder, a, b, "");
     }
@@ -540,7 +553,10 @@ static bool emit_instr(Codegen *gen, const IrFunction *func, const IrInstr *inst
             break;
 
         case IR_NEG:
-            result = instr->a.type == TYPE_FLOAT ? LLVMBuildFNeg(builder, a, "") : LLVMBuildNeg(builder, a, "");
+            if (instr->a.type == TYPE_FLOAT)
+                result = LLVMBuildFNeg(builder, a, "");
+            else
+                result = checked(gen, instr, "llvm.ssub.with.overflow", LLVMConstInt(LLVMTypeOf(a), 0, false), a);
             break;
 
         case IR_NOT:

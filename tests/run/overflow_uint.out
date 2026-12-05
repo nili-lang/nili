@@ -1,0 +1,4 @@
+zero is fine 0
+exit 101
+stderr:
+panic at tests/run/overflow_uint.nili:5:5: integer overflow

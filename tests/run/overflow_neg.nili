@@ -1,0 +1,9 @@
+func negate(n: int) -> int {
+    return -n;
+}
+
+func main() -> int {
+    print(negate(5), negate(-9223372036854775807));
+    print(negate(-9223372036854775808));
+    return 0;
+}

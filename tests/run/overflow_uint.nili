@@ -1,0 +1,7 @@
+func main() -> int {
+    mut u: uint = 1;
+    u -= 1;
+    print("zero is fine", u);
+    u -= 1;
+    return 0;
+}

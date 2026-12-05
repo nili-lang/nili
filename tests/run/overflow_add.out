@@ -1,0 +1,4 @@
+still fine 9223372036854775807
+exit 101
+stderr:
+panic at tests/run/overflow_add.nili:5:11: integer overflow

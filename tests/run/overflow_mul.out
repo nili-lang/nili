@@ -1,0 +1,5 @@
+4611686018427387904 -9223372036854775808 9223372036854775807
+floats do not panic inf
+exit 101
+stderr:
+panic at tests/run/overflow_mul.nili:4:9: integer overflow
