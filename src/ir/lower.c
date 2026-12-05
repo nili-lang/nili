@@ -185,6 +185,24 @@ static IrOperand int_operand(Type type, uint64_t value) {
     return operand;
 }
 
+// an array knows its length at compile time, the argument still runs if it is a call
+static bool lower_len(Lowerer *lowerer, const AstExpr *arg, IrOperand *out) {
+    if (type_kind(arg->type) == TYPE_KIND_ARRAY) {
+        IrOperand ignored;
+        if (arg->kind != AST_EXPR_IDENT && !lower_expr(lowerer, arg, &ignored))
+            return false;
+        *out = int_operand(TYPE_INT, type_info(arg->type)->length);
+        return true;
+    }
+
+    IrInstr len = {.op = IR_LEN};
+    if (!lower_expr(lowerer, arg, &len.a))
+        return false;
+    len.dst = new_temp(lowerer, TYPE_INT);
+    *out = len.dst;
+    return emit(lowerer, len);
+}
+
 static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     const AstExpr *callee = expr->as.call.callee;
     IrInstr instr = {.op = IR_CALL, .is_builtin = true, .line = callee->line, .column = callee->column};
@@ -202,15 +220,8 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
         }
     }
 
-    // an array knows its length at compile time, the argument still runs if it is a call
-    if (instr.is_builtin && is_named(name, "len")) {
-        const AstExpr *arg = expr->as.call.args[0];
-        IrOperand ignored;
-        if (arg->kind != AST_EXPR_IDENT && !lower_expr(lowerer, arg, &ignored))
-            return false;
-        *out = int_operand(TYPE_INT, type_info(arg->type)->length);
-        return true;
-    }
+    if (instr.is_builtin && is_named(name, "len"))
+        return lower_len(lowerer, expr->as.call.args[0], out);
 
     size_t arg_count = expr->as.call.arg_count;
     if (arg_count > 0) {
@@ -277,6 +288,13 @@ static bool lower_logical(Lowerer *lowerer, const AstExpr *expr, IrOperand *out)
 
 static bool lower_address(Lowerer *lowerer, const AstExpr *expr, IrOperand *out);
 
+// arrays are reached through their address, a slice already is one
+static bool lower_sequence(Lowerer *lowerer, const AstExpr *base, IrOperand *out) {
+    if (type_kind(base->type) == TYPE_KIND_SLICE)
+        return lower_expr(lowerer, base, out);
+    return lower_address(lowerer, base, out);
+}
+
 static bool emit_addr(Lowerer *lowerer, IrSlotRef slot, Type type, IrOperand *out) {
     Type ptr = type_ptr(type);
     if (ptr == TYPE_UNKNOWN)
@@ -295,7 +313,7 @@ static bool lower_place(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     Type ptr = type_ptr(expr->type);
     IrInstr instr = {.op = IR_INDEX, .line = expr->line, .column = expr->column};
     if (ptr == TYPE_UNKNOWN ||
-        !lower_address(lowerer, expr->as.index.base, &instr.a) ||
+        !lower_sequence(lowerer, expr->as.index.base, &instr.a) ||
         !lower_expr(lowerer, expr->as.index.index, &instr.b))
         return false;
 
@@ -312,6 +330,35 @@ static bool lower_address(Lowerer *lowerer, const AstExpr *expr, IrOperand *out)
     IrInstr store = {.op = IR_STORE};
     return lower_expr(lowerer, expr, &store.a) && hidden_slot(lowerer, expr->type, &store.slot) &&
            emit(lowerer, store) && emit_addr(lowerer, store.slot, expr->type, out);
+}
+
+// a left out start is 0 and a left out end is the length
+static bool lower_slice(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
+    const AstExpr *base = expr->as.slice.base;
+    IrInstr instr = {.op = IR_SLICE, .line = expr->line, .column = expr->column};
+
+    if (!lower_sequence(lowerer, base, &instr.a))
+        return false;
+
+    instr.b = int_operand(TYPE_INT, 0);
+    if (expr->as.slice.start && !lower_expr(lowerer, expr->as.slice.start, &instr.b))
+        return false;
+
+    if (expr->as.slice.end) {
+        if (!lower_expr(lowerer, expr->as.slice.end, &instr.c))
+            return false;
+    } else if (type_kind(base->type) == TYPE_KIND_ARRAY) {
+        instr.c = int_operand(TYPE_INT, type_info(base->type)->length);
+    } else {
+        IrInstr len = {.op = IR_LEN, .a = instr.a, .dst = new_temp(lowerer, TYPE_INT)};
+        if (!emit(lowerer, len))
+            return false;
+        instr.c = len.dst;
+    }
+
+    instr.dst = new_temp(lowerer, expr->type);
+    *out = instr.dst;
+    return emit(lowerer, instr);
 }
 
 static bool lower_array(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
@@ -439,6 +486,9 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
 
         case AST_EXPR_ARRAY:
             return lower_array(lowerer, expr, out);
+
+        case AST_EXPR_SLICE:
+            return lower_slice(lowerer, expr, out);
 
         case AST_EXPR_INDEX: {
             IrInstr read = {.op = IR_READ};

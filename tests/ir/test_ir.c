@@ -495,6 +495,28 @@ static void test_arrays(void) {
     );
 }
 
+static void test_slices(void) {
+    expect_ir(
+        "func f(xs: []int) -> int { s = xs[1..]; return len(s) + s[0]; }",
+        "func f([]int) -> int\n"
+        "  slot xs: []int\n"
+        "  slot s: []int\n"
+        "bb0:\n"
+        "  store xs, arg0\n"
+        "  %0: []int = load xs\n"
+        "  %1: int = len %0\n"
+        "  %2: []int = slice %0, 1, %1\n"
+        "  store s, %2\n"
+        "  %3: []int = load s\n"
+        "  %4: int = len %3\n"
+        "  %5: []int = load s\n"
+        "  %6: *int = index %5, 0\n"
+        "  %7: int = read %6\n"
+        "  %8: int = add %4, %7\n"
+        "  ret %8\n"
+    );
+}
+
 int main(void) {
     test_return_constant();
     test_globals_and_init();
@@ -514,6 +536,7 @@ int main(void) {
     test_for_loops();
     test_panic_call();
     test_arrays();
+    test_slices();
 
     printf("ir tests passed\n");
     return 0;

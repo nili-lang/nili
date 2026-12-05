@@ -86,12 +86,12 @@ static char *array_name(Type elem, uint64_t length) {
     return name;
 }
 
-static char *ptr_name(Type elem) {
+static char *prefixed_name(const char *prefix, Type elem) {
     const char *inner = type_name(elem);
-    char *name = malloc(strlen(inner) + 2);
+    char *name = malloc(strlen(prefix) + strlen(inner) + 1);
     if (name) {
-        name[0] = '*';
-        strcpy(name + 1, inner);
+        strcpy(name, prefix);
+        strcat(name, inner);
     }
     return name;
 }
@@ -104,7 +104,13 @@ Type type_array(Type elem, uint64_t length) {
 
 Type type_ptr(Type elem) {
     TypeInfo info = {.kind = TYPE_KIND_PTR, .elem = elem};
-    info.name = ptr_name(elem);
+    info.name = prefixed_name("*", elem);
+    return intern(info);
+}
+
+Type type_slice(Type elem) {
+    TypeInfo info = {.kind = TYPE_KIND_SLICE, .elem = elem};
+    info.name = prefixed_name("[]", elem);
     return intern(info);
 }
 

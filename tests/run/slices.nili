@@ -1,0 +1,30 @@
+func sum(xs: []int) -> int {
+    mut total = 0;
+    for i in 0..len(xs) {
+        total += xs[i];
+    }
+    return total;
+}
+
+func first_word(words: []str) -> str {
+    return words[0];
+}
+
+primes = [2, 3, 5, 7, 11, 13];
+
+func main() -> int {
+    all = primes[..];
+    print(len(all), sum(all), sum(primes[2..4]), sum(primes[..3]), sum(primes[4..]));
+    middle = all[1..5];
+    inner = middle[1..3];
+    print(inner[0], inner[1], len(inner), sum(middle[..0]));
+    u: uint = 2;
+    print(sum(primes[u..]), first_word(["hi", "there"][1..]));
+    mut grid = [[1, 2], [3, 4]];
+    grid[1][0] = 9;
+    row = grid[1][..];
+    print(row[0], sum(row));
+    start = 4;
+    print(sum(primes[start..2]));
+    return 0;
+}

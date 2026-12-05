@@ -26,6 +26,9 @@ typedef struct {
     LLVMValueRef panic_func;
     LLVMTypeRef panic_index_type;
     LLVMValueRef panic_index_func;
+    LLVMTypeRef panic_slice_type;
+    LLVMValueRef panic_slice_func;
+    LLVMTypeRef slice_type;
     LLVMValueRef source_name;
 
     LLVMValueRef *funcs;
@@ -72,6 +75,8 @@ static LLVMTypeRef llvm_type(Codegen *gen, Type type) {
         return LLVMArrayType2(llvm_type(gen, info->elem), info->length);
     if (info && info->kind == TYPE_KIND_PTR)
         return LLVMPointerTypeInContext(gen->context, 0);
+    if (info && info->kind == TYPE_KIND_SLICE)
+        return gen->slice_type;
     return LLVMVoidTypeInContext(gen->context);
 }
 
@@ -367,27 +372,77 @@ static void emit_panic(Codegen *gen, const IrInstr *instr, LLVMValueRef message,
     LLVMBuildCall2(gen->builder, gen->panic_type, gen->panic_func, args, 5, "");
 }
 
-// the pointer to an element, after checking that the index is inside the array.
+// the first element and the length of an array address or a slice
+static Type sequence(Codegen *gen, Type type, LLVMValueRef value, LLVMValueRef *ptr, LLVMValueRef *length) {
+    const TypeInfo *info = type_info(type);
+    if (info->kind == TYPE_KIND_SLICE) {
+        *ptr = LLVMBuildExtractValue(gen->builder, value, 0, "");
+        *length = LLVMBuildExtractValue(gen->builder, value, 1, "");
+        return info->elem;
+    }
+
+    const TypeInfo *array = type_info(info->elem);
+    *ptr = value;
+    *length = LLVMConstInt(LLVMInt64TypeInContext(gen->context), array->length, false);
+    return array->elem;
+}
+
+static void call_panic(Codegen *gen, LLVMTypeRef type, LLVMValueRef func, LLVMValueRef *args, unsigned count) {
+    LLVMBuildCall2(gen->builder, type, func, args, count, "");
+    LLVMBuildUnreachable(gen->builder);
+}
+
+// branches to a fresh panic block when failed is true and returns it, the builder goes on in the ok block
+static LLVMBasicBlockRef split_on(Codegen *gen, LLVMValueRef failed) {
+    LLVMBasicBlockRef panic_block = LLVMAppendBasicBlockInContext(gen->context, gen->func, "bounds");
+    LLVMBasicBlockRef ok_block = LLVMAppendBasicBlockInContext(gen->context, gen->func, "ok");
+    LLVMBuildCondBr(gen->builder, failed, panic_block, ok_block);
+    LLVMPositionBuilderAtEnd(gen->builder, ok_block);
+    return panic_block;
+}
+
+// the pointer to an element, after checking that the index is inside.
 // a negative int looks huge when compared unsigned, so one compare covers both ends
 static LLVMValueRef emit_index(Codegen *gen, const IrInstr *instr, LLVMValueRef base, LLVMValueRef index) {
     LLVMBuilderRef builder = gen->builder;
-    LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
-    Type array = type_info(instr->a.type)->elem;
-    LLVMValueRef length = LLVMConstInt(i64, type_info(array)->length, false);
+    LLVMValueRef ptr;
+    LLVMValueRef length;
+    Type elem = sequence(gen, instr->a.type, base, &ptr, &length);
 
-    LLVMBasicBlockRef panic_block = LLVMAppendBasicBlockInContext(gen->context, gen->func, "bounds");
-    LLVMBasicBlockRef ok_block = LLVMAppendBasicBlockInContext(gen->context, gen->func, "ok");
-    LLVMBuildCondBr(builder, LLVMBuildICmp(builder, LLVMIntUGE, index, length, ""), panic_block, ok_block);
+    LLVMBasicBlockRef panic_block = split_on(gen, LLVMBuildICmp(builder, LLVMIntUGE, index, length, ""));
+    LLVMBasicBlockRef ok_block = LLVMGetInsertBlock(builder);
 
     LLVMPositionBuilderAtEnd(builder, panic_block);
-    LLVMValueRef is_signed = i32_const(gen, instr->b.type == TYPE_INT);
-    LLVMValueRef args[] = {gen->source_name, i32_const(gen, instr->line), i32_const(gen, instr->column), index, is_signed, length};
-    LLVMBuildCall2(builder, gen->panic_index_type, gen->panic_index_func, args, 6, "");
-    LLVMBuildUnreachable(builder);
+    LLVMValueRef args[] = {gen->source_name, i32_const(gen, instr->line), i32_const(gen, instr->column), index,
+                           i32_const(gen, instr->b.type == TYPE_INT), length};
+    call_panic(gen, gen->panic_index_type, gen->panic_index_func, args, 6);
 
     LLVMPositionBuilderAtEnd(builder, ok_block);
-    LLVMValueRef indices[] = {LLVMConstInt(i64, 0, false), index};
-    return LLVMBuildGEP2(builder, llvm_type(gen, array), base, indices, 2, "");
+    return LLVMBuildGEP2(builder, llvm_type(gen, elem), ptr, &index, 1, "");
+}
+
+// start <= end <= length, compared unsigned for the same reason as emit_index
+static LLVMValueRef emit_slice(Codegen *gen, const IrInstr *instr, LLVMValueRef base, LLVMValueRef start, LLVMValueRef end) {
+    LLVMBuilderRef builder = gen->builder;
+    LLVMValueRef ptr;
+    LLVMValueRef length;
+    Type elem = sequence(gen, instr->a.type, base, &ptr, &length);
+
+    LLVMValueRef bad_start = LLVMBuildICmp(builder, LLVMIntUGT, start, end, "");
+    LLVMValueRef bad_end = LLVMBuildICmp(builder, LLVMIntUGT, end, length, "");
+    LLVMBasicBlockRef panic_block = split_on(gen, LLVMBuildOr(builder, bad_start, bad_end, ""));
+    LLVMBasicBlockRef ok_block = LLVMGetInsertBlock(builder);
+
+    LLVMPositionBuilderAtEnd(builder, panic_block);
+    LLVMValueRef args[] = {gen->source_name, i32_const(gen, instr->line), i32_const(gen, instr->column),
+                           start, i32_const(gen, instr->b.type == TYPE_INT),
+                           end, i32_const(gen, instr->c.type == TYPE_INT), length};
+    call_panic(gen, gen->panic_slice_type, gen->panic_slice_func, args, 8);
+
+    LLVMPositionBuilderAtEnd(builder, ok_block);
+    LLVMValueRef slice = LLVMGetPoison(gen->slice_type);
+    slice = LLVMBuildInsertValue(builder, slice, LLVMBuildGEP2(builder, llvm_type(gen, elem), ptr, &start, 1, ""), 0, "");
+    return LLVMBuildInsertValue(builder, slice, LLVMBuildSub(builder, end, start, ""), 1, "");
 }
 
 static bool emit_array(Codegen *gen, const IrInstr *instr, LLVMValueRef *out) {
@@ -683,6 +738,18 @@ static bool emit_instr(Codegen *gen, const IrFunction *func, const IrInstr *inst
             result = emit_fill(gen, instr, a);
             break;
 
+        case IR_SLICE: {
+            LLVMValueRef c;
+            if (!operand(gen, instr->c, &c))
+                return false;
+            result = emit_slice(gen, instr, a, b, c);
+            break;
+        }
+
+        case IR_LEN:
+            result = LLVMBuildExtractValue(builder, a, 1, "");
+            break;
+
         case IR_CALL:
             return emit_call(gen, instr);
 
@@ -842,6 +909,8 @@ static bool build(Codegen *gen) {
     gen->str_type = LLVMStructCreateNamed(context, "str");
     LLVMTypeRef str_fields[] = {ptr, i64};
     LLVMStructSetBody(gen->str_type, str_fields, 2, false);
+    gen->slice_type = LLVMStructCreateNamed(context, "slice");
+    LLVMStructSetBody(gen->slice_type, str_fields, 2, false);
 
     LLVMTypeRef printf_params[] = {ptr};
     gen->printf_type = LLVMFunctionType(i32, printf_params, 1, true);
@@ -862,6 +931,11 @@ static bool build(Codegen *gen) {
     gen->panic_index_type = LLVMFunctionType(LLVMVoidTypeInContext(context), panic_index_params, 6, false);
     gen->panic_index_func = LLVMAddFunction(gen->module, "nili_panic_index", gen->panic_index_type);
     LLVMAddAttributeAtIndex(gen->panic_index_func, LLVMAttributeFunctionIndex, LLVMCreateEnumAttribute(context, noreturn, 0));
+
+    LLVMTypeRef panic_slice_params[] = {ptr, i32, i32, i64, i32, i64, i32, i64};
+    gen->panic_slice_type = LLVMFunctionType(LLVMVoidTypeInContext(context), panic_slice_params, 8, false);
+    gen->panic_slice_func = LLVMAddFunction(gen->module, "nili_panic_slice", gen->panic_slice_type);
+    LLVMAddAttributeAtIndex(gen->panic_slice_func, LLVMAttributeFunctionIndex, LLVMCreateEnumAttribute(context, noreturn, 0));
 
     gen->funcs = calloc(ir->func_count + 1, sizeof(LLVMValueRef));
     gen->func_types = calloc(ir->func_count + 1, sizeof(LLVMTypeRef));

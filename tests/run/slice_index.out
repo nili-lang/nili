@@ -1,0 +1,4 @@
+3
+exit 101
+stderr:
+panic at tests/run/slice_index.nili:7:17: slice 0..-1 out of bounds for length 4

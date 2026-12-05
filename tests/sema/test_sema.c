@@ -286,10 +286,22 @@ static void test_arrays(void) {
     expect_error("mut x = [\"a\"]; x[0] += \"b\";", "operator not supported for str");
     expect_error("x = [1]; y = x == x;", "operator not supported for [int; 1]");
     expect_error("print([1, 2]);", "cannot print [int; 2]");
-    expect_error("y = len(5);", "len needs an array, found int");
+    expect_error("y = len(5);", "len needs an array or slice, found int");
     expect_error("y = len();", "expected 1 arguments, got 0");
     expect_error("func f() { } x = [f()];", "cannot put a void value in an array");
     expect_error("x: [int; 99999999999999999999] = [];", "array length out of range");
+}
+
+static void test_slices(void) {
+    expect_ok("x = [1, 2, 3]; s: []int = x[..]; t = s[1..]; n: int = len(t) + t[0];");
+    expect_ok("func sum(xs: []float) -> float { return xs[0]; } y = sum([1.0, 2.0][..1]);");
+    expect_ok("u: uint = 1; x = [[1], [2]]; s = x[u..][0][..];");
+    expect_error("x = [1]; s: []uint = x[..];", "expected []uint, found []int");
+    expect_error("x = 5; s = x[1..];", "cannot slice int");
+    expect_error("x = [1]; s = x[..1.5];", "index must be int or uint, found float");
+    expect_error("x = [1]; mut s = x[..]; s[0] = 2;", "cannot assign through a slice, slices are read only");
+    expect_error("x = [1]; s = x[..]; y = s == s;", "operator not supported for []int");
+    expect_error("func f(xs: []int) { } f([1, 2]);", "expected []int, found [int; 2]");
 }
 
 static void test_error_position(void) {
@@ -318,6 +330,7 @@ int main(void) {
     test_panic();
     test_no_reads_before_declaration();
     test_arrays();
+    test_slices();
     test_error_position();
 
     printf("sema tests passed\n");

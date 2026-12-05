@@ -25,6 +25,8 @@ enum {
 typedef enum {
     TYPE_KIND_BASIC,
     TYPE_KIND_ARRAY,
+    // a read only view {ptr, len} into an array
+    TYPE_KIND_SLICE,
     // only used inside the compiler for addresses in the ir
     TYPE_KIND_PTR
 } TypeKind;
@@ -46,6 +48,7 @@ const TypeInfo *type_info(Type type);
 // these return TYPE_UNKNOWN when out of memory
 Type type_array(Type elem, uint64_t length);
 Type type_ptr(Type elem);
+Type type_slice(Type elem);
 
 // forgets every compound type, sema calls it before checking a program
 void type_reset(void);

@@ -79,6 +79,16 @@ static AstType *parse_type(Parser *parser) {
         return type;
     }
 
+    // []elem
+    if (match(parser, TOKEN_RIGHT_BRACKET)) {
+        type->kind = AST_TYPE_SLICE;
+        if (!(type->elem = parse_type(parser))) {
+            ast_type_free(type);
+            return NULL;
+        }
+        return type;
+    }
+
     // [elem; length]
     type->kind = AST_TYPE_ARRAY;
     bool ok = (type->elem = parse_type(parser)) != NULL &&
@@ -328,6 +338,40 @@ static AstExpr *parse_primary(Parser *parser) {
     return NULL;
 }
 
+// base[index] or base[start..end] with optional ends, takes ownership of base
+static AstExpr *parse_index(Parser *parser, AstExpr *base, Token bracket) {
+    AstExpr *start = NULL;
+    AstExpr *end = NULL;
+    bool is_slice = false;
+    AstExpr *expr = NULL;
+
+    bool ok = check(parser, TOKEN_DOT_DOT) || (start = parse_expression(parser)) != NULL;
+    if (ok && match(parser, TOKEN_DOT_DOT)) {
+        is_slice = true;
+        if (!check(parser, TOKEN_RIGHT_BRACKET))
+            ok = (end = parse_expression(parser)) != NULL;
+    }
+
+    ok = ok && consume(parser, TOKEN_RIGHT_BRACKET, is_slice ? "expected ']' after slice range" : "expected ']' after index") &&
+         (expr = alloc_expr(parser, is_slice ? AST_EXPR_SLICE : AST_EXPR_INDEX, bracket)) != NULL;
+    if (!ok) {
+        ast_expr_free(base);
+        ast_expr_free(start);
+        ast_expr_free(end);
+        return NULL;
+    }
+
+    if (is_slice) {
+        expr->as.slice.base = base;
+        expr->as.slice.start = start;
+        expr->as.slice.end = end;
+    } else {
+        expr->as.index.base = base;
+        expr->as.index.index = start;
+    }
+    return expr;
+}
+
 // calls and indexing bind tightest and chain left to right, like f(x)[0](y)
 static AstExpr *parse_call(Parser *parser) {
     AstExpr *expr = parse_primary(parser);
@@ -353,15 +397,8 @@ static AstExpr *parse_call(Parser *parser) {
             outer->as.call.args = args;
             outer->as.call.arg_count = count;
         } else if (match(parser, TOKEN_LEFT_BRACKET)) {
-            AstExpr *index = parse_expression(parser);
-            if (!index || !consume(parser, TOKEN_RIGHT_BRACKET, "expected ']' after index") ||
-                !(outer = alloc_expr(parser, AST_EXPR_INDEX, token))) {
-                ast_expr_free(index);
-                ast_expr_free(expr);
+            if (!(outer = parse_index(parser, expr, token)))
                 return NULL;
-            }
-            outer->as.index.base = expr;
-            outer->as.index.index = index;
         } else {
             break;
         }

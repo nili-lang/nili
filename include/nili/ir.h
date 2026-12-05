@@ -59,6 +59,9 @@ typedef enum {
     // array builds an array from args, fill repeats a into every element
     IR_ARRAY,
     IR_FILL,
+    // slice views a (an array address or a slice) from b to c, len reads a slice's length
+    IR_SLICE,
+    IR_LEN,
     IR_CALL,
     IR_RET,
     IR_JMP,
@@ -83,6 +86,7 @@ typedef struct {
     IrOperand dst;
     IrOperand a;
     IrOperand b;
+    IrOperand c;
     IrSlotRef slot;
 
     // jmp and br targets

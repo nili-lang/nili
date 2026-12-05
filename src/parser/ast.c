@@ -44,6 +44,12 @@ void ast_expr_free(AstExpr *expr) {
             ast_expr_free(expr->as.index.index);
             break;
 
+        case AST_EXPR_SLICE:
+            ast_expr_free(expr->as.slice.base);
+            ast_expr_free(expr->as.slice.start);
+            ast_expr_free(expr->as.slice.end);
+            break;
+
         case AST_EXPR_INT:
         case AST_EXPR_FLOAT:
         case AST_EXPR_STRING:
@@ -150,6 +156,10 @@ static void print_type(FILE *out, const AstType *type) {
             print_token(out, type->length);
             fputc(']', out);
             break;
+        case AST_TYPE_SLICE:
+            fputs("[]", out);
+            print_type(out, type->elem);
+            break;
     }
 }
 
@@ -207,6 +217,15 @@ static void print_expr(FILE *out, const AstExpr *expr, int depth) {
             fputs("index\n", out);
             print_expr(out, expr->as.index.base, depth + 1);
             print_expr(out, expr->as.index.index, depth + 1);
+            break;
+
+        case AST_EXPR_SLICE:
+            fprintf(out, "slice%s%s\n", expr->as.slice.start ? "" : " from start", expr->as.slice.end ? "" : " to end");
+            print_expr(out, expr->as.slice.base, depth + 1);
+            if (expr->as.slice.start)
+                print_expr(out, expr->as.slice.start, depth + 1);
+            if (expr->as.slice.end)
+                print_expr(out, expr->as.slice.end, depth + 1);
             break;
 
         case AST_EXPR_CALL:

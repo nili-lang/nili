@@ -125,6 +125,20 @@ static bool array_type(Sema *sema, uint32_t line, uint32_t column, Type elem, ui
     return true;
 }
 
+static bool slice_type(Sema *sema, uint32_t line, uint32_t column, Type elem, Type *out) {
+    *out = type_slice(elem);
+    if (*out == TYPE_UNKNOWN) {
+        set_error(sema, line, column, "out of memory");
+        return false;
+    }
+    return true;
+}
+
+static bool is_sequence(Type type) {
+    TypeKind kind = type_kind(type);
+    return kind == TYPE_KIND_ARRAY || kind == TYPE_KIND_SLICE;
+}
+
 static bool array_length(Sema *sema, Token token, uint64_t *out) {
     if (lexer_int_value(token, out))
         return true;
@@ -143,6 +157,13 @@ static bool resolve_type(Sema *sema, const AstType *type, Type *out) {
             uint64_t length;
             return resolve_type(sema, type->elem, &elem) && array_length(sema, type->length, &length) &&
                    array_type(sema, type->name.line, type->name.column, elem, length, out);
+        }
+
+        case AST_TYPE_SLICE: {
+            Type elem;
+            if (!resolve_type(sema, type->elem, &elem))
+                return false;
+            return slice_type(sema, type->name.line, type->name.column, elem, out);
         }
     }
 
@@ -275,8 +296,8 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr) {
         AstExpr *arg = expr->as.call.args[0];
         if (!check_expr(sema, scope, arg, TYPE_UNKNOWN))
             return false;
-        if (type_kind(arg->type) != TYPE_KIND_ARRAY) {
-            set_error(sema, arg->line, arg->column, "len needs an array, found %s", type_name(arg->type));
+        if (!is_sequence(arg->type)) {
+            set_error(sema, arg->line, arg->column, "len needs an array or slice, found %s", type_name(arg->type));
             return false;
         }
 
@@ -378,6 +399,18 @@ static bool check_array(Sema *sema, Scope *scope, AstExpr *expr, Type expected) 
     return array_type(sema, expr->line, expr->column, elem, length, &expr->type);
 }
 
+// an index or a slice bound
+static bool check_position(Sema *sema, Scope *scope, AstExpr *index) {
+    if (!check_expr(sema, scope, index, TYPE_INT))
+        return false;
+
+    if (index->type != TYPE_INT && index->type != TYPE_UINT) {
+        set_error(sema, index->line, index->column, "index must be int or uint, found %s", type_name(index->type));
+        return false;
+    }
+    return true;
+}
+
 // a place already checked its base on the way down, so it skips that here
 static bool check_index(Sema *sema, Scope *scope, AstExpr *expr, bool base_checked) {
     AstExpr *base = expr->as.index.base;
@@ -386,21 +419,33 @@ static bool check_index(Sema *sema, Scope *scope, AstExpr *expr, bool base_check
     if (!base_checked && !check_expr(sema, scope, base, TYPE_UNKNOWN))
         return false;
 
-    if (type_kind(base->type) != TYPE_KIND_ARRAY) {
+    if (!is_sequence(base->type)) {
         set_error(sema, expr->line, expr->column, "cannot index %s", type_name(base->type));
         return false;
     }
 
-    if (!check_expr(sema, scope, index, TYPE_INT))
+    if (!check_position(sema, scope, index))
         return false;
-
-    if (index->type != TYPE_INT && index->type != TYPE_UINT) {
-        set_error(sema, index->line, index->column, "index must be int or uint, found %s", type_name(index->type));
-        return false;
-    }
 
     expr->type = type_info(base->type)->elem;
     return true;
+}
+
+static bool check_slice(Sema *sema, Scope *scope, AstExpr *expr) {
+    AstExpr *base = expr->as.slice.base;
+    if (!check_expr(sema, scope, base, TYPE_UNKNOWN))
+        return false;
+
+    if (!is_sequence(base->type)) {
+        set_error(sema, expr->line, expr->column, "cannot slice %s", type_name(base->type));
+        return false;
+    }
+
+    if ((expr->as.slice.start && !check_position(sema, scope, expr->as.slice.start)) ||
+        (expr->as.slice.end && !check_position(sema, scope, expr->as.slice.end)))
+        return false;
+
+    return slice_type(sema, expr->line, expr->column, type_info(base->type)->elem, &expr->type);
 }
 
 // expected is only a hint for integer literals, callers compare the result
@@ -460,6 +505,9 @@ static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
 
         case AST_EXPR_INDEX:
             return check_index(sema, scope, expr, false);
+
+        case AST_EXPR_SLICE:
+            return check_slice(sema, scope, expr);
     }
 
     return true;
@@ -572,8 +620,17 @@ static bool check_var_decl(Sema *sema, Scope *scope, AstStmt *stmt) {
 
 // a place is a mutable variable or an element inside one
 static bool check_place(Sema *sema, Scope *scope, AstExpr *target) {
-    if (target->kind == AST_EXPR_INDEX)
-        return check_place(sema, scope, target->as.index.base) && check_index(sema, scope, target, true);
+    if (target->kind == AST_EXPR_INDEX) {
+        AstExpr *base = target->as.index.base;
+        if (!check_place(sema, scope, base) || !check_index(sema, scope, target, true))
+            return false;
+
+        if (type_kind(base->type) == TYPE_KIND_SLICE) {
+            set_error(sema, target->line, target->column, "cannot assign through a slice, slices are read only");
+            return false;
+        }
+        return true;
+    }
 
     if (target->kind != AST_EXPR_IDENT) {
         set_error(sema, target->line, target->column, "invalid assignment target");

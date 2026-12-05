@@ -394,6 +394,38 @@ static void test_arrays(void) {
     }
 }
 
+static void test_slices(void) {
+    const char *source = "func f(xs: []int) { } a = x[1..n]; b = x[..2]; c = x[3..]; d = x[..];";
+
+    Lexer lexer;
+    lexer_init(&lexer, source);
+    Parser parser;
+    parser_init(&parser, &lexer);
+    AstProgram *program = parser_parse(&parser);
+    assert(program != NULL);
+
+    AstType *param = program->stmts[0]->as.func_decl.params[0].type;
+    assert(param->kind == AST_TYPE_SLICE && param->elem->name.type == TOKEN_TYPE_INT);
+
+    bool has_start[] = {true, false, true, false};
+    bool has_end[] = {true, true, false, false};
+    for (size_t i = 0; i < 4; i++) {
+        AstExpr *slice = program->stmts[i + 1]->as.var_decl.value;
+        assert(slice->kind == AST_EXPR_SLICE);
+        assert(slice->as.slice.base->kind == AST_EXPR_IDENT);
+        assert((slice->as.slice.start != NULL) == has_start[i]);
+        assert((slice->as.slice.end != NULL) == has_end[i]);
+    }
+    ast_program_free(program);
+
+    Lexer l;
+    lexer_init(&l, "a = x[1..2;");
+    Parser p;
+    parser_init(&p, &l);
+    assert(parser_parse(&p) == NULL);
+    assert(strcmp(p.error_message, "expected ']' after slice range") == 0);
+}
+
 static void test_ast_print(void) {
     const char *source =
         "mut x: int = 1 + 2;\n"
@@ -452,6 +484,7 @@ int main(void) {
     test_for_loop();
     test_declarations_need_values();
     test_arrays();
+    test_slices();
     test_ast_print();
 
     printf("parser tests passed\n");
