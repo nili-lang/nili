@@ -48,6 +48,8 @@ static bool fail(Codegen *gen, const char *format, ...) {
     return false;
 }
 
+static void emit_check(Codegen *gen, const IrInstr *instr, LLVMValueRef failed, const char *message);
+
 static LLVMTypeRef llvm_type(Codegen *gen, Type type) {
     switch (type) {
         case TYPE_INT:
@@ -242,8 +244,21 @@ static LLVMValueRef compare(Codegen *gen, IrOp op, Type type, LLVMValueRef a, LL
     return LLVMBuildICmp(builder, predicate, a, b, "");
 }
 
-// shortcut: division by zero is undefined behaviour like in c, add a runtime check once panics exist
-static LLVMValueRef arithmetic(Codegen *gen, IrOp op, Type type, LLVMValueRef a, LLVMValueRef b) {
+// llvm leaves x / 0 and INT_MIN / -1 undefined, so both panic before the division runs
+static void check_division(Codegen *gen, const IrInstr *instr, Type type, LLVMValueRef a, LLVMValueRef b) {
+    LLVMBuilderRef builder = gen->builder;
+    LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
+
+    emit_check(gen, instr, LLVMBuildICmp(builder, LLVMIntEQ, b, LLVMConstInt(i64, 0, false), ""), "division by zero");
+
+    if (type == TYPE_INT) {
+        LLVMValueRef is_min = LLVMBuildICmp(builder, LLVMIntEQ, a, LLVMConstInt(i64, (uint64_t)INT64_MIN, false), "");
+        LLVMValueRef is_minus_one = LLVMBuildICmp(builder, LLVMIntEQ, b, LLVMConstInt(i64, (uint64_t)-1, false), "");
+        emit_check(gen, instr, LLVMBuildAnd(builder, is_min, is_minus_one, ""), "division overflow");
+    }
+}
+
+static LLVMValueRef arithmetic(Codegen *gen, const IrInstr *instr, IrOp op, Type type, LLVMValueRef a, LLVMValueRef b) {
     LLVMBuilderRef builder = gen->builder;
 
     if (type == TYPE_FLOAT) {
@@ -257,6 +272,9 @@ static LLVMValueRef arithmetic(Codegen *gen, IrOp op, Type type, LLVMValueRef a,
     }
 
     bool is_signed = type == TYPE_INT;
+    if (op == IR_DIV || op == IR_REM)
+        check_division(gen, instr, type, a, b);
+
     switch (op) {
         case IR_ADD: return LLVMBuildAdd(builder, a, b, "");
         case IR_SUB: return LLVMBuildSub(builder, a, b, "");
@@ -538,7 +556,7 @@ static bool emit_instr(Codegen *gen, const IrFunction *func, const IrInstr *inst
         case IR_MUL:
         case IR_DIV:
         case IR_REM:
-            result = arithmetic(gen, instr->op, instr->a.type, a, b);
+            result = arithmetic(gen, instr, instr->op, instr->a.type, a, b);
             break;
 
         case IR_EQ:

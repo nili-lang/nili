@@ -307,7 +307,8 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
                 return true;
             }
 
-            IrInstr instr = {.op = expr->as.unary.op == TOKEN_BANG ? IR_NOT : IR_NEG};
+            IrInstr instr = {.op = expr->as.unary.op == TOKEN_BANG ? IR_NOT : IR_NEG,
+                             .line = expr->line, .column = expr->column};
             if (!lower_expr(lowerer, expr->as.unary.operand, &instr.a))
                 return false;
             instr.dst = new_temp(lowerer, expr->type);
@@ -319,7 +320,7 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
             if (expr->as.binary.op == TOKEN_AND_AND || expr->as.binary.op == TOKEN_PIPE_PIPE)
                 return lower_logical(lowerer, expr, out);
 
-            IrInstr instr = {.op = binary_op(expr->as.binary.op)};
+            IrInstr instr = {.op = binary_op(expr->as.binary.op), .line = expr->line, .column = expr->column};
             if (!lower_expr(lowerer, expr->as.binary.left, &instr.a) ||
                 !lower_expr(lowerer, expr->as.binary.right, &instr.b))
                 return false;
@@ -392,7 +393,8 @@ static bool lower_assign(Lowerer *lowerer, const AstStmt *stmt) {
     }
 
     IrInstr load = {.op = IR_LOAD, .slot = store.slot, .dst = new_temp(lowerer, target->type)};
-    IrInstr op = {.op = compound_op(stmt->as.assign.op), .a = load.dst, .b = value};
+    IrInstr op = {.op = compound_op(stmt->as.assign.op), .a = load.dst, .b = value,
+                  .line = stmt->line, .column = stmt->column};
     op.dst = new_temp(lowerer, target->type);
     store.a = op.dst;
 

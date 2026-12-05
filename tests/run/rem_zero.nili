@@ -1,0 +1,7 @@
+func main() -> int {
+    u: uint = 10;
+    mut zero: uint = 0;
+    print(u % 3);
+    print(u % zero);
+    return 0;
+}

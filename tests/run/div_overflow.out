@@ -1,0 +1,4 @@
+-9223372036854775808
+exit 101
+stderr:
+panic at tests/run/div_overflow.nili:4:5: division overflow
