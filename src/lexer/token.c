@@ -44,6 +44,10 @@ const char *token_type_name(TokenType type) {
         [TOKEN_LESS_EQUAL] = "LESS_EQUAL",
         [TOKEN_GREATER_EQUAL] = "GREATER_EQUAL",
 
+        [TOKEN_AND_AND] = "AND_AND",
+        [TOKEN_PIPE_PIPE] = "PIPE_PIPE",
+        [TOKEN_BANG] = "BANG",
+
         [TOKEN_LEFT_BRACE] = "LEFT_BRACE",
         [TOKEN_RIGHT_BRACE] = "RIGHT_BRACE",
         [TOKEN_LEFT_PAREN] = "LEFT_PAREN",

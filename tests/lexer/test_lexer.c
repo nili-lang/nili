@@ -85,6 +85,28 @@ static void test_loop_keywords(void) {
     expect_token(&lexer, TOKEN_EOF, "", 1, 28);
 }
 
+static void test_logical_operators(void) {
+    Lexer lexer;
+    lexer_init(&lexer, "a && !b || c != d");
+
+    expect_token(&lexer, TOKEN_IDENTIFIER, "a", 1, 1);
+    expect_token(&lexer, TOKEN_AND_AND, "&&", 1, 3);
+    expect_token(&lexer, TOKEN_BANG, "!", 1, 6);
+    expect_token(&lexer, TOKEN_IDENTIFIER, "b", 1, 7);
+    expect_token(&lexer, TOKEN_PIPE_PIPE, "||", 1, 9);
+    expect_token(&lexer, TOKEN_IDENTIFIER, "c", 1, 12);
+    expect_token(&lexer, TOKEN_BANG_EQUAL, "!=", 1, 14);
+    expect_token(&lexer, TOKEN_IDENTIFIER, "d", 1, 17);
+
+    Lexer single;
+    lexer_init(&single, "a & b");
+    expect_token(&single, TOKEN_IDENTIFIER, "a", 1, 1);
+    expect_token(&single, TOKEN_ERROR, "&", 1, 3);
+
+    lexer_init(&single, "|");
+    expect_token(&single, TOKEN_ERROR, "|", 1, 1);
+}
+
 static void test_operators_numbers_and_comments(void) {
     const char *source =
         "x = 3.14 + 2 - 1 * 4 / 2 % 3; // math\n"
@@ -147,6 +169,7 @@ int main(void) {
     test_basic_declarations();
     test_keywords_and_types();
     test_loop_keywords();
+    test_logical_operators();
     test_operators_numbers_and_comments();
     test_strings_and_errors();
 

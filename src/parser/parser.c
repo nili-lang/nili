@@ -230,7 +230,7 @@ static AstExpr *parse_call(Parser *parser) {
 }
 
 static AstExpr *parse_unary(Parser *parser) {
-    if (match(parser, TOKEN_MINUS)) {
+    if (match(parser, TOKEN_MINUS) || match(parser, TOKEN_BANG)) {
         Token op = parser->previous;
         AstExpr *operand = parse_unary(parser);
         if (!operand)
@@ -316,8 +316,18 @@ static AstExpr *parse_equality(Parser *parser) {
     return parse_binary(parser, parse_comparison, ops, sizeof(ops) / sizeof(ops[0]));
 }
 
+static AstExpr *parse_and(Parser *parser) {
+    static const TokenType ops[] = {TOKEN_AND_AND};
+    return parse_binary(parser, parse_equality, ops, 1);
+}
+
+static AstExpr *parse_or(Parser *parser) {
+    static const TokenType ops[] = {TOKEN_PIPE_PIPE};
+    return parse_binary(parser, parse_and, ops, 1);
+}
+
 static AstExpr *parse_expression(Parser *parser) {
-    return parse_equality(parser);
+    return parse_or(parser);
 }
 
 static AstStmt *parse_block(Parser *parser) {

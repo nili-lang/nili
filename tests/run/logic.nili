@@ -1,0 +1,21 @@
+mut calls = 0;
+
+func touch(result: bool) -> bool {
+    calls = calls + 1;
+    return result;
+}
+
+func main() -> int {
+    print(true && false, true || false, !true, !(1 > 2));
+    print(false && touch(true), calls);
+    print(true || touch(true), calls);
+    print(true && touch(false), calls);
+    print(false || touch(true), calls);
+
+    mut i = 0;
+    while i < 10 && !(i == 4) {
+        i = i + 1;
+    }
+    print("stopped at", i);
+    return calls;
+}

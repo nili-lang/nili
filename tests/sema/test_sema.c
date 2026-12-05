@@ -179,6 +179,15 @@ static void test_loops(void) {
     expect_error("func f() { while true { x = 1; } print(x); }", "undefined name 'x'");
 }
 
+static void test_logical(void) {
+    expect_ok("a = true && false; b = !a || 1 < 2; c = !(a && b);");
+    expect_ok("func f(x: int) -> bool { return x > 0 && x < 10 || x == 42; }");
+    expect_error("x = 1 && true;", "expected bool, found int");
+    expect_error("x = true || \"a\";", "expected bool, found str");
+    expect_error("x = !1;", "expected bool, found int");
+    expect_error("x = -true;", "cannot negate bool");
+}
+
 static void test_error_position(void) {
     Sema sema;
     assert(!check_source("a = 1;\nprint(b);", &sema));
@@ -196,6 +205,7 @@ int main(void) {
     test_expr_types();
     test_assignment_flag();
     test_loops();
+    test_logical();
     test_error_position();
 
     printf("sema tests passed\n");

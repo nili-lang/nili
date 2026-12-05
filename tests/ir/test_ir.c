@@ -286,6 +286,48 @@ static void test_while_loop(void) {
     );
 }
 
+static void test_short_circuit(void) {
+    expect_ir(
+        "func f(a: bool, b: bool) -> bool { return !a && b; }",
+        "func f(bool, bool) -> bool\n"
+        "  slot a: bool\n"
+        "  slot b: bool\n"
+        "  slot .tmp: bool\n"
+        "bb0:\n"
+        "  store a, arg0\n"
+        "  store b, arg1\n"
+        "  %0: bool = load a\n"
+        "  %1: bool = not %0\n"
+        "  store .tmp, %1\n"
+        "  br %1, bb1, bb2\n"
+        "bb1:\n"
+        "  %2: bool = load b\n"
+        "  store .tmp, %2\n"
+        "  jmp bb2\n"
+        "bb2:\n"
+        "  %3: bool = load .tmp\n"
+        "  ret %3\n"
+    );
+
+    expect_ir(
+        "x = true || false;",
+        "global @x: bool\n"
+        "\n"
+        "func .init()\n"
+        "  slot .tmp: bool\n"
+        "bb0:\n"
+        "  store .tmp, true\n"
+        "  br true, bb2, bb1\n"
+        "bb1:\n"
+        "  store .tmp, false\n"
+        "  jmp bb2\n"
+        "bb2:\n"
+        "  %0: bool = load .tmp\n"
+        "  store @x, %0\n"
+        "  ret\n"
+    );
+}
+
 int main(void) {
     test_return_constant();
     test_globals_and_init();
@@ -297,6 +339,7 @@ int main(void) {
     test_code_after_return();
     test_top_level_if();
     test_while_loop();
+    test_short_circuit();
 
     printf("ir tests passed\n");
     return 0;

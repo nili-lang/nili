@@ -279,8 +279,20 @@ Token lexer_next(Lexer *lexer) {
                 return make_token(lexer, TOKEN_BANG_EQUAL,
                     lexer->source + start_pos, 2, line, column);
             }
-            return error_token(lexer,
+            return make_token(lexer, TOKEN_BANG,
                 lexer->source + start_pos, 1, line, column);
+
+        case '&':
+            if (match(lexer, '&'))
+                return make_token(lexer, TOKEN_AND_AND,
+                    lexer->source + start_pos, 2, line, column);
+            break;
+
+        case '|':
+            if (match(lexer, '|'))
+                return make_token(lexer, TOKEN_PIPE_PIPE,
+                    lexer->source + start_pos, 2, line, column);
+            break;
 
         case '<':
             return make_token(lexer,

@@ -37,6 +37,7 @@ typedef enum {
     IR_LOAD,
     IR_STORE,
     IR_NEG,
+    IR_NOT,
     IR_ADD,
     IR_SUB,
     IR_MUL,

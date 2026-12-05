@@ -52,6 +52,11 @@ typedef enum {
     TOKEN_LESS_EQUAL,
     TOKEN_GREATER_EQUAL,
 
+    // Logical operators
+    TOKEN_AND_AND,
+    TOKEN_PIPE_PIPE,
+    TOKEN_BANG,
+
     // Punctuation
     TOKEN_LEFT_BRACE,
     TOKEN_RIGHT_BRACE,

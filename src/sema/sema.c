@@ -142,8 +142,18 @@ static bool check_int_literal(Sema *sema, AstExpr *expr, Type expected) {
 static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected);
 static bool check_value(Sema *sema, Scope *scope, AstExpr *value, Type expected);
 
+static bool check_value(Sema *sema, Scope *scope, AstExpr *value, Type expected);
+
 static bool check_unary(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
     AstExpr *operand = expr->as.unary.operand;
+
+    if (expr->as.unary.op == TOKEN_BANG) {
+        if (!check_value(sema, scope, operand, TYPE_BOOL))
+            return false;
+        expr->type = TYPE_BOOL;
+        return true;
+    }
+
     if (!check_expr(sema, scope, operand, expected))
         return false;
 
@@ -158,6 +168,15 @@ static bool check_unary(Sema *sema, Scope *scope, AstExpr *expr, Type expected) 
 
 static bool check_binary(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
     TokenType op = expr->as.binary.op;
+
+    if (op == TOKEN_AND_AND || op == TOKEN_PIPE_PIPE) {
+        if (!check_value(sema, scope, expr->as.binary.left, TYPE_BOOL) ||
+            !check_value(sema, scope, expr->as.binary.right, TYPE_BOOL))
+            return false;
+        expr->type = TYPE_BOOL;
+        return true;
+    }
+
     bool is_arithmetic = op == TOKEN_PLUS || op == TOKEN_MINUS || op == TOKEN_STAR ||
                          op == TOKEN_SLASH || op == TOKEN_PERCENT;
     AstExpr *first = expr->as.binary.left;

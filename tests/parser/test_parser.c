@@ -205,6 +205,33 @@ static void test_while_break_continue(void) {
     assert(strcmp(p2.error_message, "expected ';' after break") == 0);
 }
 
+static void test_logical_precedence(void) {
+    // || binds loosest, then &&, then ==, and ! binds tightest
+    const char *source = "x = a || b && !c == d;";
+
+    Lexer lexer;
+    lexer_init(&lexer, source);
+    Parser parser;
+    parser_init(&parser, &lexer);
+    AstProgram *program = parser_parse(&parser);
+    assert(program != NULL);
+
+    AstExpr *or_expr = program->stmts[0]->as.var_decl.value;
+    assert(or_expr->kind == AST_EXPR_BINARY);
+    assert(or_expr->as.binary.op == TOKEN_PIPE_PIPE);
+    assert(or_expr->as.binary.left->kind == AST_EXPR_IDENT);
+
+    AstExpr *and_expr = or_expr->as.binary.right;
+    assert(and_expr->as.binary.op == TOKEN_AND_AND);
+
+    AstExpr *eq = and_expr->as.binary.right;
+    assert(eq->as.binary.op == TOKEN_EQUAL_EQUAL);
+    assert(eq->as.binary.left->kind == AST_EXPR_UNARY);
+    assert(eq->as.binary.left->as.unary.op == TOKEN_BANG);
+
+    ast_program_free(program);
+}
+
 static void test_ast_print(void) {
     const char *source =
         "mut x: int = 1 + 2;\n"
@@ -257,6 +284,7 @@ int main(void) {
     test_syntax_errors();
     test_if_else();
     test_while_break_continue();
+    test_logical_precedence();
     test_ast_print();
 
     printf("parser tests passed\n");

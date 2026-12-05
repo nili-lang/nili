@@ -133,6 +133,19 @@ static bool declare_slot(Lowerer *lowerer, Token name, Type type, IrSlotRef *out
     return bind(lowerer, name, *out);
 }
 
+// a hidden slot in the current function, used when a value has to cross blocks
+static bool hidden_slot(Lowerer *lowerer, Type type, IrSlotRef *out) {
+    IrFunction *func = current_func(lowerer);
+    Token name = {TOKEN_IDENTIFIER, ".tmp", 4, 0, 0};
+
+    if (!grow((void **)&func->slots, &func->slot_capacity, func->slot_count, sizeof(IrSlot)))
+        return false;
+
+    func->slots[func->slot_count] = (IrSlot){name, slot_version(func->slots, func->slot_count, name), type};
+    *out = (IrSlotRef){false, (uint32_t)func->slot_count++};
+    return true;
+}
+
 // sema already resolved every name, so this always finds one
 static IrSlotRef lookup(Lowerer *lowerer, Token name) {
     for (size_t i = lowerer->binding_count; i > 0; i--) {
@@ -220,6 +233,39 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     return true;
 }
 
+// the right side only runs when the left one does not decide the result
+static bool lower_logical(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
+    bool is_and = expr->as.binary.op == TOKEN_AND_AND;
+    IrSlotRef result;
+    IrInstr store = {.op = IR_STORE};
+    uint32_t right_block;
+    uint32_t end_block;
+
+    if (!hidden_slot(lowerer, TYPE_BOOL, &result) ||
+        !lower_expr(lowerer, expr->as.binary.left, &store.a))
+        return false;
+
+    store.slot = result;
+    if (!emit(lowerer, store) || !new_block(lowerer, &right_block) || !new_block(lowerer, &end_block))
+        return false;
+
+    IrInstr br = {.op = IR_BR, .a = store.a};
+    br.then_block = is_and ? right_block : end_block;
+    br.else_block = is_and ? end_block : right_block;
+    if (!emit(lowerer, br))
+        return false;
+
+    lowerer->block = right_block;
+    if (!lower_expr(lowerer, expr->as.binary.right, &store.a) || !emit(lowerer, store) ||
+        !emit(lowerer, (IrInstr){.op = IR_JMP, .then_block = end_block}))
+        return false;
+
+    lowerer->block = end_block;
+    IrInstr load = {.op = IR_LOAD, .slot = result, .dst = new_temp(lowerer, TYPE_BOOL)};
+    *out = load.dst;
+    return emit(lowerer, load);
+}
+
 static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     switch (expr->kind) {
         case AST_EXPR_INT:
@@ -253,7 +299,7 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
         }
 
         case AST_EXPR_UNARY: {
-            IrInstr instr = {.op = IR_NEG};
+            IrInstr instr = {.op = expr->as.unary.op == TOKEN_BANG ? IR_NOT : IR_NEG};
             if (!lower_expr(lowerer, expr->as.unary.operand, &instr.a))
                 return false;
             instr.dst = new_temp(lowerer, expr->type);
@@ -262,6 +308,9 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
         }
 
         case AST_EXPR_BINARY: {
+            if (expr->as.binary.op == TOKEN_AND_AND || expr->as.binary.op == TOKEN_PIPE_PIPE)
+                return lower_logical(lowerer, expr, out);
+
             IrInstr instr = {.op = binary_op(expr->as.binary.op)};
             if (!lower_expr(lowerer, expr->as.binary.left, &instr.a) ||
                 !lower_expr(lowerer, expr->as.binary.right, &instr.b))

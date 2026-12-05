@@ -370,6 +370,10 @@ static bool emit_instr(Codegen *gen, const IrFunction *func, const IrInstr *inst
             result = instr->a.type == TYPE_FLOAT ? LLVMBuildFNeg(builder, a, "") : LLVMBuildNeg(builder, a, "");
             break;
 
+        case IR_NOT:
+            result = LLVMBuildNot(builder, a, "");
+            break;
+
         case IR_ADD:
         case IR_SUB:
         case IR_MUL:
