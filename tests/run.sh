@@ -25,5 +25,15 @@ for source in tests/run/*.nili; do
     fi
 done
 
+# examples only need to build, so they cant silently rot
+for source in examples/*.nili; do
+    name=$(basename "$source" .nili)
+
+    if ! "$nili" build "$source" -o "$tmp/example_$name"; then
+        echo "FAIL example $name: build failed"
+        failed=1
+    fi
+done
+
 [ "$failed" -eq 0 ] && echo "run tests passed"
 exit "$failed"

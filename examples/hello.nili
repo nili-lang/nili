@@ -1,5 +1,8 @@
 name = "Tuna";
 mut money = 123;
 
-ikwid func print() {
+func main() {
+    print("hello,", name);
+    money = money + 1;
+    print("money:", money);
 }
