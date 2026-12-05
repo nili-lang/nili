@@ -74,6 +74,7 @@ typedef enum {
     AST_STMT_FUNC_DECL,
     AST_STMT_IF,
     AST_STMT_WHILE,
+    AST_STMT_FOR,
     AST_STMT_BREAK,
     AST_STMT_CONTINUE,
     AST_STMT_ASSIGN,
@@ -118,6 +119,14 @@ struct AstStmt {
             AstExpr *condition;
             AstStmt *body;
         } while_stmt;
+
+        struct {
+            Token var;
+            AstExpr *start;
+            AstExpr *end;
+            bool inclusive;
+            AstStmt *body;
+        } for_stmt;
 
         struct {
             // TOKEN_EQUAL or one of the compound tokens like TOKEN_PLUS_EQUAL

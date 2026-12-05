@@ -375,6 +375,7 @@ static bool stmt_returns(const AstStmt *stmt) {
 
         // shortcut: a loop never counts as returning, even `while true`
         case AST_STMT_WHILE:
+        case AST_STMT_FOR:
         case AST_STMT_ASSIGN:
         case AST_STMT_BREAK:
         case AST_STMT_CONTINUE:
@@ -545,6 +546,41 @@ static bool check_while_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type curre
     return ok;
 }
 
+static bool check_for_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current_return) {
+    AstExpr *first = stmt->as.for_stmt.start;
+    AstExpr *second = stmt->as.for_stmt.end;
+
+    // like binary ops, the non literal bound decides the type so `0..u` works for a uint u
+    if (is_int_literal(first) && !is_int_literal(second)) {
+        first = stmt->as.for_stmt.end;
+        second = stmt->as.for_stmt.start;
+    }
+
+    if (!check_expr(sema, scope, first, TYPE_UNKNOWN))
+        return false;
+
+    Type type = first->type;
+    if (type != TYPE_INT && type != TYPE_UINT) {
+        set_error(sema, first->line, first->column, "for range needs int or uint, found %s", type_name(type));
+        return false;
+    }
+
+    if (!check_value(sema, scope, second, type))
+        return false;
+
+    Scope loop_scope = {.parent = scope};
+    bool ok = scope_add(sema, &loop_scope, stmt->as.for_stmt.var, false, type);
+
+    if (ok) {
+        sema->loop_depth++;
+        ok = check_stmt(sema, &loop_scope, stmt->as.for_stmt.body, current_return);
+        sema->loop_depth--;
+    }
+
+    scope_free(&loop_scope);
+    return ok;
+}
+
 static bool check_jump(Sema *sema, AstStmt *stmt) {
     if (sema->loop_depth > 0)
         return true;
@@ -586,6 +622,9 @@ static bool check_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current_ret
 
         case AST_STMT_WHILE:
             return check_while_stmt(sema, scope, stmt, current_return);
+
+        case AST_STMT_FOR:
+            return check_for_stmt(sema, scope, stmt, current_return);
 
         case AST_STMT_BREAK:
         case AST_STMT_CONTINUE:

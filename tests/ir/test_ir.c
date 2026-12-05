@@ -394,6 +394,63 @@ static void test_negative_literals(void) {
     );
 }
 
+static void test_for_loops(void) {
+    expect_ir(
+        "func f() { for i in 0..3 { continue; } }",
+        "func f()\n"
+        "  slot .tmp: int\n"
+        "  slot i: int\n"
+        "bb0:\n"
+        "  store .tmp, 3\n"
+        "  store i, 0\n"
+        "  jmp bb1\n"
+        "bb1:\n"
+        "  %0: int = load i\n"
+        "  %1: int = load .tmp\n"
+        "  %2: bool = lt %0, %1\n"
+        "  br %2, bb2, bb4\n"
+        "bb2:\n"
+        "  jmp bb3\n"
+        "bb3:\n"
+        "  %3: int = load i\n"
+        "  %4: int = add %3, 1\n"
+        "  store i, %4\n"
+        "  jmp bb1\n"
+        "bb4:\n"
+        "  ret\n"
+    );
+
+    expect_ir(
+        "func f() { for j in 1..=2 { } }",
+        "func f()\n"
+        "  slot .tmp: int\n"
+        "  slot j: int\n"
+        "bb0:\n"
+        "  store .tmp, 2\n"
+        "  store j, 1\n"
+        "  jmp bb1\n"
+        "bb1:\n"
+        "  %0: int = load j\n"
+        "  %1: int = load .tmp\n"
+        "  %2: bool = le %0, %1\n"
+        "  br %2, bb2, bb5\n"
+        "bb2:\n"
+        "  jmp bb3\n"
+        "bb3:\n"
+        "  %3: int = load j\n"
+        "  %4: int = load .tmp\n"
+        "  %5: bool = eq %3, %4\n"
+        "  br %5, bb5, bb4\n"
+        "bb4:\n"
+        "  %6: int = load j\n"
+        "  %7: int = add %6, 1\n"
+        "  store j, %7\n"
+        "  jmp bb1\n"
+        "bb5:\n"
+        "  ret\n"
+    );
+}
+
 int main(void) {
     test_return_constant();
     test_globals_and_init();
@@ -410,6 +467,7 @@ int main(void) {
     test_char_values();
     test_conversions();
     test_negative_literals();
+    test_for_loops();
 
     printf("ir tests passed\n");
     return 0;

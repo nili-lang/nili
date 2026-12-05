@@ -28,6 +28,8 @@ typedef enum {
     TOKEN_KW_WHILE,
     TOKEN_KW_BREAK,
     TOKEN_KW_CONTINUE,
+    TOKEN_KW_FOR,
+    TOKEN_KW_IN,
 
     // Types
     TOKEN_TYPE_INT,
@@ -73,7 +75,10 @@ typedef enum {
     TOKEN_COMMA,
     TOKEN_COLON,
     TOKEN_SEMICOLON,
-    TOKEN_ARROW
+    TOKEN_ARROW,
+    TOKEN_DOT,
+    TOKEN_DOT_DOT,
+    TOKEN_DOT_DOT_EQUAL
 
 } TokenType;
 

@@ -289,6 +289,45 @@ static void test_conversions(void) {
     assert(strcmp(p2.error_message, "expected '(' after type name in expression") == 0);
 }
 
+static void test_for_loop(void) {
+    const char *source = "for i in 0..n + 1 { print(i); } for j in 1..=3 { }";
+
+    Lexer lexer;
+    lexer_init(&lexer, source);
+    Parser parser;
+    parser_init(&parser, &lexer);
+    AstProgram *program = parser_parse(&parser);
+    assert(program != NULL);
+    assert(program->count == 2);
+
+    AstStmt *loop = program->stmts[0];
+    assert(loop->kind == AST_STMT_FOR);
+    assert(!loop->as.for_stmt.inclusive);
+    assert(loop->as.for_stmt.start->kind == AST_EXPR_INT);
+    assert(loop->as.for_stmt.end->kind == AST_EXPR_BINARY);
+    assert(loop->as.for_stmt.body->as.block.count == 1);
+    assert(program->stmts[1]->as.for_stmt.inclusive);
+
+    ast_program_free(program);
+
+    const char *bad[] = {"for in 0..1 { }", "for i 0..1 { }", "for i in 0 { }", "for i in 0..1 print(i);"};
+    const char *messages[] = {
+        "expected loop variable after 'for'",
+        "expected 'in' after loop variable",
+        "expected '..' or '..=' in for range",
+        "expected '{' after for range"
+    };
+
+    for (size_t i = 0; i < 4; i++) {
+        Lexer l;
+        lexer_init(&l, bad[i]);
+        Parser p;
+        parser_init(&p, &l);
+        assert(parser_parse(&p) == NULL);
+        assert(strcmp(p.error_message, messages[i]) == 0);
+    }
+}
+
 static void test_ast_print(void) {
     const char *source =
         "mut x: int = 1 + 2;\n"
@@ -344,6 +383,7 @@ int main(void) {
     test_logical_precedence();
     test_compound_assign();
     test_conversions();
+    test_for_loop();
     test_ast_print();
 
     printf("parser tests passed\n");

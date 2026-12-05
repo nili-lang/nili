@@ -1,0 +1,10 @@
+sum 25
+1 1
+2 12
+3 123
+top of uint 3
+empty 0
+bounds are read once 0
+bounds are read once 1
+bounds are read once 2
+exit 25

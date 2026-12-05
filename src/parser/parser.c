@@ -601,6 +601,51 @@ static AstStmt *parse_while_stmt(Parser *parser, Token start_tok) {
     return stmt;
 }
 
+static AstStmt *parse_for_stmt(Parser *parser, Token start_tok) {
+    if (!consume(parser, TOKEN_IDENTIFIER, "expected loop variable after 'for'"))
+        return NULL;
+    Token var = parser->previous;
+
+    if (!consume(parser, TOKEN_KW_IN, "expected 'in' after loop variable"))
+        return NULL;
+
+    AstExpr *start = parse_expression(parser);
+    if (!start)
+        return NULL;
+
+    bool inclusive = check(parser, TOKEN_DOT_DOT_EQUAL);
+    if (!match(parser, TOKEN_DOT_DOT) && !match(parser, TOKEN_DOT_DOT_EQUAL)) {
+        set_error(parser, parser->current, "expected '..' or '..=' in for range");
+        ast_expr_free(start);
+        return NULL;
+    }
+
+    AstExpr *end = parse_expression(parser);
+    if (!end) {
+        ast_expr_free(start);
+        return NULL;
+    }
+
+    AstStmt *body = NULL;
+    if (consume(parser, TOKEN_LEFT_BRACE, "expected '{' after for range"))
+        body = parse_block(parser);
+
+    AstStmt *stmt = body ? alloc_stmt(parser, AST_STMT_FOR, start_tok) : NULL;
+    if (!stmt) {
+        ast_expr_free(start);
+        ast_expr_free(end);
+        ast_stmt_free(body);
+        return NULL;
+    }
+
+    stmt->as.for_stmt.var = var;
+    stmt->as.for_stmt.start = start;
+    stmt->as.for_stmt.end = end;
+    stmt->as.for_stmt.inclusive = inclusive;
+    stmt->as.for_stmt.body = body;
+    return stmt;
+}
+
 static AstStmt *parse_jump_stmt(Parser *parser, AstStmtKind kind, Token start_tok) {
     if (!consume(parser, TOKEN_SEMICOLON, kind == AST_STMT_BREAK ? "expected ';' after break" : "expected ';' after continue"))
         return NULL;
@@ -708,6 +753,9 @@ static AstStmt *parse_statement(Parser *parser) {
 
     if (match(parser, TOKEN_KW_WHILE))
         return parse_while_stmt(parser, parser->previous);
+
+    if (match(parser, TOKEN_KW_FOR))
+        return parse_for_stmt(parser, parser->previous);
 
     if (match(parser, TOKEN_KW_BREAK))
         return parse_jump_stmt(parser, AST_STMT_BREAK, parser->previous);

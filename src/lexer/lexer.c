@@ -89,6 +89,8 @@ static const struct {
     {"while", TOKEN_KW_WHILE},
     {"break", TOKEN_KW_BREAK},
     {"continue", TOKEN_KW_CONTINUE},
+    {"for", TOKEN_KW_FOR},
+    {"in", TOKEN_KW_IN},
     {"int", TOKEN_TYPE_INT},
     {"uint", TOKEN_TYPE_UINT},
     {"float", TOKEN_TYPE_FLOAT},
@@ -558,6 +560,17 @@ Token lexer_next(Lexer *lexer) {
 
         case ';':
             return make_token(lexer, TOKEN_SEMICOLON,
+                lexer->source + start_pos, 1, line, column);
+
+        case '.':
+            if (match(lexer, '.')) {
+                if (match(lexer, '='))
+                    return make_token(lexer, TOKEN_DOT_DOT_EQUAL,
+                        lexer->source + start_pos, 3, line, column);
+                return make_token(lexer, TOKEN_DOT_DOT,
+                    lexer->source + start_pos, 2, line, column);
+            }
+            return make_token(lexer, TOKEN_DOT,
                 lexer->source + start_pos, 1, line, column);
     }
 

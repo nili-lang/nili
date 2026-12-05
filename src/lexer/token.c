@@ -23,6 +23,8 @@ const char *token_type_name(TokenType type) {
         [TOKEN_KW_WHILE] = "KW_WHILE",
         [TOKEN_KW_BREAK] = "KW_BREAK",
         [TOKEN_KW_CONTINUE] = "KW_CONTINUE",
+        [TOKEN_KW_FOR] = "KW_FOR",
+        [TOKEN_KW_IN] = "KW_IN",
 
         [TOKEN_TYPE_INT] = "TYPE_INT",
         [TOKEN_TYPE_UINT] = "TYPE_UINT",
@@ -62,7 +64,10 @@ const char *token_type_name(TokenType type) {
         [TOKEN_COMMA] = "COMMA",
         [TOKEN_COLON] = "COLON",
         [TOKEN_SEMICOLON] = "SEMICOLON",
-        [TOKEN_ARROW] = "ARROW"
+        [TOKEN_ARROW] = "ARROW",
+        [TOKEN_DOT] = "DOT",
+        [TOKEN_DOT_DOT] = "DOT_DOT",
+        [TOKEN_DOT_DOT_EQUAL] = "DOT_DOT_EQUAL"
     };
 
     if ((unsigned)type >= sizeof(names) / sizeof(names[0]))

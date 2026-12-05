@@ -298,6 +298,24 @@ static void test_number_literals(void) {
     expect_token(&dot, TOKEN_INTEGER, "1", 1, 1);
 }
 
+static void test_for_tokens(void) {
+    Lexer lexer;
+    lexer_init(&lexer, "for i in 0..10 1..=2 a.b");
+
+    expect_token(&lexer, TOKEN_KW_FOR, "for", 1, 1);
+    expect_token(&lexer, TOKEN_IDENTIFIER, "i", 1, 5);
+    expect_token(&lexer, TOKEN_KW_IN, "in", 1, 7);
+    expect_token(&lexer, TOKEN_INTEGER, "0", 1, 10);
+    expect_token(&lexer, TOKEN_DOT_DOT, "..", 1, 11);
+    expect_token(&lexer, TOKEN_INTEGER, "10", 1, 13);
+    expect_token(&lexer, TOKEN_INTEGER, "1", 1, 16);
+    expect_token(&lexer, TOKEN_DOT_DOT_EQUAL, "..=", 1, 17);
+    expect_token(&lexer, TOKEN_INTEGER, "2", 1, 20);
+    expect_token(&lexer, TOKEN_IDENTIFIER, "a", 1, 22);
+    expect_token(&lexer, TOKEN_DOT, ".", 1, 23);
+    expect_token(&lexer, TOKEN_IDENTIFIER, "b", 1, 24);
+}
+
 int main(void) {
     test_basic_declarations();
     test_keywords_and_types();
@@ -309,6 +327,7 @@ int main(void) {
     test_char_literals();
     test_string_escapes();
     test_number_literals();
+    test_for_tokens();
 
     printf("lexer tests passed\n");
     return 0;

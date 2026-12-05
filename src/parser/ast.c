@@ -64,6 +64,12 @@ void ast_stmt_free(AstStmt *stmt) {
             ast_stmt_free(stmt->as.while_stmt.body);
             break;
 
+        case AST_STMT_FOR:
+            ast_expr_free(stmt->as.for_stmt.start);
+            ast_expr_free(stmt->as.for_stmt.end);
+            ast_stmt_free(stmt->as.for_stmt.body);
+            break;
+
         case AST_STMT_BREAK:
         case AST_STMT_CONTINUE:
             break;
@@ -210,6 +216,15 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
             fputs("while\n", out);
             print_expr(out, stmt->as.while_stmt.condition, depth + 1);
             print_stmt(out, stmt->as.while_stmt.body, depth + 1);
+            break;
+
+        case AST_STMT_FOR:
+            fputs("for ", out);
+            print_token(out, stmt->as.for_stmt.var);
+            fputs(stmt->as.for_stmt.inclusive ? " in ..=\n" : " in ..\n", out);
+            print_expr(out, stmt->as.for_stmt.start, depth + 1);
+            print_expr(out, stmt->as.for_stmt.end, depth + 1);
+            print_stmt(out, stmt->as.for_stmt.body, depth + 1);
             break;
 
         case AST_STMT_BREAK:

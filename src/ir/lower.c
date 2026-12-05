@@ -448,6 +448,14 @@ static bool lower_if(Lowerer *lowerer, const AstStmt *stmt) {
     return true;
 }
 
+static bool push_loop(Lowerer *lowerer, uint32_t continue_block, uint32_t break_block) {
+    if (!grow((void **)&lowerer->loops, &lowerer->loop_capacity, lowerer->loop_count, sizeof(Loop)))
+        return false;
+
+    lowerer->loops[lowerer->loop_count++] = (Loop){continue_block, break_block};
+    return true;
+}
+
 static bool lower_while(Lowerer *lowerer, const AstStmt *stmt) {
     uint32_t cond_block;
     uint32_t body_block;
@@ -464,9 +472,8 @@ static bool lower_while(Lowerer *lowerer, const AstStmt *stmt) {
     if (!lower_expr(lowerer, stmt->as.while_stmt.condition, &br.a) || !emit(lowerer, br))
         return false;
 
-    if (!grow((void **)&lowerer->loops, &lowerer->loop_capacity, lowerer->loop_count, sizeof(Loop)))
+    if (!push_loop(lowerer, cond_block, exit_block))
         return false;
-    lowerer->loops[lowerer->loop_count++] = (Loop){cond_block, exit_block};
 
     lowerer->block = body_block;
     bool ok = lower_stmt(lowerer, stmt->as.while_stmt.body);
@@ -475,6 +482,83 @@ static bool lower_while(Lowerer *lowerer, const AstStmt *stmt) {
     if (!ok)
         return false;
     if (!block_terminated(lowerer) && !emit(lowerer, (IrInstr){.op = IR_JMP, .then_block = cond_block}))
+        return false;
+
+    lowerer->block = exit_block;
+    return true;
+}
+
+// the end is kept in a hidden slot because temps never cross blocks.
+// an inclusive range stops before stepping past its end, so ..=max does not wrap
+static bool lower_for(Lowerer *lowerer, const AstStmt *stmt) {
+    Type type = stmt->as.for_stmt.start->type;
+    IrOperand start;
+    IrOperand end;
+    IrSlotRef end_slot;
+    IrSlotRef var_slot;
+
+    if (!lower_expr(lowerer, stmt->as.for_stmt.start, &start) ||
+        !lower_expr(lowerer, stmt->as.for_stmt.end, &end) ||
+        !hidden_slot(lowerer, type, &end_slot))
+        return false;
+
+    size_t mark = lowerer->binding_count;
+    lowerer->scope_depth++;
+    bool ok = declare_slot(lowerer, stmt->as.for_stmt.var, type, &var_slot);
+    lowerer->scope_depth--;
+
+    // only ..= needs a step block that checks for the end before adding one
+    bool inclusive = stmt->as.for_stmt.inclusive;
+    uint32_t cond_block, body_block, step_block, inc_block, exit_block;
+    ok = ok && new_block(lowerer, &cond_block) && new_block(lowerer, &body_block) &&
+         (!inclusive || new_block(lowerer, &step_block)) && new_block(lowerer, &inc_block) &&
+         new_block(lowerer, &exit_block) &&
+         emit(lowerer, (IrInstr){.op = IR_STORE, .slot = end_slot, .a = end}) &&
+         emit(lowerer, (IrInstr){.op = IR_STORE, .slot = var_slot, .a = start}) &&
+         emit(lowerer, (IrInstr){.op = IR_JMP, .then_block = cond_block});
+    if (!ok)
+        return false;
+    if (!inclusive)
+        step_block = inc_block;
+
+    lowerer->block = cond_block;
+    IrInstr load_var = {.op = IR_LOAD, .slot = var_slot, .dst = new_temp(lowerer, type)};
+    IrInstr load_end = {.op = IR_LOAD, .slot = end_slot, .dst = new_temp(lowerer, type)};
+    IrInstr compare = {.op = stmt->as.for_stmt.inclusive ? IR_LE : IR_LT, .a = load_var.dst, .b = load_end.dst};
+    compare.dst = new_temp(lowerer, TYPE_BOOL);
+    if (!emit(lowerer, load_var) || !emit(lowerer, load_end) || !emit(lowerer, compare) ||
+        !emit(lowerer, (IrInstr){.op = IR_BR, .a = compare.dst, .then_block = body_block, .else_block = exit_block}))
+        return false;
+
+    lowerer->block = body_block;
+    lowerer->scope_depth++;
+    ok = push_loop(lowerer, step_block, exit_block) && lower_stmt(lowerer, stmt->as.for_stmt.body);
+    lowerer->loop_count--;
+    lowerer->scope_depth--;
+    lowerer->binding_count = mark;
+    if (!ok)
+        return false;
+    if (!block_terminated(lowerer) && !emit(lowerer, (IrInstr){.op = IR_JMP, .then_block = step_block}))
+        return false;
+
+    if (inclusive) {
+        lowerer->block = step_block;
+        load_var.dst = new_temp(lowerer, type);
+        load_end.dst = new_temp(lowerer, type);
+        IrInstr at_end = {.op = IR_EQ, .a = load_var.dst, .b = load_end.dst, .dst = new_temp(lowerer, TYPE_BOOL)};
+        if (!emit(lowerer, load_var) || !emit(lowerer, load_end) || !emit(lowerer, at_end) ||
+            !emit(lowerer, (IrInstr){.op = IR_BR, .a = at_end.dst, .then_block = exit_block, .else_block = inc_block}))
+            return false;
+    }
+
+    lowerer->block = inc_block;
+    IrOperand one = {.kind = IR_OPERAND_INT, .type = type};
+    one.as.int_value = 1;
+    IrInstr reload = {.op = IR_LOAD, .slot = var_slot, .dst = new_temp(lowerer, type)};
+    IrInstr add = {.op = IR_ADD, .a = reload.dst, .b = one, .dst = new_temp(lowerer, type)};
+    if (!emit(lowerer, reload) || !emit(lowerer, add) ||
+        !emit(lowerer, (IrInstr){.op = IR_STORE, .slot = var_slot, .a = add.dst}) ||
+        !emit(lowerer, (IrInstr){.op = IR_JMP, .then_block = cond_block}))
         return false;
 
     lowerer->block = exit_block;
@@ -501,6 +585,9 @@ static bool lower_stmt(Lowerer *lowerer, const AstStmt *stmt) {
 
         case AST_STMT_WHILE:
             return lower_while(lowerer, stmt);
+
+        case AST_STMT_FOR:
+            return lower_for(lowerer, stmt);
 
         case AST_STMT_BREAK:
         case AST_STMT_CONTINUE:

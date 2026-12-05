@@ -234,6 +234,18 @@ static void test_number_literals(void) {
     expect_error("x: uint = -1;", "cannot negate uint");
 }
 
+static void test_for_loops(void) {
+    expect_ok("func f() { mut s = 0; for i in 0..10 { s += i; if i == 5 { break; } continue; } }");
+    expect_ok("func f(u: uint) { for i in 0..u { x: uint = i; } for j in 1..=3 { y: int = j; } }");
+    expect_ok("func f() { for i in 0..3 { for i in 0..2 { print(i); } } }");
+    expect_error("func f() { for i in 0..3 { i = 5; } }", "cannot assign to immutable 'i'");
+    expect_error("func f() { for i in 0..3 { } print(i); }", "undefined name 'i'");
+    expect_error("func f() { for i in 0.0..1.0 { } }", "for range needs int or uint, found float");
+    expect_error("func f(u: uint) { for i in -1..u { } }", "cannot negate uint");
+    expect_error("func f(u: uint, n: int) { for i in n..u { } }", "expected int, found uint");
+    expect_error("func f() { for i in 0..\"a\" { } }", "for range needs int or uint, found str");
+}
+
 static void test_error_position(void) {
     Sema sema;
     assert(!check_source("a = 1;\nprint(b);", &sema));
@@ -256,6 +268,7 @@ int main(void) {
     test_chars();
     test_conversions();
     test_number_literals();
+    test_for_loops();
     test_error_position();
 
     printf("sema tests passed\n");
