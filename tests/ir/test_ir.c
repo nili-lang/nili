@@ -328,6 +328,20 @@ static void test_short_circuit(void) {
     );
 }
 
+static void test_compound_assign(void) {
+    expect_ir(
+        "func f() { mut u: uint = 10; u -= 3; }",
+        "func f()\n"
+        "  slot u: uint\n"
+        "bb0:\n"
+        "  store u, 10\n"
+        "  %0: uint = load u\n"
+        "  %1: uint = sub %0, 3\n"
+        "  store u, %1\n"
+        "  ret\n"
+    );
+}
+
 int main(void) {
     test_return_constant();
     test_globals_and_init();
@@ -340,6 +354,7 @@ int main(void) {
     test_top_level_if();
     test_while_loop();
     test_short_circuit();
+    test_compound_assign();
 
     printf("ir tests passed\n");
     return 0;

@@ -188,6 +188,19 @@ static void test_logical(void) {
     expect_error("x = -true;", "cannot negate bool");
 }
 
+static void test_compound_assign(void) {
+    expect_ok("mut x = 1; x += 2; x -= 1; x *= 3; x /= 2; x %= 5;");
+    expect_ok("mut u: uint = 1; u += 2; mut f = 1.5; f *= 2.0;");
+    expect_ok("func f(n: int) { mut total = 0; total += n; }");
+    expect_error("x = 1; x += 1;", "cannot assign to immutable 'x'");
+    expect_error("y += 1;", "undefined name 'y'");
+    expect_error("mut s = \"a\"; s += \"b\";", "operator not supported for str");
+    expect_error("mut b = true; b += true;", "operator not supported for bool");
+    expect_error("mut x = 1; x += 1.5;", "expected int, found float");
+    expect_error("func f() { } f += 1;", "cannot assign to function 'f'");
+    expect_error("mut x = 1; (x + 1) += 1;", "invalid assignment target");
+}
+
 static void test_error_position(void) {
     Sema sema;
     assert(!check_source("a = 1;\nprint(b);", &sema));
@@ -206,6 +219,7 @@ int main(void) {
     test_assignment_flag();
     test_loops();
     test_logical();
+    test_compound_assign();
     test_error_position();
 
     printf("sema tests passed\n");

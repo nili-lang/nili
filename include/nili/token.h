@@ -52,6 +52,13 @@ typedef enum {
     TOKEN_LESS_EQUAL,
     TOKEN_GREATER_EQUAL,
 
+    // Compound assignment
+    TOKEN_PLUS_EQUAL,
+    TOKEN_MINUS_EQUAL,
+    TOKEN_STAR_EQUAL,
+    TOKEN_SLASH_EQUAL,
+    TOKEN_PERCENT_EQUAL,
+
     // Logical operators
     TOKEN_AND_AND,
     TOKEN_PIPE_PIPE,

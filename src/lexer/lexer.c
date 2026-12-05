@@ -237,6 +237,10 @@ Token lexer_next(Lexer *lexer) {
 
     switch (c) {
         case '+':
+            if (match(lexer, '='))
+                return make_token(lexer, TOKEN_PLUS_EQUAL,
+                    lexer->source + start_pos, 2, line, column);
+
             return make_token(lexer, TOKEN_PLUS,
                 lexer->source + start_pos, 1, line, column);
 
@@ -245,10 +249,18 @@ Token lexer_next(Lexer *lexer) {
                 return make_token(lexer, TOKEN_ARROW,
                     lexer->source + start_pos, 2, line, column);
 
+            if (match(lexer, '='))
+                return make_token(lexer, TOKEN_MINUS_EQUAL,
+                    lexer->source + start_pos, 2, line, column);
+
             return make_token(lexer, TOKEN_MINUS,
                 lexer->source + start_pos, 1, line, column);
 
         case '*':
+            if (match(lexer, '='))
+                return make_token(lexer, TOKEN_STAR_EQUAL,
+                    lexer->source + start_pos, 2, line, column);
+
             return make_token(lexer, TOKEN_STAR,
                 lexer->source + start_pos, 1, line, column);
 
@@ -260,10 +272,18 @@ Token lexer_next(Lexer *lexer) {
                 return lexer_next(lexer);
             }
 
+            if (match(lexer, '='))
+                return make_token(lexer, TOKEN_SLASH_EQUAL,
+                    lexer->source + start_pos, 2, line, column);
+
             return make_token(lexer, TOKEN_SLASH,
                 lexer->source + start_pos, 1, line, column);
 
         case '%':
+            if (match(lexer, '='))
+                return make_token(lexer, TOKEN_PERCENT_EQUAL,
+                    lexer->source + start_pos, 2, line, column);
+
             return make_token(lexer, TOKEN_PERCENT,
                 lexer->source + start_pos, 1, line, column);
 

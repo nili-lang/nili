@@ -597,11 +597,48 @@ static AstStmt *parse_return_stmt(Parser *parser, Token start_tok) {
     return stmt;
 }
 
+static bool is_assign_op(TokenType type) {
+    return type == TOKEN_EQUAL || type == TOKEN_PLUS_EQUAL || type == TOKEN_MINUS_EQUAL ||
+           type == TOKEN_STAR_EQUAL || type == TOKEN_SLASH_EQUAL || type == TOKEN_PERCENT_EQUAL;
+}
+
+static AstStmt *parse_assign(Parser *parser, AstExpr *target, Token start_tok) {
+    TokenType op = parser->previous.type;
+    AstExpr *value = parse_expression(parser);
+    if (!value) {
+        ast_expr_free(target);
+        return NULL;
+    }
+
+    if (!consume(parser, TOKEN_SEMICOLON, "expected ';' after assignment")) {
+        ast_expr_free(target);
+        ast_expr_free(value);
+        return NULL;
+    }
+
+    AstStmt *stmt = alloc_stmt(parser, AST_STMT_ASSIGN, start_tok);
+    if (!stmt) {
+        ast_expr_free(target);
+        ast_expr_free(value);
+        return NULL;
+    }
+
+    stmt->as.assign.op = op;
+    stmt->as.assign.target = target;
+    stmt->as.assign.value = value;
+    return stmt;
+}
+
 static AstStmt *parse_expr_stmt(Parser *parser) {
     Token start_tok = parser->current;
     AstExpr *expr = parse_expression(parser);
     if (!expr)
         return NULL;
+
+    if (is_assign_op(parser->current.type)) {
+        advance_token(parser);
+        return parse_assign(parser, expr, start_tok);
+    }
 
     if (!consume(parser, TOKEN_SEMICOLON, "expected ';' after expression")) {
         ast_expr_free(expr);

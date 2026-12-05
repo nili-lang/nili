@@ -343,6 +343,38 @@ static bool lower_var_decl(Lowerer *lowerer, const AstStmt *stmt) {
     return emit(lowerer, instr);
 }
 
+static IrOp compound_op(TokenType op) {
+    switch (op) {
+        case TOKEN_PLUS_EQUAL: return IR_ADD;
+        case TOKEN_MINUS_EQUAL: return IR_SUB;
+        case TOKEN_STAR_EQUAL: return IR_MUL;
+        case TOKEN_SLASH_EQUAL: return IR_DIV;
+        default: return IR_REM;
+    }
+}
+
+// the value runs first, then the target is read for compound ops
+static bool lower_assign(Lowerer *lowerer, const AstStmt *stmt) {
+    const AstExpr *target = stmt->as.assign.target;
+    IrInstr store = {.op = IR_STORE, .slot = lookup(lowerer, target->as.ident.name)};
+    IrOperand value;
+
+    if (!lower_expr(lowerer, stmt->as.assign.value, &value))
+        return false;
+
+    if (stmt->as.assign.op == TOKEN_EQUAL) {
+        store.a = value;
+        return emit(lowerer, store);
+    }
+
+    IrInstr load = {.op = IR_LOAD, .slot = store.slot, .dst = new_temp(lowerer, target->type)};
+    IrInstr op = {.op = compound_op(stmt->as.assign.op), .a = load.dst, .b = value};
+    op.dst = new_temp(lowerer, target->type);
+    store.a = op.dst;
+
+    return emit(lowerer, load) && emit(lowerer, op) && emit(lowerer, store);
+}
+
 static bool lower_block(Lowerer *lowerer, const AstStmt *stmt) {
     size_t mark = lowerer->binding_count;
     lowerer->scope_depth++;
@@ -456,6 +488,9 @@ static bool lower_stmt(Lowerer *lowerer, const AstStmt *stmt) {
         case AST_STMT_BREAK:
         case AST_STMT_CONTINUE:
             return lower_jump(lowerer, stmt);
+
+        case AST_STMT_ASSIGN:
+            return lower_assign(lowerer, stmt);
 
         case AST_STMT_RETURN: {
             IrInstr instr = {.op = IR_RET};

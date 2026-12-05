@@ -63,6 +63,11 @@ void ast_stmt_free(AstStmt *stmt) {
         case AST_STMT_CONTINUE:
             break;
 
+        case AST_STMT_ASSIGN:
+            ast_expr_free(stmt->as.assign.target);
+            ast_expr_free(stmt->as.assign.value);
+            break;
+
         case AST_STMT_RETURN:
             ast_expr_free(stmt->as.ret.value);
             break;
@@ -200,6 +205,12 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
 
         case AST_STMT_CONTINUE:
             fputs("continue\n", out);
+            break;
+
+        case AST_STMT_ASSIGN:
+            fprintf(out, "assign %s\n", token_type_name(stmt->as.assign.op));
+            print_expr(out, stmt->as.assign.target, depth + 1);
+            print_expr(out, stmt->as.assign.value, depth + 1);
             break;
 
         case AST_STMT_RETURN:

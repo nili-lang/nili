@@ -345,6 +345,7 @@ static bool stmt_returns(const AstStmt *stmt) {
 
         // shortcut: a loop never counts as returning, even `while true`
         case AST_STMT_WHILE:
+        case AST_STMT_ASSIGN:
         case AST_STMT_BREAK:
         case AST_STMT_CONTINUE:
         case AST_STMT_VAR_DECL:
@@ -399,6 +400,43 @@ static bool check_var_decl(Sema *sema, Scope *scope, AstStmt *stmt) {
         type = value->type;
 
     return scope_add(sema, scope, name, stmt->as.var_decl.is_mutable, type);
+}
+
+// the value is checked before the target, which is also the order they run in
+static bool check_assign(Sema *sema, Scope *scope, AstStmt *stmt) {
+    AstExpr *target = stmt->as.assign.target;
+
+    if (target->kind != AST_EXPR_IDENT) {
+        set_error(sema, target->line, target->column, "invalid assignment target");
+        return false;
+    }
+
+    Token name = target->as.ident.name;
+    Symbol *symbol = lookup(scope, name);
+
+    if (!symbol) {
+        set_error(sema, name.line, name.column, "undefined name '%.*s'", (int)name.length, name.start);
+        return false;
+    }
+
+    if (symbol->type == TYPE_FUNC) {
+        set_error(sema, name.line, name.column, "cannot assign to function '%.*s'", (int)name.length, name.start);
+        return false;
+    }
+
+    if (!symbol->is_mutable) {
+        set_error(sema, name.line, name.column, "cannot assign to immutable '%.*s'", (int)name.length, name.start);
+        return false;
+    }
+
+    target->type = symbol->type;
+
+    if (stmt->as.assign.op != TOKEN_EQUAL && !is_numeric(symbol->type)) {
+        set_error(sema, stmt->line, stmt->column, "operator not supported for %s", type_name(symbol->type));
+        return false;
+    }
+
+    return check_value(sema, scope, stmt->as.assign.value, symbol->type);
 }
 
 static bool check_func_body(Sema *sema, Scope *scope, AstStmt *stmt) {
@@ -522,6 +560,9 @@ static bool check_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current_ret
         case AST_STMT_BREAK:
         case AST_STMT_CONTINUE:
             return check_jump(sema, stmt);
+
+        case AST_STMT_ASSIGN:
+            return check_assign(sema, scope, stmt);
 
         case AST_STMT_RETURN:
             return check_return(sema, scope, stmt, current_return);

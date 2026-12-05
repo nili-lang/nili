@@ -232,6 +232,37 @@ static void test_logical_precedence(void) {
     ast_program_free(program);
 }
 
+static void test_compound_assign(void) {
+    const char *source = "x += 1 + 2; (y) = 3;";
+
+    Lexer lexer;
+    lexer_init(&lexer, source);
+    Parser parser;
+    parser_init(&parser, &lexer);
+    AstProgram *program = parser_parse(&parser);
+    assert(program != NULL);
+    assert(program->count == 2);
+
+    AstStmt *add = program->stmts[0];
+    assert(add->kind == AST_STMT_ASSIGN);
+    assert(add->as.assign.op == TOKEN_PLUS_EQUAL);
+    assert(add->as.assign.target->kind == AST_EXPR_IDENT);
+    assert(add->as.assign.value->kind == AST_EXPR_BINARY);
+
+    AstStmt *plain = program->stmts[1];
+    assert(plain->kind == AST_STMT_ASSIGN);
+    assert(plain->as.assign.op == TOKEN_EQUAL);
+
+    ast_program_free(program);
+
+    Lexer l2;
+    lexer_init(&l2, "x -= 1");
+    Parser p2;
+    parser_init(&p2, &l2);
+    assert(parser_parse(&p2) == NULL);
+    assert(strcmp(p2.error_message, "expected ';' after assignment") == 0);
+}
+
 static void test_ast_print(void) {
     const char *source =
         "mut x: int = 1 + 2;\n"
@@ -285,6 +316,7 @@ int main(void) {
     test_if_else();
     test_while_break_continue();
     test_logical_precedence();
+    test_compound_assign();
     test_ast_print();
 
     printf("parser tests passed\n");
