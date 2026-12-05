@@ -1,0 +1,503 @@
+#include <nili/ir.h>
+
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    Token name;
+    IrSlotRef ref;
+} Binding;
+
+typedef struct {
+    IrModule *module;
+    size_t func;
+    uint32_t block;
+    size_t scope_depth;
+    bool has_init;
+    size_t init_func;
+    uint32_t init_block;
+
+    Binding *bindings;
+    size_t binding_count;
+    size_t binding_capacity;
+} Lowerer;
+
+static bool grow(void **items, size_t *capacity, size_t count, size_t item_size) {
+    if (count < *capacity)
+        return true;
+
+    size_t new_cap = *capacity == 0 ? 8 : *capacity * 2;
+    void *grown = realloc(*items, new_cap * item_size);
+    if (!grown)
+        return false;
+
+    *items = grown;
+    *capacity = new_cap;
+    return true;
+}
+
+static bool same_name(Token a, Token b) {
+    return a.length == b.length && memcmp(a.start, b.start, a.length) == 0;
+}
+
+static IrFunction *current_func(Lowerer *lowerer) {
+    return &lowerer->module->funcs[lowerer->func];
+}
+
+static bool new_block(Lowerer *lowerer, uint32_t *out) {
+    IrFunction *func = current_func(lowerer);
+    if (!grow((void **)&func->blocks, &func->block_capacity, func->block_count, sizeof(IrBlock)))
+        return false;
+
+    func->blocks[func->block_count] = (IrBlock){0};
+    *out = (uint32_t)func->block_count++;
+    return true;
+}
+
+static bool is_terminator(IrOp op) {
+    return op == IR_RET || op == IR_JMP || op == IR_BR || op == IR_UNREACHABLE;
+}
+
+static bool block_terminated(Lowerer *lowerer) {
+    IrBlock *block = &current_func(lowerer)->blocks[lowerer->block];
+    return block->count > 0 && is_terminator(block->instrs[block->count - 1].op);
+}
+
+static bool emit(Lowerer *lowerer, IrInstr instr) {
+    // code after a return still needs a block, it just never runs
+    if (block_terminated(lowerer) && !new_block(lowerer, &lowerer->block))
+        return false;
+
+    IrBlock *block = &current_func(lowerer)->blocks[lowerer->block];
+    if (!grow((void **)&block->instrs, &block->capacity, block->count, sizeof(IrInstr)))
+        return false;
+
+    block->instrs[block->count++] = instr;
+    return true;
+}
+
+static IrOperand new_temp(Lowerer *lowerer, Type type) {
+    IrOperand temp = {.kind = IR_OPERAND_TEMP, .type = type};
+    temp.as.index = current_func(lowerer)->temp_count++;
+    return temp;
+}
+
+static uint32_t slot_version(const IrSlot *slots, size_t count, Token name) {
+    uint32_t version = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (same_name(slots[i].name, name))
+            version++;
+    }
+    return version;
+}
+
+static bool bind(Lowerer *lowerer, Token name, IrSlotRef ref) {
+    if (!grow((void **)&lowerer->bindings, &lowerer->binding_capacity, lowerer->binding_count, sizeof(Binding)))
+        return false;
+
+    lowerer->bindings[lowerer->binding_count++] = (Binding){name, ref};
+    return true;
+}
+
+static bool declare_slot(Lowerer *lowerer, Token name, Type type, IrSlotRef *out) {
+    IrModule *module = lowerer->module;
+    IrSlot **slots;
+    size_t *count;
+    size_t *capacity;
+
+    if (lowerer->scope_depth == 0) {
+        slots = &module->globals;
+        count = &module->global_count;
+        capacity = &module->global_capacity;
+    } else {
+        IrFunction *func = current_func(lowerer);
+        slots = &func->slots;
+        count = &func->slot_count;
+        capacity = &func->slot_capacity;
+    }
+
+    if (!grow((void **)slots, capacity, *count, sizeof(IrSlot)))
+        return false;
+
+    (*slots)[*count] = (IrSlot){name, slot_version(*slots, *count, name), type};
+    *out = (IrSlotRef){lowerer->scope_depth == 0, (uint32_t)(*count)++};
+    return bind(lowerer, name, *out);
+}
+
+// sema already resolved every name, so this always finds one
+static IrSlotRef lookup(Lowerer *lowerer, Token name) {
+    for (size_t i = lowerer->binding_count; i > 0; i--) {
+        if (same_name(lowerer->bindings[i - 1].name, name))
+            return lowerer->bindings[i - 1].ref;
+    }
+
+    return (IrSlotRef){0};
+}
+
+static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out);
+
+static uint64_t parse_int(Token token) {
+    uint64_t value = 0;
+    for (size_t i = 0; i < token.length; i++)
+        value = value * 10 + (uint64_t)(token.start[i] - '0');
+    return value;
+}
+
+static bool parse_float(Token token, double *out) {
+    char *text = malloc(token.length + 1);
+    if (!text)
+        return false;
+
+    memcpy(text, token.start, token.length);
+    text[token.length] = '\0';
+    *out = strtod(text, NULL);
+    free(text);
+    return true;
+}
+
+static IrOp binary_op(TokenType op) {
+    switch (op) {
+        case TOKEN_PLUS: return IR_ADD;
+        case TOKEN_MINUS: return IR_SUB;
+        case TOKEN_STAR: return IR_MUL;
+        case TOKEN_SLASH: return IR_DIV;
+        case TOKEN_PERCENT: return IR_REM;
+        case TOKEN_EQUAL_EQUAL: return IR_EQ;
+        case TOKEN_BANG_EQUAL: return IR_NE;
+        case TOKEN_LESS: return IR_LT;
+        case TOKEN_LESS_EQUAL: return IR_LE;
+        case TOKEN_GREATER: return IR_GT;
+        default: return IR_GE;
+    }
+}
+
+static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
+    IrInstr instr = {.op = IR_CALL, .is_builtin = true};
+    Token name = expr->as.call.callee->as.ident.name;
+    IrModule *module = lowerer->module;
+
+    // a user function wins over the builtin it overrides with ikwid
+    for (size_t i = 0; i < module->func_count; i++) {
+        if (!module->funcs[i].is_init && same_name(module->funcs[i].name, name)) {
+            instr.is_builtin = false;
+            instr.func = (uint32_t)i;
+            break;
+        }
+    }
+
+    size_t arg_count = expr->as.call.arg_count;
+    if (arg_count > 0) {
+        instr.args = calloc(arg_count, sizeof(IrOperand));
+        if (!instr.args)
+            return false;
+    }
+    instr.arg_count = arg_count;
+
+    for (size_t i = 0; i < arg_count; i++) {
+        if (!lower_expr(lowerer, expr->as.call.args[i], &instr.args[i])) {
+            free(instr.args);
+            return false;
+        }
+    }
+
+    instr.dst = expr->type == TYPE_VOID ? (IrOperand){0} : new_temp(lowerer, expr->type);
+
+    if (!emit(lowerer, instr)) {
+        free(instr.args);
+        return false;
+    }
+
+    *out = instr.dst;
+    return true;
+}
+
+static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
+    switch (expr->kind) {
+        case AST_EXPR_INT:
+            *out = (IrOperand){.kind = IR_OPERAND_INT, .type = expr->type};
+            out->as.int_value = parse_int(expr->as.literal.token);
+            return true;
+
+        case AST_EXPR_FLOAT:
+            *out = (IrOperand){.kind = IR_OPERAND_FLOAT, .type = TYPE_FLOAT};
+            return parse_float(expr->as.literal.token, &out->as.float_value);
+
+        case AST_EXPR_STRING: {
+            Token token = expr->as.literal.token;
+            *out = (IrOperand){.kind = IR_OPERAND_STR, .type = TYPE_STR};
+            out->as.str = token;
+            out->as.str.start = token.start + 1;
+            out->as.str.length = token.length - 2;
+            return true;
+        }
+
+        case AST_EXPR_BOOL:
+            *out = (IrOperand){.kind = IR_OPERAND_BOOL, .type = TYPE_BOOL};
+            out->as.bool_value = expr->as.literal.token.type == TOKEN_KW_TRUE;
+            return true;
+
+        case AST_EXPR_IDENT: {
+            IrInstr instr = {.op = IR_LOAD, .slot = lookup(lowerer, expr->as.ident.name)};
+            instr.dst = new_temp(lowerer, expr->type);
+            *out = instr.dst;
+            return emit(lowerer, instr);
+        }
+
+        case AST_EXPR_UNARY: {
+            IrInstr instr = {.op = IR_NEG};
+            if (!lower_expr(lowerer, expr->as.unary.operand, &instr.a))
+                return false;
+            instr.dst = new_temp(lowerer, expr->type);
+            *out = instr.dst;
+            return emit(lowerer, instr);
+        }
+
+        case AST_EXPR_BINARY: {
+            IrInstr instr = {.op = binary_op(expr->as.binary.op)};
+            if (!lower_expr(lowerer, expr->as.binary.left, &instr.a) ||
+                !lower_expr(lowerer, expr->as.binary.right, &instr.b))
+                return false;
+            instr.dst = new_temp(lowerer, expr->type);
+            *out = instr.dst;
+            return emit(lowerer, instr);
+        }
+
+        case AST_EXPR_CALL:
+            return lower_call(lowerer, expr, out);
+    }
+
+    return true;
+}
+
+static bool lower_stmt(Lowerer *lowerer, const AstStmt *stmt);
+
+static bool lower_var_decl(Lowerer *lowerer, const AstStmt *stmt) {
+    IrInstr instr = {.op = IR_STORE};
+    if (!lower_expr(lowerer, stmt->as.var_decl.value, &instr.a))
+        return false;
+
+    // the value is lowered first so `mut x = x + 1` reads the outer x
+    if (stmt->as.var_decl.is_assignment)
+        instr.slot = lookup(lowerer, stmt->as.var_decl.name);
+    else if (!declare_slot(lowerer, stmt->as.var_decl.name, stmt->as.var_decl.value->type, &instr.slot))
+        return false;
+
+    return emit(lowerer, instr);
+}
+
+static bool lower_block(Lowerer *lowerer, const AstStmt *stmt) {
+    size_t mark = lowerer->binding_count;
+    lowerer->scope_depth++;
+
+    bool ok = true;
+    for (size_t i = 0; ok && i < stmt->as.block.count; i++)
+        ok = lower_stmt(lowerer, stmt->as.block.stmts[i]);
+
+    lowerer->scope_depth--;
+    lowerer->binding_count = mark;
+    return ok;
+}
+
+static bool lower_if(Lowerer *lowerer, const AstStmt *stmt) {
+    IrInstr br = {.op = IR_BR};
+    if (!lower_expr(lowerer, stmt->as.if_stmt.condition, &br.a))
+        return false;
+
+    uint32_t then_block;
+    uint32_t merge_block;
+    uint32_t else_block;
+
+    if (!new_block(lowerer, &then_block))
+        return false;
+    if (stmt->as.if_stmt.else_branch && !new_block(lowerer, &else_block))
+        return false;
+    if (!new_block(lowerer, &merge_block))
+        return false;
+    if (!stmt->as.if_stmt.else_branch)
+        else_block = merge_block;
+
+    br.then_block = then_block;
+    br.else_block = else_block;
+    if (!emit(lowerer, br))
+        return false;
+
+    IrInstr jmp = {.op = IR_JMP, .then_block = merge_block};
+
+    lowerer->block = then_block;
+    if (!lower_stmt(lowerer, stmt->as.if_stmt.then_branch))
+        return false;
+    if (!block_terminated(lowerer) && !emit(lowerer, jmp))
+        return false;
+
+    if (stmt->as.if_stmt.else_branch) {
+        lowerer->block = else_block;
+        if (!lower_stmt(lowerer, stmt->as.if_stmt.else_branch))
+            return false;
+        if (!block_terminated(lowerer) && !emit(lowerer, jmp))
+            return false;
+    }
+
+    lowerer->block = merge_block;
+    return true;
+}
+
+static bool lower_stmt(Lowerer *lowerer, const AstStmt *stmt) {
+    switch (stmt->kind) {
+        case AST_STMT_VAR_DECL:
+            return lower_var_decl(lowerer, stmt);
+
+        case AST_STMT_FUNC_DECL:
+            // top level only, handled by lower_func
+            return true;
+
+        case AST_STMT_IF:
+            return lower_if(lowerer, stmt);
+
+        case AST_STMT_RETURN: {
+            IrInstr instr = {.op = IR_RET};
+            if (stmt->as.ret.value && !lower_expr(lowerer, stmt->as.ret.value, &instr.a))
+                return false;
+            return emit(lowerer, instr);
+        }
+
+        case AST_STMT_EXPR: {
+            IrOperand ignored;
+            return lower_expr(lowerer, stmt->as.expr.expr, &ignored);
+        }
+
+        case AST_STMT_BLOCK:
+            return lower_block(lowerer, stmt);
+    }
+
+    return true;
+}
+
+static bool finish_func(Lowerer *lowerer) {
+    if (block_terminated(lowerer))
+        return true;
+
+    // sema made sure non void functions return on every path
+    IrOp op = current_func(lowerer)->return_type == TYPE_VOID ? IR_RET : IR_UNREACHABLE;
+    return emit(lowerer, (IrInstr){.op = op});
+}
+
+static bool lower_func(Lowerer *lowerer, size_t index, const AstStmt *stmt) {
+    lowerer->func = index;
+    if (!new_block(lowerer, &lowerer->block))
+        return false;
+
+    size_t mark = lowerer->binding_count;
+    lowerer->scope_depth = 1;
+
+    bool ok = true;
+    for (size_t i = 0; ok && i < stmt->as.func_decl.param_count; i++) {
+        IrInstr store = {.op = IR_STORE};
+        store.a = (IrOperand){.kind = IR_OPERAND_PARAM, .type = current_func(lowerer)->param_types[i]};
+        store.a.as.index = (uint32_t)i;
+
+        ok = declare_slot(lowerer, stmt->as.func_decl.params[i].name, store.a.type, &store.slot) &&
+             emit(lowerer, store);
+    }
+
+    if (ok)
+        ok = lower_stmt(lowerer, stmt->as.func_decl.body) && finish_func(lowerer);
+
+    lowerer->scope_depth = 0;
+    lowerer->binding_count = mark;
+    return ok;
+}
+
+static bool add_func(IrModule *module, IrFunction func) {
+    if (!grow((void **)&module->funcs, &module->func_capacity, module->func_count, sizeof(IrFunction)))
+        return false;
+
+    module->funcs[module->func_count++] = func;
+    return true;
+}
+
+static bool declare_func(IrModule *module, const AstStmt *stmt) {
+    IrFunction func = {.name = stmt->as.func_decl.name, .return_type = TYPE_VOID};
+
+    if (stmt->as.func_decl.has_return_type)
+        type_from_token(stmt->as.func_decl.return_type.type, &func.return_type);
+
+    func.param_count = stmt->as.func_decl.param_count;
+    if (func.param_count > 0) {
+        func.param_types = malloc(func.param_count * sizeof(Type));
+        if (!func.param_types)
+            return false;
+
+        for (size_t i = 0; i < func.param_count; i++)
+            type_from_token(stmt->as.func_decl.params[i].type_name.type, &func.param_types[i]);
+    }
+
+    if (!add_func(module, func)) {
+        free(func.param_types);
+        return false;
+    }
+
+    return true;
+}
+
+// top level code that is not a function runs in .init before main
+static bool enter_init(Lowerer *lowerer) {
+    if (!lowerer->has_init) {
+        Token name = {TOKEN_IDENTIFIER, ".init", 5, 0, 0};
+        IrFunction init = {.name = name, .is_init = true, .return_type = TYPE_VOID};
+
+        if (!add_func(lowerer->module, init))
+            return false;
+
+        lowerer->has_init = true;
+        lowerer->init_func = lowerer->module->func_count - 1;
+        lowerer->func = lowerer->init_func;
+        return new_block(lowerer, &lowerer->block);
+    }
+
+    lowerer->func = lowerer->init_func;
+    lowerer->block = lowerer->init_block;
+    return true;
+}
+
+static bool lower_program(Lowerer *lowerer, const AstProgram *program) {
+    for (size_t i = 0; i < program->count; i++) {
+        if (program->stmts[i]->kind == AST_STMT_FUNC_DECL && !declare_func(lowerer->module, program->stmts[i]))
+            return false;
+    }
+
+    size_t func_index = 0;
+    for (size_t i = 0; i < program->count; i++) {
+        const AstStmt *stmt = program->stmts[i];
+
+        if (stmt->kind == AST_STMT_FUNC_DECL) {
+            if (!lower_func(lowerer, func_index++, stmt))
+                return false;
+        } else {
+            if (!enter_init(lowerer) || !lower_stmt(lowerer, stmt))
+                return false;
+            lowerer->init_block = lowerer->block;
+        }
+    }
+
+    if (lowerer->has_init)
+        return enter_init(lowerer) && finish_func(lowerer);
+
+    return true;
+}
+
+IrModule *ir_lower(const AstProgram *program) {
+    IrModule *module = calloc(1, sizeof(IrModule));
+    if (!module)
+        return NULL;
+
+    Lowerer lowerer = {.module = module};
+    bool ok = lower_program(&lowerer, program);
+    free(lowerer.bindings);
+
+    if (!ok) {
+        ir_module_free(module);
+        return NULL;
+    }
+
+    return module;
+}

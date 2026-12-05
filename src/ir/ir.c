@@ -1,0 +1,233 @@
+#include <nili/ir.h>
+
+#include <inttypes.h>
+#include <stdlib.h>
+#include <string.h>
+
+void ir_module_free(IrModule *module) {
+    if (!module)
+        return;
+
+    for (size_t f = 0; f < module->func_count; f++) {
+        IrFunction *func = &module->funcs[f];
+
+        for (size_t b = 0; b < func->block_count; b++) {
+            IrBlock *block = &func->blocks[b];
+            for (size_t i = 0; i < block->count; i++)
+                free(block->instrs[i].args);
+            free(block->instrs);
+        }
+
+        free(func->blocks);
+        free(func->slots);
+        free(func->param_types);
+    }
+
+    free(module->funcs);
+    free(module->globals);
+    free(module);
+}
+
+static const char *op_name(IrOp op) {
+    switch (op) {
+        case IR_LOAD: return "load";
+        case IR_STORE: return "store";
+        case IR_NEG: return "neg";
+        case IR_ADD: return "add";
+        case IR_SUB: return "sub";
+        case IR_MUL: return "mul";
+        case IR_DIV: return "div";
+        case IR_REM: return "rem";
+        case IR_EQ: return "eq";
+        case IR_NE: return "ne";
+        case IR_LT: return "lt";
+        case IR_LE: return "le";
+        case IR_GT: return "gt";
+        case IR_GE: return "ge";
+        case IR_CALL: return "call";
+        case IR_RET: return "ret";
+        case IR_JMP: return "jmp";
+        case IR_BR: return "br";
+        case IR_UNREACHABLE: return "unreachable";
+    }
+
+    return "?";
+}
+
+static void print_token(FILE *out, Token token) {
+    fprintf(out, "%.*s", (int)token.length, token.start);
+}
+
+static void print_float(FILE *out, double value) {
+    char text[64];
+    snprintf(text, sizeof(text), "%.17g", value);
+
+    // keep floats looking like floats so 1.0 doesnt print as 1
+    fputs(text, out);
+    if (!strpbrk(text, ".eni"))
+        fputs(".0", out);
+}
+
+static void print_operand(FILE *out, IrOperand operand) {
+    switch (operand.kind) {
+        case IR_OPERAND_NONE:
+            break;
+        case IR_OPERAND_TEMP:
+            fprintf(out, "%%%" PRIu32, operand.as.index);
+            break;
+        case IR_OPERAND_PARAM:
+            fprintf(out, "arg%" PRIu32, operand.as.index);
+            break;
+        case IR_OPERAND_INT:
+            fprintf(out, "%" PRIu64, operand.as.int_value);
+            break;
+        case IR_OPERAND_FLOAT:
+            print_float(out, operand.as.float_value);
+            break;
+        case IR_OPERAND_BOOL:
+            fputs(operand.as.bool_value ? "true" : "false", out);
+            break;
+        case IR_OPERAND_STR:
+            fputc('"', out);
+            print_token(out, operand.as.str);
+            fputc('"', out);
+            break;
+    }
+}
+
+static void print_slot_name(FILE *out, IrSlot slot) {
+    print_token(out, slot.name);
+    if (slot.version > 0)
+        fprintf(out, ".%" PRIu32, slot.version);
+}
+
+static void print_slot(FILE *out, const IrModule *module, const IrFunction *func, IrSlotRef ref) {
+    if (ref.is_global) {
+        fputc('@', out);
+        print_slot_name(out, module->globals[ref.index]);
+    } else {
+        print_slot_name(out, func->slots[ref.index]);
+    }
+}
+
+static void print_instr(FILE *out, const IrModule *module, const IrFunction *func, const IrInstr *instr) {
+    fputs("  ", out);
+
+    if (instr->dst.kind != IR_OPERAND_NONE) {
+        print_operand(out, instr->dst);
+        fprintf(out, ": %s = ", type_name(instr->dst.type));
+    }
+
+    fputs(op_name(instr->op), out);
+
+    switch (instr->op) {
+        case IR_LOAD:
+            fputc(' ', out);
+            print_slot(out, module, func, instr->slot);
+            break;
+
+        case IR_STORE:
+            fputc(' ', out);
+            print_slot(out, module, func, instr->slot);
+            fputs(", ", out);
+            print_operand(out, instr->a);
+            break;
+
+        case IR_NEG:
+        case IR_RET:
+            if (instr->a.kind != IR_OPERAND_NONE) {
+                fputc(' ', out);
+                print_operand(out, instr->a);
+            }
+            break;
+
+        case IR_ADD:
+        case IR_SUB:
+        case IR_MUL:
+        case IR_DIV:
+        case IR_REM:
+        case IR_EQ:
+        case IR_NE:
+        case IR_LT:
+        case IR_LE:
+        case IR_GT:
+        case IR_GE:
+            fputc(' ', out);
+            print_operand(out, instr->a);
+            fputs(", ", out);
+            print_operand(out, instr->b);
+            break;
+
+        case IR_CALL:
+            if (instr->is_builtin) {
+                fputs(" builtin print(", out);
+            } else {
+                fputs(" @", out);
+                print_token(out, module->funcs[instr->func].name);
+                fputc('(', out);
+            }
+            for (size_t i = 0; i < instr->arg_count; i++) {
+                if (i > 0)
+                    fputs(", ", out);
+                print_operand(out, instr->args[i]);
+            }
+            fputc(')', out);
+            break;
+
+        case IR_JMP:
+            fprintf(out, " bb%" PRIu32, instr->then_block);
+            break;
+
+        case IR_BR:
+            fputc(' ', out);
+            print_operand(out, instr->a);
+            fprintf(out, ", bb%" PRIu32 ", bb%" PRIu32, instr->then_block, instr->else_block);
+            break;
+
+        case IR_UNREACHABLE:
+            break;
+    }
+
+    fputc('\n', out);
+}
+
+static void print_func(FILE *out, const IrModule *module, const IrFunction *func) {
+    fputs("func ", out);
+    print_token(out, func->name);
+    fputc('(', out);
+    for (size_t i = 0; i < func->param_count; i++) {
+        if (i > 0)
+            fputs(", ", out);
+        fputs(type_name(func->param_types[i]), out);
+    }
+    fputc(')', out);
+    if (func->return_type != TYPE_VOID)
+        fprintf(out, " -> %s", type_name(func->return_type));
+    fputc('\n', out);
+
+    for (size_t i = 0; i < func->slot_count; i++) {
+        fputs("  slot ", out);
+        print_slot_name(out, func->slots[i]);
+        fprintf(out, ": %s\n", type_name(func->slots[i].type));
+    }
+
+    for (size_t b = 0; b < func->block_count; b++) {
+        fprintf(out, "bb%zu:\n", b);
+        for (size_t i = 0; i < func->blocks[b].count; i++)
+            print_instr(out, module, func, &func->blocks[b].instrs[i]);
+    }
+}
+
+void ir_module_print(FILE *out, const IrModule *module) {
+    for (size_t i = 0; i < module->global_count; i++) {
+        fputs("global @", out);
+        print_slot_name(out, module->globals[i]);
+        fprintf(out, ": %s\n", type_name(module->globals[i].type));
+    }
+
+    for (size_t i = 0; i < module->func_count; i++) {
+        if (i > 0 || module->global_count > 0)
+            fputc('\n', out);
+        print_func(out, module, &module->funcs[i]);
+    }
+}

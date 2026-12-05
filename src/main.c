@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <nili/ir.h>
 #include <nili/lexer.h>
 #include <nili/parser.h>
 #include <nili/sema.h>
@@ -71,7 +72,8 @@ static int tokenize(const char *path) {
     return 0;
 }
 
-static int run_frontend(const char *path, bool print_tree) {
+// mode is the flag letter: p prints the ast, c only checks, i prints the ir
+static int run_frontend(const char *path, char mode) {
     char *source = read_file(path);
 
     if (!source)
@@ -98,7 +100,7 @@ static int run_frontend(const char *path, bool print_tree) {
         return 1;
     }
 
-    if (print_tree) {
+    if (mode == 'p') {
         ast_program_print(stdout, program);
         ast_program_free(program);
         free(source);
@@ -121,21 +123,32 @@ static int run_frontend(const char *path, bool print_tree) {
         return 1;
     }
 
+    int status = 0;
+
+    if (mode == 'i') {
+        IrModule *module = ir_lower(program);
+
+        if (module) {
+            ir_module_print(stdout, module);
+            ir_module_free(module);
+        } else {
+            fprintf(stderr, "%s: out of memory\n", path);
+            status = 1;
+        }
+    }
+
     ast_program_free(program);
     free(source);
-    return 0;
+    return status;
 }
 
 int main(int argc, char **argv) {
     if (argc == 3 && strcmp(argv[1], "-t") == 0)
         return tokenize(argv[2]);
 
-    if (argc == 3 && strcmp(argv[1], "-p") == 0)
-        return run_frontend(argv[2], true);
+    if (argc == 3 && (strcmp(argv[1], "-p") == 0 || strcmp(argv[1], "-c") == 0 || strcmp(argv[1], "-i") == 0))
+        return run_frontend(argv[2], argv[1][1]);
 
-    if (argc == 3 && strcmp(argv[1], "-c") == 0)
-        return run_frontend(argv[2], false);
-
-    fprintf(stderr, "usage: nili -t|-p|-c <file>\n");
+    fprintf(stderr, "usage: nili -t|-p|-c|-i <file>\n");
     return 1;
 }

@@ -12,18 +12,25 @@ PARSER_SRC = \
 	src/parser/parser.c
 
 SEMA_SRC = \
+	src/sema/type.c \
 	src/sema/sema.c
+
+IR_SRC = \
+	src/ir/ir.c \
+	src/ir/lower.c
 
 SRC = \
 	src/main.c \
 	$(LEXER_SRC) \
 	$(PARSER_SRC) \
-	$(SEMA_SRC)
+	$(SEMA_SRC) \
+	$(IR_SRC)
 
 TARGET = build/nili
 TEST_LEXER = build/test_lexer
 TEST_PARSER = build/test_parser
 TEST_SEMA = build/test_sema
+TEST_IR = build/test_ir
 
 all: $(TARGET)
 
@@ -31,10 +38,11 @@ $(TARGET): $(SRC)
 	mkdir -p build
 	$(CC) $(CFLAGS) $(INCLUDES) $(SRC) -o $(TARGET)
 
-test: $(TEST_LEXER) $(TEST_PARSER) $(TEST_SEMA)
+test: $(TEST_LEXER) $(TEST_PARSER) $(TEST_SEMA) $(TEST_IR)
 	./$(TEST_LEXER)
 	./$(TEST_PARSER)
 	./$(TEST_SEMA)
+	./$(TEST_IR)
 
 $(TEST_LEXER): tests/lexer/test_lexer.c $(LEXER_SRC)
 	mkdir -p build
@@ -48,7 +56,11 @@ $(TEST_SEMA): tests/sema/test_sema.c $(LEXER_SRC) $(PARSER_SRC) $(SEMA_SRC)
 	mkdir -p build
 	$(CC) $(CFLAGS) $(INCLUDES) tests/sema/test_sema.c $(LEXER_SRC) $(PARSER_SRC) $(SEMA_SRC) -o $(TEST_SEMA)
 
+$(TEST_IR): tests/ir/test_ir.c $(LEXER_SRC) $(PARSER_SRC) $(SEMA_SRC) $(IR_SRC)
+	mkdir -p build
+	$(CC) $(CFLAGS) $(INCLUDES) tests/ir/test_ir.c $(LEXER_SRC) $(PARSER_SRC) $(SEMA_SRC) $(IR_SRC) -o $(TEST_IR)
+
 clean:
-	rm -f $(TARGET) $(TEST_LEXER) $(TEST_PARSER) $(TEST_SEMA)
+	rm -f $(TARGET) $(TEST_LEXER) $(TEST_PARSER) $(TEST_SEMA) $(TEST_IR)
 
 .PHONY: all test clean

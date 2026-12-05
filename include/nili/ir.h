@@ -1,0 +1,128 @@
+#ifndef NILI_IR_H
+#define NILI_IR_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#include <nili/ast.h>
+#include <nili/type.h>
+
+typedef enum {
+    IR_OPERAND_NONE,
+    IR_OPERAND_TEMP,
+    IR_OPERAND_PARAM,
+    IR_OPERAND_INT,
+    IR_OPERAND_FLOAT,
+    IR_OPERAND_BOOL,
+    IR_OPERAND_STR
+} IrOperandKind;
+
+typedef struct {
+    IrOperandKind kind;
+    Type type;
+
+    union {
+        uint32_t index;
+        uint64_t int_value;
+        double float_value;
+        bool bool_value;
+        // raw bytes between the quotes, escapes are still in there
+        Token str;
+    } as;
+} IrOperand;
+
+typedef enum {
+    IR_LOAD,
+    IR_STORE,
+    IR_NEG,
+    IR_ADD,
+    IR_SUB,
+    IR_MUL,
+    IR_DIV,
+    IR_REM,
+    IR_EQ,
+    IR_NE,
+    IR_LT,
+    IR_LE,
+    IR_GT,
+    IR_GE,
+    IR_CALL,
+    IR_RET,
+    IR_JMP,
+    IR_BR,
+    IR_UNREACHABLE
+} IrOp;
+
+typedef struct {
+    bool is_global;
+    uint32_t index;
+} IrSlotRef;
+
+typedef struct {
+    IrOp op;
+    IrOperand dst;
+    IrOperand a;
+    IrOperand b;
+    IrSlotRef slot;
+
+    // jmp and br targets
+    uint32_t then_block;
+    uint32_t else_block;
+
+    // call target, builtins live outside the module
+    bool is_builtin;
+    uint32_t func;
+    IrOperand *args;
+    size_t arg_count;
+} IrInstr;
+
+typedef struct {
+    IrInstr *instrs;
+    size_t count;
+    size_t capacity;
+} IrBlock;
+
+typedef struct {
+    Token name;
+    // counts earlier slots with the same name so shadowed ones print apart
+    uint32_t version;
+    Type type;
+} IrSlot;
+
+typedef struct {
+    Token name;
+    bool is_init;
+    Type return_type;
+
+    Type *param_types;
+    size_t param_count;
+
+    IrSlot *slots;
+    size_t slot_count;
+    size_t slot_capacity;
+
+    IrBlock *blocks;
+    size_t block_count;
+    size_t block_capacity;
+
+    uint32_t temp_count;
+} IrFunction;
+
+typedef struct {
+    IrFunction *funcs;
+    size_t func_count;
+    size_t func_capacity;
+
+    IrSlot *globals;
+    size_t global_count;
+    size_t global_capacity;
+} IrModule;
+
+// expects a program that passed sema, returns null when out of memory
+IrModule *ir_lower(const AstProgram *program);
+void ir_module_free(IrModule *module);
+void ir_module_print(FILE *out, const IrModule *module);
+
+#endif

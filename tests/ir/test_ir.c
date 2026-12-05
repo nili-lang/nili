@@ -1,0 +1,261 @@
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#include <nili/ir.h>
+#include <nili/parser.h>
+#include <nili/sema.h>
+
+static void expect_ir(const char *source, const char *expected) {
+    Lexer lexer;
+    lexer_init(&lexer, source);
+
+    Parser parser;
+    parser_init(&parser, &lexer);
+
+    AstProgram *program = parser_parse(&parser);
+    assert(program != NULL);
+
+    Sema sema;
+    assert(sema_check(&sema, program));
+
+    IrModule *module = ir_lower(program);
+    assert(module != NULL);
+
+    FILE *out = tmpfile();
+    assert(out != NULL);
+    ir_module_print(out, module);
+
+    char buffer[4096];
+    rewind(out);
+    size_t read = fread(buffer, 1, sizeof(buffer) - 1, out);
+    buffer[read] = '\0';
+    fclose(out);
+
+    if (strcmp(buffer, expected) != 0) {
+        fprintf(stderr, "expected:\n%s\ngot:\n%s\n", expected, buffer);
+        assert(0);
+    }
+
+    ir_module_free(module);
+    ast_program_free(program);
+}
+
+static void test_return_constant(void) {
+    expect_ir(
+        "func main() -> int { return 0; }",
+        "func main() -> int\n"
+        "bb0:\n"
+        "  ret 0\n"
+    );
+}
+
+static void test_globals_and_init(void) {
+    expect_ir(
+        "name = \"Tuna\";\n"
+        "mut age = 18;\n"
+        "age = age + 1;\n"
+        "func main() { print(name); }\n",
+        "global @name: str\n"
+        "global @age: int\n"
+        "\n"
+        "func main()\n"
+        "bb0:\n"
+        "  %0: str = load @name\n"
+        "  call builtin print(%0)\n"
+        "  ret\n"
+        "\n"
+        "func .init()\n"
+        "bb0:\n"
+        "  store @name, \"Tuna\"\n"
+        "  store @age, 18\n"
+        "  %0: int = load @age\n"
+        "  %1: int = add %0, 1\n"
+        "  store @age, %1\n"
+        "  ret\n"
+    );
+}
+
+static void test_params_and_operators(void) {
+    expect_ir(
+        "func f(a: int, b: float) -> bool {\n"
+        "    u: uint = 7 % 2;\n"
+        "    c = -b * 2.5;\n"
+        "    return a >= 3;\n"
+        "}\n",
+        "func f(int, float) -> bool\n"
+        "  slot a: int\n"
+        "  slot b: float\n"
+        "  slot u: uint\n"
+        "  slot c: float\n"
+        "bb0:\n"
+        "  store a, arg0\n"
+        "  store b, arg1\n"
+        "  %0: uint = rem 7, 2\n"
+        "  store u, %0\n"
+        "  %1: float = load b\n"
+        "  %2: float = neg %1\n"
+        "  %3: float = mul %2, 2.5\n"
+        "  store c, %3\n"
+        "  %4: int = load a\n"
+        "  %5: bool = ge %4, 3\n"
+        "  ret %5\n"
+    );
+}
+
+static void test_if_without_else(void) {
+    expect_ir(
+        "func main() -> int {\n"
+        "    mut x = 1;\n"
+        "    if x < 2 { x = 3; }\n"
+        "    return x;\n"
+        "}\n",
+        "func main() -> int\n"
+        "  slot x: int\n"
+        "bb0:\n"
+        "  store x, 1\n"
+        "  %0: int = load x\n"
+        "  %1: bool = lt %0, 2\n"
+        "  br %1, bb1, bb2\n"
+        "bb1:\n"
+        "  store x, 3\n"
+        "  jmp bb2\n"
+        "bb2:\n"
+        "  %2: int = load x\n"
+        "  ret %2\n"
+    );
+}
+
+static void test_if_else_both_return(void) {
+    expect_ir(
+        "func abs(x: int) -> int {\n"
+        "    if x < 0 { return -x; } else { return x; }\n"
+        "}\n",
+        "func abs(int) -> int\n"
+        "  slot x: int\n"
+        "bb0:\n"
+        "  store x, arg0\n"
+        "  %0: int = load x\n"
+        "  %1: bool = lt %0, 0\n"
+        "  br %1, bb1, bb2\n"
+        "bb1:\n"
+        "  %2: int = load x\n"
+        "  %3: int = neg %2\n"
+        "  ret %3\n"
+        "bb2:\n"
+        "  %4: int = load x\n"
+        "  ret %4\n"
+        "bb3:\n"
+        "  unreachable\n"
+    );
+}
+
+static void test_shadowing(void) {
+    expect_ir(
+        "x = 1;\n"
+        "func f() {\n"
+        "    mut x = x + 1;\n"
+        "    { mut x = 5; x = 6; }\n"
+        "    x = 7;\n"
+        "}\n",
+        "global @x: int\n"
+        "\n"
+        "func f()\n"
+        "  slot x: int\n"
+        "  slot x.1: int\n"
+        "bb0:\n"
+        "  %0: int = load @x\n"
+        "  %1: int = add %0, 1\n"
+        "  store x, %1\n"
+        "  store x.1, 5\n"
+        "  store x.1, 6\n"
+        "  store x, 7\n"
+        "  ret\n"
+        "\n"
+        "func .init()\n"
+        "bb0:\n"
+        "  store @x, 1\n"
+        "  ret\n"
+    );
+}
+
+static void test_calls(void) {
+    expect_ir(
+        "ikwid func print(msg: str) { }\n"
+        "func twice(n: int) -> int { return n * 2; }\n"
+        "func main() { print(\"hi\\n\"); y = twice(twice(1)); }\n",
+        "func print(str)\n"
+        "  slot msg: str\n"
+        "bb0:\n"
+        "  store msg, arg0\n"
+        "  ret\n"
+        "\n"
+        "func twice(int) -> int\n"
+        "  slot n: int\n"
+        "bb0:\n"
+        "  store n, arg0\n"
+        "  %0: int = load n\n"
+        "  %1: int = mul %0, 2\n"
+        "  ret %1\n"
+        "\n"
+        "func main()\n"
+        "  slot y: int\n"
+        "bb0:\n"
+        "  call @print(\"hi\\n\")\n"
+        "  %0: int = call @twice(1)\n"
+        "  %1: int = call @twice(%0)\n"
+        "  store y, %1\n"
+        "  ret\n"
+    );
+}
+
+static void test_code_after_return(void) {
+    expect_ir(
+        "func f() { return; print(1); }",
+        "func f()\n"
+        "bb0:\n"
+        "  ret\n"
+        "bb1:\n"
+        "  call builtin print(1)\n"
+        "  ret\n"
+    );
+}
+
+static void test_top_level_if(void) {
+    expect_ir(
+        "mut n = 1;\n"
+        "if n == 1 { n = 2; }\n"
+        "m = n;\n",
+        "global @n: int\n"
+        "global @m: int\n"
+        "\n"
+        "func .init()\n"
+        "bb0:\n"
+        "  store @n, 1\n"
+        "  %0: int = load @n\n"
+        "  %1: bool = eq %0, 1\n"
+        "  br %1, bb1, bb2\n"
+        "bb1:\n"
+        "  store @n, 2\n"
+        "  jmp bb2\n"
+        "bb2:\n"
+        "  %2: int = load @n\n"
+        "  store @m, %2\n"
+        "  ret\n"
+    );
+}
+
+int main(void) {
+    test_return_constant();
+    test_globals_and_init();
+    test_params_and_operators();
+    test_if_without_else();
+    test_if_else_both_return();
+    test_shadowing();
+    test_calls();
+    test_code_after_return();
+    test_top_level_if();
+
+    printf("ir tests passed\n");
+    return 0;
+}
