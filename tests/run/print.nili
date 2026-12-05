@@ -1,0 +1,7 @@
+func main() {
+    u: uint = 18446744073709551615;
+    print("hello, world");
+    print("int", -7, "uint", u, "float", 2.5, "bool", true, false);
+    print("tab\tquote\" backslash\\ newline\nend");
+    print();
+}

@@ -2,6 +2,8 @@
 CC = clang
 CFLAGS = -std=c11 -Wall -Wextra -Werror
 INCLUDES = -Iinclude
+LLVM_CFLAGS = $(shell llvm-config --cflags)
+LLVM_LIBS = $(shell llvm-config --ldflags --system-libs --libs core target native passes analysis)
 
 LEXER_SRC = \
 	src/lexer/token.c \
@@ -24,7 +26,11 @@ SRC = \
 	$(LEXER_SRC) \
 	$(PARSER_SRC) \
 	$(SEMA_SRC) \
-	$(IR_SRC)
+	$(IR_SRC) \
+	$(CODEGEN_SRC)
+
+CODEGEN_SRC = \
+	src/codegen/codegen.c
 
 TARGET = build/nili
 TEST_LEXER = build/test_lexer
@@ -36,13 +42,14 @@ all: $(TARGET)
 
 $(TARGET): $(SRC)
 	mkdir -p build
-	$(CC) $(CFLAGS) $(INCLUDES) $(SRC) -o $(TARGET)
+	$(CC) $(CFLAGS) $(INCLUDES) $(LLVM_CFLAGS) $(SRC) $(LLVM_LIBS) -o $(TARGET)
 
-test: $(TEST_LEXER) $(TEST_PARSER) $(TEST_SEMA) $(TEST_IR)
+test: $(TARGET) $(TEST_LEXER) $(TEST_PARSER) $(TEST_SEMA) $(TEST_IR)
 	./$(TEST_LEXER)
 	./$(TEST_PARSER)
 	./$(TEST_SEMA)
 	./$(TEST_IR)
+	sh tests/run.sh $(TARGET)
 
 $(TEST_LEXER): tests/lexer/test_lexer.c $(LEXER_SRC)
 	mkdir -p build

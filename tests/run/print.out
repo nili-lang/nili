@@ -1,0 +1,6 @@
+hello, world
+int -7 uint 18446744073709551615 float 2.5 bool true false
+tab	quote" backslash\ newline
+end
+
+exit 0

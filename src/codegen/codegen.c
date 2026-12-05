@@ -1,0 +1,658 @@
+#include <nili/codegen.h>
+
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <llvm-c/Analysis.h>
+#include <llvm-c/Core.h>
+#include <llvm-c/Target.h>
+#include <llvm-c/TargetMachine.h>
+#include <llvm-c/Transforms/PassBuilder.h>
+
+typedef struct {
+    const IrModule *ir;
+    LLVMContextRef context;
+    LLVMModuleRef module;
+    LLVMBuilderRef builder;
+
+    LLVMTypeRef str_type;
+    LLVMTypeRef printf_type;
+    LLVMValueRef printf_func;
+    LLVMTypeRef memcmp_type;
+    LLVMValueRef memcmp_func;
+
+    LLVMValueRef *funcs;
+    LLVMTypeRef *func_types;
+    LLVMValueRef *globals;
+
+    // per function state
+    LLVMValueRef func;
+    LLVMValueRef *slots;
+    LLVMValueRef *temps;
+    LLVMBasicBlockRef *blocks;
+
+    char *error;
+    size_t error_size;
+} Codegen;
+
+static bool fail(Codegen *gen, const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    vsnprintf(gen->error, gen->error_size, format, args);
+    va_end(args);
+    return false;
+}
+
+static LLVMTypeRef llvm_type(Codegen *gen, Type type) {
+    switch (type) {
+        case TYPE_INT:
+        case TYPE_UINT:
+            return LLVMInt64TypeInContext(gen->context);
+        case TYPE_FLOAT:
+            return LLVMDoubleTypeInContext(gen->context);
+        case TYPE_BOOL:
+            return LLVMInt1TypeInContext(gen->context);
+        case TYPE_CHAR:
+            return LLVMInt32TypeInContext(gen->context);
+        case TYPE_STR:
+            return gen->str_type;
+        default:
+            return LLVMVoidTypeInContext(gen->context);
+    }
+}
+
+// every nili symbol gets a prefix so it never clashes with libc
+static char *symbol_name(Token name) {
+    char *text = malloc(name.length + 6);
+    if (!text)
+        return NULL;
+
+    memcpy(text, "nili.", 5);
+    memcpy(text + 5, name.start, name.length);
+    text[name.length + 5] = '\0';
+    return text;
+}
+
+static bool decode_string(Codegen *gen, Token raw, char **out, size_t *out_length) {
+    char *text = malloc(raw.length + 1);
+    if (!text)
+        return fail(gen, "out of memory");
+
+    size_t length = 0;
+    for (size_t i = 0; i < raw.length; i++) {
+        char c = raw.start[i];
+
+        if (c == '\\' && i + 1 < raw.length) {
+            char escape = raw.start[++i];
+            switch (escape) {
+                case 'n': c = '\n'; break;
+                case 't': c = '\t'; break;
+                case 'r': c = '\r'; break;
+                case '0': c = '\0'; break;
+                case '"': c = '"'; break;
+                case '\\': c = '\\'; break;
+                default:
+                    free(text);
+                    return fail(gen, "unknown escape '\\%c' in string", escape);
+            }
+        }
+
+        text[length++] = c;
+    }
+
+    *out = text;
+    *out_length = length;
+    return true;
+}
+
+static LLVMValueRef const_str(Codegen *gen, const char *bytes, size_t length) {
+    LLVMValueRef data = LLVMConstStringInContext2(gen->context, bytes, length, true);
+    LLVMValueRef global = LLVMAddGlobal(gen->module, LLVMTypeOf(data), "str");
+    LLVMSetInitializer(global, data);
+    LLVMSetGlobalConstant(global, true);
+    LLVMSetLinkage(global, LLVMPrivateLinkage);
+    LLVMSetUnnamedAddress(global, LLVMGlobalUnnamedAddr);
+
+    LLVMValueRef fields[] = {
+        global,
+        LLVMConstInt(LLVMInt64TypeInContext(gen->context), length, false)
+    };
+    return LLVMConstNamedStruct(gen->str_type, fields, 2);
+}
+
+// c strings for printf, they need the trailing zero
+static LLVMValueRef const_cstr(Codegen *gen, const char *text) {
+    LLVMValueRef data = LLVMConstStringInContext2(gen->context, text, strlen(text), false);
+    LLVMValueRef global = LLVMAddGlobal(gen->module, LLVMTypeOf(data), "fmt");
+    LLVMSetInitializer(global, data);
+    LLVMSetGlobalConstant(global, true);
+    LLVMSetLinkage(global, LLVMPrivateLinkage);
+    LLVMSetUnnamedAddress(global, LLVMGlobalUnnamedAddr);
+    return global;
+}
+
+static bool operand(Codegen *gen, IrOperand op, LLVMValueRef *out) {
+    switch (op.kind) {
+        case IR_OPERAND_NONE:
+            *out = NULL;
+            return true;
+        case IR_OPERAND_TEMP:
+            *out = gen->temps[op.as.index];
+            return true;
+        case IR_OPERAND_PARAM:
+            *out = LLVMGetParam(gen->func, op.as.index);
+            return true;
+        case IR_OPERAND_INT:
+            *out = LLVMConstInt(llvm_type(gen, op.type), op.as.int_value, false);
+            return true;
+        case IR_OPERAND_FLOAT:
+            *out = LLVMConstReal(llvm_type(gen, TYPE_FLOAT), op.as.float_value);
+            return true;
+        case IR_OPERAND_BOOL:
+            *out = LLVMConstInt(llvm_type(gen, TYPE_BOOL), op.as.bool_value, false);
+            return true;
+        case IR_OPERAND_STR: {
+            char *bytes;
+            size_t length;
+            if (!decode_string(gen, op.as.str, &bytes, &length))
+                return false;
+            *out = const_str(gen, bytes, length);
+            free(bytes);
+            return true;
+        }
+    }
+
+    return true;
+}
+
+static LLVMValueRef slot_ptr(Codegen *gen, IrSlotRef ref) {
+    return ref.is_global ? gen->globals[ref.index] : gen->slots[ref.index];
+}
+
+static LLVMTypeRef slot_type(Codegen *gen, const IrFunction *func, IrSlotRef ref) {
+    Type type = ref.is_global ? gen->ir->globals[ref.index].type : func->slots[ref.index].type;
+    return llvm_type(gen, type);
+}
+
+static LLVMValueRef str_equal(Codegen *gen, LLVMValueRef a, LLVMValueRef b) {
+    LLVMBuilderRef builder = gen->builder;
+    LLVMValueRef a_ptr = LLVMBuildExtractValue(builder, a, 0, "");
+    LLVMValueRef a_len = LLVMBuildExtractValue(builder, a, 1, "");
+    LLVMValueRef b_ptr = LLVMBuildExtractValue(builder, b, 0, "");
+    LLVMValueRef b_len = LLVMBuildExtractValue(builder, b, 1, "");
+
+    // memcmp only runs over the bytes when the lengths match, otherwise over zero bytes
+    LLVMValueRef same_len = LLVMBuildICmp(builder, LLVMIntEQ, a_len, b_len, "");
+    LLVMValueRef zero = LLVMConstInt(LLVMInt64TypeInContext(gen->context), 0, false);
+    LLVMValueRef count = LLVMBuildSelect(builder, same_len, a_len, zero, "");
+
+    LLVMValueRef args[] = {a_ptr, b_ptr, count};
+    LLVMValueRef result = LLVMBuildCall2(builder, gen->memcmp_type, gen->memcmp_func, args, 3, "");
+    LLVMValueRef same_bytes = LLVMBuildICmp(
+        builder, LLVMIntEQ, result, LLVMConstInt(LLVMInt32TypeInContext(gen->context), 0, false), ""
+    );
+
+    return LLVMBuildAnd(builder, same_len, same_bytes, "");
+}
+
+static LLVMValueRef compare(Codegen *gen, IrOp op, Type type, LLVMValueRef a, LLVMValueRef b) {
+    LLVMBuilderRef builder = gen->builder;
+
+    if (type == TYPE_STR) {
+        LLVMValueRef equal = str_equal(gen, a, b);
+        return op == IR_EQ ? equal : LLVMBuildNot(builder, equal, "");
+    }
+
+    if (type == TYPE_FLOAT) {
+        // une so nan != nan is true like everywhere else
+        LLVMRealPredicate predicate =
+            op == IR_EQ ? LLVMRealOEQ : op == IR_NE ? LLVMRealUNE :
+            op == IR_LT ? LLVMRealOLT : op == IR_LE ? LLVMRealOLE :
+            op == IR_GT ? LLVMRealOGT : LLVMRealOGE;
+        return LLVMBuildFCmp(builder, predicate, a, b, "");
+    }
+
+    bool is_signed = type == TYPE_INT;
+    LLVMIntPredicate predicate =
+        op == IR_EQ ? LLVMIntEQ : op == IR_NE ? LLVMIntNE :
+        op == IR_LT ? (is_signed ? LLVMIntSLT : LLVMIntULT) :
+        op == IR_LE ? (is_signed ? LLVMIntSLE : LLVMIntULE) :
+        op == IR_GT ? (is_signed ? LLVMIntSGT : LLVMIntUGT) :
+                      (is_signed ? LLVMIntSGE : LLVMIntUGE);
+    return LLVMBuildICmp(builder, predicate, a, b, "");
+}
+
+// shortcut: division by zero is undefined behaviour like in c, add a runtime check once panics exist
+static LLVMValueRef arithmetic(Codegen *gen, IrOp op, Type type, LLVMValueRef a, LLVMValueRef b) {
+    LLVMBuilderRef builder = gen->builder;
+
+    if (type == TYPE_FLOAT) {
+        switch (op) {
+            case IR_ADD: return LLVMBuildFAdd(builder, a, b, "");
+            case IR_SUB: return LLVMBuildFSub(builder, a, b, "");
+            case IR_MUL: return LLVMBuildFMul(builder, a, b, "");
+            case IR_DIV: return LLVMBuildFDiv(builder, a, b, "");
+            default: return LLVMBuildFRem(builder, a, b, "");
+        }
+    }
+
+    bool is_signed = type == TYPE_INT;
+    switch (op) {
+        case IR_ADD: return LLVMBuildAdd(builder, a, b, "");
+        case IR_SUB: return LLVMBuildSub(builder, a, b, "");
+        case IR_MUL: return LLVMBuildMul(builder, a, b, "");
+        case IR_DIV: return is_signed ? LLVMBuildSDiv(builder, a, b, "") : LLVMBuildUDiv(builder, a, b, "");
+        default: return is_signed ? LLVMBuildSRem(builder, a, b, "") : LLVMBuildURem(builder, a, b, "");
+    }
+}
+
+// print writes its arguments separated by spaces and ends the line, like one printf call
+static bool emit_print(Codegen *gen, const IrInstr *instr) {
+    LLVMBuilderRef builder = gen->builder;
+    size_t max_args = 1 + instr->arg_count * 2;
+    LLVMValueRef *args = calloc(max_args, sizeof(LLVMValueRef));
+    char *format = malloc(instr->arg_count * 6 + 2);
+    if (!args || !format) {
+        free(args);
+        free(format);
+        return fail(gen, "out of memory");
+    }
+
+    size_t arg_count = 1;
+    format[0] = '\0';
+    bool ok = true;
+
+    for (size_t i = 0; ok && i < instr->arg_count; i++) {
+        LLVMValueRef value;
+        if (!operand(gen, instr->args[i], &value)) {
+            ok = false;
+            break;
+        }
+
+        if (i > 0)
+            strcat(format, " ");
+
+        switch (instr->args[i].type) {
+            case TYPE_INT:
+                strcat(format, "%lld");
+                args[arg_count++] = value;
+                break;
+            case TYPE_UINT:
+                strcat(format, "%llu");
+                args[arg_count++] = value;
+                break;
+            case TYPE_FLOAT:
+                strcat(format, "%g");
+                args[arg_count++] = value;
+                break;
+            case TYPE_BOOL:
+                strcat(format, "%s");
+                args[arg_count++] = LLVMBuildSelect(builder, value, const_cstr(gen, "true"), const_cstr(gen, "false"), "");
+                break;
+            case TYPE_STR: {
+                // shortcut: %.*s takes an int length, strings over 2gb get cut
+                strcat(format, "%.*s");
+                LLVMValueRef length = LLVMBuildExtractValue(builder, value, 1, "");
+                args[arg_count++] = LLVMBuildTrunc(builder, length, LLVMInt32TypeInContext(gen->context), "");
+                args[arg_count++] = LLVMBuildExtractValue(builder, value, 0, "");
+                break;
+            }
+            default:
+                ok = fail(gen, "printing %s is not supported yet", type_name(instr->args[i].type));
+                break;
+        }
+    }
+
+    if (ok) {
+        strcat(format, "\n");
+        args[0] = const_cstr(gen, format);
+        LLVMBuildCall2(builder, gen->printf_type, gen->printf_func, args, (unsigned)arg_count, "");
+    }
+
+    free(args);
+    free(format);
+    return ok;
+}
+
+static bool emit_call(Codegen *gen, const IrInstr *instr) {
+    if (instr->is_builtin)
+        return emit_print(gen, instr);
+
+    LLVMValueRef *args = NULL;
+    if (instr->arg_count > 0) {
+        args = calloc(instr->arg_count, sizeof(LLVMValueRef));
+        if (!args)
+            return fail(gen, "out of memory");
+    }
+
+    for (size_t i = 0; i < instr->arg_count; i++) {
+        if (!operand(gen, instr->args[i], &args[i])) {
+            free(args);
+            return false;
+        }
+    }
+
+    LLVMValueRef result = LLVMBuildCall2(
+        gen->builder,
+        gen->func_types[instr->func],
+        gen->funcs[instr->func],
+        args,
+        (unsigned)instr->arg_count,
+        ""
+    );
+    free(args);
+
+    if (instr->dst.kind == IR_OPERAND_TEMP)
+        gen->temps[instr->dst.as.index] = result;
+    return true;
+}
+
+static bool emit_instr(Codegen *gen, const IrFunction *func, const IrInstr *instr) {
+    LLVMBuilderRef builder = gen->builder;
+    LLVMValueRef a;
+    LLVMValueRef b;
+    LLVMValueRef result = NULL;
+
+    if (!operand(gen, instr->a, &a) || !operand(gen, instr->b, &b))
+        return false;
+
+    switch (instr->op) {
+        case IR_LOAD:
+            result = LLVMBuildLoad2(builder, slot_type(gen, func, instr->slot), slot_ptr(gen, instr->slot), "");
+            break;
+
+        case IR_STORE:
+            LLVMBuildStore(builder, a, slot_ptr(gen, instr->slot));
+            break;
+
+        case IR_NEG:
+            result = instr->a.type == TYPE_FLOAT ? LLVMBuildFNeg(builder, a, "") : LLVMBuildNeg(builder, a, "");
+            break;
+
+        case IR_ADD:
+        case IR_SUB:
+        case IR_MUL:
+        case IR_DIV:
+        case IR_REM:
+            result = arithmetic(gen, instr->op, instr->a.type, a, b);
+            break;
+
+        case IR_EQ:
+        case IR_NE:
+        case IR_LT:
+        case IR_LE:
+        case IR_GT:
+        case IR_GE:
+            result = compare(gen, instr->op, instr->a.type, a, b);
+            break;
+
+        case IR_CALL:
+            return emit_call(gen, instr);
+
+        case IR_RET:
+            if (a)
+                LLVMBuildRet(builder, a);
+            else
+                LLVMBuildRetVoid(builder);
+            break;
+
+        case IR_JMP:
+            LLVMBuildBr(builder, gen->blocks[instr->then_block]);
+            break;
+
+        case IR_BR:
+            LLVMBuildCondBr(builder, a, gen->blocks[instr->then_block], gen->blocks[instr->else_block]);
+            break;
+
+        case IR_UNREACHABLE:
+            LLVMBuildUnreachable(builder);
+            break;
+    }
+
+    if (instr->dst.kind == IR_OPERAND_TEMP)
+        gen->temps[instr->dst.as.index] = result;
+    return true;
+}
+
+static bool emit_func(Codegen *gen, size_t index) {
+    const IrFunction *func = &gen->ir->funcs[index];
+    gen->func = gen->funcs[index];
+
+    gen->slots = calloc(func->slot_count + 1, sizeof(LLVMValueRef));
+    gen->temps = calloc(func->temp_count + 1, sizeof(LLVMValueRef));
+    gen->blocks = calloc(func->block_count + 1, sizeof(LLVMBasicBlockRef));
+    bool ok = gen->slots && gen->temps && gen->blocks;
+    if (!ok)
+        fail(gen, "out of memory");
+
+    for (size_t b = 0; ok && b < func->block_count; b++)
+        gen->blocks[b] = LLVMAppendBasicBlockInContext(gen->context, gen->func, "");
+
+    // every slot is an alloca in the entry block so mem2reg can turn them into registers
+    if (ok) {
+        LLVMPositionBuilderAtEnd(gen->builder, gen->blocks[0]);
+        for (size_t s = 0; s < func->slot_count; s++)
+            gen->slots[s] = LLVMBuildAlloca(gen->builder, llvm_type(gen, func->slots[s].type), "");
+    }
+
+    for (size_t b = 0; ok && b < func->block_count; b++) {
+        LLVMPositionBuilderAtEnd(gen->builder, gen->blocks[b]);
+        for (size_t i = 0; ok && i < func->blocks[b].count; i++)
+            ok = emit_instr(gen, func, &func->blocks[b].instrs[i]);
+    }
+
+    free(gen->slots);
+    free(gen->temps);
+    free(gen->blocks);
+    return ok;
+}
+
+static bool declare_funcs(Codegen *gen) {
+    const IrModule *ir = gen->ir;
+
+    for (size_t i = 0; i < ir->func_count; i++) {
+        const IrFunction *func = &ir->funcs[i];
+        LLVMTypeRef *params = calloc(func->param_count + 1, sizeof(LLVMTypeRef));
+        char *name = symbol_name(func->name);
+        if (!params || !name) {
+            free(params);
+            free(name);
+            return fail(gen, "out of memory");
+        }
+
+        for (size_t p = 0; p < func->param_count; p++)
+            params[p] = llvm_type(gen, func->param_types[p]);
+
+        gen->func_types[i] = LLVMFunctionType(
+            llvm_type(gen, func->return_type), params, (unsigned)func->param_count, false
+        );
+        gen->funcs[i] = LLVMAddFunction(gen->module, name, gen->func_types[i]);
+        LLVMSetLinkage(gen->funcs[i], LLVMInternalLinkage);
+        free(params);
+        free(name);
+    }
+
+    for (size_t i = 0; i < ir->global_count; i++) {
+        LLVMTypeRef type = llvm_type(gen, ir->globals[i].type);
+        char *name = symbol_name(ir->globals[i].name);
+        if (!name)
+            return fail(gen, "out of memory");
+
+        gen->globals[i] = LLVMAddGlobal(gen->module, type, name);
+        LLVMSetInitializer(gen->globals[i], LLVMConstNull(type));
+        LLVMSetLinkage(gen->globals[i], LLVMInternalLinkage);
+        free(name);
+    }
+
+    return true;
+}
+
+// the c main runs .init first, then the nili main, and turns its result into the exit code
+static bool emit_entry(Codegen *gen) {
+    const IrModule *ir = gen->ir;
+    size_t main_index = ir->func_count;
+    size_t init_index = ir->func_count;
+
+    for (size_t i = 0; i < ir->func_count; i++) {
+        Token name = ir->funcs[i].name;
+        if (ir->funcs[i].is_init)
+            init_index = i;
+        else if (name.length == 4 && memcmp(name.start, "main", 4) == 0)
+            main_index = i;
+    }
+
+    if (main_index == ir->func_count)
+        return fail(gen, "missing func main");
+
+    const IrFunction *nili_main = &ir->funcs[main_index];
+    if (nili_main->param_count != 0 ||
+        (nili_main->return_type != TYPE_VOID && nili_main->return_type != TYPE_INT))
+        return fail(gen, "main must take no parameters and return int or nothing");
+
+    LLVMTypeRef i32 = LLVMInt32TypeInContext(gen->context);
+    LLVMValueRef entry = LLVMAddFunction(gen->module, "main", LLVMFunctionType(i32, NULL, 0, false));
+    LLVMPositionBuilderAtEnd(gen->builder, LLVMAppendBasicBlockInContext(gen->context, entry, ""));
+
+    if (init_index != ir->func_count)
+        LLVMBuildCall2(gen->builder, gen->func_types[init_index], gen->funcs[init_index], NULL, 0, "");
+
+    LLVMValueRef result = LLVMBuildCall2(
+        gen->builder, gen->func_types[main_index], gen->funcs[main_index], NULL, 0, ""
+    );
+
+    if (nili_main->return_type == TYPE_INT)
+        LLVMBuildRet(gen->builder, LLVMBuildTrunc(gen->builder, result, i32, ""));
+    else
+        LLVMBuildRet(gen->builder, LLVMConstInt(i32, 0, false));
+
+    return true;
+}
+
+static bool build(Codegen *gen) {
+    const IrModule *ir = gen->ir;
+    LLVMContextRef context = gen->context;
+    LLVMTypeRef ptr = LLVMPointerTypeInContext(context, 0);
+    LLVMTypeRef i32 = LLVMInt32TypeInContext(context);
+    LLVMTypeRef i64 = LLVMInt64TypeInContext(context);
+
+    gen->str_type = LLVMStructCreateNamed(context, "str");
+    LLVMTypeRef str_fields[] = {ptr, i64};
+    LLVMStructSetBody(gen->str_type, str_fields, 2, false);
+
+    LLVMTypeRef printf_params[] = {ptr};
+    gen->printf_type = LLVMFunctionType(i32, printf_params, 1, true);
+    gen->printf_func = LLVMAddFunction(gen->module, "printf", gen->printf_type);
+
+    LLVMTypeRef memcmp_params[] = {ptr, ptr, i64};
+    gen->memcmp_type = LLVMFunctionType(i32, memcmp_params, 3, false);
+    gen->memcmp_func = LLVMAddFunction(gen->module, "memcmp", gen->memcmp_type);
+
+    gen->funcs = calloc(ir->func_count + 1, sizeof(LLVMValueRef));
+    gen->func_types = calloc(ir->func_count + 1, sizeof(LLVMTypeRef));
+    gen->globals = calloc(ir->global_count + 1, sizeof(LLVMValueRef));
+    if (!gen->funcs || !gen->func_types || !gen->globals)
+        return fail(gen, "out of memory");
+
+    if (!declare_funcs(gen))
+        return false;
+
+    for (size_t i = 0; i < ir->func_count; i++) {
+        if (!emit_func(gen, i))
+            return false;
+    }
+
+    if (!emit_entry(gen))
+        return false;
+
+    char *message = NULL;
+    if (LLVMVerifyModule(gen->module, LLVMReturnStatusAction, &message)) {
+        fail(gen, "llvm verify failed: %s", message);
+        LLVMDisposeMessage(message);
+        return false;
+    }
+    LLVMDisposeMessage(message);
+
+    return true;
+}
+
+static bool codegen_init(Codegen *gen, const IrModule *ir, char *error, size_t error_size) {
+    *gen = (Codegen){.ir = ir, .error = error, .error_size = error_size};
+    gen->context = LLVMContextCreate();
+    gen->module = LLVMModuleCreateWithNameInContext("nili", gen->context);
+    gen->builder = LLVMCreateBuilderInContext(gen->context);
+    return build(gen);
+}
+
+static void codegen_dispose(Codegen *gen) {
+    free(gen->funcs);
+    free(gen->func_types);
+    free(gen->globals);
+    LLVMDisposeBuilder(gen->builder);
+    LLVMDisposeModule(gen->module);
+    LLVMContextDispose(gen->context);
+}
+
+bool codegen_print(FILE *out, const IrModule *module, char *error, size_t error_size) {
+    Codegen gen;
+    bool ok = codegen_init(&gen, module, error, error_size);
+
+    if (ok) {
+        char *text = LLVMPrintModuleToString(gen.module);
+        fputs(text, out);
+        LLVMDisposeMessage(text);
+    }
+
+    codegen_dispose(&gen);
+    return ok;
+}
+
+bool codegen_object(const IrModule *module, const char *path, char *error, size_t error_size) {
+    Codegen gen;
+    bool ok = codegen_init(&gen, module, error, error_size);
+    if (!ok) {
+        codegen_dispose(&gen);
+        return false;
+    }
+
+    LLVMInitializeNativeTarget();
+    LLVMInitializeNativeAsmPrinter();
+
+    char *triple = LLVMGetDefaultTargetTriple();
+    char *message = NULL;
+    LLVMTargetRef target;
+    LLVMTargetMachineRef machine = NULL;
+
+    if (LLVMGetTargetFromTriple(triple, &target, &message)) {
+        ok = fail(&gen, "no target for %s: %s", triple, message);
+    } else {
+        machine = LLVMCreateTargetMachine(
+            target, triple, "generic", "", LLVMCodeGenLevelDefault, LLVMRelocPIC, LLVMCodeModelDefault
+        );
+
+        LLVMSetTarget(gen.module, triple);
+        LLVMTargetDataRef layout = LLVMCreateTargetDataLayout(machine);
+        LLVMSetModuleDataLayout(gen.module, layout);
+        LLVMDisposeTargetData(layout);
+
+        LLVMPassBuilderOptionsRef options = LLVMCreatePassBuilderOptions();
+        LLVMErrorRef pass_error = LLVMRunPasses(gen.module, "default<O2>", machine, options);
+        LLVMDisposePassBuilderOptions(options);
+        if (pass_error) {
+            char *pass_message = LLVMGetErrorMessage(pass_error);
+            ok = fail(&gen, "llvm passes failed: %s", pass_message);
+            LLVMDisposeErrorMessage(pass_message);
+        }
+
+        // llvm wants a mutable path here
+        if (ok && LLVMTargetMachineEmitToFile(machine, gen.module, (char *)path, LLVMObjectFile, &message))
+            ok = fail(&gen, "cannot write %s: %s", path, message);
+    }
+
+    LLVMDisposeMessage(message);
+    LLVMDisposeMessage(triple);
+    if (machine)
+        LLVMDisposeTargetMachine(machine);
+    codegen_dispose(&gen);
+    return ok;
+}

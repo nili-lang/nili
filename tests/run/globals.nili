@@ -1,0 +1,14 @@
+name = "Tuna";
+mut count = 10;
+count = count + 5;
+
+func bump(by: int) {
+    count = count + by;
+}
+
+func main() -> int {
+    bump(3);
+    bump(2);
+    print(name, count);
+    return count;
+}

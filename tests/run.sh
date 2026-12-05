@@ -1,0 +1,29 @@
+#!/bin/sh
+# builds every tests/run/*.nili, runs it and compares stdout plus exit code with the .out file
+
+nili=${1:-build/nili}
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+failed=0
+
+for source in tests/run/*.nili; do
+    name=$(basename "$source" .nili)
+
+    if ! "$nili" build "$source" -o "$tmp/$name"; then
+        echo "FAIL $name: build failed"
+        failed=1
+        continue
+    fi
+
+    "$tmp/$name" > "$tmp/$name.actual"
+    echo "exit $?" >> "$tmp/$name.actual"
+
+    if ! cmp -s "$tmp/$name.actual" "tests/run/$name.out"; then
+        echo "FAIL $name:"
+        diff "tests/run/$name.out" "$tmp/$name.actual"
+        failed=1
+    fi
+done
+
+[ "$failed" -eq 0 ] && echo "run tests passed"
+exit "$failed"

@@ -1,0 +1,11 @@
+mut calls = 0;
+
+ikwid func print(msg: str) {
+    calls = calls + 1;
+}
+
+func main() -> int {
+    print("not shown");
+    print("not shown either");
+    return calls;
+}

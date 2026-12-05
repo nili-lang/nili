@@ -1,7 +1,13 @@
+// mkstemps is not posix, glibc hides it without this
+#define _DEFAULT_SOURCE
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
+#include <nili/codegen.h>
 #include <nili/ir.h>
 #include <nili/lexer.h>
 #include <nili/parser.h>
@@ -72,8 +78,92 @@ static int tokenize(const char *path) {
     return 0;
 }
 
-// mode is the flag letter: p prints the ast, c only checks, i prints the ir
-static int run_frontend(const char *path, char mode) {
+// runs cc so we dont have to know where crt files and libc live
+static int link_object(const char *object_path, const char *out_path) {
+    pid_t pid = fork();
+
+    if (pid < 0) {
+        perror("fork");
+        return 1;
+    }
+
+    if (pid == 0) {
+        execlp("cc", "cc", object_path, "-o", out_path, (char *)NULL);
+        perror("cc");
+        _exit(127);
+    }
+
+    int status;
+    if (waitpid(pid, &status, 0) < 0) {
+        perror("waitpid");
+        return 1;
+    }
+
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : 1;
+}
+
+static int build(const IrModule *module, const char *out_path) {
+    // a unique temp file so we never clobber someones own .o next to the output
+    const char *tmp_dir = getenv("TMPDIR");
+    if (!tmp_dir || !*tmp_dir)
+        tmp_dir = "/tmp";
+
+    size_t length = strlen(tmp_dir) + sizeof("/nili-XXXXXX.o");
+    char *object_path = malloc(length);
+
+    if (!object_path) {
+        fprintf(stderr, "out of memory\n");
+        return 1;
+    }
+
+    snprintf(object_path, length, "%s/nili-XXXXXX.o", tmp_dir);
+    int fd = mkstemps(object_path, 2);
+
+    if (fd < 0) {
+        perror(object_path);
+        free(object_path);
+        return 1;
+    }
+    close(fd);
+
+    char error[256];
+    int status = 0;
+
+    if (!codegen_object(module, object_path, error, sizeof(error))) {
+        fprintf(stderr, "error: %s\n", error);
+        status = 1;
+    } else {
+        status = link_object(object_path, out_path);
+    }
+
+    remove(object_path);
+    free(object_path);
+    return status;
+}
+
+static int emit(const IrModule *module, char mode, const char *out_path) {
+    char error[256];
+
+    switch (mode) {
+        case 'i':
+            ir_module_print(stdout, module);
+            return 0;
+
+        case 'l':
+            if (!codegen_print(stdout, module, error, sizeof(error))) {
+                fprintf(stderr, "error: %s\n", error);
+                return 1;
+            }
+            return 0;
+
+        default:
+            return build(module, out_path);
+    }
+}
+
+// mode is the flag letter: p prints the ast, c only checks, i prints the ir,
+// l prints llvm ir and b builds out_path
+static int run_frontend(const char *path, char mode, const char *out_path) {
     char *source = read_file(path);
 
     if (!source)
@@ -125,11 +215,11 @@ static int run_frontend(const char *path, char mode) {
 
     int status = 0;
 
-    if (mode == 'i') {
+    if (mode != 'c') {
         IrModule *module = ir_lower(program);
 
         if (module) {
-            ir_module_print(stdout, module);
+            status = emit(module, mode, out_path);
             ir_module_free(module);
         } else {
             fprintf(stderr, "%s: out of memory\n", path);
@@ -146,9 +236,13 @@ int main(int argc, char **argv) {
     if (argc == 3 && strcmp(argv[1], "-t") == 0)
         return tokenize(argv[2]);
 
-    if (argc == 3 && (strcmp(argv[1], "-p") == 0 || strcmp(argv[1], "-c") == 0 || strcmp(argv[1], "-i") == 0))
-        return run_frontend(argv[2], argv[1][1]);
+    if (argc == 3 && (strcmp(argv[1], "-p") == 0 || strcmp(argv[1], "-c") == 0 ||
+                      strcmp(argv[1], "-i") == 0 || strcmp(argv[1], "-l") == 0))
+        return run_frontend(argv[2], argv[1][1], NULL);
 
-    fprintf(stderr, "usage: nili -t|-p|-c|-i <file>\n");
+    if (argc == 5 && strcmp(argv[1], "build") == 0 && strcmp(argv[3], "-o") == 0)
+        return run_frontend(argv[2], 'b', argv[4]);
+
+    fprintf(stderr, "usage: nili -t|-p|-c|-i|-l <file>\n       nili build <file> -o <out>\n");
     return 1;
 }
