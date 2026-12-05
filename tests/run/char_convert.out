@@ -1,0 +1,9 @@
+H € 😀
+a
+b
+c
+d
+e
+exit 101
+stderr:
+panic at tests/run/char_convert.nili:7:11: invalid char value

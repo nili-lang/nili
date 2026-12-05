@@ -332,7 +332,7 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
             return lower_call(lowerer, expr, out);
 
         case AST_EXPR_CAST: {
-            IrInstr instr = {.op = IR_CONVERT};
+            IrInstr instr = {.op = IR_CONVERT, .line = expr->line, .column = expr->column};
             if (!lower_expr(lowerer, expr->as.cast.value, &instr.a))
                 return false;
 

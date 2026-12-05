@@ -1,0 +1,9 @@
+func main() -> int {
+    mut code = 72;
+    print(char(code), char(0x20AC), char(128512));
+    for c in 97..=101 {
+        print(char(c));
+    }
+    print(char(0xD800));
+    return 0;
+}

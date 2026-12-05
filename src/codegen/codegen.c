@@ -324,6 +324,25 @@ static LLVMValueRef emit_utf8(Codegen *gen, LLVMValueRef value, LLVMValueRef buf
     return length;
 }
 
+static void emit_panic(Codegen *gen, const IrInstr *instr, LLVMValueRef message, LLVMValueRef length) {
+    LLVMValueRef args[] = {gen->source_name, i32_const(gen, instr->line), i32_const(gen, instr->column), message, length};
+    LLVMBuildCall2(gen->builder, gen->panic_type, gen->panic_func, args, 5, "");
+}
+
+// panics with message when failed is true, then goes on in a fresh block
+static void emit_check(Codegen *gen, const IrInstr *instr, LLVMValueRef failed, const char *message) {
+    LLVMBasicBlockRef panic_block = LLVMAppendBasicBlockInContext(gen->context, gen->func, "panic");
+    LLVMBasicBlockRef ok_block = LLVMAppendBasicBlockInContext(gen->context, gen->func, "ok");
+    LLVMBuildCondBr(gen->builder, failed, panic_block, ok_block);
+
+    LLVMPositionBuilderAtEnd(gen->builder, panic_block);
+    LLVMValueRef length = LLVMConstInt(LLVMInt64TypeInContext(gen->context), strlen(message), false);
+    emit_panic(gen, instr, const_cstr(gen, message), length);
+    LLVMBuildUnreachable(gen->builder);
+
+    LLVMPositionBuilderAtEnd(gen->builder, ok_block);
+}
+
 static LLVMValueRef call_intrinsic(Codegen *gen, const char *name, LLVMTypeRef *types, size_t type_count,
                                    LLVMValueRef *args, unsigned arg_count) {
     unsigned id = LLVMLookupIntrinsicID(name, strlen(name));
@@ -333,9 +352,19 @@ static LLVMValueRef call_intrinsic(Codegen *gen, const char *name, LLVMTypeRef *
 }
 
 // int <-> uint keep their bits, float -> int saturates and nan becomes 0, like rust's `as`
-static LLVMValueRef convert(Codegen *gen, Type from, Type to, LLVMValueRef value) {
+static LLVMValueRef convert(Codegen *gen, const IrInstr *instr, Type from, Type to, LLVMValueRef value) {
     LLVMBuilderRef builder = gen->builder;
     LLVMTypeRef target = llvm_type(gen, to);
+
+    // a char must be a unicode scalar, the unsigned compare also catches negative ints
+    if (to == TYPE_CHAR) {
+        LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
+        LLVMValueRef too_big = LLVMBuildICmp(builder, LLVMIntUGT, value, LLVMConstInt(i64, 0x10FFFF, false), "");
+        LLVMValueRef offset = LLVMBuildSub(builder, value, LLVMConstInt(i64, 0xD800, false), "");
+        LLVMValueRef surrogate = LLVMBuildICmp(builder, LLVMIntULT, offset, LLVMConstInt(i64, 0x800, false), "");
+        emit_check(gen, instr, LLVMBuildOr(builder, too_big, surrogate, ""), "invalid char value");
+        return LLVMBuildTrunc(builder, value, target, "");
+    }
 
     if (to == TYPE_FLOAT) {
         if (from == TYPE_INT)
@@ -355,10 +384,6 @@ static LLVMValueRef convert(Codegen *gen, Type from, Type to, LLVMValueRef value
     return value;
 }
 
-static void emit_panic(Codegen *gen, const IrInstr *instr, LLVMValueRef message, LLVMValueRef length) {
-    LLVMValueRef args[] = {gen->source_name, i32_const(gen, instr->line), i32_const(gen, instr->column), message, length};
-    LLVMBuildCall2(gen->builder, gen->panic_type, gen->panic_func, args, 5, "");
-}
 
 // print writes its arguments separated by spaces and ends the line, like one printf call
 static bool emit_print(Codegen *gen, const IrInstr *instr) {
@@ -505,7 +530,7 @@ static bool emit_instr(Codegen *gen, const IrFunction *func, const IrInstr *inst
             break;
 
         case IR_CONVERT:
-            result = convert(gen, instr->a.type, instr->dst.type, a);
+            result = convert(gen, instr, instr->a.type, instr->dst.type, a);
             break;
 
         case IR_ADD:

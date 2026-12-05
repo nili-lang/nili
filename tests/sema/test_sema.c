@@ -217,7 +217,9 @@ static void test_conversions(void) {
     expect_ok("func half(n: int) -> float { return float(n) / 2.0; }");
     expect_ok("c = char('x'); s = str(\"same\"); b = bool(true);");
     expect_error("x = int(\"5\");", "cannot convert str to int");
-    expect_error("x = char(97);", "cannot convert int to char");
+    expect_ok("x = char(97); u: uint = 0x20AC; y = char(u);");
+    expect_error("x = char(1.5);", "cannot convert float to char");
+    expect_error("x = char(true);", "cannot convert bool to char");
     expect_error("x = bool(1);", "cannot convert int to bool");
     expect_error("x = str(1);", "cannot convert int to str");
     expect_error("x: int = float(1);", "expected int, found float");

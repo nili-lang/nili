@@ -263,6 +263,10 @@ static bool convertible(Type from, Type to) {
     if (from == to)
         return true;
 
+    // an int to char conversion is checked when the program runs
+    if (to == TYPE_CHAR)
+        return from == TYPE_INT || from == TYPE_UINT;
+
     bool from_ok = is_numeric(from) || from == TYPE_BOOL || from == TYPE_CHAR;
     return from_ok && is_numeric(to);
 }
