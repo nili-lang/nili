@@ -374,6 +374,26 @@ static void test_conversions(void) {
     );
 }
 
+static void test_negative_literals(void) {
+    expect_ir(
+        "func f() { a = -9223372036854775808; b = -0x10; c = -2.5; d = -(1 + 2); }",
+        "func f()\n"
+        "  slot a: int\n"
+        "  slot b: int\n"
+        "  slot c: float\n"
+        "  slot d: int\n"
+        "bb0:\n"
+        "  store a, -9223372036854775808\n"
+        "  store b, -16\n"
+        "  %0: float = neg 2.5\n"
+        "  store c, %0\n"
+        "  %1: int = add 1, 2\n"
+        "  %2: int = neg %1\n"
+        "  store d, %2\n"
+        "  ret\n"
+    );
+}
+
 int main(void) {
     test_return_constant();
     test_globals_and_init();
@@ -389,6 +409,7 @@ int main(void) {
     test_compound_assign();
     test_char_values();
     test_conversions();
+    test_negative_literals();
 
     printf("ir tests passed\n");
     return 0;

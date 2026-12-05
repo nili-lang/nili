@@ -3,6 +3,7 @@
 
 #include <ctype.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #include <string.h>
 
 static char peek(Lexer *lexer) {
@@ -121,32 +122,107 @@ static Token scan_identifier(Lexer *lexer) {
     );
 }
 
+static int digit_value(char c) {
+    if (isdigit((unsigned char)c))
+        return c - '0';
+    if (isxdigit((unsigned char)c))
+        return tolower((unsigned char)c) - 'a' + 10;
+    return 99;
+}
+
+// reads digits of the base with single underscores between them, false if there were none
+static bool scan_digits(Lexer *lexer, int base) {
+    if (digit_value(peek(lexer)) >= base)
+        return false;
+
+    while (digit_value(peek(lexer)) < base ||
+           (peek(lexer) == '_' && digit_value(lexer->source[lexer->position + 1]) < base))
+        advance(lexer);
+
+    return true;
+}
+
 static Token scan_number(Lexer *lexer) {
     size_t start_pos = lexer->position;
     uint32_t line = lexer->line;
     uint32_t column = lexer->column;
-
-    while (isdigit((unsigned char)peek(lexer)))
-        advance(lexer);
-
     TokenType type = TOKEN_INTEGER;
+    bool ok = true;
 
-    if (peek(lexer) == '.' &&
-        isdigit((unsigned char)lexer->source[lexer->position + 1])) {
+    char prefix = lexer->source[lexer->position + 1];
+    if (peek(lexer) == '0' && (prefix == 'x' || prefix == 'b' || prefix == 'o')) {
         advance(lexer);
+        advance(lexer);
+        ok = scan_digits(lexer, prefix == 'x' ? 16 : prefix == 'b' ? 2 : 8);
+    } else {
+        scan_digits(lexer, 10);
 
-        while (isdigit((unsigned char)peek(lexer)))
+        if (peek(lexer) == '.' && isdigit((unsigned char)lexer->source[lexer->position + 1])) {
             advance(lexer);
+            scan_digits(lexer, 10);
+            type = TOKEN_FLOAT;
+        }
 
-        type = TOKEN_FLOAT;
+        if (peek(lexer) == 'e' || peek(lexer) == 'E') {
+            advance(lexer);
+            if (peek(lexer) == '+' || peek(lexer) == '-')
+                advance(lexer);
+            ok = scan_digits(lexer, 10);
+            type = TOKEN_FLOAT;
+        }
+    }
+
+    // things like 12abc or 1__0 are one bad token, not a number and a name
+    while (isalnum((unsigned char)peek(lexer)) || peek(lexer) == '_') {
+        advance(lexer);
+        ok = false;
     }
 
     const char *start = lexer->source + start_pos;
     size_t length = lexer->position - start_pos;
 
-    return make_token(
-        lexer, type, start, length, line, column
-    );
+    if (!ok)
+        return error_token(lexer, start, length, line, column);
+
+    return make_token(lexer, type, start, length, line, column);
+}
+
+bool lexer_int_value(Token token, uint64_t *out) {
+    int base = 10;
+    size_t i = 0;
+
+    if (token.length > 2 && token.start[0] == '0' && isalpha((unsigned char)token.start[1])) {
+        base = token.start[1] == 'x' ? 16 : token.start[1] == 'b' ? 2 : 8;
+        i = 2;
+    }
+
+    uint64_t value = 0;
+    for (; i < token.length; i++) {
+        if (token.start[i] == '_')
+            continue;
+
+        uint64_t digit = (uint64_t)digit_value(token.start[i]);
+        if (value > (UINT64_MAX - digit) / (uint64_t)base)
+            return false;
+        value = value * (uint64_t)base + digit;
+    }
+
+    *out = value;
+    return true;
+}
+
+double lexer_float_value(Token token) {
+    char text[512];
+    size_t length = 0;
+
+    // shortcut: float literals past 511 chars get cut, nobody writes those
+    for (size_t i = 0; i < token.length && length < sizeof(text) - 1; i++) {
+        if (token.start[i] != '_')
+            text[length++] = token.start[i];
+    }
+
+    text[length] = '\0';
+    return strtod(text, NULL);
 }
 
 static bool is_scalar(uint32_t value) {

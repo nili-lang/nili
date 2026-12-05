@@ -1,3 +1,4 @@
+#include <nili/lexer.h>
 #include <nili/sema.h>
 
 #include <stdarg.h>
@@ -119,20 +120,15 @@ static bool is_int_literal(const AstExpr *expr) {
     return expr->kind == AST_EXPR_INT;
 }
 
-// shortcut: -9223372036854775808 is rejected since the literal is checked before the minus
-static bool check_int_literal(Sema *sema, AstExpr *expr, Type expected) {
-    Token token = expr->as.literal.token;
+// a negated literal may go one past INT64_MAX so -9223372036854775808 fits
+static bool check_int_literal(Sema *sema, AstExpr *expr, Type expected, bool negated) {
     Type type = expected == TYPE_UINT ? TYPE_UINT : TYPE_INT;
-    uint64_t max = type == TYPE_UINT ? UINT64_MAX : INT64_MAX;
-    uint64_t value = 0;
+    uint64_t max = type == TYPE_UINT ? UINT64_MAX : (uint64_t)INT64_MAX + (negated ? 1 : 0);
+    uint64_t value;
 
-    for (size_t i = 0; i < token.length; i++) {
-        uint64_t digit = (uint64_t)(token.start[i] - '0');
-        if (value > (max - digit) / 10) {
-            set_error(sema, expr->line, expr->column, "integer literal out of range for %s", type_name(type));
-            return false;
-        }
-        value = value * 10 + digit;
+    if (!lexer_int_value(expr->as.literal.token, &value) || value > max) {
+        set_error(sema, expr->line, expr->column, "integer literal out of range for %s", type_name(type));
+        return false;
     }
 
     expr->type = type;
@@ -140,8 +136,6 @@ static bool check_int_literal(Sema *sema, AstExpr *expr, Type expected) {
 }
 
 static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected);
-static bool check_value(Sema *sema, Scope *scope, AstExpr *value, Type expected);
-
 static bool check_value(Sema *sema, Scope *scope, AstExpr *value, Type expected);
 
 static bool check_unary(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
@@ -154,7 +148,10 @@ static bool check_unary(Sema *sema, Scope *scope, AstExpr *expr, Type expected) 
         return true;
     }
 
-    if (!check_expr(sema, scope, operand, expected))
+    bool ok = operand->kind == AST_EXPR_INT && expected != TYPE_UINT
+        ? check_int_literal(sema, operand, expected, true)
+        : check_expr(sema, scope, operand, expected);
+    if (!ok)
         return false;
 
     if (operand->type != TYPE_INT && operand->type != TYPE_FLOAT && operand->type != TYPE_UNKNOWN) {
@@ -292,7 +289,7 @@ static bool check_cast(Sema *sema, Scope *scope, AstExpr *expr) {
 static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
     switch (expr->kind) {
         case AST_EXPR_INT:
-            return check_int_literal(sema, expr, expected);
+            return check_int_literal(sema, expr, expected, false);
 
         case AST_EXPR_FLOAT:
             expr->type = TYPE_FLOAT;

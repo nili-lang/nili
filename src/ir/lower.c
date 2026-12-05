@@ -159,25 +159,6 @@ static IrSlotRef lookup(Lowerer *lowerer, Token name) {
 
 static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out);
 
-static uint64_t parse_int(Token token) {
-    uint64_t value = 0;
-    for (size_t i = 0; i < token.length; i++)
-        value = value * 10 + (uint64_t)(token.start[i] - '0');
-    return value;
-}
-
-static bool parse_float(Token token, double *out) {
-    char *text = malloc(token.length + 1);
-    if (!text)
-        return false;
-
-    memcpy(text, token.start, token.length);
-    text[token.length] = '\0';
-    *out = strtod(text, NULL);
-    free(text);
-    return true;
-}
-
 static IrOp binary_op(TokenType op) {
     switch (op) {
         case TOKEN_PLUS: return IR_ADD;
@@ -271,12 +252,13 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     switch (expr->kind) {
         case AST_EXPR_INT:
             *out = (IrOperand){.kind = IR_OPERAND_INT, .type = expr->type};
-            out->as.int_value = parse_int(expr->as.literal.token);
+            lexer_int_value(expr->as.literal.token, &out->as.int_value);
             return true;
 
         case AST_EXPR_FLOAT:
             *out = (IrOperand){.kind = IR_OPERAND_FLOAT, .type = TYPE_FLOAT};
-            return parse_float(expr->as.literal.token, &out->as.float_value);
+            out->as.float_value = lexer_float_value(expr->as.literal.token);
+            return true;
 
         case AST_EXPR_STRING: {
             Token token = expr->as.literal.token;
@@ -310,6 +292,14 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
         }
 
         case AST_EXPR_UNARY: {
+            // -literal becomes a constant, so the minimum int never goes through a negation
+            if (expr->as.unary.op == TOKEN_MINUS && expr->as.unary.operand->kind == AST_EXPR_INT) {
+                *out = (IrOperand){.kind = IR_OPERAND_INT, .type = expr->type};
+                lexer_int_value(expr->as.unary.operand->as.literal.token, &out->as.int_value);
+                out->as.int_value = 0 - out->as.int_value;
+                return true;
+            }
+
             IrInstr instr = {.op = expr->as.unary.op == TOKEN_BANG ? IR_NOT : IR_NEG};
             if (!lower_expr(lowerer, expr->as.unary.operand, &instr.a))
                 return false;

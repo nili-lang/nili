@@ -81,7 +81,10 @@ static void print_operand(FILE *out, IrOperand operand) {
             fprintf(out, "arg%" PRIu32, operand.as.index);
             break;
         case IR_OPERAND_INT:
-            fprintf(out, "%" PRIu64, operand.as.int_value);
+            if (operand.type == TYPE_INT)
+                fprintf(out, "%" PRId64, (int64_t)operand.as.int_value);
+            else
+                fprintf(out, "%" PRIu64, operand.as.int_value);
             break;
         case IR_OPERAND_FLOAT:
             print_float(out, operand.as.float_value);

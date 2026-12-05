@@ -223,6 +223,17 @@ static void test_conversions(void) {
     expect_error("x: int = float(1);", "expected int, found float");
 }
 
+static void test_number_literals(void) {
+    expect_ok("a = 0xFF; b: uint = 0xFFFF_FFFF_FFFF_FFFF; c = 0b1010; d = 1_000; e = 1.5e3;");
+    expect_ok("min = -9223372036854775808; max = 9223372036854775807;");
+    expect_ok("x: int = -0x8000_0000_0000_0000;");
+    expect_error("x = 9223372036854775808;", "integer literal out of range for int");
+    expect_error("x = -9223372036854775809;", "integer literal out of range for int");
+    expect_error("x = 0xFFFF_FFFF_FFFF_FFFF;", "integer literal out of range for int");
+    expect_error("x: uint = 0x1_0000_0000_0000_0000;", "integer literal out of range for uint");
+    expect_error("x: uint = -1;", "cannot negate uint");
+}
+
 static void test_error_position(void) {
     Sema sema;
     assert(!check_source("a = 1;\nprint(b);", &sema));
@@ -244,6 +255,7 @@ int main(void) {
     test_compound_assign();
     test_chars();
     test_conversions();
+    test_number_literals();
     test_error_position();
 
     printf("sema tests passed\n");

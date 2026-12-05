@@ -240,6 +240,64 @@ static void test_string_escapes(void) {
     expect_single("\"bad \xff\"", TOKEN_ERROR);
 }
 
+static void expect_int(const char *source, uint64_t expected) {
+    Lexer lexer;
+    lexer_init(&lexer, source);
+    Token token = lexer_next(&lexer);
+    assert(token.type == TOKEN_INTEGER);
+    assert(token.length == strlen(source));
+
+    uint64_t value = 0;
+    assert(lexer_int_value(token, &value));
+    assert(value == expected);
+}
+
+static void expect_float(const char *source, double expected) {
+    Lexer lexer;
+    lexer_init(&lexer, source);
+    Token token = lexer_next(&lexer);
+    assert(token.type == TOKEN_FLOAT);
+    assert(token.length == strlen(source));
+    assert(lexer_float_value(token) == expected);
+}
+
+static void test_number_literals(void) {
+    expect_int("0", 0);
+    expect_int("1_000_000", 1000000);
+    expect_int("0xff", 255);
+    expect_int("0xDEAD_BEEF", 0xDEADBEEF);
+    expect_int("0b1010", 10);
+    expect_int("0b1111_0000", 240);
+    expect_int("0o17", 15);
+    expect_int("0xFFFFFFFFFFFFFFFF", UINT64_MAX);
+    expect_int("18446744073709551615", UINT64_MAX);
+
+    expect_float("1.5", 1.5);
+    expect_float("1e3", 1000.0);
+    expect_float("2.5E-2", 0.025);
+    expect_float("1_000.000_5", 1000.0005);
+    expect_float("6.02e+23", 6.02e23);
+
+    expect_single("0x", TOKEN_ERROR);
+    expect_single("0b102", TOKEN_ERROR);
+    expect_single("0o8", TOKEN_ERROR);
+    expect_single("1__0", TOKEN_ERROR);
+    expect_single("1_", TOKEN_ERROR);
+    expect_single("12abc", TOKEN_ERROR);
+    expect_single("1e", TOKEN_ERROR);
+    expect_single("1.5e+", TOKEN_ERROR);
+    expect_single("0xG", TOKEN_ERROR);
+
+    Lexer big;
+    lexer_init(&big, "18446744073709551616");
+    uint64_t value;
+    assert(!lexer_int_value(lexer_next(&big), &value));
+
+    Lexer dot;
+    lexer_init(&dot, "1.foo");
+    expect_token(&dot, TOKEN_INTEGER, "1", 1, 1);
+}
+
 int main(void) {
     test_basic_declarations();
     test_keywords_and_types();
@@ -250,6 +308,7 @@ int main(void) {
     test_strings_and_errors();
     test_char_literals();
     test_string_escapes();
+    test_number_literals();
 
     printf("lexer tests passed\n");
     return 0;
