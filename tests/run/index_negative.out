@@ -1,0 +1,3 @@
+exit 101
+stderr:
+panic at tests/run/index_negative.nili:5:13: index -1 out of bounds for length 3

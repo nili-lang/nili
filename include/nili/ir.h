@@ -50,6 +50,15 @@ typedef enum {
     IR_LE,
     IR_GT,
     IR_GE,
+    // addresses: addr takes a slot's address, index steps into an array and checks the bounds,
+    // read and write go through an address
+    IR_ADDR,
+    IR_INDEX,
+    IR_READ,
+    IR_WRITE,
+    // array builds an array from args, fill repeats a into every element
+    IR_ARRAY,
+    IR_FILL,
     IR_CALL,
     IR_RET,
     IR_JMP,

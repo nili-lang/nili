@@ -14,13 +14,18 @@ typedef struct AstStmt AstStmt;
 typedef struct AstType AstType;
 
 typedef enum {
-    AST_TYPE_NAME
+    AST_TYPE_NAME,
+    AST_TYPE_ARRAY
 } AstTypeKind;
 
 // a type as written in the source, sema turns it into a Type
 struct AstType {
     AstTypeKind kind;
+    // the name, or the `[` of an array
     Token name;
+    // arrays only
+    AstType *elem;
+    Token length;
 };
 
 typedef enum {
@@ -33,7 +38,9 @@ typedef enum {
     AST_EXPR_UNARY,
     AST_EXPR_BINARY,
     AST_EXPR_CALL,
-    AST_EXPR_CAST
+    AST_EXPR_CAST,
+    AST_EXPR_ARRAY,
+    AST_EXPR_INDEX
 } AstExprKind;
 
 struct AstExpr {
@@ -72,6 +79,19 @@ struct AstExpr {
             Token target;
             AstExpr *value;
         } cast;
+
+        // [a, b, c], or [value; count] when is_repeat is set
+        struct {
+            AstExpr **items;
+            size_t count;
+            bool is_repeat;
+            Token repeat_count;
+        } array;
+
+        struct {
+            AstExpr *base;
+            AstExpr *index;
+        } index;
     } as;
 };
 

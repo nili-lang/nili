@@ -53,6 +53,7 @@ static bool is_type_token(TokenType type) {
         case TOKEN_TYPE_BOOL:
         case TOKEN_TYPE_CHAR:
         case TOKEN_IDENTIFIER:
+        case TOKEN_LEFT_BRACKET:
             return true;
         default:
             return false;
@@ -71,9 +72,27 @@ static AstType *parse_type(Parser *parser) {
         return NULL;
     }
 
-    type->kind = AST_TYPE_NAME;
     type->name = parser->current;
     advance_token(parser);
+    if (type->name.type != TOKEN_LEFT_BRACKET) {
+        type->kind = AST_TYPE_NAME;
+        return type;
+    }
+
+    // [elem; length]
+    type->kind = AST_TYPE_ARRAY;
+    bool ok = (type->elem = parse_type(parser)) != NULL &&
+              consume(parser, TOKEN_SEMICOLON, "expected ';' after array element type") &&
+              consume(parser, TOKEN_INTEGER, "expected array length");
+    if (ok) {
+        type->length = parser->previous;
+        ok = consume(parser, TOKEN_RIGHT_BRACKET, "expected ']' after array length");
+    }
+
+    if (!ok) {
+        ast_type_free(type);
+        return NULL;
+    }
     return type;
 }
 
@@ -121,6 +140,102 @@ static AstStmt *alloc_stmt(Parser *parser, AstStmtKind kind, Token token) {
 
 static AstExpr *parse_expression(Parser *parser);
 static AstStmt *parse_statement(Parser *parser);
+
+static void free_exprs(AstExpr **items, size_t count) {
+    for (size_t i = 0; i < count; i++)
+        ast_expr_free(items[i]);
+    free(items);
+}
+
+// reads `a, b, c` up to and including the closing token, the first item may already be parsed
+static bool parse_expr_list(Parser *parser, AstExpr *first, TokenType closing, const char *message,
+                            AstExpr ***out_items, size_t *out_count) {
+    AstExpr **items = NULL;
+    size_t count = 0;
+    size_t capacity = 0;
+    AstExpr *item = first;
+
+    if (item || !check(parser, closing)) {
+        do {
+            if (!item && !(item = parse_expression(parser)))
+                goto fail;
+
+            if (count == capacity) {
+                AstExpr **grown = grow_array(items, sizeof(AstExpr *), &capacity);
+                if (!grown) {
+                    set_error(parser, parser->current, "out of memory");
+                    ast_expr_free(item);
+                    goto fail;
+                }
+                items = grown;
+            }
+
+            items[count++] = item;
+            item = NULL;
+        } while (match(parser, TOKEN_COMMA));
+    }
+
+    if (!consume(parser, closing, message))
+        goto fail;
+
+    *out_items = items;
+    *out_count = count;
+    return true;
+
+fail:
+    free_exprs(items, count);
+    return false;
+}
+
+static AstExpr *parse_array(Parser *parser, Token bracket) {
+    AstExpr *expr = alloc_expr(parser, AST_EXPR_ARRAY, bracket);
+    if (!expr)
+        return NULL;
+
+    if (check(parser, TOKEN_RIGHT_BRACKET)) {
+        advance_token(parser);
+        return expr;
+    }
+
+    AstExpr *first = parse_expression(parser);
+    if (!first) {
+        ast_expr_free(expr);
+        return NULL;
+    }
+
+    // [value; count]
+    if (match(parser, TOKEN_SEMICOLON)) {
+        expr->as.array.is_repeat = true;
+        expr->as.array.items = malloc(sizeof(AstExpr *));
+        if (!expr->as.array.items) {
+            set_error(parser, bracket, "out of memory");
+            ast_expr_free(first);
+            ast_expr_free(expr);
+            return NULL;
+        }
+        expr->as.array.items[0] = first;
+        expr->as.array.count = 1;
+
+        if (!consume(parser, TOKEN_INTEGER, "expected repeat count")) {
+            ast_expr_free(expr);
+            return NULL;
+        }
+        expr->as.array.repeat_count = parser->previous;
+
+        if (!consume(parser, TOKEN_RIGHT_BRACKET, "expected ']' after repeat count")) {
+            ast_expr_free(expr);
+            return NULL;
+        }
+        return expr;
+    }
+
+    if (!parse_expr_list(parser, first, TOKEN_RIGHT_BRACKET, "expected ']' after array items",
+                         &expr->as.array.items, &expr->as.array.count)) {
+        ast_expr_free(expr);
+        return NULL;
+    }
+    return expr;
+}
 
 static AstExpr *parse_primary(Parser *parser) {
     Token token = parser->current;
@@ -194,6 +309,9 @@ static AstExpr *parse_primary(Parser *parser) {
         return expr;
     }
 
+    if (match(parser, TOKEN_LEFT_BRACKET))
+        return parse_array(parser, token);
+
     if (match(parser, TOKEN_LEFT_PAREN)) {
         AstExpr *inner = parse_expression(parser);
         if (!inner)
@@ -210,70 +328,48 @@ static AstExpr *parse_primary(Parser *parser) {
     return NULL;
 }
 
+// calls and indexing bind tightest and chain left to right, like f(x)[0](y)
 static AstExpr *parse_call(Parser *parser) {
-    AstExpr *callee = parse_primary(parser);
-    if (!callee)
-        return NULL;
+    AstExpr *expr = parse_primary(parser);
 
-    while (match(parser, TOKEN_LEFT_PAREN)) {
-        Token paren = parser->previous;
-        AstExpr **args = NULL;
-        size_t count = 0;
-        size_t cap = 0;
+    while (expr) {
+        Token token = parser->current;
+        AstExpr *outer;
 
-        if (!check(parser, TOKEN_RIGHT_PAREN)) {
-            do {
-                AstExpr *arg = parse_expression(parser);
-                if (!arg) {
-                    for (size_t i = 0; i < count; i++)
-                        ast_expr_free(args[i]);
-                    free(args);
-                    ast_expr_free(callee);
-                    return NULL;
-                }
+        if (match(parser, TOKEN_LEFT_PAREN)) {
+            AstExpr **args;
+            size_t count;
+            if (!parse_expr_list(parser, NULL, TOKEN_RIGHT_PAREN, "expected ')' after arguments", &args, &count)) {
+                ast_expr_free(expr);
+                return NULL;
+            }
 
-                if (count == cap) {
-                    AstExpr **grown = grow_array(args, sizeof(AstExpr *), &cap);
-                    if (!grown) {
-                        ast_expr_free(arg);
-                        for (size_t i = 0; i < count; i++)
-                            ast_expr_free(args[i]);
-                        free(args);
-                        ast_expr_free(callee);
-                        set_error(parser, paren, "out of memory");
-                        return NULL;
-                    }
-                    args = grown;
-                }
-
-                args[count++] = arg;
-            } while (match(parser, TOKEN_COMMA));
+            if (!(outer = alloc_expr(parser, AST_EXPR_CALL, token))) {
+                free_exprs(args, count);
+                ast_expr_free(expr);
+                return NULL;
+            }
+            outer->as.call.callee = expr;
+            outer->as.call.args = args;
+            outer->as.call.arg_count = count;
+        } else if (match(parser, TOKEN_LEFT_BRACKET)) {
+            AstExpr *index = parse_expression(parser);
+            if (!index || !consume(parser, TOKEN_RIGHT_BRACKET, "expected ']' after index") ||
+                !(outer = alloc_expr(parser, AST_EXPR_INDEX, token))) {
+                ast_expr_free(index);
+                ast_expr_free(expr);
+                return NULL;
+            }
+            outer->as.index.base = expr;
+            outer->as.index.index = index;
+        } else {
+            break;
         }
 
-        if (!consume(parser, TOKEN_RIGHT_PAREN, "expected ')' after arguments")) {
-            for (size_t i = 0; i < count; i++)
-                ast_expr_free(args[i]);
-            free(args);
-            ast_expr_free(callee);
-            return NULL;
-        }
-
-        AstExpr *call = alloc_expr(parser, AST_EXPR_CALL, paren);
-        if (!call) {
-            for (size_t i = 0; i < count; i++)
-                ast_expr_free(args[i]);
-            free(args);
-            ast_expr_free(callee);
-            return NULL;
-        }
-
-        call->as.call.callee = callee;
-        call->as.call.args = args;
-        call->as.call.arg_count = count;
-        callee = call;
+        expr = outer;
     }
 
-    return callee;
+    return expr;
 }
 
 static AstExpr *parse_unary(Parser *parser) {

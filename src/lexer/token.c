@@ -61,6 +61,8 @@ const char *token_type_name(TokenType type) {
         [TOKEN_RIGHT_BRACE] = "RIGHT_BRACE",
         [TOKEN_LEFT_PAREN] = "LEFT_PAREN",
         [TOKEN_RIGHT_PAREN] = "RIGHT_PAREN",
+        [TOKEN_LEFT_BRACKET] = "LEFT_BRACKET",
+        [TOKEN_RIGHT_BRACKET] = "RIGHT_BRACKET",
         [TOKEN_COMMA] = "COMMA",
         [TOKEN_COLON] = "COLON",
         [TOKEN_SEMICOLON] = "SEMICOLON",

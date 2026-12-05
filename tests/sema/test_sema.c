@@ -269,6 +269,29 @@ static void test_no_reads_before_declaration(void) {
     expect_error("func f() { mut x = x + 1; }", "undefined name 'x'");
 }
 
+static void test_arrays(void) {
+    expect_ok("x = [1, 2, 3]; y: [int; 3] = x; z: int = y[0] + x[2];");
+    expect_ok("x: [uint; 2] = [1, 2]; y: [[uint; 2]; 2] = [x, [0; 2]]; e: [str; 0] = [];");
+    expect_ok("mut g = [[0; 3]; 2]; g[1][2] = 5; g[0][0] += 1; u: uint = 1; g[u][u] *= 2;");
+    expect_ok("func f(xs: [float; 2]) -> [float; 2] { return xs; } y = f([1.0, 2.0])[1]; n = len(f([0.0; 2]));");
+    expect_ok("mut a = [1, 2]; a = [3, 4];");
+    expect_error("x = [];", "cannot infer the type of an empty array");
+    expect_error("x = [1, true];", "expected int, found bool");
+    expect_error("x: [int; 2] = [1, 2, 3];", "expected [int; 2], found [int; 3]");
+    expect_error("x: [int; 2] = [1.0, 2.0];", "expected int, found float");
+    expect_error("x = 5; y = x[0];", "cannot index int");
+    expect_error("x = [1]; y = x[true];", "index must be int or uint, found bool");
+    expect_error("x = [1]; x[0] = 2;", "cannot assign to immutable 'x'");
+    expect_error("func f() -> [int; 1] { return [1]; } f()[0] = 2;", "invalid assignment target");
+    expect_error("mut x = [\"a\"]; x[0] += \"b\";", "operator not supported for str");
+    expect_error("x = [1]; y = x == x;", "operator not supported for [int; 1]");
+    expect_error("print([1, 2]);", "cannot print [int; 2]");
+    expect_error("y = len(5);", "len needs an array, found int");
+    expect_error("y = len();", "expected 1 arguments, got 0");
+    expect_error("func f() { } x = [f()];", "cannot put a void value in an array");
+    expect_error("x: [int; 99999999999999999999] = [];", "array length out of range");
+}
+
 static void test_error_position(void) {
     Sema sema;
     assert(!check_source("a = 1;\nprint(b);", &sema));
@@ -294,6 +317,7 @@ int main(void) {
     test_for_loops();
     test_panic();
     test_no_reads_before_declaration();
+    test_arrays();
     test_error_position();
 
     printf("sema tests passed\n");

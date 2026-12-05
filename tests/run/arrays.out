@@ -1,0 +1,7 @@
+95 105 9 7 6
+linus false a
+0
+7
+exit 101
+stderr:
+panic at tests/run/arrays.nili:32:13: index 4 out of bounds for length 4

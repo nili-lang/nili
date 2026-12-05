@@ -175,13 +175,23 @@ static IrOp binary_op(TokenType op) {
     }
 }
 
+static bool is_named(Token name, const char *text) {
+    return name.length == strlen(text) && memcmp(name.start, text, name.length) == 0;
+}
+
+static IrOperand int_operand(Type type, uint64_t value) {
+    IrOperand operand = {.kind = IR_OPERAND_INT, .type = type};
+    operand.as.int_value = value;
+    return operand;
+}
+
 static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     const AstExpr *callee = expr->as.call.callee;
     IrInstr instr = {.op = IR_CALL, .is_builtin = true, .line = callee->line, .column = callee->column};
     Token name = expr->as.call.callee->as.ident.name;
     IrModule *module = lowerer->module;
 
-    instr.builtin = name.length == 5 && memcmp(name.start, "panic", 5) == 0 ? IR_BUILTIN_PANIC : IR_BUILTIN_PRINT;
+    instr.builtin = is_named(name, "panic") ? IR_BUILTIN_PANIC : IR_BUILTIN_PRINT;
 
     // a user function wins over the builtin it overrides with ikwid
     for (size_t i = 0; i < module->func_count; i++) {
@@ -190,6 +200,16 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
             instr.func = (uint32_t)i;
             break;
         }
+    }
+
+    // an array knows its length at compile time, the argument still runs if it is a call
+    if (instr.is_builtin && is_named(name, "len")) {
+        const AstExpr *arg = expr->as.call.args[0];
+        IrOperand ignored;
+        if (arg->kind != AST_EXPR_IDENT && !lower_expr(lowerer, arg, &ignored))
+            return false;
+        *out = int_operand(TYPE_INT, type_info(arg->type)->length);
+        return true;
     }
 
     size_t arg_count = expr->as.call.arg_count;
@@ -253,6 +273,75 @@ static bool lower_logical(Lowerer *lowerer, const AstExpr *expr, IrOperand *out)
     IrInstr load = {.op = IR_LOAD, .slot = result, .dst = new_temp(lowerer, TYPE_BOOL)};
     *out = load.dst;
     return emit(lowerer, load);
+}
+
+static bool lower_address(Lowerer *lowerer, const AstExpr *expr, IrOperand *out);
+
+static bool emit_addr(Lowerer *lowerer, IrSlotRef slot, Type type, IrOperand *out) {
+    Type ptr = type_ptr(type);
+    if (ptr == TYPE_UNKNOWN)
+        return false;
+
+    IrInstr instr = {.op = IR_ADDR, .slot = slot, .dst = new_temp(lowerer, ptr)};
+    *out = instr.dst;
+    return emit(lowerer, instr);
+}
+
+// the address of a variable or of an element inside one
+static bool lower_place(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
+    if (expr->kind == AST_EXPR_IDENT)
+        return emit_addr(lowerer, lookup(lowerer, expr->as.ident.name), expr->type, out);
+
+    Type ptr = type_ptr(expr->type);
+    IrInstr instr = {.op = IR_INDEX, .line = expr->line, .column = expr->column};
+    if (ptr == TYPE_UNKNOWN ||
+        !lower_address(lowerer, expr->as.index.base, &instr.a) ||
+        !lower_expr(lowerer, expr->as.index.index, &instr.b))
+        return false;
+
+    instr.dst = new_temp(lowerer, ptr);
+    *out = instr.dst;
+    return emit(lowerer, instr);
+}
+
+// like lower_place, but any other value is first stored in a hidden slot so it has an address
+static bool lower_address(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
+    if (expr->kind == AST_EXPR_IDENT || expr->kind == AST_EXPR_INDEX)
+        return lower_place(lowerer, expr, out);
+
+    IrInstr store = {.op = IR_STORE};
+    return lower_expr(lowerer, expr, &store.a) && hidden_slot(lowerer, expr->type, &store.slot) &&
+           emit(lowerer, store) && emit_addr(lowerer, store.slot, expr->type, out);
+}
+
+static bool lower_array(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
+    size_t count = expr->as.array.count;
+    IrInstr instr = {.op = expr->as.array.is_repeat ? IR_FILL : IR_ARRAY};
+
+    if (expr->as.array.is_repeat) {
+        if (!lower_expr(lowerer, expr->as.array.items[0], &instr.a))
+            return false;
+    } else if (count > 0) {
+        instr.args = calloc(count, sizeof(IrOperand));
+        if (!instr.args)
+            return false;
+        instr.arg_count = count;
+
+        for (size_t i = 0; i < count; i++) {
+            if (!lower_expr(lowerer, expr->as.array.items[i], &instr.args[i])) {
+                free(instr.args);
+                return false;
+            }
+        }
+    }
+
+    instr.dst = new_temp(lowerer, expr->type);
+    *out = instr.dst;
+    if (!emit(lowerer, instr)) {
+        free(instr.args);
+        return false;
+    }
+    return true;
 }
 
 static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
@@ -347,6 +436,18 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
             *out = instr.dst;
             return emit(lowerer, instr);
         }
+
+        case AST_EXPR_ARRAY:
+            return lower_array(lowerer, expr, out);
+
+        case AST_EXPR_INDEX: {
+            IrInstr read = {.op = IR_READ};
+            if (!lower_place(lowerer, expr, &read.a))
+                return false;
+            read.dst = new_temp(lowerer, expr->type);
+            *out = read.dst;
+            return emit(lowerer, read);
+        }
     }
 
     return true;
@@ -381,22 +482,35 @@ static IrOp compound_op(TokenType op) {
 // the value runs first, then the target is read for compound ops
 static bool lower_assign(Lowerer *lowerer, const AstStmt *stmt) {
     const AstExpr *target = stmt->as.assign.target;
-    IrInstr store = {.op = IR_STORE, .slot = lookup(lowerer, target->as.ident.name)};
+    bool is_var = target->kind == AST_EXPR_IDENT;
     IrOperand value;
+    IrOperand ptr = {0};
 
     if (!lower_expr(lowerer, stmt->as.assign.value, &value))
         return false;
+    if (!is_var && !lower_place(lowerer, target, &ptr))
+        return false;
+
+    IrInstr store = {.op = IR_WRITE, .a = ptr};
+    IrInstr load = {.op = IR_READ, .a = ptr};
+    if (is_var) {
+        store = (IrInstr){.op = IR_STORE, .slot = lookup(lowerer, target->as.ident.name)};
+        load = (IrInstr){.op = IR_LOAD, .slot = store.slot};
+    }
+
+    // a store keeps its value in a, a write in b
+    IrOperand *stored = is_var ? &store.a : &store.b;
 
     if (stmt->as.assign.op == TOKEN_EQUAL) {
-        store.a = value;
+        *stored = value;
         return emit(lowerer, store);
     }
 
-    IrInstr load = {.op = IR_LOAD, .slot = store.slot, .dst = new_temp(lowerer, target->type)};
+    load.dst = new_temp(lowerer, target->type);
     IrInstr op = {.op = compound_op(stmt->as.assign.op), .a = load.dst, .b = value,
                   .line = stmt->line, .column = stmt->column};
     op.dst = new_temp(lowerer, target->type);
-    store.a = op.dst;
+    *stored = op.dst;
 
     return emit(lowerer, load) && emit(lowerer, op) && emit(lowerer, store);
 }

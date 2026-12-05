@@ -470,6 +470,31 @@ static void test_panic_call(void) {
     );
 }
 
+static void test_arrays(void) {
+    expect_ir(
+        "func f(i: int) -> int { mut a = [1, 2]; a[i] += 3; return a[0] + len([0; 4]); }",
+        "func f(int) -> int\n"
+        "  slot i: int\n"
+        "  slot a: [int; 2]\n"
+        "bb0:\n"
+        "  store i, arg0\n"
+        "  %0: [int; 2] = array 1, 2\n"
+        "  store a, %0\n"
+        "  %1: *[int; 2] = addr a\n"
+        "  %2: int = load i\n"
+        "  %3: *int = index %1, %2\n"
+        "  %4: int = read %3\n"
+        "  %5: int = add %4, 3\n"
+        "  write %3, %5\n"
+        "  %6: *[int; 2] = addr a\n"
+        "  %7: *int = index %6, 0\n"
+        "  %8: int = read %7\n"
+        "  %9: [int; 4] = fill 0\n"
+        "  %10: int = add %8, 4\n"
+        "  ret %10\n"
+    );
+}
+
 int main(void) {
     test_return_constant();
     test_globals_and_init();
@@ -488,6 +513,7 @@ int main(void) {
     test_negative_literals();
     test_for_loops();
     test_panic_call();
+    test_arrays();
 
     printf("ir tests passed\n");
     return 0;

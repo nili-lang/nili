@@ -550,6 +550,14 @@ Token lexer_next(Lexer *lexer) {
             return make_token(lexer, TOKEN_RIGHT_PAREN,
                 lexer->source + start_pos, 1, line, column);
 
+        case '[':
+            return make_token(lexer, TOKEN_LEFT_BRACKET,
+                lexer->source + start_pos, 1, line, column);
+
+        case ']':
+            return make_token(lexer, TOKEN_RIGHT_BRACKET,
+                lexer->source + start_pos, 1, line, column);
+
         case ',':
             return make_token(lexer, TOKEN_COMMA,
                 lexer->source + start_pos, 1, line, column);

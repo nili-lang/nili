@@ -342,6 +342,58 @@ static void test_declarations_need_values(void) {
     }
 }
 
+static void test_arrays(void) {
+    const char *source = "x: [[int; 2]; 3] = [[1, 2], [0; 2], []]; y = f(1)[0][i + 1];";
+
+    Lexer lexer;
+    lexer_init(&lexer, source);
+    Parser parser;
+    parser_init(&parser, &lexer);
+    AstProgram *program = parser_parse(&parser);
+    assert(program != NULL);
+
+    AstType *type = program->stmts[0]->as.var_decl.type;
+    assert(type->kind == AST_TYPE_ARRAY);
+    assert_token_text(type->length, "3");
+    assert(type->elem->kind == AST_TYPE_ARRAY);
+    assert(type->elem->elem->name.type == TOKEN_TYPE_INT);
+
+    AstExpr *array = program->stmts[0]->as.var_decl.value;
+    assert(array->kind == AST_EXPR_ARRAY && array->as.array.count == 3);
+    assert(array->as.array.items[1]->as.array.is_repeat);
+    assert_token_text(array->as.array.items[1]->as.array.repeat_count, "2");
+    assert(array->as.array.items[2]->as.array.count == 0);
+
+    // f(1)[0][i + 1] nests as index(index(call))
+    AstExpr *outer = program->stmts[1]->as.var_decl.value;
+    assert(outer->kind == AST_EXPR_INDEX);
+    assert(outer->as.index.index->kind == AST_EXPR_BINARY);
+    assert(outer->as.index.base->kind == AST_EXPR_INDEX);
+    assert(outer->as.index.base->as.index.base->kind == AST_EXPR_CALL);
+    ast_program_free(program);
+
+    const char *bad[] = {"x: [int] = a;", "x: [int; n] = a;", "x = [1, 2;", "x = [1; n];", "x = a[1;"};
+    const char *messages[] = {
+        "expected ';' after array element type",
+        "expected array length",
+        "expected ']' after array items",
+        "expected repeat count",
+        "expected ']' after index"
+    };
+
+    for (size_t i = 0; i < 5; i++) {
+        Lexer l;
+        lexer_init(&l, bad[i]);
+        Parser p;
+        parser_init(&p, &l);
+        assert(parser_parse(&p) == NULL);
+        if (strcmp(p.error_message, messages[i]) != 0) {
+            fprintf(stderr, "expected '%s', got '%s'\n", messages[i], p.error_message);
+            assert(0);
+        }
+    }
+}
+
 static void test_ast_print(void) {
     const char *source =
         "mut x: int = 1 + 2;\n"
@@ -399,6 +451,7 @@ int main(void) {
     test_conversions();
     test_for_loop();
     test_declarations_need_values();
+    test_arrays();
     test_ast_print();
 
     printf("parser tests passed\n");

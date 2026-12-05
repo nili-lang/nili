@@ -1,0 +1,8 @@
+grid = [[1, 2], [3, 4]];
+
+func main() {
+    mut row: uint = 1;
+    print(grid[row][0]);
+    row += 1;
+    print(grid[row][0]);
+}

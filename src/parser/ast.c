@@ -3,6 +3,8 @@
 #include <stdlib.h>
 
 void ast_type_free(AstType *type) {
+    if (type)
+        ast_type_free(type->elem);
     free(type);
 }
 
@@ -29,6 +31,17 @@ void ast_expr_free(AstExpr *expr) {
 
         case AST_EXPR_CAST:
             ast_expr_free(expr->as.cast.value);
+            break;
+
+        case AST_EXPR_ARRAY:
+            for (size_t i = 0; i < expr->as.array.count; i++)
+                ast_expr_free(expr->as.array.items[i]);
+            free(expr->as.array.items);
+            break;
+
+        case AST_EXPR_INDEX:
+            ast_expr_free(expr->as.index.base);
+            ast_expr_free(expr->as.index.index);
             break;
 
         case AST_EXPR_INT:
@@ -130,6 +143,13 @@ static void print_type(FILE *out, const AstType *type) {
         case AST_TYPE_NAME:
             print_token(out, type->name);
             break;
+        case AST_TYPE_ARRAY:
+            fputc('[', out);
+            print_type(out, type->elem);
+            fputs("; ", out);
+            print_token(out, type->length);
+            fputc(']', out);
+            break;
     }
 }
 
@@ -169,6 +189,24 @@ static void print_expr(FILE *out, const AstExpr *expr, int depth) {
             print_token(out, expr->as.cast.target);
             fputc('\n', out);
             print_expr(out, expr->as.cast.value, depth + 1);
+            break;
+
+        case AST_EXPR_ARRAY:
+            if (expr->as.array.is_repeat) {
+                fputs("array repeat ", out);
+                print_token(out, expr->as.array.repeat_count);
+                fputc('\n', out);
+            } else {
+                fputs("array\n", out);
+            }
+            for (size_t i = 0; i < expr->as.array.count; i++)
+                print_expr(out, expr->as.array.items[i], depth + 1);
+            break;
+
+        case AST_EXPR_INDEX:
+            fputs("index\n", out);
+            print_expr(out, expr->as.index.base, depth + 1);
+            print_expr(out, expr->as.index.index, depth + 1);
             break;
 
         case AST_EXPR_CALL:

@@ -1,0 +1,4 @@
+3
+exit 101
+stderr:
+panic at tests/run/index_uint.nili:7:15: index 2 out of bounds for length 2

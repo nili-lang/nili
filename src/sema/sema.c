@@ -10,6 +10,8 @@ typedef struct {
     Token name;
     bool is_mutable;
     bool is_variadic;
+    // len takes any array, so its argument is checked by hand
+    bool is_len;
     Type type;
     Type return_type;
     Type *param_types;
@@ -114,10 +116,34 @@ static bool resolve_name(Sema *sema, Token name, Type *out) {
     return false;
 }
 
+static bool array_type(Sema *sema, uint32_t line, uint32_t column, Type elem, uint64_t length, Type *out) {
+    *out = type_array(elem, length);
+    if (*out == TYPE_UNKNOWN) {
+        set_error(sema, line, column, "out of memory");
+        return false;
+    }
+    return true;
+}
+
+static bool array_length(Sema *sema, Token token, uint64_t *out) {
+    if (lexer_int_value(token, out))
+        return true;
+
+    set_error(sema, token.line, token.column, "array length out of range");
+    return false;
+}
+
 static bool resolve_type(Sema *sema, const AstType *type, Type *out) {
     switch (type->kind) {
         case AST_TYPE_NAME:
             return resolve_name(sema, type->name, out);
+
+        case AST_TYPE_ARRAY: {
+            Type elem;
+            uint64_t length;
+            return resolve_type(sema, type->elem, &elem) && array_length(sema, type->length, &length) &&
+                   array_type(sema, type->name.line, type->name.column, elem, length, out);
+        }
     }
 
     return false;
@@ -214,7 +240,8 @@ static bool check_binary(Sema *sema, Scope *scope, AstExpr *expr, Type expected)
 
     bool is_equality = op == TOKEN_EQUAL_EQUAL || op == TOKEN_BANG_EQUAL;
     bool allowed = is_arithmetic ? is_numeric(left)
-                 : is_equality ? (left != TYPE_VOID && left != TYPE_FUNC)
+                 // shortcut: arrays cannot be compared with == yet, loop over them instead
+                 : is_equality ? (left != TYPE_VOID && left != TYPE_FUNC && type_kind(left) == TYPE_KIND_BASIC)
                  : is_numeric(left) || left == TYPE_CHAR;
 
     if (!allowed) {
@@ -239,6 +266,24 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr) {
         return false;
     }
 
+    if (symbol->is_len) {
+        if (expr->as.call.arg_count != 1) {
+            set_error(sema, expr->line, expr->column, "expected 1 arguments, got %zu", expr->as.call.arg_count);
+            return false;
+        }
+
+        AstExpr *arg = expr->as.call.args[0];
+        if (!check_expr(sema, scope, arg, TYPE_UNKNOWN))
+            return false;
+        if (type_kind(arg->type) != TYPE_KIND_ARRAY) {
+            set_error(sema, arg->line, arg->column, "len needs an array, found %s", type_name(arg->type));
+            return false;
+        }
+
+        expr->type = TYPE_INT;
+        return true;
+    }
+
     if (!symbol->is_variadic && expr->as.call.arg_count != symbol->param_count) {
         set_error(
             sema,
@@ -260,6 +305,12 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr) {
 
         if (arg->type == TYPE_VOID) {
             set_error(sema, arg->line, arg->column, "cannot pass void value");
+            return false;
+        }
+
+        // print is the only variadic builtin and only knows the basic types
+        if (symbol->is_variadic && type_kind(arg->type) != TYPE_KIND_BASIC) {
+            set_error(sema, arg->line, arg->column, "cannot print %s", type_name(arg->type));
             return false;
         }
     }
@@ -295,6 +346,60 @@ static bool check_cast(Sema *sema, Scope *scope, AstExpr *expr) {
     }
 
     expr->type = target;
+    return true;
+}
+
+// the expected array type tells literals inside what to become, like [0; 4] for [uint; 4]
+static bool check_array(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
+    const TypeInfo *hint = type_kind(expected) == TYPE_KIND_ARRAY ? type_info(expected) : NULL;
+    Type elem = hint ? hint->elem : TYPE_UNKNOWN;
+    size_t count = expr->as.array.count;
+
+    if (count == 0 && !hint) {
+        set_error(sema, expr->line, expr->column, "cannot infer the type of an empty array");
+        return false;
+    }
+
+    for (size_t i = 0; i < count; i++) {
+        AstExpr *item = expr->as.array.items[i];
+        if (!check_value(sema, scope, item, elem))
+            return false;
+
+        if (item->type == TYPE_VOID) {
+            set_error(sema, item->line, item->column, "cannot put a void value in an array");
+            return false;
+        }
+        elem = item->type;
+    }
+
+    uint64_t length = count;
+    if (expr->as.array.is_repeat && !array_length(sema, expr->as.array.repeat_count, &length))
+        return false;
+    return array_type(sema, expr->line, expr->column, elem, length, &expr->type);
+}
+
+// a place already checked its base on the way down, so it skips that here
+static bool check_index(Sema *sema, Scope *scope, AstExpr *expr, bool base_checked) {
+    AstExpr *base = expr->as.index.base;
+    AstExpr *index = expr->as.index.index;
+
+    if (!base_checked && !check_expr(sema, scope, base, TYPE_UNKNOWN))
+        return false;
+
+    if (type_kind(base->type) != TYPE_KIND_ARRAY) {
+        set_error(sema, expr->line, expr->column, "cannot index %s", type_name(base->type));
+        return false;
+    }
+
+    if (!check_expr(sema, scope, index, TYPE_INT))
+        return false;
+
+    if (index->type != TYPE_INT && index->type != TYPE_UINT) {
+        set_error(sema, index->line, index->column, "index must be int or uint, found %s", type_name(index->type));
+        return false;
+    }
+
+    expr->type = type_info(base->type)->elem;
     return true;
 }
 
@@ -349,6 +454,12 @@ static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
 
         case AST_EXPR_CAST:
             return check_cast(sema, scope, expr);
+
+        case AST_EXPR_ARRAY:
+            return check_array(sema, scope, expr, expected);
+
+        case AST_EXPR_INDEX:
+            return check_index(sema, scope, expr, false);
     }
 
     return true;
@@ -459,9 +570,10 @@ static bool check_var_decl(Sema *sema, Scope *scope, AstStmt *stmt) {
     return scope_add(sema, scope, name, stmt->as.var_decl.is_mutable, type);
 }
 
-// the value is checked before the target, which is also the order they run in
-static bool check_assign(Sema *sema, Scope *scope, AstStmt *stmt) {
-    AstExpr *target = stmt->as.assign.target;
+// a place is a mutable variable or an element inside one
+static bool check_place(Sema *sema, Scope *scope, AstExpr *target) {
+    if (target->kind == AST_EXPR_INDEX)
+        return check_place(sema, scope, target->as.index.base) && check_index(sema, scope, target, true);
 
     if (target->kind != AST_EXPR_IDENT) {
         set_error(sema, target->line, target->column, "invalid assignment target");
@@ -487,13 +599,22 @@ static bool check_assign(Sema *sema, Scope *scope, AstStmt *stmt) {
     }
 
     target->type = symbol->type;
+    return true;
+}
 
-    if (stmt->as.assign.op != TOKEN_EQUAL && !is_numeric(symbol->type)) {
-        set_error(sema, stmt->line, stmt->column, "operator not supported for %s", type_name(symbol->type));
+// the value is checked before the target, which is also the order they run in
+static bool check_assign(Sema *sema, Scope *scope, AstStmt *stmt) {
+    AstExpr *target = stmt->as.assign.target;
+
+    if (!check_place(sema, scope, target))
+        return false;
+
+    if (stmt->as.assign.op != TOKEN_EQUAL && !is_numeric(target->type)) {
+        set_error(sema, stmt->line, stmt->column, "operator not supported for %s", type_name(target->type));
         return false;
     }
 
-    return check_value(sema, scope, stmt->as.assign.value, symbol->type);
+    return check_value(sema, scope, stmt->as.assign.value, target->type);
 }
 
 static bool check_func_body(Sema *sema, Scope *scope, AstStmt *stmt) {
@@ -691,10 +812,13 @@ static bool add_builtin(Sema *sema, Scope *scope, const char *name, bool is_vari
         memcpy(symbol.param_types, params, param_count * sizeof(Type));
     }
 
-    if (!scope_add_symbol(sema, scope, symbol)) {
+    Symbol *added = scope_add_symbol(sema, scope, symbol);
+    if (!added) {
         free(symbol.param_types);
         return false;
     }
+
+    added->is_len = strcmp(name, "len") == 0;
     return true;
 }
 
@@ -777,6 +901,7 @@ bool sema_check(Sema *sema, AstProgram *program) {
 
     bool ok = add_builtin(sema, &builtins, "print", true, NULL, 0, TYPE_VOID) &&
               add_builtin(sema, &builtins, "panic", false, panic_params, 1, TYPE_VOID) &&
+              add_builtin(sema, &builtins, "len", false, NULL, 0, TYPE_INT) &&
               declare_funcs(sema, &builtins, &globals, program);
 
     for (size_t i = 0; ok && i < program->count; i++)

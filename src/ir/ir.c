@@ -55,6 +55,12 @@ static const char *op_name(IrOp op) {
         case IR_LE: return "le";
         case IR_GT: return "gt";
         case IR_GE: return "ge";
+        case IR_ADDR: return "addr";
+        case IR_INDEX: return "index";
+        case IR_READ: return "read";
+        case IR_WRITE: return "write";
+        case IR_ARRAY: return "array";
+        case IR_FILL: return "fill";
         case IR_CALL: return "call";
         case IR_RET: return "ret";
         case IR_JMP: return "jmp";
@@ -136,6 +142,7 @@ static void print_instr(FILE *out, const IrModule *module, const IrFunction *fun
 
     switch (instr->op) {
         case IR_LOAD:
+        case IR_ADDR:
             fputc(' ', out);
             print_slot(out, module, func, instr->slot);
             break;
@@ -150,6 +157,8 @@ static void print_instr(FILE *out, const IrModule *module, const IrFunction *fun
         case IR_NEG:
         case IR_NOT:
         case IR_CONVERT:
+        case IR_READ:
+        case IR_FILL:
         case IR_RET:
             if (instr->a.kind != IR_OPERAND_NONE) {
                 fputc(' ', out);
@@ -168,6 +177,8 @@ static void print_instr(FILE *out, const IrModule *module, const IrFunction *fun
         case IR_LE:
         case IR_GT:
         case IR_GE:
+        case IR_INDEX:
+        case IR_WRITE:
             fputc(' ', out);
             print_operand(out, instr->a);
             fputs(", ", out);
@@ -188,6 +199,13 @@ static void print_instr(FILE *out, const IrModule *module, const IrFunction *fun
                 print_operand(out, instr->args[i]);
             }
             fputc(')', out);
+            break;
+
+        case IR_ARRAY:
+            for (size_t i = 0; i < instr->arg_count; i++) {
+                fputs(i > 0 ? ", " : " ", out);
+                print_operand(out, instr->args[i]);
+            }
             break;
 
         case IR_JMP:
