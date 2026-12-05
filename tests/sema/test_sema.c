@@ -246,6 +246,21 @@ static void test_for_loops(void) {
     expect_error("func f() { for i in 0..\"a\" { } }", "for range needs int or uint, found str");
 }
 
+static void test_panic(void) {
+    expect_ok("func f(n: int) -> int { if n > 0 { return n; } panic(\"no\"); }");
+    expect_ok("func f() -> int { panic(\"always\"); }");
+    // statements that are not expressions must not be read as one when looking for returns
+    expect_ok("func f() -> int { mut x = 0; x += 1; while false { } for i in 0..1 { break; } return x; }");
+    expect_ok("func f(n: int) -> int { if n > 0 { return 1; } else { panic(\"x\"); } }");
+    expect_error("func f() { panic(1); }", "expected str, found int");
+    expect_error("func f() { panic(); }", "expected 1 arguments, got 0");
+    expect_error("func f() { x = panic(\"a\"); }", "cannot assign void value");
+    expect_error(
+        "ikwid func panic(msg: str) { }\nfunc f() -> int { panic(\"a\"); }",
+        "missing return in function 'f'"
+    );
+}
+
 static void test_error_position(void) {
     Sema sema;
     assert(!check_source("a = 1;\nprint(b);", &sema));
@@ -269,6 +284,7 @@ int main(void) {
     test_conversions();
     test_number_literals();
     test_for_loops();
+    test_panic();
     test_error_position();
 
     printf("sema tests passed\n");

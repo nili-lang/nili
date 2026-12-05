@@ -1,6 +1,7 @@
 // mkstemps is not posix, glibc hides it without this
 #define _DEFAULT_SOURCE
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,8 +79,13 @@ static int tokenize(const char *path) {
     return 0;
 }
 
-// runs cc so we dont have to know where crt files and libc live
-static int link_object(const char *object_path, const char *out_path) {
+static const char runtime_source[] =
+#include "runtime.inc"
+    ;
+
+// runs cc so we dont have to know where crt files and libc live,
+// it also compiles the runtime next to the program
+static int link_object(const char *object_path, const char *runtime_path, const char *out_path) {
     pid_t pid = fork();
 
     if (pid < 0) {
@@ -88,7 +94,7 @@ static int link_object(const char *object_path, const char *out_path) {
     }
 
     if (pid == 0) {
-        execlp("cc", "cc", object_path, "-o", out_path, (char *)NULL);
+        execlp("cc", "cc", "-O2", object_path, runtime_path, "-o", out_path, "-lm", (char *)NULL);
         perror("cc");
         _exit(127);
     }
@@ -102,42 +108,67 @@ static int link_object(const char *object_path, const char *out_path) {
     return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : 1;
 }
 
-static int build(const IrModule *module, const char *out_path) {
-    // a unique temp file so we never clobber someones own .o next to the output
+// a unique temp file so we never clobber someones own files next to the output
+static char *temp_file(const char *suffix) {
     const char *tmp_dir = getenv("TMPDIR");
     if (!tmp_dir || !*tmp_dir)
         tmp_dir = "/tmp";
 
-    size_t length = strlen(tmp_dir) + sizeof("/nili-XXXXXX.o");
-    char *object_path = malloc(length);
+    size_t length = strlen(tmp_dir) + strlen("/nili-XXXXXX") + strlen(suffix) + 1;
+    char *path = malloc(length);
 
-    if (!object_path) {
+    if (!path) {
         fprintf(stderr, "out of memory\n");
-        return 1;
+        return NULL;
     }
 
-    snprintf(object_path, length, "%s/nili-XXXXXX.o", tmp_dir);
-    int fd = mkstemps(object_path, 2);
+    snprintf(path, length, "%s/nili-XXXXXX%s", tmp_dir, suffix);
+    int fd = mkstemps(path, (int)strlen(suffix));
 
     if (fd < 0) {
-        perror(object_path);
-        free(object_path);
-        return 1;
+        perror(path);
+        free(path);
+        return NULL;
     }
+
     close(fd);
+    return path;
+}
 
-    char error[256];
-    int status = 0;
-
-    if (!codegen_object(module, object_path, error, sizeof(error))) {
-        fprintf(stderr, "error: %s\n", error);
-        status = 1;
-    } else {
-        status = link_object(object_path, out_path);
+static bool write_file(const char *path, const char *text) {
+    FILE *file = fopen(path, "wb");
+    if (!file) {
+        perror(path);
+        return false;
     }
 
-    remove(object_path);
+    bool ok = fputs(text, file) >= 0;
+    ok = fclose(file) == 0 && ok;
+    if (!ok)
+        perror(path);
+    return ok;
+}
+
+static int build(const IrModule *module, const char *out_path) {
+    char *object_path = temp_file(".o");
+    char *runtime_path = temp_file(".c");
+    char error[256];
+    int status = 1;
+
+    if (!object_path || !runtime_path) {
+        // nothing to do, temp_file already said what went wrong
+    } else if (!codegen_object(module, object_path, error, sizeof(error))) {
+        fprintf(stderr, "error: %s\n", error);
+    } else if (write_file(runtime_path, runtime_source)) {
+        status = link_object(object_path, runtime_path, out_path);
+    }
+
+    if (object_path)
+        remove(object_path);
+    if (runtime_path)
+        remove(runtime_path);
     free(object_path);
+    free(runtime_path);
     return status;
 }
 
@@ -219,6 +250,7 @@ static int run_frontend(const char *path, char mode, const char *out_path) {
         IrModule *module = ir_lower(program);
 
         if (module) {
+            module->source_name = path;
             status = emit(module, mode, out_path);
             ir_module_free(module);
         } else {

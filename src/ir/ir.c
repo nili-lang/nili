@@ -28,6 +28,15 @@ void ir_module_free(IrModule *module) {
     free(module);
 }
 
+const char *ir_builtin_name(IrBuiltin builtin) {
+    switch (builtin) {
+        case IR_BUILTIN_PRINT: return "print";
+        case IR_BUILTIN_PANIC: return "panic";
+    }
+
+    return "?";
+}
+
 static const char *op_name(IrOp op) {
     switch (op) {
         case IR_LOAD: return "load";
@@ -167,7 +176,7 @@ static void print_instr(FILE *out, const IrModule *module, const IrFunction *fun
 
         case IR_CALL:
             if (instr->is_builtin) {
-                fputs(" builtin print(", out);
+                fprintf(out, " builtin %s(", ir_builtin_name(instr->builtin));
             } else {
                 fputs(" @", out);
                 print_token(out, module->funcs[instr->func].name);

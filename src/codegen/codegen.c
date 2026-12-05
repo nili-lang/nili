@@ -22,6 +22,9 @@ typedef struct {
     LLVMValueRef printf_func;
     LLVMTypeRef memcmp_type;
     LLVMValueRef memcmp_func;
+    LLVMTypeRef panic_type;
+    LLVMValueRef panic_func;
+    LLVMValueRef source_name;
 
     LLVMValueRef *funcs;
     LLVMTypeRef *func_types;
@@ -352,6 +355,11 @@ static LLVMValueRef convert(Codegen *gen, Type from, Type to, LLVMValueRef value
     return value;
 }
 
+static void emit_panic(Codegen *gen, const IrInstr *instr, LLVMValueRef message, LLVMValueRef length) {
+    LLVMValueRef args[] = {gen->source_name, i32_const(gen, instr->line), i32_const(gen, instr->column), message, length};
+    LLVMBuildCall2(gen->builder, gen->panic_type, gen->panic_func, args, 5, "");
+}
+
 // print writes its arguments separated by spaces and ends the line, like one printf call
 static bool emit_print(Codegen *gen, const IrInstr *instr) {
     LLVMBuilderRef builder = gen->builder;
@@ -428,6 +436,16 @@ static bool emit_print(Codegen *gen, const IrInstr *instr) {
 }
 
 static bool emit_call(Codegen *gen, const IrInstr *instr) {
+    if (instr->is_builtin && instr->builtin == IR_BUILTIN_PANIC) {
+        LLVMValueRef message;
+        if (!operand(gen, instr->args[0], &message))
+            return false;
+
+        emit_panic(gen, instr, LLVMBuildExtractValue(gen->builder, message, 0, ""),
+                   LLVMBuildExtractValue(gen->builder, message, 1, ""));
+        return true;
+    }
+
     if (instr->is_builtin)
         return emit_print(gen, instr);
 
@@ -667,6 +685,13 @@ static bool build(Codegen *gen) {
     LLVMTypeRef memcmp_params[] = {ptr, ptr, i64};
     gen->memcmp_type = LLVMFunctionType(i32, memcmp_params, 3, false);
     gen->memcmp_func = LLVMAddFunction(gen->module, "memcmp", gen->memcmp_type);
+
+    LLVMTypeRef panic_params[] = {ptr, i32, i32, ptr, i64};
+    gen->panic_type = LLVMFunctionType(LLVMVoidTypeInContext(context), panic_params, 5, false);
+    gen->panic_func = LLVMAddFunction(gen->module, "nili_panic", gen->panic_type);
+    unsigned noreturn = LLVMGetEnumAttributeKindForName("noreturn", 8);
+    LLVMAddAttributeAtIndex(gen->panic_func, LLVMAttributeFunctionIndex, LLVMCreateEnumAttribute(context, noreturn, 0));
+    gen->source_name = const_cstr(gen, ir->source_name ? ir->source_name : "<unknown>");
 
     gen->funcs = calloc(ir->func_count + 1, sizeof(LLVMValueRef));
     gen->func_types = calloc(ir->func_count + 1, sizeof(LLVMTypeRef));

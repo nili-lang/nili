@@ -32,6 +32,8 @@ SRC = \
 CODEGEN_SRC = \
 	src/codegen/codegen.c
 
+RUNTIME_INC = build/runtime.inc
+
 TARGET = build/nili
 TEST_LEXER = build/test_lexer
 TEST_PARSER = build/test_parser
@@ -40,9 +42,14 @@ TEST_IR = build/test_ir
 
 all: $(TARGET)
 
-$(TARGET): $(SRC)
+$(TARGET): $(SRC) $(RUNTIME_INC)
 	mkdir -p build
-	$(CC) $(CFLAGS) $(INCLUDES) $(LLVM_CFLAGS) $(SRC) $(LLVM_LIBS) -o $(TARGET)
+	$(CC) $(CFLAGS) $(INCLUDES) -Ibuild $(LLVM_CFLAGS) $(SRC) $(LLVM_LIBS) -o $(TARGET)
+
+# the runtime source is baked into the compiler as one c string
+$(RUNTIME_INC): runtime/runtime.c
+	mkdir -p build
+	awk '{ gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); print "\"" $$0 "\\n\"" }' runtime/runtime.c > $(RUNTIME_INC)
 
 test: $(TARGET) $(TEST_LEXER) $(TEST_PARSER) $(TEST_SEMA) $(TEST_IR)
 	./$(TEST_LEXER)
@@ -68,6 +75,6 @@ $(TEST_IR): tests/ir/test_ir.c $(LEXER_SRC) $(PARSER_SRC) $(SEMA_SRC) $(IR_SRC)
 	$(CC) $(CFLAGS) $(INCLUDES) tests/ir/test_ir.c $(LEXER_SRC) $(PARSER_SRC) $(SEMA_SRC) $(IR_SRC) -o $(TEST_IR)
 
 clean:
-	rm -f $(TARGET) $(TEST_LEXER) $(TEST_PARSER) $(TEST_SEMA) $(TEST_IR)
+	rm -f $(TARGET) $(RUNTIME_INC) $(TEST_LEXER) $(TEST_PARSER) $(TEST_SEMA) $(TEST_IR)
 
 .PHONY: all test clean

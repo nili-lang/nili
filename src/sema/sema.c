@@ -353,7 +353,15 @@ static bool check_value(Sema *sema, Scope *scope, AstExpr *value, Type expected)
     return true;
 }
 
-static bool stmt_returns(const AstStmt *stmt) {
+static bool is_builtin_panic(const Sema *sema, const AstExpr *expr) {
+    if (sema->panic_overridden || expr->kind != AST_EXPR_CALL || expr->as.call.callee->kind != AST_EXPR_IDENT)
+        return false;
+
+    Token name = expr->as.call.callee->as.ident.name;
+    return name.length == 5 && memcmp(name.start, "panic", 5) == 0;
+}
+
+static bool stmt_returns(const Sema *sema, const AstStmt *stmt) {
     if (!stmt)
         return false;
 
@@ -363,15 +371,19 @@ static bool stmt_returns(const AstStmt *stmt) {
 
         case AST_STMT_IF:
             return stmt->as.if_stmt.else_branch != NULL &&
-                   stmt_returns(stmt->as.if_stmt.then_branch) &&
-                   stmt_returns(stmt->as.if_stmt.else_branch);
+                   stmt_returns(sema, stmt->as.if_stmt.then_branch) &&
+                   stmt_returns(sema, stmt->as.if_stmt.else_branch);
 
         case AST_STMT_BLOCK:
             for (size_t i = 0; i < stmt->as.block.count; i++) {
-                if (stmt_returns(stmt->as.block.stmts[i]))
+                if (stmt_returns(sema, stmt->as.block.stmts[i]))
                     return true;
             }
             return false;
+
+        // a panic never comes back, so it ends a path like a return
+        case AST_STMT_EXPR:
+            return is_builtin_panic(sema, stmt->as.expr.expr);
 
         // shortcut: a loop never counts as returning, even `while true`
         case AST_STMT_WHILE:
@@ -381,7 +393,6 @@ static bool stmt_returns(const AstStmt *stmt) {
         case AST_STMT_CONTINUE:
         case AST_STMT_VAR_DECL:
         case AST_STMT_FUNC_DECL:
-        case AST_STMT_EXPR:
             return false;
     }
 
@@ -486,7 +497,7 @@ static bool check_func_body(Sema *sema, Scope *scope, AstStmt *stmt) {
     if (ok)
         ok = check_stmt(sema, &params, stmt->as.func_decl.body, return_type);
 
-    if (ok && return_type != TYPE_VOID && !stmt_returns(stmt->as.func_decl.body)) {
+    if (ok && return_type != TYPE_VOID && !stmt_returns(sema, stmt->as.func_decl.body)) {
         Token name = stmt->as.func_decl.name;
         set_error(sema, name.line, name.column, "missing return in function '%.*s'", (int)name.length, name.start);
         ok = false;
@@ -646,6 +657,32 @@ static bool check_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current_ret
     return true;
 }
 
+static bool add_builtin(Sema *sema, Scope *scope, const char *name, bool is_variadic,
+                        const Type *params, size_t param_count, Type return_type) {
+    Symbol symbol = {
+        .name = {TOKEN_IDENTIFIER, name, strlen(name), 0, 0},
+        .is_variadic = is_variadic,
+        .type = TYPE_FUNC,
+        .return_type = return_type,
+        .param_count = param_count
+    };
+
+    if (param_count > 0) {
+        symbol.param_types = malloc(param_count * sizeof(Type));
+        if (!symbol.param_types) {
+            set_error(sema, 0, 0, "out of memory");
+            return false;
+        }
+        memcpy(symbol.param_types, params, param_count * sizeof(Type));
+    }
+
+    if (!scope_add_symbol(sema, scope, symbol)) {
+        free(symbol.param_types);
+        return false;
+    }
+    return true;
+}
+
 // functions are collected first so they can be called before they appear
 static bool declare_funcs(Sema *sema, Scope *builtins, Scope *globals, const AstProgram *program) {
     for (size_t i = 0; i < program->count; i++) {
@@ -660,6 +697,9 @@ static bool declare_funcs(Sema *sema, Scope *builtins, Scope *globals, const Ast
             set_error(sema, name.line, name.column, "ikwid func '%.*s' overrides nothing", (int)name.length, name.start);
             return false;
         }
+
+        if (stmt->as.func_decl.is_ikwid && name.length == 5 && memcmp(name.start, "panic", 5) == 0)
+            sema->panic_overridden = true;
 
         if (!stmt->as.func_decl.is_ikwid && is_builtin) {
             set_error(sema, name.line, name.column, "'%.*s' is a builtin, use ikwid func to override", (int)name.length, name.start);
@@ -712,16 +752,14 @@ bool sema_check(Sema *sema, AstProgram *program) {
     sema->error_message[0] = '\0';
     sema->loop_depth = 0;
 
+    sema->panic_overridden = false;
+
     Scope builtins = {0};
     Scope globals = {.parent = &builtins};
-    Symbol print_sym = {
-        .name = {TOKEN_IDENTIFIER, "print", 5, 0, 0},
-        .is_variadic = true,
-        .type = TYPE_FUNC,
-        .return_type = TYPE_VOID
-    };
+    Type panic_params[] = {TYPE_STR};
 
-    bool ok = scope_add_symbol(sema, &builtins, print_sym) != NULL &&
+    bool ok = add_builtin(sema, &builtins, "print", true, NULL, 0, TYPE_VOID) &&
+              add_builtin(sema, &builtins, "panic", false, panic_params, 1, TYPE_VOID) &&
               declare_funcs(sema, &builtins, &globals, program);
 
     for (size_t i = 0; ok && i < program->count; i++)

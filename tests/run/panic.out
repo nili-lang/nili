@@ -1,0 +1,5 @@
+half of 10 is 5
+this line is printed before the panic
+exit 101
+stderr:
+panic at tests/run/panic.nili:3:9: odd number

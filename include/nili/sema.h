@@ -13,6 +13,9 @@ typedef struct {
     char error_message[128];
 
     uint32_t loop_depth;
+
+    // an ikwid panic may return, then code after a panic call is not dead
+    bool panic_overridden;
 } Sema;
 
 bool sema_check(Sema *sema, AstProgram *program);

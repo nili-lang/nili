@@ -1,0 +1,14 @@
+func half(n: int) -> int {
+    if n % 2 != 0 {
+        panic("odd number");
+    }
+    return n / 2;
+}
+
+func main() -> int {
+    print("half of 10 is", half(10));
+    print("this line is printed before the panic");
+    half(7);
+    print("never printed");
+    return 0;
+}

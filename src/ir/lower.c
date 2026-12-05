@@ -176,9 +176,12 @@ static IrOp binary_op(TokenType op) {
 }
 
 static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
-    IrInstr instr = {.op = IR_CALL, .is_builtin = true};
+    const AstExpr *callee = expr->as.call.callee;
+    IrInstr instr = {.op = IR_CALL, .is_builtin = true, .line = callee->line, .column = callee->column};
     Token name = expr->as.call.callee->as.ident.name;
     IrModule *module = lowerer->module;
+
+    instr.builtin = name.length == 5 && memcmp(name.start, "panic", 5) == 0 ? IR_BUILTIN_PANIC : IR_BUILTIN_PRINT;
 
     // a user function wins over the builtin it overrides with ikwid
     for (size_t i = 0; i < module->func_count; i++) {
@@ -212,6 +215,10 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     }
 
     *out = instr.dst;
+
+    // nothing after a real panic runs, so the block ends here
+    if (instr.is_builtin && instr.builtin == IR_BUILTIN_PANIC)
+        return emit(lowerer, (IrInstr){.op = IR_UNREACHABLE});
     return true;
 }
 

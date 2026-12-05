@@ -62,6 +62,13 @@ typedef struct {
     uint32_t index;
 } IrSlotRef;
 
+typedef enum {
+    IR_BUILTIN_PRINT,
+    IR_BUILTIN_PANIC
+} IrBuiltin;
+
+const char *ir_builtin_name(IrBuiltin builtin);
+
 typedef struct {
     IrOp op;
     IrOperand dst;
@@ -75,9 +82,14 @@ typedef struct {
 
     // call target, builtins live outside the module
     bool is_builtin;
+    IrBuiltin builtin;
     uint32_t func;
     IrOperand *args;
     size_t arg_count;
+
+    // source position for instructions that can panic
+    uint32_t line;
+    uint32_t column;
 } IrInstr;
 
 typedef struct {
@@ -120,6 +132,9 @@ typedef struct {
     IrSlot *globals;
     size_t global_count;
     size_t global_capacity;
+
+    // file name shown in panic messages, set by the driver
+    const char *source_name;
 } IrModule;
 
 // expects a program that passed sema, returns null when out of memory

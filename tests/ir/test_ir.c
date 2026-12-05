@@ -451,6 +451,25 @@ static void test_for_loops(void) {
     );
 }
 
+static void test_panic_call(void) {
+    expect_ir(
+        "func f(n: int) -> int { if n < 0 { panic(\"neg\"); } return n; }",
+        "func f(int) -> int\n"
+        "  slot n: int\n"
+        "bb0:\n"
+        "  store n, arg0\n"
+        "  %0: int = load n\n"
+        "  %1: bool = lt %0, 0\n"
+        "  br %1, bb1, bb2\n"
+        "bb1:\n"
+        "  call builtin panic(\"neg\")\n"
+        "  unreachable\n"
+        "bb2:\n"
+        "  %2: int = load n\n"
+        "  ret %2\n"
+    );
+}
+
 int main(void) {
     test_return_constant();
     test_globals_and_init();
@@ -468,6 +487,7 @@ int main(void) {
     test_conversions();
     test_negative_literals();
     test_for_loops();
+    test_panic_call();
 
     printf("ir tests passed\n");
     return 0;
