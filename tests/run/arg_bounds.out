@@ -1,0 +1,3 @@
+exit 101
+stderr:
+panic at tests/run/arg_bounds.nili:2:9: index 5 out of bounds for length 1

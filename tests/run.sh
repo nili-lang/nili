@@ -1,5 +1,6 @@
 #!/bin/sh
-# builds every tests/run/*.nili, runs it and compares stdout, the exit code and any stderr with the .out file
+# builds every tests/run/*.nili, runs it and compares stdout, the exit code and any stderr with the .out file.
+# an optional .in file is its stdin, an optional .args file its arguments where $tmp is a scratch directory
 
 nili=${1:-build/nili}
 tmp=$(mktemp -d) || exit 1
@@ -15,7 +16,12 @@ for source in tests/run/*.nili; do
         continue
     fi
 
-    "$tmp/$name" > "$tmp/$name.actual" 2> "$tmp/$name.stderr"
+    input=/dev/null
+    [ -f "tests/run/$name.in" ] && input="tests/run/$name.in"
+    set --
+    [ -f "tests/run/$name.args" ] && eval "set -- $(cat "tests/run/$name.args")"
+
+    "$tmp/$name" "$@" < "$input" > "$tmp/$name.actual" 2> "$tmp/$name.stderr"
     echo "exit $?" >> "$tmp/$name.actual"
 
     if [ -s "$tmp/$name.stderr" ]; then

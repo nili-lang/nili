@@ -2249,6 +2249,25 @@ static bool add_string(Sema *sema, Scope *scope) {
            add_string_method(sema, scope, "clone", 1, NULL, 0, TYPE_STRING);
 }
 
+// input, files and arguments, all in the c runtime
+static bool add_io(Sema *sema, Scope *scope) {
+    Type text[] = {TYPE_STR, TYPE_STR};
+    Type index[] = {TYPE_INT};
+    Type line = type_option(TYPE_STRING);
+    Type contents = type_result(TYPE_STRING, TYPE_STRING);
+    Type written = type_result(TYPE_INT, TYPE_STRING);
+    if (line == TYPE_UNKNOWN || contents == TYPE_UNKNOWN || written == TYPE_UNKNOWN) {
+        set_error(sema, 0, 0, "out of memory");
+        return false;
+    }
+
+    return add_builtin(sema, scope, "read_line", false, NULL, 0, line) &&
+           add_builtin(sema, scope, "read_file", false, text, 1, contents) &&
+           add_builtin(sema, scope, "write_file", false, text, 2, written) &&
+           add_builtin(sema, scope, "arg_count", false, NULL, 0, TYPE_INT) &&
+           add_builtin(sema, scope, "arg", false, index, 1, TYPE_STRING);
+}
+
 bool sema_check(Sema *sema, AstProgram *program) {
     sema->had_error = false;
     sema->error_line = 0;
@@ -2268,6 +2287,7 @@ bool sema_check(Sema *sema, AstProgram *program) {
               add_builtin(sema, &builtins, "len", false, NULL, 0, TYPE_INT) &&
               add_builtin(sema, &builtins, "box", false, NULL, 0, TYPE_UNKNOWN) &&
               add_string(sema, &builtins) &&
+              add_io(sema, &builtins) &&
               declare_structs(sema, &globals, program) &&
               declare_funcs(sema, &builtins, &globals, program);
 

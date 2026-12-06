@@ -324,6 +324,18 @@ static const char *string_function(Token name) {
     return NULL;
 }
 
+static const char *io_function(Token name) {
+    static const char *const names[][2] = {
+        {"read_line", "nili_read_line"}, {"read_file", "nili_read_file"}, {"write_file", "nili_write_file"},
+        {"arg_count", "nili_arg_count"}, {"arg", "nili_arg"},
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (is_named(name, names[i][0]))
+            return names[i][1];
+    }
+    return NULL;
+}
+
 static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     const AstExpr *callee = expr->as.call.callee;
     const AstStmt *target = expr->as.call.target;
@@ -356,6 +368,8 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
         }
         instr.is_builtin = true;
         instr.builtin = is_named(name, "panic") ? IR_BUILTIN_PANIC : IR_BUILTIN_PRINT;
+        if ((instr.runtime = io_function(name)))
+            instr.builtin = IR_BUILTIN_RUNTIME;
     } else {
         instr.func = target->as.func_decl.id;
     }

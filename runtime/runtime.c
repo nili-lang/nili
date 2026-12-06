@@ -1,5 +1,7 @@
 // the nili runtime. nili build compiles this next to every program,
 // so it only uses libc and keeps to plain c11
+#include <errno.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -126,12 +128,31 @@ void nili_string_push_char(const char *file, uint32_t line, uint32_t column, Nil
     nili_string_push(file, line, column, s, bytes, count);
 }
 
-// the byte offset of the first match, or -1
-int64_t nili_string_find(const char *file, uint32_t line, uint32_t column, const char *ptr, int64_t len,
-                         const char *needle, int64_t needle_len) {
-    (void)file;
-    (void)line;
-    (void)column;
+// the layouts of Option and Result in nili: the tag, then every variant's values one after another.
+// None and Ok are 0, Some and Err are 1
+typedef struct {
+    int64_t tag;
+    int64_t value;
+} NiliOptionInt;
+
+typedef struct {
+    int64_t tag;
+    NiliString value;
+} NiliOptionString;
+
+typedef struct {
+    int64_t tag;
+    NiliString ok;
+    NiliString err;
+} NiliResultString;
+
+typedef struct {
+    int64_t tag;
+    int64_t ok;
+    NiliString err;
+} NiliResultInt;
+
+static int64_t find(const char *ptr, int64_t len, const char *needle, int64_t needle_len) {
     for (int64_t i = 0; i + needle_len <= len; i++) {
         if (memcmp(ptr + i, needle, (size_t)needle_len) == 0)
             return i;
@@ -139,9 +160,22 @@ int64_t nili_string_find(const char *file, uint32_t line, uint32_t column, const
     return -1;
 }
 
+// the byte offset of the first match
+void nili_string_find(const char *file, uint32_t line, uint32_t column, NiliOptionInt *out, const char *ptr,
+                      int64_t len, const char *needle, int64_t needle_len) {
+    (void)file;
+    (void)line;
+    (void)column;
+    int64_t at = find(ptr, len, needle, needle_len);
+    *out = (NiliOptionInt){.tag = at >= 0, .value = at >= 0 ? at : 0};
+}
+
 int64_t nili_string_contains(const char *file, uint32_t line, uint32_t column, const char *ptr, int64_t len,
                              const char *needle, int64_t needle_len) {
-    return nili_string_find(file, line, column, ptr, len, needle, needle_len) >= 0;
+    (void)file;
+    (void)line;
+    (void)column;
+    return find(ptr, len, needle, needle_len) >= 0;
 }
 
 // shortcut: start and end count bytes and may cut a multi byte char in half, a char aware slice comes with iterators
@@ -150,4 +184,116 @@ void nili_string_slice(const char *file, uint32_t line, uint32_t column, NiliStr
     if (start < 0 || end < start || end > len)
         nili_panic_slice(file, line, column, (uint64_t)start, 1, (uint64_t)end, 1, (uint64_t)len);
     nili_string_from(file, line, column, out, ptr + start, end - start);
+}
+
+static int32_t arg_count;
+static char **arg_values;
+
+// the c main hands these over before anything else runs
+void nili_set_args(int32_t count, char **values) {
+    arg_count = count;
+    arg_values = values;
+}
+
+int64_t nili_arg_count(const char *file, uint32_t line, uint32_t column) {
+    (void)file;
+    (void)line;
+    (void)column;
+    return arg_count;
+}
+
+// arg(0) is the program itself, like in c
+void nili_arg(const char *file, uint32_t line, uint32_t column, NiliString *out, int64_t index) {
+    if (index < 0 || index >= arg_count)
+        nili_panic_index(file, line, column, (uint64_t)index, 1, (uint64_t)arg_count);
+    nili_string_from(file, line, column, out, arg_values[index], (int64_t)strlen(arg_values[index]));
+}
+
+// None at the end of input. the newline is dropped, a \r before it too
+void nili_read_line(const char *file, uint32_t line, uint32_t column, NiliOptionString *out) {
+    *out = (NiliOptionString){0};
+    fflush(stdout);
+
+    int c = getchar();
+    if (c == EOF)
+        return;
+
+    out->tag = 1;
+    while (c != EOF && c != '\n') {
+        char byte = (char)c;
+        nili_string_push(file, line, column, &out->value, &byte, 1);
+        c = getchar();
+    }
+    if (out->value.len > 0 && out->value.ptr[out->value.len - 1] == '\r')
+        out->value.len--;
+}
+
+// paths come as ptr and len, c wants them ending in a zero byte
+static char *c_path(const char *file, uint32_t line, uint32_t column, const char *ptr, int64_t len) {
+    char *path = malloc((size_t)len + 1);
+    if (!path)
+        out_of_memory(file, line, column);
+    memcpy(path, ptr, (size_t)len);
+    path[len] = '\0';
+    return path;
+}
+
+// "cannot <what> <path>: <reason>" as an owned String
+static NiliString io_error(const char *file, uint32_t line, uint32_t column, const char *what, const char *path) {
+    const char *reason = strerror(errno);
+    NiliString message = {0};
+    nili_string_push(file, line, column, &message, "cannot ", 7);
+    nili_string_push(file, line, column, &message, what, (int64_t)strlen(what));
+    nili_string_push(file, line, column, &message, " ", 1);
+    nili_string_push(file, line, column, &message, path, (int64_t)strlen(path));
+    nili_string_push(file, line, column, &message, ": ", 2);
+    nili_string_push(file, line, column, &message, reason, (int64_t)strlen(reason));
+    return message;
+}
+
+void nili_read_file(const char *file, uint32_t line, uint32_t column, NiliResultString *out, const char *path_ptr,
+                    int64_t path_len) {
+    *out = (NiliResultString){0};
+    char *path = c_path(file, line, column, path_ptr, path_len);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        out->tag = 1;
+        out->err = io_error(file, line, column, "open", path);
+        free(path);
+        return;
+    }
+
+    char buffer[4096];
+    size_t got;
+    while ((got = fread(buffer, 1, sizeof(buffer), f)) > 0)
+        nili_string_push(file, line, column, &out->ok, buffer, (int64_t)got);
+
+    if (ferror(f)) {
+        free(out->ok.ptr);
+        out->ok = (NiliString){0};
+        out->tag = 1;
+        out->err = io_error(file, line, column, "read", path);
+    }
+    fclose(f);
+    free(path);
+}
+
+// Ok holds how many bytes were written
+void nili_write_file(const char *file, uint32_t line, uint32_t column, NiliResultInt *out, const char *path_ptr,
+                     int64_t path_len, const char *text, int64_t text_len) {
+    *out = (NiliResultInt){0};
+    char *path = c_path(file, line, column, path_ptr, path_len);
+    FILE *f = fopen(path, "wb");
+    bool failed = !f || fwrite(text, 1, (size_t)text_len, f) != (size_t)text_len;
+    // fclose flushes, so a full disk can show up only here
+    if (f && fclose(f) != 0)
+        failed = true;
+
+    if (failed) {
+        out->tag = 1;
+        out->err = io_error(file, line, column, f ? "write" : "open", path);
+    } else {
+        out->ok = text_len;
+    }
+    free(path);
 }

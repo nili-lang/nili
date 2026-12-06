@@ -843,12 +843,13 @@ static bool emit_print(Codegen *gen, const IrInstr *instr) {
     return ok;
 }
 
-// runtime functions take the position, then an out pointer when they make a String, then the arguments.
-// text goes as ptr and len, because passing c structs by value depends on the platform
+// runtime functions take the position, then an out pointer for anything bigger than a number, then the
+// arguments. text goes as ptr and len, because passing c structs by value depends on the platform
 static bool emit_runtime(Codegen *gen, const IrInstr *instr) {
     LLVMBuilderRef builder = gen->builder;
     LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
-    bool makes_string = instr->dst.type == TYPE_STRING;
+    Type dst = instr->dst.type;
+    bool makes_string = dst != TYPE_VOID && (dst == TYPE_STRING || type_kind(dst) != TYPE_KIND_BASIC);
 
     size_t max = 4 + 2 * instr->arg_count;
     LLVMValueRef *args = calloc(max, sizeof(LLVMValueRef));
@@ -863,7 +864,7 @@ static bool emit_runtime(Codegen *gen, const IrInstr *instr) {
     args[count++] = gen->source_name;
     args[count++] = i32_const(gen, instr->line);
     args[count++] = i32_const(gen, instr->column);
-    LLVMValueRef out = makes_string ? entry_alloca(gen, gen->string_type) : NULL;
+    LLVMValueRef out = makes_string ? entry_alloca(gen, llvm_type(gen, dst)) : NULL;
     if (out)
         args[count++] = out;
 
@@ -891,19 +892,11 @@ static bool emit_runtime(Codegen *gen, const IrInstr *instr) {
             func = LLVMAddFunction(gen->module, instr->runtime, func_type);
         LLVMValueRef result = LLVMBuildCall2(builder, func_type, func, args, count, "");
 
-        // everything that is not a String comes back as an i64
-        Type dst = instr->dst.type;
-        if (makes_string) {
-            result = LLVMBuildLoad2(builder, gen->string_type, out, "");
-        } else if (dst == TYPE_BOOL) {
+        // numbers come back as an i64
+        if (makes_string)
+            result = LLVMBuildLoad2(builder, llvm_type(gen, dst), out, "");
+        else if (dst == TYPE_BOOL)
             result = LLVMBuildICmp(builder, LLVMIntNE, result, LLVMConstInt(i64, 0, false), "");
-        } else if (type_kind(dst) == TYPE_KIND_ENUM) {
-            // an Option[int] where a negative number means None
-            LLVMValueRef found = LLVMBuildICmp(builder, LLVMIntSGE, result, LLVMConstInt(i64, 0, false), "");
-            LLVMValueRef option = LLVMConstNull(llvm_type(gen, dst));
-            option = LLVMBuildInsertValue(builder, option, LLVMBuildZExt(builder, found, i64, ""), 0, "");
-            result = LLVMBuildInsertValue(builder, option, result, 1, "");
-        }
 
         if (instr->dst.kind == IR_OPERAND_TEMP)
             gen->temps[instr->dst.as.index] = result;
@@ -1185,8 +1178,16 @@ static bool emit_entry(Codegen *gen) {
         return fail(gen, "main must take no parameters and return int or nothing");
 
     LLVMTypeRef i32 = LLVMInt32TypeInContext(gen->context);
-    LLVMValueRef entry = LLVMAddFunction(gen->module, "main", LLVMFunctionType(i32, NULL, 0, false));
+    LLVMTypeRef ptr = LLVMPointerTypeInContext(gen->context, 0);
+    LLVMTypeRef params[] = {i32, ptr};
+    LLVMValueRef entry = LLVMAddFunction(gen->module, "main", LLVMFunctionType(i32, params, 2, false));
     LLVMPositionBuilderAtEnd(gen->builder, LLVMAppendBasicBlockInContext(gen->context, entry, ""));
+
+    // arg() reads them later
+    LLVMTypeRef set_args_type = LLVMFunctionType(LLVMVoidTypeInContext(gen->context), params, 2, false);
+    LLVMValueRef set_args = LLVMAddFunction(gen->module, "nili_set_args", set_args_type);
+    LLVMValueRef args[] = {LLVMGetParam(entry, 0), LLVMGetParam(entry, 1)};
+    LLVMBuildCall2(gen->builder, set_args_type, set_args, args, 2, "");
 
     if (init_index != ir->func_count)
         LLVMBuildCall2(gen->builder, gen->func_types[init_index], gen->funcs[init_index], NULL, 0, "");

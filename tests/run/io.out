@@ -1,0 +1,10 @@
+args 3
+two words
+line 1 hello 5
+line 2 world 5
+line 3  0
+line 4 last without newline 20
+wrote 16
+true 16
+cannot open /no/such/file: No such file or directory
+exit 0

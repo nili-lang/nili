@@ -557,6 +557,14 @@ static void test_strings(void) {
     expect_error("func f() { s = String.new(); b = s < s; }", "operator not supported for String");
 }
 
+static void test_io(void) {
+    expect_ok("func f() { p = arg(1); r = read_file(p); w: Result[int, String] = write_file(p, \"x\"); }");
+    expect_ok("func f() -> Option[String] { n: int = arg_count(); return read_line(); }");
+    expect_error("func f() { r = read_file(1); }", "expected str, found int");
+    expect_error("func f() { s: String = read_line(); }", "expected String, found Option[String]");
+    expect_error("func f() { a = arg(\"x\"); }", "expected int, found str");
+}
+
 static void test_error_position(void) {
     Sema sema;
     assert(!check_source("a = 1;\nprint(b);", &sema));
@@ -593,6 +601,7 @@ int main(void) {
     test_borrows();
     test_defer();
     test_strings();
+    test_io();
     test_error_position();
 
     printf("sema tests passed\n");

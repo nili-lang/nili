@@ -1,0 +1,46 @@
+func main() -> int {
+    print("args", arg_count());
+    second = arg(2);
+    print(second);
+
+    mut total = 0;
+    mut done = false;
+    while !done {
+        match read_line() {
+            Some(line) => {
+                total += 1;
+                print("line", total, line, len(line));
+            }
+            None => {
+                done = true;
+            }
+        }
+    }
+
+    path = arg(1);
+    match write_file(path, "first\nsecond ğ\n") {
+        Ok(n) => {
+            print("wrote", n);
+        }
+        Err(e) => {
+            print(e);
+        }
+    }
+    match read_file(path) {
+        Ok(text) => {
+            print(text == "first\nsecond ğ\n", len(text));
+        }
+        Err(e) => {
+            print(e);
+        }
+    }
+    match read_file("/no/such/file") {
+        Ok(text) => {
+            print(text);
+        }
+        Err(e) => {
+            print(e);
+        }
+    }
+    return 0;
+}
