@@ -353,3 +353,60 @@ void nili_parse_float(const char *file, uint32_t line, uint32_t column, NiliOpti
         out->value = value;
     }
 }
+
+// the shortest text that reads back as the same double, with .0 on whole numbers so it still looks like a float.
+// buffer holds at least 32 bytes, the length is returned
+int64_t nili_format_float(char *buffer, double value) {
+    // a nan may carry a sign bit, which printf shows as -nan
+    if (value != value) {
+        memcpy(buffer, "nan", 4);
+        return 3;
+    }
+
+    int length = 0;
+    for (int digits = 15; digits <= 17; digits++) {
+        length = snprintf(buffer, 32, "%.*g", digits, value);
+        if (strtod(buffer, NULL) == value)
+            break;
+    }
+
+    bool plain = true;
+    for (int i = 0; i < length; i++) {
+        char c = buffer[i];
+        if (c == '.' || c == 'e' || c == 'n' || c == 'i')
+            plain = false;
+    }
+    if (plain) {
+        buffer[length++] = '.';
+        buffer[length++] = '0';
+        buffer[length] = '\0';
+    }
+    return length;
+}
+
+void nili_to_string_int(const char *file, uint32_t line, uint32_t column, NiliString *out, int64_t value) {
+    char buffer[32];
+    int length = snprintf(buffer, sizeof(buffer), "%lld", (long long)value);
+    nili_string_from(file, line, column, out, buffer, length);
+}
+
+void nili_to_string_uint(const char *file, uint32_t line, uint32_t column, NiliString *out, uint64_t value) {
+    char buffer[32];
+    int length = snprintf(buffer, sizeof(buffer), "%llu", (unsigned long long)value);
+    nili_string_from(file, line, column, out, buffer, length);
+}
+
+void nili_to_string_float(const char *file, uint32_t line, uint32_t column, NiliString *out, double value) {
+    char buffer[32];
+    int64_t length = nili_format_float(buffer, value);
+    nili_string_from(file, line, column, out, buffer, length);
+}
+
+void nili_to_string_bool(const char *file, uint32_t line, uint32_t column, NiliString *out, int64_t value) {
+    nili_string_from(file, line, column, out, value ? "true" : "false", value ? 4 : 5);
+}
+
+void nili_to_string_char(const char *file, uint32_t line, uint32_t column, NiliString *out, uint32_t value) {
+    *out = (NiliString){0};
+    nili_string_push_char(file, line, column, out, value);
+}

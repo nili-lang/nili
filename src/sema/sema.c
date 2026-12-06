@@ -14,6 +14,7 @@ typedef struct {
     bool is_len;
     bool is_box;
     bool is_math;
+    bool is_to_string;
     // an owned value was moved out and the variable cannot be used until it is assigned again
     bool moved;
     // a defer reads it when the block ends, so it cannot be moved away before that
@@ -717,6 +718,25 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
     }
 
     expr->as.call.target = symbol->decl;
+
+    // anything print can show, a String is only read
+    if (symbol->is_to_string) {
+        if (expr->as.call.arg_count != 1) {
+            set_error(sema, expr->line, expr->column, "expected 1 arguments, got %zu", expr->as.call.arg_count);
+            return false;
+        }
+
+        AstExpr *arg = expr->as.call.args[0];
+        if (!check_text(sema, scope, arg, TYPE_UNKNOWN))
+            return false;
+        if (type_kind(arg->type) != TYPE_KIND_BASIC || arg->type == TYPE_VOID || arg->type == TYPE_FUNC) {
+            set_error(sema, arg->line, arg->column, "cannot turn %s into a string", type_name(arg->type));
+            return false;
+        }
+
+        expr->type = TYPE_STRING;
+        return true;
+    }
 
     if (symbol->is_math) {
         size_t wanted = is_word(callee->as.ident.name, "abs") ? 1 : 2;
@@ -2018,6 +2038,7 @@ static bool add_builtin(Sema *sema, Scope *scope, const char *name, bool is_vari
     added->is_len = strcmp(name, "len") == 0;
     added->is_box = strcmp(name, "box") == 0;
     added->is_math = strcmp(name, "abs") == 0 || strcmp(name, "min") == 0 || strcmp(name, "max") == 0;
+    added->is_to_string = strcmp(name, "to_string") == 0;
     return true;
 }
 
@@ -2387,6 +2408,7 @@ bool sema_check(Sema *sema, AstProgram *program) {
               add_builtin(sema, &builtins, "abs", false, NULL, 0, TYPE_UNKNOWN) &&
               add_builtin(sema, &builtins, "min", false, NULL, 0, TYPE_UNKNOWN) &&
               add_builtin(sema, &builtins, "max", false, NULL, 0, TYPE_UNKNOWN) &&
+              add_builtin(sema, &builtins, "to_string", false, NULL, 0, TYPE_STRING) &&
               declare_structs(sema, &globals, program) &&
               declare_funcs(sema, &builtins, &globals, program);
 

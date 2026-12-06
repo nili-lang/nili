@@ -578,6 +578,9 @@ static void test_stdlib(void) {
     expect_error("a = min(1, 2.0);", "expected int, found float");
     expect_error("a = max(1);", "expected 2 arguments, got 1");
     expect_ok("func f() { max = 3; print(max); }");
+    expect_ok("func f() -> String { s = String.new(); t = to_string(s); return to_string(1.5); }");
+    expect_error("func f() { s = to_string([1]); }", "cannot turn [int; 1] into a string");
+    expect_error("func f() { s = to_string(); }", "expected 1 arguments, got 0");
 }
 
 static void test_error_position(void) {

@@ -484,6 +484,17 @@ static bool lower_helper(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) 
     return emit(lowerer, load);
 }
 
+static const char *to_string_function(Type type) {
+    switch (type) {
+        case TYPE_INT: return "nili_to_string_int";
+        case TYPE_UINT: return "nili_to_string_uint";
+        case TYPE_FLOAT: return "nili_to_string_float";
+        case TYPE_BOOL: return "nili_to_string_bool";
+        case TYPE_CHAR: return "nili_to_string_char";
+        default: return "nili_string_from";
+    }
+}
+
 static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     const AstExpr *callee = expr->as.call.callee;
     const AstStmt *target = expr->as.call.target;
@@ -522,6 +533,10 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
         instr.builtin = is_named(name, "panic") ? IR_BUILTIN_PANIC : IR_BUILTIN_PRINT;
         if ((instr.runtime = io_function(name)))
             instr.builtin = IR_BUILTIN_RUNTIME;
+        if (is_named(name, "to_string")) {
+            instr.builtin = IR_BUILTIN_RUNTIME;
+            instr.runtime = to_string_function(expr->as.call.args[0]->type);
+        }
     } else {
         instr.func = target->as.func_decl.id;
     }

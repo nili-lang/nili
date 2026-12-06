@@ -1,0 +1,22 @@
+func main() -> int {
+    print(0.1 + 0.2, 0.1, 1.0 / 3.0, 2.0, -0.5, 1e308 * 10.0, 0.0 - 1e308 * 10.0, 123456789012.0);
+    zero = 0.0;
+    print(zero / zero);
+
+    mut s = String.from("n=");
+    s.push(to_string(-42));
+    s.push(", u=");
+    big: uint = 18446744073709551615;
+    s.push(to_string(big));
+    s.push(", f=");
+    s.push(to_string(2.5));
+    s.push(", b=");
+    s.push(to_string(true));
+    s.push(", c=");
+    s.push(to_string('ş'));
+    s.push(", s=");
+    s.push(to_string("str"));
+    copy = to_string(s);
+    print(copy);
+    return 0;
+}

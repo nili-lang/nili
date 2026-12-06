@@ -30,6 +30,8 @@ typedef struct {
     LLVMValueRef panic_slice_func;
     LLVMTypeRef slice_type;
     LLVMTypeRef string_type;
+    LLVMTypeRef format_float_type;
+    LLVMValueRef format_float_func;
     LLVMTypeRef malloc_type;
     LLVMValueRef malloc_func;
     LLVMTypeRef free_type;
@@ -802,10 +804,16 @@ static bool emit_print(Codegen *gen, const IrInstr *instr) {
                 strcat(format, "%llu");
                 args[arg_count++] = value;
                 break;
-            case TYPE_FLOAT:
-                strcat(format, "%g");
-                args[arg_count++] = value;
+            case TYPE_FLOAT: {
+                strcat(format, "%.*s");
+                LLVMValueRef buffer = entry_alloca(gen, LLVMArrayType2(LLVMInt8TypeInContext(gen->context), 32));
+                LLVMValueRef format_args[] = {buffer, value};
+                LLVMValueRef length = LLVMBuildCall2(builder, gen->format_float_type, gen->format_float_func,
+                                                     format_args, 2, "");
+                args[arg_count++] = LLVMBuildTrunc(builder, length, LLVMInt32TypeInContext(gen->context), "");
+                args[arg_count++] = buffer;
                 break;
+            }
             case TYPE_BOOL:
                 strcat(format, "%s");
                 args[arg_count++] = LLVMBuildSelect(builder, value, const_cstr(gen, "true"), const_cstr(gen, "false"), "");
@@ -876,6 +884,9 @@ static bool emit_runtime(Codegen *gen, const IrInstr *instr) {
         if (ok && (type == TYPE_STR || type == TYPE_STRING)) {
             args[count++] = LLVMBuildExtractValue(builder, value, 0, "");
             args[count++] = LLVMBuildExtractValue(builder, value, 1, "");
+        } else if (ok && type == TYPE_BOOL) {
+            // c has no i1, so a bool goes as a whole number
+            args[count++] = LLVMBuildZExt(builder, value, i64, "");
         } else if (ok) {
             args[count++] = value;
         }
@@ -1235,6 +1246,10 @@ static bool build(Codegen *gen) {
     LLVMTypeRef memcmp_params[] = {ptr, ptr, i64};
     gen->memcmp_type = LLVMFunctionType(i32, memcmp_params, 3, false);
     gen->memcmp_func = LLVMAddFunction(gen->module, "memcmp", gen->memcmp_type);
+
+    LLVMTypeRef format_params[] = {ptr, LLVMDoubleTypeInContext(context)};
+    gen->format_float_type = LLVMFunctionType(i64, format_params, 2, false);
+    gen->format_float_func = LLVMAddFunction(gen->module, "nili_format_float", gen->format_float_type);
 
     gen->malloc_type = LLVMFunctionType(ptr, &i64, 1, false);
     gen->malloc_func = LLVMAddFunction(gen->module, "malloc", gen->malloc_type);
