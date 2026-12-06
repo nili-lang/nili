@@ -1,0 +1,6 @@
+func main() -> int {
+    s = String.from("abc");
+    t = s.slice(2, 10);
+    print(t);
+    return 0;
+}

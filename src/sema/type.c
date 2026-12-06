@@ -20,6 +20,7 @@ const char *type_name(Type type) {
         case TYPE_BOOL: return "bool";
         case TYPE_CHAR: return "char";
         case TYPE_STR: return "str";
+        case TYPE_STRING: return "String";
         case TYPE_FUNC: return "func";
     }
 
@@ -126,6 +127,9 @@ Type type_ptr(Type elem) {
 
 // a box ends the search, so recursive types through a box do not loop
 bool type_owned(Type type) {
+    if (type == TYPE_STRING)
+        return true;
+
     const TypeInfo *info = type_info(type);
     if (!info)
         return false;

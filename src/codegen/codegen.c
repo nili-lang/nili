@@ -29,6 +29,7 @@ typedef struct {
     LLVMTypeRef panic_slice_type;
     LLVMValueRef panic_slice_func;
     LLVMTypeRef slice_type;
+    LLVMTypeRef string_type;
     LLVMTypeRef malloc_type;
     LLVMValueRef malloc_func;
     LLVMTypeRef free_type;
@@ -107,6 +108,8 @@ static LLVMTypeRef llvm_type(Codegen *gen, Type type) {
             return LLVMInt32TypeInContext(gen->context);
         case TYPE_STR:
             return gen->str_type;
+        case TYPE_STRING:
+            return gen->string_type;
     }
 
     const TypeInfo *info = type_info(type);
@@ -278,7 +281,7 @@ static LLVMValueRef str_equal(Codegen *gen, LLVMValueRef a, LLVMValueRef b) {
 static LLVMValueRef compare(Codegen *gen, IrOp op, Type type, LLVMValueRef a, LLVMValueRef b) {
     LLVMBuilderRef builder = gen->builder;
 
-    if (type == TYPE_STR) {
+    if (type == TYPE_STR || type == TYPE_STRING) {
         LLVMValueRef equal = str_equal(gen, a, b);
         return op == IR_EQ ? equal : LLVMBuildNot(builder, equal, "");
     }
@@ -534,6 +537,13 @@ static void emit_drop_body(Codegen *gen, Type type, LLVMValueRef ptr) {
     LLVMBuilderRef builder = gen->builder;
     const TypeInfo *info = type_info(type);
     LLVMTypeRef llvm = llvm_type(gen, type);
+
+    // an empty String has a null ptr, which free takes fine
+    if (type == TYPE_STRING) {
+        LLVMValueRef bytes = LLVMBuildLoad2(builder, LLVMPointerTypeInContext(gen->context, 0), ptr, "");
+        LLVMBuildCall2(builder, gen->free_type, gen->free_func, &bytes, 1, "");
+        return;
+    }
 
     switch (info->kind) {
         case TYPE_KIND_BOX: {
@@ -800,7 +810,8 @@ static bool emit_print(Codegen *gen, const IrInstr *instr) {
                 strcat(format, "%s");
                 args[arg_count++] = LLVMBuildSelect(builder, value, const_cstr(gen, "true"), const_cstr(gen, "false"), "");
                 break;
-            case TYPE_STR: {
+            case TYPE_STR:
+            case TYPE_STRING: {
                 // shortcut: %.*s takes an int length, strings over 2gb get cut
                 strcat(format, "%.*s");
                 LLVMValueRef length = LLVMBuildExtractValue(builder, value, 1, "");
@@ -832,6 +843,77 @@ static bool emit_print(Codegen *gen, const IrInstr *instr) {
     return ok;
 }
 
+// runtime functions take the position, then an out pointer when they make a String, then the arguments.
+// text goes as ptr and len, because passing c structs by value depends on the platform
+static bool emit_runtime(Codegen *gen, const IrInstr *instr) {
+    LLVMBuilderRef builder = gen->builder;
+    LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
+    bool makes_string = instr->dst.type == TYPE_STRING;
+
+    size_t max = 4 + 2 * instr->arg_count;
+    LLVMValueRef *args = calloc(max, sizeof(LLVMValueRef));
+    LLVMTypeRef *types = calloc(max, sizeof(LLVMTypeRef));
+    if (!args || !types) {
+        free(args);
+        free(types);
+        return fail(gen, "out of memory");
+    }
+
+    unsigned count = 0;
+    args[count++] = gen->source_name;
+    args[count++] = i32_const(gen, instr->line);
+    args[count++] = i32_const(gen, instr->column);
+    LLVMValueRef out = makes_string ? entry_alloca(gen, gen->string_type) : NULL;
+    if (out)
+        args[count++] = out;
+
+    bool ok = true;
+    for (size_t i = 0; ok && i < instr->arg_count; i++) {
+        LLVMValueRef value;
+        ok = operand(gen, instr->args[i], &value);
+        Type type = instr->args[i].type;
+        if (ok && (type == TYPE_STR || type == TYPE_STRING)) {
+            args[count++] = LLVMBuildExtractValue(builder, value, 0, "");
+            args[count++] = LLVMBuildExtractValue(builder, value, 1, "");
+        } else if (ok) {
+            args[count++] = value;
+        }
+    }
+
+    if (ok) {
+        for (unsigned i = 0; i < count; i++)
+            types[i] = LLVMTypeOf(args[i]);
+
+        bool returns = !makes_string && instr->dst.type != TYPE_VOID;
+        LLVMTypeRef func_type = LLVMFunctionType(returns ? i64 : LLVMVoidTypeInContext(gen->context), types, count, false);
+        LLVMValueRef func = LLVMGetNamedFunction(gen->module, instr->runtime);
+        if (!func)
+            func = LLVMAddFunction(gen->module, instr->runtime, func_type);
+        LLVMValueRef result = LLVMBuildCall2(builder, func_type, func, args, count, "");
+
+        // everything that is not a String comes back as an i64
+        Type dst = instr->dst.type;
+        if (makes_string) {
+            result = LLVMBuildLoad2(builder, gen->string_type, out, "");
+        } else if (dst == TYPE_BOOL) {
+            result = LLVMBuildICmp(builder, LLVMIntNE, result, LLVMConstInt(i64, 0, false), "");
+        } else if (type_kind(dst) == TYPE_KIND_ENUM) {
+            // an Option[int] where a negative number means None
+            LLVMValueRef found = LLVMBuildICmp(builder, LLVMIntSGE, result, LLVMConstInt(i64, 0, false), "");
+            LLVMValueRef option = LLVMConstNull(llvm_type(gen, dst));
+            option = LLVMBuildInsertValue(builder, option, LLVMBuildZExt(builder, found, i64, ""), 0, "");
+            result = LLVMBuildInsertValue(builder, option, result, 1, "");
+        }
+
+        if (instr->dst.kind == IR_OPERAND_TEMP)
+            gen->temps[instr->dst.as.index] = result;
+    }
+
+    free(args);
+    free(types);
+    return ok;
+}
+
 static bool emit_call(Codegen *gen, const IrInstr *instr) {
     if (instr->is_builtin && instr->builtin == IR_BUILTIN_PANIC) {
         LLVMValueRef message;
@@ -842,6 +924,9 @@ static bool emit_call(Codegen *gen, const IrInstr *instr) {
                    LLVMBuildExtractValue(gen->builder, message, 1, ""));
         return true;
     }
+
+    if (instr->is_builtin && instr->builtin == IR_BUILTIN_RUNTIME)
+        return emit_runtime(gen, instr);
 
     if (instr->is_builtin)
         return emit_print(gen, instr);
@@ -1137,6 +1222,10 @@ static bool build(Codegen *gen) {
     LLVMStructSetBody(gen->str_type, str_fields, 2, false);
     gen->slice_type = LLVMStructCreateNamed(context, "slice");
     LLVMStructSetBody(gen->slice_type, str_fields, 2, false);
+    // ptr and len come first like in str, so code that reads text takes either
+    gen->string_type = LLVMStructCreateNamed(context, "String");
+    LLVMTypeRef string_fields[] = {ptr, i64, i64};
+    LLVMStructSetBody(gen->string_type, string_fields, 3, false);
 
     LLVMTypeRef printf_params[] = {ptr};
     gen->printf_type = LLVMFunctionType(i32, printf_params, 1, true);

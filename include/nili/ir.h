@@ -84,7 +84,9 @@ typedef struct {
 
 typedef enum {
     IR_BUILTIN_PRINT,
-    IR_BUILTIN_PANIC
+    IR_BUILTIN_PANIC,
+    // a function from the c runtime, named by runtime
+    IR_BUILTIN_RUNTIME
 } IrBuiltin;
 
 const char *ir_builtin_name(IrBuiltin builtin);
@@ -104,6 +106,7 @@ typedef struct {
     // call target, builtins live outside the module
     bool is_builtin;
     IrBuiltin builtin;
+    const char *runtime;
     uint32_t func;
     IrOperand *args;
     size_t arg_count;

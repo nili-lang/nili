@@ -364,10 +364,15 @@ static bool check_binary(Sema *sema, Scope *scope, AstExpr *expr, Type expected)
         return true;
     }
 
-    if (left != right) {
+    // String and str compare by their bytes either way round
+    bool is_text = (left == TYPE_STR || left == TYPE_STRING) && (right == TYPE_STR || right == TYPE_STRING);
+    if (left != right && !is_text) {
         set_error(sema, expr->line, expr->column, "mismatched types %s and %s", type_name(left), type_name(right));
         return false;
     }
+
+    if (is_text && (!not_owned_temp(sema, expr->as.binary.left) || !not_owned_temp(sema, expr->as.binary.right)))
+        return false;
 
     bool is_equality = op == TOKEN_EQUAL_EQUAL || op == TOKEN_BANG_EQUAL;
     bool allowed = is_arithmetic ? is_numeric(left)
@@ -498,7 +503,8 @@ static bool check_method_callee(Sema *sema, Scope *scope, AstExpr *callee, Symbo
 
     Type owner = is_static ? type_symbol->type : base->type;
     TypeKind kind = type_kind(owner);
-    Symbol *method = kind == TYPE_KIND_STRUCT || kind == TYPE_KIND_ENUM ? find_method(scope, owner, name) : NULL;
+    bool has_methods = kind == TYPE_KIND_STRUCT || kind == TYPE_KIND_ENUM || owner == TYPE_STRING;
+    Symbol *method = has_methods ? find_method(scope, owner, name) : NULL;
     if (!method) {
         set_error(sema, name.line, name.column, "no method '%.*s' in %s", (int)name.length, name.start, type_name(owner));
         return false;
@@ -519,12 +525,29 @@ static bool check_method_callee(Sema *sema, Scope *scope, AstExpr *callee, Symbo
     // a mut self method changes the receiver, so it has to be a mutable place. a plain self takes it
     if (method->self_mutable && !check_place(sema, scope, base, PLACE_METHOD))
         return false;
-    if (!is_static && !method->self_mutable && !take(sema, scope, base))
+    // runtime methods only read a plain self, so it stays where it is
+    if (!is_static && !method->self_mutable && !method->decl && !not_owned_temp(sema, base))
+        return false;
+    if (!is_static && !method->self_mutable && method->decl && !take(sema, scope, base))
         return false;
 
     callee->type = TYPE_FUNC;
     *out = method;
     return true;
+}
+
+static bool check_text(Sema *sema, Scope *scope, AstExpr *arg, Type expected) {
+    if (!check_expr(sema, scope, arg, expected))
+        return false;
+
+    if (arg->type == TYPE_STRING)
+        return not_owned_temp(sema, arg);
+
+    if (expected != TYPE_UNKNOWN && arg->type != expected) {
+        set_error(sema, arg->line, arg->column, "expected %s, found %s", type_name(expected), type_name(arg->type));
+        return false;
+    }
+    return take(sema, scope, arg);
 }
 
 // the variable a place lives in, null for anything else
@@ -670,8 +693,8 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
             !not_owned_temp(sema, expr->as.call.args[0]) || !auto_deref(sema, &expr->as.call.args[0]))
             return false;
         AstExpr *arg = expr->as.call.args[0];
-        if (!is_sequence(arg->type)) {
-            set_error(sema, arg->line, arg->column, "len needs an array or slice, found %s", type_name(arg->type));
+        if (!is_sequence(arg->type) && arg->type != TYPE_STR && arg->type != TYPE_STRING) {
+            set_error(sema, arg->line, arg->column, "len needs an array, slice or string, found %s", type_name(arg->type));
             return false;
         }
 
@@ -695,7 +718,9 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
         AstExpr *arg = expr->as.call.args[i];
         Type expected_arg = symbol->is_variadic ? TYPE_UNKNOWN : symbol->param_types[i];
 
-        if (!check_value(sema, scope, arg, expected_arg))
+        // builtins never keep what they read, so a String given for text is lent, not moved
+        bool reads_text = !symbol->decl && (symbol->is_variadic || expected_arg == TYPE_STR);
+        if (reads_text ? !check_text(sema, scope, arg, expected_arg) : !check_value(sema, scope, arg, expected_arg))
             return false;
 
         if (arg->type == TYPE_VOID) {
@@ -2188,6 +2213,42 @@ static bool declare_funcs(Sema *sema, Scope *builtins, Scope *globals, AstProgra
     return true;
 }
 
+// self: 0 for String.name(), 1 for self, 2 for mut self
+static bool add_string_method(Sema *sema, Scope *scope, const char *name, int self, const Type *params, size_t count,
+                              Type return_type) {
+    if (!add_builtin(sema, scope, name, false, params, count, return_type))
+        return false;
+
+    Symbol *added = &scope->symbols[scope->count - 1];
+    added->owner = TYPE_STRING;
+    added->has_self = self > 0;
+    added->self_mutable = self == 2;
+    return true;
+}
+
+// String and its methods live in the c runtime, they only borrow the strings they are given
+static bool add_string(Sema *sema, Scope *scope) {
+    Symbol type = {.name = {TOKEN_IDENTIFIER, "String", 6, 0, 0}, .is_type = true, .type = TYPE_STRING};
+    Type text[] = {TYPE_STR};
+    Type c[] = {TYPE_CHAR};
+    Type range[] = {TYPE_INT, TYPE_INT};
+    Type found = type_option(TYPE_INT);
+    if (found == TYPE_UNKNOWN) {
+        set_error(sema, 0, 0, "out of memory");
+        return false;
+    }
+
+    return scope_add_symbol(sema, scope, type) &&
+           add_string_method(sema, scope, "new", 0, NULL, 0, TYPE_STRING) &&
+           add_string_method(sema, scope, "from", 0, text, 1, TYPE_STRING) &&
+           add_string_method(sema, scope, "push", 2, text, 1, TYPE_VOID) &&
+           add_string_method(sema, scope, "push_char", 2, c, 1, TYPE_VOID) &&
+           add_string_method(sema, scope, "contains", 1, text, 1, TYPE_BOOL) &&
+           add_string_method(sema, scope, "find", 1, text, 1, found) &&
+           add_string_method(sema, scope, "slice", 1, range, 2, TYPE_STRING) &&
+           add_string_method(sema, scope, "clone", 1, NULL, 0, TYPE_STRING);
+}
+
 bool sema_check(Sema *sema, AstProgram *program) {
     sema->had_error = false;
     sema->error_line = 0;
@@ -2206,6 +2267,7 @@ bool sema_check(Sema *sema, AstProgram *program) {
               add_builtin(sema, &builtins, "panic", false, panic_params, 1, TYPE_VOID) &&
               add_builtin(sema, &builtins, "len", false, NULL, 0, TYPE_INT) &&
               add_builtin(sema, &builtins, "box", false, NULL, 0, TYPE_UNKNOWN) &&
+              add_string(sema, &builtins) &&
               declare_structs(sema, &globals, program) &&
               declare_funcs(sema, &builtins, &globals, program);
 

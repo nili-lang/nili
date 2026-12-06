@@ -286,7 +286,7 @@ static void test_arrays(void) {
     expect_error("mut x = [\"a\"]; x[0] += \"b\";", "operator not supported for str");
     expect_error("x = [1]; y = x == x;", "operator not supported for [int; 1]");
     expect_error("print([1, 2]);", "cannot print [int; 2]");
-    expect_error("y = len(5);", "len needs an array or slice, found int");
+    expect_error("y = len(5);", "len needs an array, slice or string, found int");
     expect_error("y = len();", "expected 1 arguments, got 0");
     expect_error("func f() { } x = [f()];", "cannot put a void value in an array");
     expect_error("x: [int; 99999999999999999999] = [];", "array length out of range");
@@ -543,6 +543,20 @@ static void test_defer(void) {
     expect_error("func f() { b = box(1); defer print(*b); c = b; }", "cannot move 'b', a defer still uses it");
 }
 
+static void test_strings(void) {
+    expect_ok("func f() { mut s = String.from(\"a\"); s.push(\"b\"); t = s.clone(); s.push(t); print(s, t, len(s)); }");
+    expect_ok("func f(s: &String) -> bool { return *s == \"x\" && s.contains(\"x\"); }");
+    expect_ok("func f() -> Option[int] { s = String.new(); return s.find(\"a\"); }");
+    expect_error("func f() { s = String.from(\"a\"); t = s; print(s); }", "use of moved value 's'");
+    expect_error("func f() { print(String.from(\"x\")); }", "store this String in a variable first, it owns memory");
+    expect_error("func f() { b = String.from(\"x\") == \"x\"; }", "store this String in a variable first, it owns memory");
+    expect_error("func f() { s = String.new(); s.push(\"x\"); }", "cannot call a mut method on immutable 's'");
+    expect_error("func f() { s = String.from(1); }", "expected str, found int");
+    expect_error("func f() { s = String.new(); s.nope(); }", "no method 'nope' in String");
+    expect_error("func f() { s = String.new(); t: str = s; }", "expected str, found String");
+    expect_error("func f() { s = String.new(); b = s < s; }", "operator not supported for String");
+}
+
 static void test_error_position(void) {
     Sema sema;
     assert(!check_source("a = 1;\nprint(b);", &sema));
@@ -578,6 +592,7 @@ int main(void) {
     test_references();
     test_borrows();
     test_defer();
+    test_strings();
     test_error_position();
 
     printf("sema tests passed\n");

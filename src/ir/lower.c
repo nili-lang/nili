@@ -309,6 +309,21 @@ static bool lower_len(Lowerer *lowerer, const AstExpr *arg, IrOperand *out) {
 static bool lower_place(Lowerer *lowerer, const AstExpr *expr, IrOperand *out);
 static bool lower_variant(Lowerer *lowerer, Type type, uint32_t variant, AstExpr *const *values, IrOperand *out);
 
+// String's methods are c functions named after them
+static const char *string_function(Token name) {
+    static const char *const names[][2] = {
+        {"new", "nili_string_new"},           {"from", "nili_string_from"},
+        {"push", "nili_string_push"},         {"push_char", "nili_string_push_char"},
+        {"contains", "nili_string_contains"}, {"find", "nili_string_find"},
+        {"slice", "nili_string_slice"},       {"clone", "nili_string_clone"},
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (is_named(name, names[i][0]))
+            return names[i][1];
+    }
+    return NULL;
+}
+
 static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     const AstExpr *callee = expr->as.call.callee;
     const AstStmt *target = expr->as.call.target;
@@ -317,7 +332,16 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     if (expr->as.call.is_variant)
         return lower_variant(lowerer, expr->type, expr->as.call.variant, expr->as.call.args, out);
 
-    if (!target) {
+    // a String method, a mut self gets the string's address and anything else its value to read
+    bool is_runtime = !target && callee->kind == AST_EXPR_FIELD;
+    bool runtime_self = is_runtime && callee->as.field.base->type == TYPE_STRING;
+    bool runtime_mut = false;
+    if (is_runtime) {
+        instr.is_builtin = true;
+        instr.builtin = IR_BUILTIN_RUNTIME;
+        instr.runtime = string_function(callee->as.field.name);
+        runtime_mut = is_named(callee->as.field.name, "push") || is_named(callee->as.field.name, "push_char");
+    } else if (!target) {
         Token name = callee->as.ident.name;
         if (is_named(name, "len"))
             return lower_len(lowerer, expr->as.call.args[0], out);
@@ -337,7 +361,7 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     }
 
     // a method's receiver is its first argument, by address for mut self
-    bool has_self = target && target->as.func_decl.has_self;
+    bool has_self = (target && target->as.func_decl.has_self) || runtime_self;
     size_t arg_count = expr->as.call.arg_count + has_self;
     if (arg_count > 0 && !(instr.args = calloc(arg_count, sizeof(IrOperand))))
         return false;
@@ -346,8 +370,8 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     bool ok = true;
     if (has_self) {
         const AstExpr *receiver = callee->as.field.base;
-        ok = target->as.func_decl.self_mutable ? lower_place(lowerer, receiver, &instr.args[0])
-                                               : lower_expr(lowerer, receiver, &instr.args[0]);
+        bool by_address = runtime_self ? runtime_mut : target->as.func_decl.self_mutable;
+        ok = by_address ? lower_place(lowerer, receiver, &instr.args[0]) : lower_expr(lowerer, receiver, &instr.args[0]);
     }
 
     for (size_t i = 0; ok && i < expr->as.call.arg_count; i++)

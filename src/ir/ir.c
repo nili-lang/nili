@@ -33,6 +33,7 @@ const char *ir_builtin_name(IrBuiltin builtin) {
     switch (builtin) {
         case IR_BUILTIN_PRINT: return "print";
         case IR_BUILTIN_PANIC: return "panic";
+        case IR_BUILTIN_RUNTIME: return "runtime";
     }
 
     return "?";
@@ -201,7 +202,8 @@ static void print_instr(FILE *out, const IrModule *module, const IrFunction *fun
 
         case IR_CALL:
             if (instr->is_builtin) {
-                fprintf(out, " builtin %s(", ir_builtin_name(instr->builtin));
+                const char *name = instr->builtin == IR_BUILTIN_RUNTIME ? instr->runtime : ir_builtin_name(instr->builtin);
+                fprintf(out, " builtin %s(", name);
             } else {
                 fputs(" @", out);
                 print_token(out, module->funcs[instr->func].name);

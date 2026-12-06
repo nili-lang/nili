@@ -18,6 +18,8 @@ enum {
     TYPE_BOOL,
     TYPE_CHAR,
     TYPE_STR,
+    // an owned, growable string {ptr, len, cap}, str is a view
+    TYPE_STRING,
     TYPE_FUNC,
     TYPE_FIRST_COMPOUND
 };

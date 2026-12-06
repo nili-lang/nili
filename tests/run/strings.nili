@@ -1,0 +1,51 @@
+struct Person {
+    name: String,
+    age: int,
+}
+
+func greet(p: &Person) -> String {
+    mut s = String.from("hello, ");
+    s.push(p.name);
+    s.push_char('!');
+    return s;
+}
+
+func shout(s: &mut String) {
+    s.push(" ");
+    s.push(*s);
+}
+
+func main() -> int {
+    mut s = String.new();
+    s.push("nili");
+    s.push_char(' ');
+    s.push_char('ğ');
+    print(s, len(s), len("abc"));
+
+    p = Person { name: String.from("ada"), age: 36 };
+    g = greet(&p);
+    print(g, p.age);
+    print(g == "hello, ada!", g != "x", "ada" == p.name);
+
+    print(s.contains("il"), s.contains("xyz"));
+    match s.find("li") {
+        Some(i) => {
+            print("found at", i);
+        }
+        None => {
+            print("not found");
+        }
+    }
+    part = s.slice(1, 3);
+    print(part);
+
+    mut copy = g.clone();
+    shout(&mut copy);
+    print(copy);
+
+    mut words: [String; 2] = [String.from("a"), String.from("b")];
+    words[0] = String.from("c");
+    print(words[0], words[1]);
+    String.from("dropped");
+    return 0;
+}
