@@ -30,6 +30,8 @@ typedef enum {
     TYPE_KIND_STRUCT,
     // a tag plus the values of every variant side by side in field_types
     TYPE_KIND_ENUM,
+    // an owned pointer to one elem on the heap
+    TYPE_KIND_BOX,
     // only used inside the compiler for addresses in the ir
     TYPE_KIND_PTR
 } TypeKind;
@@ -72,6 +74,10 @@ const TypeInfo *type_info(Type type);
 Type type_array(Type elem, uint64_t length);
 Type type_ptr(Type elem);
 Type type_slice(Type elem);
+Type type_box(Type elem);
+
+// owned values free memory when they go away, so they move instead of being copied
+bool type_owned(Type type);
 
 // structs are told apart by declaration, not by shape, so each call makes a new type.
 // the fields come later because they may name structs declared further down

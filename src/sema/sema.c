@@ -10,8 +10,12 @@ typedef struct {
     Token name;
     bool is_mutable;
     bool is_variadic;
-    // len takes any array, so its argument is checked by hand
+    // len and box take any type, so their argument is checked by hand
     bool is_len;
+    bool is_box;
+    // an owned value was moved out and the variable cannot be used until it is assigned again
+    bool moved;
+    bool is_global;
     // a struct name, type holds the struct
     bool is_type;
     // methods have the struct they belong to as owner and are only found through it
@@ -186,7 +190,7 @@ static bool is_word(Token token, const char *text) {
 // Option[T] and Result[T, E] are the only generic types
 static bool resolve_generic(Sema *sema, Scope *scope, const AstType *type, Type *out) {
     Token name = type->name;
-    size_t wanted = is_word(name, "Option") ? 1 : is_word(name, "Result") ? 2 : 0;
+    size_t wanted = is_word(name, "Option") || is_word(name, "Box") ? 1 : is_word(name, "Result") ? 2 : 0;
     if (wanted == 0) {
         set_error(sema, name.line, name.column, "unknown generic type '%.*s'", (int)name.length, name.start);
         return false;
@@ -204,7 +208,7 @@ static bool resolve_generic(Sema *sema, Scope *scope, const AstType *type, Type 
             return false;
     }
 
-    *out = wanted == 1 ? type_option(args[0]) : type_result(args[0], args[1]);
+    *out = is_word(name, "Box") ? type_box(args[0]) : wanted == 1 ? type_option(args[0]) : type_result(args[0], args[1]);
     if (*out == TYPE_UNKNOWN) {
         set_error(sema, name.line, name.column, "out of memory");
         return false;
@@ -263,6 +267,18 @@ static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected);
 static bool check_value(Sema *sema, Scope *scope, AstExpr *value, Type expected);
 static bool check_field(Sema *sema, Scope *scope, AstExpr *expr, bool base_checked);
 static bool check_place(Sema *sema, Scope *scope, AstExpr *target, bool for_method);
+static bool auto_deref(Sema *sema, AstExpr **base);
+static bool take(Sema *sema, Scope *scope, AstExpr *value);
+
+// reading a part of a fresh owned value would leave the rest with nobody to free it
+static bool not_owned_temp(Sema *sema, const AstExpr *base) {
+    bool fresh = base->kind == AST_EXPR_CALL || base->kind == AST_EXPR_STRUCT || base->kind == AST_EXPR_ARRAY;
+    if (!fresh || !type_owned(base->type))
+        return true;
+
+    set_error(sema, base->line, base->column, "store this %s in a variable first, it owns memory", type_name(base->type));
+    return false;
+}
 
 static bool check_unary(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
     AstExpr *operand = expr->as.unary.operand;
@@ -452,8 +468,9 @@ static bool check_method_callee(Sema *sema, Scope *scope, AstExpr *callee, Symbo
     Symbol *type_symbol = base->kind == AST_EXPR_IDENT ? lookup(scope, base->as.ident.name) : NULL;
     bool is_static = type_symbol && type_symbol->is_type;
 
-    if (!is_static && !check_expr(sema, scope, base, TYPE_UNKNOWN))
+    if (!is_static && (!check_expr(sema, scope, base, TYPE_UNKNOWN) || !auto_deref(sema, &callee->as.field.base)))
         return false;
+    base = callee->as.field.base;
 
     Type owner = is_static ? type_symbol->type : base->type;
     TypeKind kind = type_kind(owner);
@@ -475,8 +492,10 @@ static bool check_method_callee(Sema *sema, Scope *scope, AstExpr *callee, Symbo
         return false;
     }
 
-    // a mut self method changes the receiver, so it has to be a mutable place
+    // a mut self method changes the receiver, so it has to be a mutable place. a plain self takes it
     if (method->self_mutable && !check_place(sema, scope, base, true))
+        return false;
+    if (!is_static && !method->self_mutable && !take(sema, scope, base))
         return false;
 
     callee->type = TYPE_FUNC;
@@ -514,6 +533,29 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
 
     expr->as.call.target = symbol->decl;
 
+    if (symbol->is_box) {
+        if (expr->as.call.arg_count != 1) {
+            set_error(sema, expr->line, expr->column, "expected 1 arguments, got %zu", expr->as.call.arg_count);
+            return false;
+        }
+
+        AstExpr *arg = expr->as.call.args[0];
+        Type hint = type_kind(expected) == TYPE_KIND_BOX ? type_info(expected)->elem : TYPE_UNKNOWN;
+        if (!check_value(sema, scope, arg, hint))
+            return false;
+        if (arg->type == TYPE_VOID) {
+            set_error(sema, arg->line, arg->column, "cannot box a void value");
+            return false;
+        }
+
+        expr->type = type_box(arg->type);
+        if (expr->type == TYPE_UNKNOWN) {
+            set_error(sema, expr->line, expr->column, "out of memory");
+            return false;
+        }
+        return true;
+    }
+
     if (symbol->is_len) {
         if (expr->as.call.arg_count != 1) {
             set_error(sema, expr->line, expr->column, "expected 1 arguments, got %zu", expr->as.call.arg_count);
@@ -521,7 +563,7 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
         }
 
         AstExpr *arg = expr->as.call.args[0];
-        if (!check_expr(sema, scope, arg, TYPE_UNKNOWN))
+        if (!check_expr(sema, scope, arg, TYPE_UNKNOWN) || !not_owned_temp(sema, arg))
             return false;
         if (!is_sequence(arg->type)) {
             set_error(sema, arg->line, arg->column, "len needs an array or slice, found %s", type_name(arg->type));
@@ -646,6 +688,9 @@ static bool check_index(Sema *sema, Scope *scope, AstExpr *expr, bool base_check
     if (!base_checked && !check_expr(sema, scope, base, TYPE_UNKNOWN))
         return false;
 
+    if (!not_owned_temp(sema, base))
+        return false;
+
     if (!is_sequence(base->type)) {
         set_error(sema, expr->line, expr->column, "cannot index %s", type_name(base->type));
         return false;
@@ -661,6 +706,9 @@ static bool check_index(Sema *sema, Scope *scope, AstExpr *expr, bool base_check
 static bool check_slice(Sema *sema, Scope *scope, AstExpr *expr) {
     AstExpr *base = expr->as.slice.base;
     if (!check_expr(sema, scope, base, TYPE_UNKNOWN))
+        return false;
+
+    if (!not_owned_temp(sema, base))
         return false;
 
     if (!is_sequence(base->type)) {
@@ -762,6 +810,13 @@ static bool check_field(Sema *sema, Scope *scope, AstExpr *expr, bool base_check
     if (!base_checked && !check_expr(sema, scope, base, TYPE_UNKNOWN))
         return false;
 
+    if (!not_owned_temp(sema, base))
+        return false;
+
+    if (!auto_deref(sema, &expr->as.field.base))
+        return false;
+    base = expr->as.field.base;
+
     if (type_kind(base->type) != TYPE_KIND_STRUCT) {
         set_error(sema, name.line, name.column, "%s has no fields", type_name(base->type));
         return false;
@@ -774,6 +829,41 @@ static bool check_field(Sema *sema, Scope *scope, AstExpr *expr, bool base_check
     }
 
     expr->type = info->field_types[expr->as.field.index];
+    return true;
+}
+
+static bool check_deref(Sema *sema, Scope *scope, AstExpr *expr, bool operand_checked) {
+    AstExpr *operand = expr->as.deref.operand;
+    if (!operand_checked && !check_expr(sema, scope, operand, TYPE_UNKNOWN))
+        return false;
+
+    if (!not_owned_temp(sema, operand))
+        return false;
+
+    if (type_kind(operand->type) != TYPE_KIND_BOX) {
+        set_error(sema, expr->line, expr->column, "cannot dereference %s", type_name(operand->type));
+        return false;
+    }
+
+    expr->type = type_info(operand->type)->elem;
+    return true;
+}
+
+// b.x on a Box of a struct means (*b).x, so a deref goes in between
+static bool auto_deref(Sema *sema, AstExpr **base) {
+    const TypeInfo *info = type_info((*base)->type);
+    if (!info || info->kind != TYPE_KIND_BOX)
+        return true;
+
+    AstExpr *deref = calloc(1, sizeof(AstExpr));
+    if (!deref) {
+        set_error(sema, (*base)->line, (*base)->column, "out of memory");
+        return false;
+    }
+
+    *deref = (AstExpr){.kind = AST_EXPR_DEREF, .type = info->elem, .line = (*base)->line, .column = (*base)->column};
+    deref->as.deref.operand = *base;
+    *base = deref;
     return true;
 }
 
@@ -828,6 +918,11 @@ static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
                 return false;
             }
 
+            if (symbol->moved) {
+                set_error(sema, name.line, name.column, "use of moved value '%.*s'", (int)name.length, name.start);
+                return false;
+            }
+
             expr->type = symbol->type;
             return true;
         }
@@ -858,11 +953,57 @@ static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
 
         case AST_EXPR_FIELD:
             return check_field(sema, scope, expr, false);
+
+        case AST_EXPR_DEREF:
+            return check_deref(sema, scope, expr, false);
     }
 
     return true;
 }
 
+// a variable holding an owned value can only be used after it was moved by assigning it again
+static bool take(Sema *sema, Scope *scope, AstExpr *value) {
+    if (!type_owned(value->type))
+        return true;
+
+    switch (value->kind) {
+        case AST_EXPR_IDENT: {
+            if (value->as.ident.is_variant)
+                return true;
+
+            Symbol *symbol = lookup(scope, value->as.ident.name);
+            Token name = value->as.ident.name;
+            if (symbol->is_global) {
+                set_error(sema, name.line, name.column, "cannot move out of global '%.*s'", (int)name.length, name.start);
+                return false;
+            }
+            symbol->moved = true;
+            value->as.ident.is_move = true;
+            return true;
+        }
+
+        // these make a fresh value that nobody else owns
+        case AST_EXPR_CALL:
+        case AST_EXPR_STRUCT:
+        case AST_EXPR_ARRAY:
+            return true;
+
+        case AST_EXPR_FIELD:
+            if (value->as.field.is_variant)
+                return true;
+            break;
+
+        default:
+            break;
+
+    }
+
+    // shortcut: moving out of a field, element or box would leave a hole behind, so it is not allowed yet
+    set_error(sema, value->line, value->column, "cannot move %s out of here, it owns memory", type_name(value->type));
+    return false;
+}
+
+// a value that goes somewhere, owned values are moved there
 static bool check_value(Sema *sema, Scope *scope, AstExpr *value, Type expected) {
     if (!check_expr(sema, scope, value, expected))
         return false;
@@ -872,7 +1013,51 @@ static bool check_value(Sema *sema, Scope *scope, AstExpr *value, Type expected)
         return false;
     }
 
+    return take(sema, scope, value);
+}
+
+// the moved flags of every visible variable, so branches can be checked from the same start
+typedef struct {
+    Symbol **symbols;
+    bool *moved;
+    size_t count;
+} Moves;
+
+static bool save_moves(Sema *sema, Scope *scope, Moves *out) {
+    size_t count = 0;
+    for (Scope *s = scope; s; s = s->parent)
+        count += s->count;
+
+    out->symbols = malloc((count + 1) * sizeof(Symbol *));
+    out->moved = malloc(count + 1);
+    out->count = 0;
+    if (!out->symbols || !out->moved) {
+        free(out->symbols);
+        free(out->moved);
+        set_error(sema, 0, 0, "out of memory");
+        return false;
+    }
+
+    for (Scope *s = scope; s; s = s->parent) {
+        for (size_t i = 0; i < s->count; i++) {
+            out->symbols[out->count] = &s->symbols[i];
+            out->moved[out->count++] = s->symbols[i].moved;
+        }
+    }
     return true;
+}
+
+static void free_moves(Moves *moves) {
+    free(moves->symbols);
+    free(moves->moved);
+}
+
+// puts the saved flags back and keeps the ones there were in `kept`
+static void swap_moves(Moves *moves, bool *kept) {
+    for (size_t i = 0; i < moves->count; i++) {
+        kept[i] = moves->symbols[i]->moved;
+        moves->symbols[i]->moved = moves->moved[i];
+    }
 }
 
 static bool is_builtin_panic(const Sema *sema, const AstExpr *expr) {
@@ -960,7 +1145,10 @@ static bool check_var_decl(Sema *sema, Scope *scope, AstStmt *stmt) {
         if (existing) {
             stmt->as.var_decl.is_assignment = true;
             stmt->as.var_decl.resolved_type = existing->type;
-            return check_value(sema, scope, value, existing->type);
+            if (!check_value(sema, scope, value, existing->type))
+                return false;
+            existing->moved = false;
+            return true;
         }
     }
 
@@ -981,18 +1169,42 @@ static bool check_var_decl(Sema *sema, Scope *scope, AstStmt *stmt) {
         type = value->type;
 
     stmt->as.var_decl.resolved_type = type;
-    return scope_add(sema, scope, name, stmt->as.var_decl.is_mutable, type);
+    if (!scope_add(sema, scope, name, stmt->as.var_decl.is_mutable, type))
+        return false;
+
+    // the scope right under the builtins holds the globals
+    scope_find(scope, name)->is_global = scope->parent && !scope->parent->parent;
+    return true;
 }
 
 // a place is a mutable variable or an element or field inside one
+static bool check_place(Sema *sema, Scope *scope, AstExpr *target, bool for_method);
+
+// assigning a whole moved variable gives it a value again, but a part of it needs the rest to be there
+static bool check_inner_place(Sema *sema, Scope *scope, AstExpr *base, bool for_method) {
+    if (!check_place(sema, scope, base, for_method))
+        return false;
+
+    Symbol *symbol = base->kind == AST_EXPR_IDENT ? lookup(scope, base->as.ident.name) : NULL;
+    if (symbol && symbol->moved) {
+        Token name = base->as.ident.name;
+        set_error(sema, name.line, name.column, "use of moved value '%.*s'", (int)name.length, name.start);
+        return false;
+    }
+    return true;
+}
+
 // for_method is set for the receiver of a mut self method, it only changes the messages
 static bool check_place(Sema *sema, Scope *scope, AstExpr *target, bool for_method) {
+    if (target->kind == AST_EXPR_DEREF)
+        return check_inner_place(sema, scope, target->as.deref.operand, for_method) && check_deref(sema, scope, target, true);
+
     if (target->kind == AST_EXPR_FIELD)
-        return check_place(sema, scope, target->as.field.base, for_method) && check_field(sema, scope, target, true);
+        return check_inner_place(sema, scope, target->as.field.base, for_method) && check_field(sema, scope, target, true);
 
     if (target->kind == AST_EXPR_INDEX) {
         AstExpr *base = target->as.index.base;
-        if (!check_place(sema, scope, base, for_method) || !check_index(sema, scope, target, true))
+        if (!check_inner_place(sema, scope, base, for_method) || !check_index(sema, scope, target, true))
             return false;
 
         if (type_kind(base->type) == TYPE_KIND_SLICE) {
@@ -1049,7 +1261,12 @@ static bool check_assign(Sema *sema, Scope *scope, AstStmt *stmt) {
         return false;
     }
 
-    return check_value(sema, scope, stmt->as.assign.value, target->type);
+    if (!check_value(sema, scope, stmt->as.assign.value, target->type))
+        return false;
+
+    if (target->kind == AST_EXPR_IDENT)
+        lookup(scope, target->as.ident.name)->moved = false;
+    return true;
 }
 
 static bool check_func_body(Sema *sema, Scope *scope, AstStmt *stmt, Symbol *func_sym) {
@@ -1104,28 +1321,85 @@ static bool check_return(Sema *sema, Scope *scope, AstStmt *stmt, Type current_r
     return check_value(sema, scope, value, current_return);
 }
 
+// checks one branch from the saved start, then ors what it moved into moved.
+// a branch that returns ends there, so what it moved does not matter afterwards
+static bool check_branch(Sema *sema, Scope *scope, AstStmt *branch, Type current_return, Moves *start, bool *moved,
+                         bool *kept) {
+    swap_moves(start, kept);
+    if (!check_stmt(sema, scope, branch, current_return))
+        return false;
+
+    bool returns = stmt_returns(sema, branch);
+    for (size_t i = 0; i < start->count; i++)
+        moved[i] = moved[i] || (!returns && start->symbols[i]->moved);
+    return true;
+}
+
+static void finish_branches(Moves *start, const bool *moved) {
+    for (size_t i = 0; i < start->count; i++)
+        start->symbols[i]->moved = moved[i];
+}
+
 static bool check_if_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current_return) {
     if (!check_value(sema, scope, stmt->as.if_stmt.condition, TYPE_BOOL))
         return false;
 
-    if (!check_stmt(sema, scope, stmt->as.if_stmt.then_branch, current_return))
+    Moves start;
+    if (!save_moves(sema, scope, &start))
         return false;
 
-    if (stmt->as.if_stmt.else_branch &&
-        !check_stmt(sema, scope, stmt->as.if_stmt.else_branch, current_return))
+    bool *moved = calloc(start.count + 1, sizeof(bool));
+    bool *kept = calloc(start.count + 1, sizeof(bool));
+    bool ok = moved && kept;
+    if (!ok)
+        set_error(sema, stmt->line, stmt->column, "out of memory");
+
+    // no else is an empty branch that moves nothing
+    AstStmt *else_branch = stmt->as.if_stmt.else_branch;
+    ok = ok && check_branch(sema, scope, stmt->as.if_stmt.then_branch, current_return, &start, moved, kept);
+    if (ok && else_branch) {
+        ok = check_branch(sema, scope, else_branch, current_return, &start, moved, kept);
+    } else if (ok) {
+        for (size_t i = 0; i < start.count; i++)
+            moved[i] = moved[i] || start.moved[i];
+    }
+
+    if (ok)
+        finish_branches(&start, moved);
+    free(moved);
+    free(kept);
+    free_moves(&start);
+    return ok;
+}
+
+// a value moved in a loop would be gone on the next round
+static bool check_loop_body(Sema *sema, Scope *scope, AstStmt *body, Type current_return) {
+    Moves start;
+    if (!save_moves(sema, scope, &start))
         return false;
 
-    return true;
+    sema->loop_depth++;
+    bool ok = check_stmt(sema, scope, body, current_return);
+    sema->loop_depth--;
+
+    for (size_t i = 0; ok && i < start.count; i++) {
+        Symbol *symbol = start.symbols[i];
+        if (symbol->moved && !start.moved[i]) {
+            set_error(sema, body->line, body->column, "'%.*s' is moved inside a loop", (int)symbol->name.length,
+                      symbol->name.start);
+            ok = false;
+        }
+    }
+
+    free_moves(&start);
+    return ok;
 }
 
 static bool check_while_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current_return) {
     if (!check_value(sema, scope, stmt->as.while_stmt.condition, TYPE_BOOL))
         return false;
 
-    sema->loop_depth++;
-    bool ok = check_stmt(sema, scope, stmt->as.while_stmt.body, current_return);
-    sema->loop_depth--;
-    return ok;
+    return check_loop_body(sema, scope, stmt->as.while_stmt.body, current_return);
 }
 
 static bool check_for_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current_return) {
@@ -1153,11 +1427,7 @@ static bool check_for_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current
     Scope loop_scope = {.parent = scope};
     bool ok = scope_add(sema, &loop_scope, stmt->as.for_stmt.var, false, type);
 
-    if (ok) {
-        sema->loop_depth++;
-        ok = check_stmt(sema, &loop_scope, stmt->as.for_stmt.body, current_return);
-        sema->loop_depth--;
-    }
+    ok = ok && check_loop_body(sema, &loop_scope, stmt->as.for_stmt.body, current_return);
 
     scope_free(&loop_scope);
     return ok;
@@ -1218,10 +1488,24 @@ static bool check_match(Sema *sema, Scope *scope, AstStmt *stmt, Type current_re
         return false;
     }
 
+    // the arms take the values out, so an owned enum is moved into the match
+    if (!take(sema, scope, value))
+        return false;
+
+    Moves start;
+    if (!save_moves(sema, scope, &start))
+        return false;
+    bool *moved = calloc(start.count + 1, sizeof(bool));
+    bool *kept = calloc(start.count + 1, sizeof(bool));
+
     const TypeInfo *info = type_info(value->type);
     bool *covered = calloc(info->variant_count + 1, sizeof(bool));
-    if (!covered) {
+    if (!covered || !moved || !kept) {
         set_error(sema, stmt->line, stmt->column, "out of memory");
+        free(covered);
+        free(moved);
+        free(kept);
+        free_moves(&start);
         return false;
     }
 
@@ -1236,8 +1520,19 @@ static bool check_match(Sema *sema, Scope *scope, AstStmt *stmt, Type current_re
         }
 
         has_wildcard = arm->is_wildcard;
+        swap_moves(&start, kept);
         ok = check_arm(sema, scope, arm, value->type, covered, current_return);
+
+        bool returns = ok && stmt_returns(sema, arm->body);
+        for (size_t s = 0; ok && s < start.count; s++)
+            moved[s] = moved[s] || (!returns && start.symbols[s]->moved);
     }
+
+    if (ok)
+        finish_branches(&start, moved);
+    free(moved);
+    free(kept);
+    free_moves(&start);
 
     for (size_t v = 0; ok && !has_wildcard && v < info->variant_count; v++) {
         if (!covered[v]) {
@@ -1370,6 +1665,7 @@ static bool add_builtin(Sema *sema, Scope *scope, const char *name, bool is_vari
     }
 
     added->is_len = strcmp(name, "len") == 0;
+    added->is_box = strcmp(name, "box") == 0;
     return true;
 }
 
@@ -1668,6 +1964,7 @@ bool sema_check(Sema *sema, AstProgram *program) {
     bool ok = add_builtin(sema, &builtins, "print", true, NULL, 0, TYPE_VOID) &&
               add_builtin(sema, &builtins, "panic", false, panic_params, 1, TYPE_VOID) &&
               add_builtin(sema, &builtins, "len", false, NULL, 0, TYPE_INT) &&
+              add_builtin(sema, &builtins, "box", false, NULL, 0, TYPE_UNKNOWN) &&
               declare_structs(sema, &globals, program) &&
               declare_funcs(sema, &builtins, &globals, program);
 

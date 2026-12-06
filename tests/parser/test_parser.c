@@ -619,6 +619,22 @@ static void test_generic_types(void) {
     assert(strcmp(p.error_message, "expected ']' after type arguments") == 0);
 }
 
+static void test_deref(void) {
+    Lexer lexer;
+    lexer_init(&lexer, "*b = **c + 1;");
+    Parser parser;
+    parser_init(&parser, &lexer);
+    AstProgram *program = parser_parse(&parser);
+    assert(program != NULL);
+
+    AstStmt *assign = program->stmts[0];
+    assert(assign->kind == AST_STMT_ASSIGN && assign->as.assign.target->kind == AST_EXPR_DEREF);
+    AstExpr *sum = assign->as.assign.value;
+    assert(sum->kind == AST_EXPR_BINARY && sum->as.binary.left->kind == AST_EXPR_DEREF);
+    assert(sum->as.binary.left->as.deref.operand->kind == AST_EXPR_DEREF);
+    ast_program_free(program);
+}
+
 static void test_ast_print(void) {
     const char *source =
         "mut x: int = 1 + 2;\n"
@@ -682,6 +698,7 @@ int main(void) {
     test_impl();
     test_enums();
     test_generic_types();
+    test_deref();
     test_ast_print();
 
     printf("parser tests passed\n");

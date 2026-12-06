@@ -67,6 +67,9 @@ typedef enum {
     // slice views a (an array address or a slice) from b to c, len reads a slice's length
     IR_SLICE,
     IR_LEN,
+    // box puts a on the heap, drop frees everything the value at address a owns
+    IR_BOX,
+    IR_DROP,
     IR_CALL,
     IR_RET,
     IR_JMP,

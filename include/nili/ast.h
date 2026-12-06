@@ -49,7 +49,9 @@ typedef enum {
     AST_EXPR_INDEX,
     AST_EXPR_SLICE,
     AST_EXPR_STRUCT,
-    AST_EXPR_FIELD
+    AST_EXPR_FIELD,
+    // *value, the value inside a box
+    AST_EXPR_DEREF
 } AstExprKind;
 
 typedef struct {
@@ -74,7 +76,13 @@ struct AstExpr {
             Token name;
             // set by sema for None, which is a variant and not a variable
             bool is_variant;
+            // set by sema when this use moves an owned value out of the variable
+            bool is_move;
         } ident;
+
+        struct {
+            AstExpr *operand;
+        } deref;
 
         struct {
             TokenType op;

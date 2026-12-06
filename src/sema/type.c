@@ -123,6 +123,38 @@ Type type_ptr(Type elem) {
     return intern(info);
 }
 
+// a box ends the search, so recursive types through a box do not loop
+bool type_owned(Type type) {
+    const TypeInfo *info = type_info(type);
+    if (!info)
+        return false;
+
+    switch (info->kind) {
+        case TYPE_KIND_BOX:
+            return true;
+        case TYPE_KIND_ARRAY:
+            return type_owned(info->elem);
+        case TYPE_KIND_STRUCT:
+        case TYPE_KIND_ENUM:
+            for (size_t i = 0; i < info->field_count; i++) {
+                if (type_owned(info->field_types[i]))
+                    return true;
+            }
+            return false;
+        default:
+            return false;
+    }
+}
+
+Type type_box(Type elem) {
+    char name[256];
+    snprintf(name, sizeof(name), "Box[%s]", type_name(elem));
+    TypeInfo info = {.kind = TYPE_KIND_BOX, .elem = elem, .name = malloc(strlen(name) + 1)};
+    if (info.name)
+        strcpy(info.name, name);
+    return intern(info);
+}
+
 Type type_slice(Type elem) {
     TypeInfo info = {.kind = TYPE_KIND_SLICE, .elem = elem};
     info.name = prefixed_name("[]", elem);

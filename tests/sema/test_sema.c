@@ -465,6 +465,37 @@ static void test_option_result(void) {
     expect_error("func f() { } a = Some(f());", "cannot put a void value in Some");
 }
 
+static void test_ownership(void) {
+    expect_ok("func f() { mut b = box(1); *b = 2; *b += 1; n: int = *b; c: Box[int] = b; }");
+    expect_ok("struct P { x: int } func f() { b = box(P { x: 1 }); n = b.x; mut m = box(P { x: 2 }); m.x = 3; }");
+    expect_ok("func f(b: Box[int]) -> Box[int] { return b; } func g() { x = f(box(1)); y = f(x); }");
+    expect_ok("func f(c: bool) { b = box(1); if c { d = b; return; } e = b; }");
+    expect_ok("func f() { mut b = box(1); g = b; b = box(2); h = b; }");
+    expect_ok("struct N { next: Option[Box[N]] } n = N { next: Some(box(N { next: None })) };");
+    expect_ok("func f(o: Option[Box[int]]) -> int { match o { Some(b) => { return *b; } None => { return 0; } } }");
+    expect_ok("x: Box[Box[int]] = box(box(1)); y = **x;");
+    expect_error("func f() { b = box(1); c = b; d = b; }", "use of moved value 'b'");
+    expect_error("func f(c: bool) { b = box(1); if c { d = b; } e = b; }", "use of moved value 'b'");
+    expect_error("func f(c: bool) { b = box(1); if c { d = b; } else { e = b; } g = *b; }", "use of moved value 'b'");
+    expect_error("func f() { b = box(1); for i in 0..2 { c = b; } }", "'b' is moved inside a loop");
+    expect_error("func f() { b = box(1); while true { c = b; } }", "'b' is moved inside a loop");
+    expect_error("struct P { b: Box[int] } p = P { b: box(1) }; c = p.b;", "cannot move Box[int] out of here, it owns memory");
+    expect_error("bs = [box(1)]; c = bs[0];", "cannot move Box[int] out of here, it owns memory");
+    expect_error("b = box(box(1)); c = *b;", "cannot move Box[int] out of here, it owns memory");
+    expect_error("g = box(1); func f() { c = g; }", "cannot move out of global 'g'");
+    expect_error("func f() -> Box[int] { return box(1); } n = *f();", "store this Box[int] in a variable first, it owns memory");
+    expect_error("b = box(1); *b = 2;", "cannot assign to immutable 'b'");
+    expect_error("func f() { mut b = box(1); c = b; *b = 2; }", "use of moved value 'b'");
+    expect_error("x = 1; y = *x;", "cannot dereference int");
+    expect_error("x: Box[int, int] = box(1);", "Box takes 1 types, got 2");
+    expect_error("func f() { } b = box(f());", "cannot box a void value");
+    expect_error("b = box(1); c = b == b;", "operator not supported for Box[int]");
+    expect_error("struct P { b: Box[int] } impl P { func take(self) { } } func f() { p = P { b: box(1) }; p.take(); p.take(); }",
+                 "use of moved value 'p'");
+    expect_error("func f() { o = Some(box(1)); match o { Some(b) => { } None => { } } match o { _ => { } } }",
+                 "use of moved value 'o'");
+}
+
 static void test_error_position(void) {
     Sema sema;
     assert(!check_source("a = 1;\nprint(b);", &sema));
@@ -496,6 +527,7 @@ int main(void) {
     test_methods();
     test_enums();
     test_option_result();
+    test_ownership();
     test_error_position();
 
     printf("sema tests passed\n");

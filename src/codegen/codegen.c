@@ -29,6 +29,16 @@ typedef struct {
     LLVMTypeRef panic_slice_type;
     LLVMValueRef panic_slice_func;
     LLVMTypeRef slice_type;
+    LLVMTypeRef malloc_type;
+    LLVMValueRef malloc_func;
+    LLVMTypeRef free_type;
+    LLVMValueRef free_func;
+
+    // one drop function per owned type, made the first time it is needed
+    Type *drop_types;
+    LLVMValueRef *drop_funcs;
+    size_t drop_count;
+    size_t drop_capacity;
     LLVMValueRef source_name;
 
     LLVMValueRef *funcs;
@@ -102,7 +112,7 @@ static LLVMTypeRef llvm_type(Codegen *gen, Type type) {
     const TypeInfo *info = type_info(type);
     if (info && info->kind == TYPE_KIND_ARRAY)
         return LLVMArrayType2(llvm_type(gen, info->elem), info->length);
-    if (info && info->kind == TYPE_KIND_PTR)
+    if (info && (info->kind == TYPE_KIND_PTR || info->kind == TYPE_KIND_BOX))
         return LLVMPointerTypeInContext(gen->context, 0);
     if (info && info->kind == TYPE_KIND_SLICE)
         return gen->slice_type;
@@ -481,6 +491,171 @@ static LLVMValueRef emit_slice(Codegen *gen, const IrInstr *instr, LLVMValueRef 
     return LLVMBuildInsertValue(builder, slice, LLVMBuildSub(builder, end, start, ""), 1, "");
 }
 
+static LLVMTypeRef drop_type(Codegen *gen) {
+    LLVMTypeRef ptr = LLVMPointerTypeInContext(gen->context, 0);
+    return LLVMFunctionType(LLVMVoidTypeInContext(gen->context), &ptr, 1, false);
+}
+
+static LLVMValueRef drop_func(Codegen *gen, Type type);
+
+static void call_drop(Codegen *gen, Type type, LLVMValueRef ptr) {
+    LLVMValueRef func = drop_func(gen, type);
+    if (func)
+        LLVMBuildCall2(gen->builder, drop_type(gen), func, &ptr, 1, "");
+}
+
+// for each index in 0..count, the builder sits in the loop body with the index in *index
+static LLVMBasicBlockRef loop_start(Codegen *gen, LLVMValueRef *index, LLVMBasicBlockRef *body) {
+    LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
+    LLVMBasicBlockRef before = LLVMGetInsertBlock(gen->builder);
+    *body = LLVMAppendBasicBlockInContext(gen->context, gen->func, "drop.each");
+    LLVMBasicBlockRef done = LLVMAppendBasicBlockInContext(gen->context, gen->func, "drop.done");
+    LLVMBuildBr(gen->builder, *body);
+
+    LLVMPositionBuilderAtEnd(gen->builder, *body);
+    *index = LLVMBuildPhi(gen->builder, i64, "");
+    LLVMValueRef zero = LLVMConstInt(i64, 0, false);
+    LLVMAddIncoming(*index, &zero, &before, 1);
+    return done;
+}
+
+static void loop_end(Codegen *gen, uint64_t count, LLVMValueRef index, LLVMBasicBlockRef done) {
+    LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
+    LLVMValueRef next = LLVMBuildAdd(gen->builder, index, LLVMConstInt(i64, 1, false), "");
+    LLVMBasicBlockRef from = LLVMGetInsertBlock(gen->builder);
+    LLVMAddIncoming(index, &next, &from, 1);
+    LLVMBuildCondBr(gen->builder, LLVMBuildICmp(gen->builder, LLVMIntEQ, next, LLVMConstInt(i64, count, false), ""),
+                    done, LLVMGetInstructionParent(index));
+    LLVMPositionBuilderAtEnd(gen->builder, done);
+}
+
+// frees everything the value at ptr owns, by kind
+static void emit_drop_body(Codegen *gen, Type type, LLVMValueRef ptr) {
+    LLVMBuilderRef builder = gen->builder;
+    const TypeInfo *info = type_info(type);
+    LLVMTypeRef llvm = llvm_type(gen, type);
+
+    switch (info->kind) {
+        case TYPE_KIND_BOX: {
+            // an all zero box comes from a global that was never set, it owns nothing
+            LLVMValueRef inner = LLVMBuildLoad2(builder, LLVMPointerTypeInContext(gen->context, 0), ptr, "");
+            LLVMBasicBlockRef some = LLVMAppendBasicBlockInContext(gen->context, gen->func, "drop.box");
+            LLVMBasicBlockRef done = LLVMAppendBasicBlockInContext(gen->context, gen->func, "drop.done");
+            LLVMBuildCondBr(builder, LLVMBuildIsNull(builder, inner, ""), done, some);
+
+            LLVMPositionBuilderAtEnd(builder, some);
+            if (type_owned(info->elem))
+                call_drop(gen, info->elem, inner);
+            LLVMBuildCall2(builder, gen->free_type, gen->free_func, &inner, 1, "");
+            LLVMBuildBr(builder, done);
+            LLVMPositionBuilderAtEnd(builder, done);
+            break;
+        }
+
+        case TYPE_KIND_ARRAY: {
+            if (info->length == 0)
+                break;
+            LLVMValueRef index;
+            LLVMBasicBlockRef body;
+            LLVMBasicBlockRef done = loop_start(gen, &index, &body);
+            LLVMValueRef indices[] = {LLVMConstInt(LLVMInt64TypeInContext(gen->context), 0, false), index};
+            call_drop(gen, info->elem, LLVMBuildGEP2(builder, llvm, ptr, indices, 2, ""));
+            loop_end(gen, info->length, index, done);
+            break;
+        }
+
+        case TYPE_KIND_STRUCT:
+            for (size_t i = 0; i < info->field_count; i++) {
+                if (type_owned(info->field_types[i]))
+                    call_drop(gen, info->field_types[i], LLVMBuildStructGEP2(builder, llvm, ptr, (unsigned)i, ""));
+            }
+            break;
+
+        // only the fields of the variant the tag names hold anything
+        case TYPE_KIND_ENUM: {
+            LLVMValueRef tag = LLVMBuildLoad2(builder, LLVMInt64TypeInContext(gen->context),
+                                              LLVMBuildStructGEP2(builder, llvm, ptr, 0, ""), "");
+            for (size_t v = 0; v < info->variant_count; v++) {
+                bool owns = false;
+                for (uint32_t f = 0; f < info->variant_sizes[v]; f++)
+                    owns = owns || type_owned(info->field_types[info->variant_starts[v] + f]);
+                if (!owns)
+                    continue;
+
+                LLVMBasicBlockRef here = LLVMAppendBasicBlockInContext(gen->context, gen->func, "drop.variant");
+                LLVMBasicBlockRef next = LLVMAppendBasicBlockInContext(gen->context, gen->func, "drop.next");
+                LLVMValueRef is_this = LLVMBuildICmp(builder, LLVMIntEQ, tag,
+                                                     LLVMConstInt(LLVMInt64TypeInContext(gen->context), v, false), "");
+                LLVMBuildCondBr(builder, is_this, here, next);
+
+                LLVMPositionBuilderAtEnd(builder, here);
+                for (uint32_t f = 0; f < info->variant_sizes[v]; f++) {
+                    uint32_t field = info->variant_starts[v] + f;
+                    if (type_owned(info->field_types[field]))
+                        call_drop(gen, info->field_types[field], LLVMBuildStructGEP2(builder, llvm, ptr, field + 1, ""));
+                }
+                LLVMBuildBr(builder, next);
+                LLVMPositionBuilderAtEnd(builder, next);
+            }
+            break;
+        }
+
+        default:
+            break;
+    }
+}
+
+// the function goes into the cache before its body is made, so a type that drops itself through a box calls it
+static LLVMValueRef drop_func(Codegen *gen, Type type) {
+    for (size_t i = 0; i < gen->drop_count; i++) {
+        if (gen->drop_types[i] == type)
+            return gen->drop_funcs[i];
+    }
+
+    if (gen->drop_count == gen->drop_capacity) {
+        size_t new_cap = gen->drop_capacity == 0 ? 8 : gen->drop_capacity * 2;
+        Type *types = realloc(gen->drop_types, new_cap * sizeof(Type));
+        if (types)
+            gen->drop_types = types;
+        LLVMValueRef *funcs = realloc(gen->drop_funcs, new_cap * sizeof(LLVMValueRef));
+        if (funcs)
+            gen->drop_funcs = funcs;
+        if (!types || !funcs)
+            return NULL;
+        gen->drop_capacity = new_cap;
+    }
+
+    LLVMValueRef func = LLVMAddFunction(gen->module, "nili.drop", drop_type(gen));
+    LLVMSetLinkage(func, LLVMInternalLinkage);
+    gen->drop_types[gen->drop_count] = type;
+    gen->drop_funcs[gen->drop_count++] = func;
+
+    // the body is made with its own builder, the function being emitted keeps its place
+    LLVMBuilderRef saved_builder = gen->builder;
+    LLVMValueRef saved_func = gen->func;
+    gen->builder = LLVMCreateBuilderInContext(gen->context);
+    gen->func = func;
+
+    LLVMPositionBuilderAtEnd(gen->builder, LLVMAppendBasicBlockInContext(gen->context, func, ""));
+    emit_drop_body(gen, type, LLVMGetParam(func, 0));
+    LLVMBuildRetVoid(gen->builder);
+
+    LLVMDisposeBuilder(gen->builder);
+    gen->builder = saved_builder;
+    gen->func = saved_func;
+    return func;
+}
+
+// malloc never fails quietly, running out of memory panics where the box was made
+static LLVMValueRef emit_box(Codegen *gen, const IrInstr *instr, LLVMValueRef value) {
+    LLVMTypeRef type = llvm_type(gen, instr->a.type);
+    LLVMValueRef size = LLVMSizeOf(type);
+    LLVMValueRef ptr = LLVMBuildCall2(gen->builder, gen->malloc_type, gen->malloc_func, &size, 1, "");
+    emit_check(gen, instr, LLVMBuildIsNull(gen->builder, ptr, ""), "out of memory");
+    LLVMBuildStore(gen->builder, value, ptr);
+    return ptr;
+}
+
 // arrays and structs, item i goes to position i
 static bool emit_aggregate(Codegen *gen, const IrInstr *instr, LLVMValueRef *out) {
     LLVMValueRef array = LLVMGetPoison(llvm_type(gen, instr->dst.type));
@@ -793,6 +968,14 @@ static bool emit_instr(Codegen *gen, const IrFunction *func, const IrInstr *inst
             result = LLVMBuildExtractValue(builder, a, 1, "");
             break;
 
+        case IR_BOX:
+            result = emit_box(gen, instr, a);
+            break;
+
+        case IR_DROP:
+            call_drop(gen, type_info(instr->a.type)->elem, a);
+            break;
+
         case IR_CALL:
             return emit_call(gen, instr);
 
@@ -963,6 +1146,11 @@ static bool build(Codegen *gen) {
     gen->memcmp_type = LLVMFunctionType(i32, memcmp_params, 3, false);
     gen->memcmp_func = LLVMAddFunction(gen->module, "memcmp", gen->memcmp_type);
 
+    gen->malloc_type = LLVMFunctionType(ptr, &i64, 1, false);
+    gen->malloc_func = LLVMAddFunction(gen->module, "malloc", gen->malloc_type);
+    gen->free_type = LLVMFunctionType(LLVMVoidTypeInContext(context), &ptr, 1, false);
+    gen->free_func = LLVMAddFunction(gen->module, "free", gen->free_type);
+
     LLVMTypeRef panic_params[] = {ptr, i32, i32, ptr, i64};
     gen->panic_type = LLVMFunctionType(LLVMVoidTypeInContext(context), panic_params, 5, false);
     gen->panic_func = LLVMAddFunction(gen->module, "nili_panic", gen->panic_type);
@@ -1017,6 +1205,8 @@ static bool codegen_init(Codegen *gen, const IrModule *ir, char *error, size_t e
 }
 
 static void codegen_dispose(Codegen *gen) {
+    free(gen->drop_types);
+    free(gen->drop_funcs);
     free(gen->funcs);
     free(gen->func_types);
     free(gen->globals);

@@ -65,6 +65,10 @@ void ast_expr_free(AstExpr *expr) {
             ast_expr_free(expr->as.field.base);
             break;
 
+        case AST_EXPR_DEREF:
+            ast_expr_free(expr->as.deref.operand);
+            break;
+
         case AST_EXPR_INT:
         case AST_EXPR_FLOAT:
         case AST_EXPR_STRING:
@@ -292,6 +296,11 @@ static void print_expr(FILE *out, const AstExpr *expr, int depth) {
                 fputs(":\n", out);
                 print_expr(out, expr->as.struct_lit.fields[i].value, depth + 2);
             }
+            break;
+
+        case AST_EXPR_DEREF:
+            fputs("deref\n", out);
+            print_expr(out, expr->as.deref.operand, depth + 1);
             break;
 
         case AST_EXPR_FIELD:

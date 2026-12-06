@@ -10,11 +10,16 @@ typedef struct {
     IrSlotRef ref;
     // the slot holds the address of the value, like `mut self`
     bool is_ref;
+    // an owned local has a flag slot that says whether it still has to be dropped
+    bool owned;
+    IrSlotRef flag;
 } Binding;
 
 typedef struct {
     uint32_t continue_block;
     uint32_t break_block;
+    // bindings from here on live inside the loop and are dropped by break and continue
+    size_t binding_mark;
 } Loop;
 
 typedef struct {
@@ -22,6 +27,8 @@ typedef struct {
     size_t func;
     uint32_t block;
     size_t scope_depth;
+    // bindings from here on belong to the current function and are dropped by return
+    size_t func_mark;
     bool has_init;
     size_t init_func;
     uint32_t init_block;
@@ -108,7 +115,7 @@ static bool bind(Lowerer *lowerer, Token name, IrSlotRef ref) {
     if (!grow((void **)&lowerer->bindings, &lowerer->binding_capacity, lowerer->binding_count, sizeof(Binding)))
         return false;
 
-    lowerer->bindings[lowerer->binding_count++] = (Binding){name, ref, false};
+    lowerer->bindings[lowerer->binding_count++] = (Binding){.name = name, .ref = ref};
     return true;
 }
 
@@ -147,6 +154,62 @@ static bool hidden_slot(Lowerer *lowerer, Type type, IrSlotRef *out) {
 
     func->slots[func->slot_count] = (IrSlot){name, slot_version(func->slots, func->slot_count, name), type};
     *out = (IrSlotRef){false, (uint32_t)func->slot_count++};
+    return true;
+}
+
+static IrOperand bool_operand(bool value) {
+    IrOperand operand = {.kind = IR_OPERAND_BOOL, .type = TYPE_BOOL};
+    operand.as.bool_value = value;
+    return operand;
+}
+
+// the newest binding now holds an owned value, globals are never dropped so they get no flag
+static bool own(Lowerer *lowerer, Type type) {
+    Binding *binding = &lowerer->bindings[lowerer->binding_count - 1];
+    if (!type_owned(type) || binding->ref.is_global)
+        return true;
+
+    binding->owned = true;
+    return hidden_slot(lowerer, TYPE_BOOL, &binding->flag) &&
+           emit(lowerer, (IrInstr){.op = IR_STORE, .slot = binding->flag, .a = bool_operand(true)});
+}
+
+static bool emit_drop_at(Lowerer *lowerer, IrOperand ptr) {
+    return emit(lowerer, (IrInstr){.op = IR_DROP, .a = ptr});
+}
+
+static bool emit_addr(Lowerer *lowerer, IrSlotRef slot, Type type, IrOperand *out);
+
+// drops the value in a binding if its flag says it is still there
+static bool drop_binding(Lowerer *lowerer, const Binding *binding, Type type) {
+    uint32_t drop_block;
+    uint32_t next_block;
+    IrInstr flag = {.op = IR_LOAD, .slot = binding->flag, .dst = new_temp(lowerer, TYPE_BOOL)};
+    if (!emit(lowerer, flag) || !new_block(lowerer, &drop_block) || !new_block(lowerer, &next_block) ||
+        !emit(lowerer, (IrInstr){.op = IR_BR, .a = flag.dst, .then_block = drop_block, .else_block = next_block}))
+        return false;
+
+    IrOperand ptr;
+    lowerer->block = drop_block;
+    if (!emit_addr(lowerer, binding->ref, type, &ptr) || !emit_drop_at(lowerer, ptr) ||
+        !emit(lowerer, (IrInstr){.op = IR_JMP, .then_block = next_block}))
+        return false;
+
+    lowerer->block = next_block;
+    return true;
+}
+
+static Type slot_type(Lowerer *lowerer, IrSlotRef ref) {
+    return ref.is_global ? lowerer->module->globals[ref.index].type : current_func(lowerer)->slots[ref.index].type;
+}
+
+// drops the owned bindings from mark on, newest first, when leaving their scope
+static bool drop_from(Lowerer *lowerer, size_t mark) {
+    for (size_t i = lowerer->binding_count; i > mark; i--) {
+        Binding binding = lowerer->bindings[i - 1];
+        if (binding.owned && !drop_binding(lowerer, &binding, slot_type(lowerer, binding.ref)))
+            return false;
+    }
     return true;
 }
 
@@ -229,6 +292,15 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
         Token name = callee->as.ident.name;
         if (is_named(name, "len"))
             return lower_len(lowerer, expr->as.call.args[0], out);
+
+        if (is_named(name, "box")) {
+            IrInstr box = {.op = IR_BOX, .line = callee->line, .column = callee->column};
+            if (!lower_expr(lowerer, expr->as.call.args[0], &box.a))
+                return false;
+            box.dst = new_temp(lowerer, expr->type);
+            *out = box.dst;
+            return emit(lowerer, box);
+        }
         instr.is_builtin = true;
         instr.builtin = is_named(name, "panic") ? IR_BUILTIN_PANIC : IR_BUILTIN_PRINT;
     } else {
@@ -331,6 +403,10 @@ static bool lower_place(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
         return ptr != TYPE_UNKNOWN && emit(lowerer, load);
     }
 
+    // a box already is the address of the value inside
+    if (expr->kind == AST_EXPR_DEREF)
+        return lower_expr(lowerer, expr->as.deref.operand, out);
+
     Type ptr = type_ptr(expr->type);
     if (expr->kind == AST_EXPR_FIELD) {
         IrInstr instr = {.op = IR_FIELD, .b = int_operand(TYPE_INT, expr->as.field.index)};
@@ -355,7 +431,8 @@ static bool lower_place(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
 
 // like lower_place, but any other value is first stored in a hidden slot so it has an address
 static bool lower_address(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
-    if (expr->kind == AST_EXPR_IDENT || expr->kind == AST_EXPR_INDEX || expr->kind == AST_EXPR_FIELD)
+    if (expr->kind == AST_EXPR_IDENT || expr->kind == AST_EXPR_INDEX || expr->kind == AST_EXPR_FIELD ||
+        expr->kind == AST_EXPR_DEREF)
         return lower_place(lowerer, expr, out);
 
     IrInstr store = {.op = IR_STORE};
@@ -523,10 +600,17 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
                 return emit(lowerer, read);
             }
 
-            IrInstr instr = {.op = IR_LOAD, .slot = lookup(lowerer, expr->as.ident.name)};
+            Binding binding = find_binding(lowerer, expr->as.ident.name);
+            IrInstr instr = {.op = IR_LOAD, .slot = binding.ref};
             instr.dst = new_temp(lowerer, expr->type);
             *out = instr.dst;
-            return emit(lowerer, instr);
+            if (!emit(lowerer, instr))
+                return false;
+
+            // the value now belongs to someone else, so this variable must not drop it
+            if (expr->as.ident.is_move && binding.owned)
+                return emit(lowerer, (IrInstr){.op = IR_STORE, .slot = binding.flag, .a = bool_operand(false)});
+            return true;
         }
 
         case AST_EXPR_UNARY: {
@@ -585,6 +669,15 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
         case AST_EXPR_SLICE:
             return lower_slice(lowerer, expr, out);
 
+        case AST_EXPR_DEREF: {
+            IrInstr read = {.op = IR_READ};
+            if (!lower_place(lowerer, expr, &read.a))
+                return false;
+            read.dst = new_temp(lowerer, expr->type);
+            *out = read.dst;
+            return emit(lowerer, read);
+        }
+
         case AST_EXPR_STRUCT:
             return lower_struct(lowerer, expr, out);
 
@@ -607,6 +700,23 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
 
 static bool lower_stmt(Lowerer *lowerer, const AstStmt *stmt);
 
+// a new value for a whole variable, an owned old one is dropped first
+static bool store_var(Lowerer *lowerer, Binding binding, Type type, IrOperand value) {
+    if (binding.owned && !drop_binding(lowerer, &binding, type))
+        return false;
+
+    // globals have no flag and always hold a value, an all zero box is fine to drop
+    if (type_owned(type) && binding.ref.is_global) {
+        IrOperand ptr;
+        if (!emit_addr(lowerer, binding.ref, type, &ptr) || !emit_drop_at(lowerer, ptr))
+            return false;
+    }
+
+    if (!emit(lowerer, (IrInstr){.op = IR_STORE, .slot = binding.ref, .a = value}))
+        return false;
+    return !binding.owned || emit(lowerer, (IrInstr){.op = IR_STORE, .slot = binding.flag, .a = bool_operand(true)});
+}
+
 static bool lower_var_decl(Lowerer *lowerer, const AstStmt *stmt) {
     IrInstr instr = {.op = IR_STORE};
     if (!lower_expr(lowerer, stmt->as.var_decl.value, &instr.a))
@@ -621,13 +731,13 @@ static bool lower_var_decl(Lowerer *lowerer, const AstStmt *stmt) {
         return lower_place(lowerer, &name, &write.a) && emit(lowerer, write);
     }
 
-    // the value is lowered first so `mut x = x + 1` reads the outer x
     if (stmt->as.var_decl.is_assignment)
-        instr.slot = lookup(lowerer, stmt->as.var_decl.name);
-    else if (!declare_slot(lowerer, stmt->as.var_decl.name, stmt->as.var_decl.resolved_type, &instr.slot))
-        return false;
+        return store_var(lowerer, binding, stmt->as.var_decl.resolved_type, instr.a);
 
-    return emit(lowerer, instr);
+    // the value is lowered first so `mut x = x + 1` reads the outer x
+    Type type = stmt->as.var_decl.resolved_type;
+    return declare_slot(lowerer, stmt->as.var_decl.name, type, &instr.slot) && emit(lowerer, instr) &&
+           own(lowerer, type);
 }
 
 static IrOp compound_op(TokenType op) {
@@ -662,7 +772,13 @@ static bool lower_assign(Lowerer *lowerer, const AstStmt *stmt) {
     // a store keeps its value in a, a write in b
     IrOperand *stored = is_var ? &store.a : &store.b;
 
+    if (stmt->as.assign.op == TOKEN_EQUAL && is_var)
+        return store_var(lowerer, find_binding(lowerer, target->as.ident.name), target->type, value);
+
     if (stmt->as.assign.op == TOKEN_EQUAL) {
+        // a part of a value always holds something, so an owned one is dropped before it is replaced
+        if (type_owned(target->type) && !emit_drop_at(lowerer, ptr))
+            return false;
         *stored = value;
         return emit(lowerer, store);
     }
@@ -683,6 +799,9 @@ static bool lower_block(Lowerer *lowerer, const AstStmt *stmt) {
     bool ok = true;
     for (size_t i = 0; ok && i < stmt->as.block.count; i++)
         ok = lower_stmt(lowerer, stmt->as.block.stmts[i]);
+
+    if (ok && !block_terminated(lowerer))
+        ok = drop_from(lowerer, mark);
 
     lowerer->scope_depth--;
     lowerer->binding_count = mark;
@@ -736,7 +855,7 @@ static bool push_loop(Lowerer *lowerer, uint32_t continue_block, uint32_t break_
     if (!grow((void **)&lowerer->loops, &lowerer->loop_capacity, lowerer->loop_count, sizeof(Loop)))
         return false;
 
-    lowerer->loops[lowerer->loop_count++] = (Loop){continue_block, break_block};
+    lowerer->loops[lowerer->loop_count++] = (Loop){continue_block, break_block, lowerer->binding_count};
     return true;
 }
 
@@ -862,6 +981,16 @@ static bool read_field(Lowerer *lowerer, IrSlotRef slot, Type type, uint32_t fie
     return emit(lowerer, step) && emit(lowerer, read);
 }
 
+static bool drop_field(Lowerer *lowerer, IrSlotRef slot, Type type, uint32_t field, Type field_type) {
+    IrInstr step = {.op = IR_FIELD, .b = int_operand(TYPE_INT, field)};
+    Type ptr = type_ptr(field_type);
+    if (ptr == TYPE_UNKNOWN || !emit_addr(lowerer, slot, type, &step.a))
+        return false;
+
+    step.dst = new_temp(lowerer, ptr);
+    return emit(lowerer, step) && emit_drop_at(lowerer, step.dst);
+}
+
 // the value is copied into a hidden slot once, then a chain of tag tests picks the arm.
 // the last arm needs no test because sema made sure the match covers everything
 static bool lower_match(Lowerer *lowerer, const AstStmt *stmt) {
@@ -911,19 +1040,32 @@ static bool lower_match(Lowerer *lowerer, const AstStmt *stmt) {
         lowerer->block = arm_blocks[i];
         lowerer->scope_depth++;
 
+        // the matched value was moved in, so bindings take its parts and the rest is dropped here
+        IrOperand whole;
+        if (ok && arm->is_wildcard && type_owned(value->type))
+            ok = emit_addr(lowerer, store.slot, value->type, &whole) && emit_drop_at(lowerer, whole);
+
         uint32_t start = arm->is_wildcard ? 0 : info->variant_starts[arm->variant_index];
         for (size_t b = 0; ok && b < arm->binding_count; b++) {
             Token name = arm->bindings[b];
-            if (name.length == 1 && name.start[0] == '_')
-                continue;
-
             Type type = info->field_types[start + b];
+            uint32_t field = (uint32_t)(1 + start + b);
+
+            if (name.length == 1 && name.start[0] == '_') {
+                if (type_owned(type))
+                    ok = drop_field(lowerer, store.slot, value->type, field, type);
+                continue;
+            }
+
             IrInstr bind_store = {.op = IR_STORE};
-            ok = read_field(lowerer, store.slot, value->type, (uint32_t)(1 + start + b), type, &bind_store.a) &&
-                 declare_slot(lowerer, name, type, &bind_store.slot) && emit(lowerer, bind_store);
+            ok = read_field(lowerer, store.slot, value->type, field, type, &bind_store.a) &&
+                 declare_slot(lowerer, name, type, &bind_store.slot) && emit(lowerer, bind_store) &&
+                 own(lowerer, type);
         }
 
         ok = ok && lower_stmt(lowerer, arm->body);
+        if (ok && !block_terminated(lowerer))
+            ok = drop_from(lowerer, mark);
         lowerer->scope_depth--;
         lowerer->binding_count = mark;
         if (ok && !block_terminated(lowerer))
@@ -938,7 +1080,7 @@ static bool lower_match(Lowerer *lowerer, const AstStmt *stmt) {
 static bool lower_jump(Lowerer *lowerer, const AstStmt *stmt) {
     Loop loop = lowerer->loops[lowerer->loop_count - 1];
     uint32_t target = stmt->kind == AST_STMT_BREAK ? loop.break_block : loop.continue_block;
-    return emit(lowerer, (IrInstr){.op = IR_JMP, .then_block = target});
+    return drop_from(lowerer, loop.binding_mark) && emit(lowerer, (IrInstr){.op = IR_JMP, .then_block = target});
 }
 
 static bool lower_stmt(Lowerer *lowerer, const AstStmt *stmt) {
@@ -973,15 +1115,24 @@ static bool lower_stmt(Lowerer *lowerer, const AstStmt *stmt) {
             return lower_assign(lowerer, stmt);
 
         case AST_STMT_RETURN: {
+            // the value is worked out first, it may move a local that would be dropped otherwise
             IrInstr instr = {.op = IR_RET};
             if (stmt->as.ret.value && !lower_expr(lowerer, stmt->as.ret.value, &instr.a))
                 return false;
-            return emit(lowerer, instr);
+            return drop_from(lowerer, lowerer->func_mark) && emit(lowerer, instr);
         }
 
         case AST_STMT_EXPR: {
-            IrOperand ignored;
-            return lower_expr(lowerer, stmt->as.expr.expr, &ignored);
+            // an owned result nobody keeps is dropped right away
+            const AstExpr *expr = stmt->as.expr.expr;
+            IrInstr store = {.op = IR_STORE};
+            IrOperand ptr;
+            if (!lower_expr(lowerer, expr, &store.a))
+                return false;
+            if (!type_owned(expr->type))
+                return true;
+            return hidden_slot(lowerer, expr->type, &store.slot) && emit(lowerer, store) &&
+                   emit_addr(lowerer, store.slot, expr->type, &ptr) && emit_drop_at(lowerer, ptr);
         }
 
         case AST_STMT_BLOCK:
@@ -1007,6 +1158,7 @@ static bool lower_func(Lowerer *lowerer, const AstStmt *stmt) {
 
     size_t mark = lowerer->binding_count;
     lowerer->scope_depth = 1;
+    lowerer->func_mark = mark;
 
     bool has_self = stmt->as.func_decl.has_self;
     bool ok = true;
@@ -1016,7 +1168,8 @@ static bool lower_func(Lowerer *lowerer, const AstStmt *stmt) {
         store.a.as.index = (uint32_t)i;
 
         Token name = has_self && i == 0 ? stmt->as.func_decl.self_name : stmt->as.func_decl.params[i - has_self].name;
-        ok = declare_slot(lowerer, name, store.a.type, &store.slot) && emit(lowerer, store);
+        ok = declare_slot(lowerer, name, store.a.type, &store.slot) && emit(lowerer, store) &&
+             own(lowerer, store.a.type);
     }
 
     // mut self arrives as an address, reads and writes of self go through it
@@ -1024,7 +1177,11 @@ static bool lower_func(Lowerer *lowerer, const AstStmt *stmt) {
         lowerer->bindings[lowerer->binding_count - stmt->as.func_decl.param_count - 1].is_ref = true;
 
     if (ok)
-        ok = lower_stmt(lowerer, stmt->as.func_decl.body) && finish_func(lowerer);
+        ok = lower_stmt(lowerer, stmt->as.func_decl.body);
+    if (ok && !block_terminated(lowerer))
+        ok = drop_from(lowerer, mark);
+    if (ok)
+        ok = finish_func(lowerer);
 
     lowerer->scope_depth = 0;
     lowerer->binding_count = mark;

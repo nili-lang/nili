@@ -615,6 +615,40 @@ static void test_match(void) {
     );
 }
 
+static void test_drops(void) {
+    expect_ir(
+        "func f() { b = box(1); c = b; }",
+        "func f()\n"
+        "  slot b: Box[int]\n"
+        "  slot .tmp: bool\n"
+        "  slot c: Box[int]\n"
+        "  slot .tmp.1: bool\n"
+        "bb0:\n"
+        "  %0: Box[int] = box 1\n"
+        "  store b, %0\n"
+        "  store .tmp, true\n"
+        "  %1: Box[int] = load b\n"
+        "  store .tmp, false\n"
+        "  store c, %1\n"
+        "  store .tmp.1, true\n"
+        "  %2: bool = load .tmp.1\n"
+        "  br %2, bb1, bb2\n"
+        "bb1:\n"
+        "  %3: *Box[int] = addr c\n"
+        "  drop %3\n"
+        "  jmp bb2\n"
+        "bb2:\n"
+        "  %4: bool = load .tmp\n"
+        "  br %4, bb3, bb4\n"
+        "bb3:\n"
+        "  %5: *Box[int] = addr b\n"
+        "  drop %5\n"
+        "  jmp bb4\n"
+        "bb4:\n"
+        "  ret\n"
+    );
+}
+
 int main(void) {
     test_return_constant();
     test_globals_and_init();
@@ -638,6 +672,7 @@ int main(void) {
     test_structs();
     test_methods();
     test_match();
+    test_drops();
 
     printf("ir tests passed\n");
     return 0;

@@ -1,0 +1,101 @@
+struct Node {
+    value: int,
+    next: Option[Box[Node]],
+}
+
+struct Pair {
+    left: Box[int],
+    right: Box[int],
+}
+
+func head(list: Option[Box[Node]]) -> int {
+    match list {
+        Some(node) => {
+            return node.value;
+        }
+        None => {
+            return 0;
+        }
+    }
+}
+
+func early(c: bool) -> int {
+    b = box(1);
+    if c {
+        return 5;
+    }
+    return *b;
+}
+
+func make() -> Box[int] {
+    return box(9);
+}
+
+func make_list(count: int) -> Option[Box[Node]] {
+    mut list: Option[Box[Node]] = None;
+    for i in 0..count {
+        list = Some(box(Node { value: i + 1, next: None }));
+    }
+    return list;
+}
+
+func total(p: Pair) -> int {
+    return *p.left + *p.right;
+}
+
+func main() -> int {
+    mut b = box(41);
+    *b += 1;
+    print(*b);
+
+    mut p = Pair { left: box(1), right: box(2) };
+    *p.right = 20;
+    p.left = box(10);
+    print(total(p));
+
+    c = b;
+    print(*c);
+    mut d = box(7);
+    d = box(8);
+    print(*d);
+
+    nested = box(box(3));
+    print(**nested);
+
+    list = Some(box(Node { value: 5, next: Some(box(Node { value: 6, next: None })) }));
+    print(head(list), head(make_list(3)), head(None));
+
+    if *c > 0 {
+        e = c;
+        print("moved in a branch", *e);
+    }
+    boxes = [box(1), box(2)];
+    print(*boxes[0] + *boxes[1]);
+    print(early(true), early(false));
+    for i in 0..3 {
+        x = box(i);
+        if i == 1 {
+            break;
+        }
+        if i == 0 {
+            continue;
+        }
+    }
+    o = Some(box(4));
+    match o {
+        _ => {
+            print("wild");
+        }
+    }
+    r: Result[Box[int], int] = Ok(box(2));
+    match r {
+        Ok(_) => {
+            print("ok");
+        }
+        Err(e) => {
+            print(e);
+        }
+    }
+    make();
+    return 0;
+}

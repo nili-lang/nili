@@ -532,6 +532,18 @@ static AstExpr *parse_call(Parser *parser) {
 }
 
 static AstExpr *parse_unary(Parser *parser) {
+    if (match(parser, TOKEN_STAR)) {
+        Token star = parser->previous;
+        AstExpr *operand = parse_unary(parser);
+        AstExpr *expr = operand ? alloc_expr(parser, AST_EXPR_DEREF, star) : NULL;
+        if (!expr) {
+            ast_expr_free(operand);
+            return NULL;
+        }
+        expr->as.deref.operand = operand;
+        return expr;
+    }
+
     if (match(parser, TOKEN_MINUS) || match(parser, TOKEN_BANG)) {
         Token op = parser->previous;
         AstExpr *operand = parse_unary(parser);

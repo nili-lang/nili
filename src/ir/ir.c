@@ -66,6 +66,8 @@ static const char *op_name(IrOp op) {
         case IR_FILL: return "fill";
         case IR_SLICE: return "slice";
         case IR_LEN: return "len";
+        case IR_BOX: return "box";
+        case IR_DROP: return "drop";
         case IR_CALL: return "call";
         case IR_RET: return "ret";
         case IR_JMP: return "jmp";
@@ -168,6 +170,8 @@ static void print_instr(FILE *out, const IrModule *module, const IrFunction *fun
         case IR_READ:
         case IR_FILL:
         case IR_LEN:
+        case IR_BOX:
+        case IR_DROP:
         case IR_RET:
             if (instr->a.kind != IR_OPERAND_NONE) {
                 fputc(' ', out);
