@@ -10,9 +10,10 @@ typedef struct {
     Token name;
     bool is_mutable;
     bool is_variadic;
-    // len and box take any type, so their argument is checked by hand
+    // len, box, abs, min and max take any type, so their arguments are checked by hand
     bool is_len;
     bool is_box;
+    bool is_math;
     // an owned value was moved out and the variable cannot be used until it is assigned again
     bool moved;
     // a defer reads it when the block ends, so it cannot be moved away before that
@@ -491,7 +492,59 @@ static bool check_builtin_variant(Sema *sema, Scope *scope, AstExpr *expr, Type 
 }
 
 // value.method() or Struct.method(), the method's symbol goes to out
-static bool check_method_callee(Sema *sema, Scope *scope, AstExpr *callee, Symbol **out) {
+// is_some and friends borrow the value, unwrap and unwrap_or take it
+static bool check_helper(Sema *sema, Scope *scope, AstExpr *call, const TypeInfo *info) {
+    AstExpr *callee = call->as.call.callee;
+    AstExpr *base = callee->as.field.base;
+    Token name = callee->as.field.name;
+    bool is_option = info->generic == TYPE_GENERIC_OPTION;
+    // the variant that means it worked: Some is 1, Ok is 0
+    uint32_t good = is_option ? 1 : 0;
+
+    // only: 0 for both, 1 for Option, 2 for Result
+    struct {
+        const char *name;
+        int only;
+        AstHelper helper;
+        uint32_t variant;
+        size_t args;
+    } const helpers[] = {
+        {"is_some", 1, AST_HELPER_IS, 1, 0},      {"is_none", 1, AST_HELPER_IS, 0, 0},
+        {"is_ok", 2, AST_HELPER_IS, 0, 0},        {"is_err", 2, AST_HELPER_IS, 1, 0},
+        {"unwrap", 0, AST_HELPER_UNWRAP, good, 0}, {"unwrap_or", 0, AST_HELPER_UNWRAP_OR, good, 1},
+    };
+
+    for (size_t i = 0; i < sizeof(helpers) / sizeof(helpers[0]); i++) {
+        int only = helpers[i].only;
+        if (!is_word(name, helpers[i].name) || (only == 1 && !is_option) || (only == 2 && is_option))
+            continue;
+
+        if (call->as.call.arg_count != helpers[i].args) {
+            set_error(sema, call->line, call->column, "expected %zu arguments, got %zu", helpers[i].args,
+                      call->as.call.arg_count);
+            return false;
+        }
+
+        call->as.call.helper = helpers[i].helper;
+        call->as.call.variant = helpers[i].variant;
+        callee->type = TYPE_FUNC;
+        if (helpers[i].helper == AST_HELPER_IS) {
+            call->type = TYPE_BOOL;
+            return not_owned_temp(sema, base);
+        }
+
+        call->type = info->elem;
+        return take(sema, scope, base) &&
+               (helpers[i].args == 0 || check_value(sema, scope, call->as.call.args[0], info->elem));
+    }
+
+    set_error(sema, name.line, name.column, "no method '%.*s' in %s", (int)name.length, name.start, type_name(base->type));
+    return false;
+}
+
+// out is left null when the call was a helper and is checked already
+static bool check_method_callee(Sema *sema, Scope *scope, AstExpr *call, Symbol **out) {
+    AstExpr *callee = call->as.call.callee;
     AstExpr *base = callee->as.field.base;
     Token name = callee->as.field.name;
     Symbol *type_symbol = base->kind == AST_EXPR_IDENT ? lookup(scope, base->as.ident.name) : NULL;
@@ -503,6 +556,10 @@ static bool check_method_callee(Sema *sema, Scope *scope, AstExpr *callee, Symbo
 
     Type owner = is_static ? type_symbol->type : base->type;
     TypeKind kind = type_kind(owner);
+    if (!is_static && kind == TYPE_KIND_ENUM && type_info(owner)->generic) {
+        *out = NULL;
+        return check_helper(sema, scope, call, type_info(owner));
+    }
     bool has_methods = kind == TYPE_KIND_STRUCT || kind == TYPE_KIND_ENUM || owner == TYPE_STRING;
     Symbol *method = has_methods ? find_method(scope, owner, name) : NULL;
     if (!method) {
@@ -540,8 +597,9 @@ static bool check_text(Sema *sema, Scope *scope, AstExpr *arg, Type expected) {
     if (!check_expr(sema, scope, arg, expected))
         return false;
 
+    // a fresh String is dropped right after the call, lowering takes care of it
     if (arg->type == TYPE_STRING)
-        return not_owned_temp(sema, arg);
+        return true;
 
     if (expected != TYPE_UNKNOWN && arg->type != expected) {
         set_error(sema, arg->line, arg->column, "expected %s, found %s", type_name(expected), type_name(arg->type));
@@ -645,8 +703,10 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
         return check_variant_call(sema, scope, expr, enum_type->type);
 
     if (callee->kind == AST_EXPR_FIELD) {
-        if (!check_method_callee(sema, scope, callee, &symbol))
+        if (!check_method_callee(sema, scope, expr, &symbol))
             return false;
+        if (!symbol)
+            return true;
     } else if (symbol && symbol->type == TYPE_FUNC) {
         callee->type = TYPE_FUNC;
     } else {
@@ -657,6 +717,28 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
     }
 
     expr->as.call.target = symbol->decl;
+
+    if (symbol->is_math) {
+        size_t wanted = is_word(callee->as.ident.name, "abs") ? 1 : 2;
+        if (expr->as.call.arg_count != wanted) {
+            set_error(sema, expr->line, expr->column, "expected %zu arguments, got %zu", wanted, expr->as.call.arg_count);
+            return false;
+        }
+
+        // the first argument picks the type, so min(x, 1) makes the 1 whatever x is
+        AstExpr *first = expr->as.call.args[0];
+        if (!check_value(sema, scope, first, is_numeric(expected) ? expected : TYPE_UNKNOWN))
+            return false;
+        if (!is_numeric(first->type)) {
+            set_error(sema, first->line, first->column, "expected a number, found %s", type_name(first->type));
+            return false;
+        }
+        if (wanted == 2 && !check_value(sema, scope, expr->as.call.args[1], first->type))
+            return false;
+
+        expr->type = first->type;
+        return true;
+    }
 
     if (symbol->is_box) {
         if (expr->as.call.arg_count != 1) {
@@ -1344,6 +1426,10 @@ static bool check_var_decl(Sema *sema, Scope *scope, AstStmt *stmt) {
     if (!stmt->as.var_decl.is_mutable && !stmt->as.var_decl.has_type) {
         Symbol *existing = lookup(scope, name);
 
+        // builtins cannot be assigned anyway, so `max = 0` makes a variable that hides one
+        if (existing && existing->type == TYPE_FUNC && !existing->decl)
+            existing = NULL;
+
         if (existing && existing->type == TYPE_FUNC) {
             set_error(sema, name.line, name.column, "cannot assign to function '%.*s'", (int)name.length, name.start);
             return false;
@@ -1931,6 +2017,7 @@ static bool add_builtin(Sema *sema, Scope *scope, const char *name, bool is_vari
 
     added->is_len = strcmp(name, "len") == 0;
     added->is_box = strcmp(name, "box") == 0;
+    added->is_math = strcmp(name, "abs") == 0 || strcmp(name, "min") == 0 || strcmp(name, "max") == 0;
     return true;
 }
 
@@ -2261,7 +2348,16 @@ static bool add_io(Sema *sema, Scope *scope) {
         return false;
     }
 
-    return add_builtin(sema, scope, "read_line", false, NULL, 0, line) &&
+    Type parsed_int = type_option(TYPE_INT);
+    Type parsed_float = type_option(TYPE_FLOAT);
+    if (parsed_int == TYPE_UNKNOWN || parsed_float == TYPE_UNKNOWN) {
+        set_error(sema, 0, 0, "out of memory");
+        return false;
+    }
+
+    return add_builtin(sema, scope, "parse_int", false, text, 1, parsed_int) &&
+           add_builtin(sema, scope, "parse_float", false, text, 1, parsed_float) &&
+           add_builtin(sema, scope, "read_line", false, NULL, 0, line) &&
            add_builtin(sema, scope, "read_file", false, text, 1, contents) &&
            add_builtin(sema, scope, "write_file", false, text, 2, written) &&
            add_builtin(sema, scope, "arg_count", false, NULL, 0, TYPE_INT) &&
@@ -2288,6 +2384,9 @@ bool sema_check(Sema *sema, AstProgram *program) {
               add_builtin(sema, &builtins, "box", false, NULL, 0, TYPE_UNKNOWN) &&
               add_string(sema, &builtins) &&
               add_io(sema, &builtins) &&
+              add_builtin(sema, &builtins, "abs", false, NULL, 0, TYPE_UNKNOWN) &&
+              add_builtin(sema, &builtins, "min", false, NULL, 0, TYPE_UNKNOWN) &&
+              add_builtin(sema, &builtins, "max", false, NULL, 0, TYPE_UNKNOWN) &&
               declare_structs(sema, &globals, program) &&
               declare_funcs(sema, &builtins, &globals, program);
 

@@ -328,12 +328,160 @@ static const char *io_function(Token name) {
     static const char *const names[][2] = {
         {"read_line", "nili_read_line"}, {"read_file", "nili_read_file"}, {"write_file", "nili_write_file"},
         {"arg_count", "nili_arg_count"}, {"arg", "nili_arg"},
+        {"parse_int", "nili_parse_int"}, {"parse_float", "nili_parse_float"},
     };
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
         if (is_named(name, names[i][0]))
             return names[i][1];
     }
     return NULL;
+}
+
+static bool read_field(Lowerer *lowerer, IrSlotRef slot, Type type, uint32_t field, Type field_type, IrOperand *out);
+static bool drop_field(Lowerer *lowerer, IrSlotRef slot, Type type, uint32_t field, Type field_type);
+
+// result = cond ? first : second, both already worked out
+static bool choose(Lowerer *lowerer, IrOperand cond, IrOperand first, IrOperand second, Type type, IrOperand *out) {
+    IrSlotRef result;
+    uint32_t first_block;
+    uint32_t second_block;
+    uint32_t join;
+    if (!hidden_slot(lowerer, type, &result) || !new_block(lowerer, &first_block) ||
+        !new_block(lowerer, &second_block) || !new_block(lowerer, &join) ||
+        !emit(lowerer, (IrInstr){.op = IR_BR, .a = cond, .then_block = first_block, .else_block = second_block}))
+        return false;
+
+    lowerer->block = first_block;
+    if (!emit(lowerer, (IrInstr){.op = IR_STORE, .slot = result, .a = first}) ||
+        !emit(lowerer, (IrInstr){.op = IR_JMP, .then_block = join}))
+        return false;
+    lowerer->block = second_block;
+    if (!emit(lowerer, (IrInstr){.op = IR_STORE, .slot = result, .a = second}) ||
+        !emit(lowerer, (IrInstr){.op = IR_JMP, .then_block = join}))
+        return false;
+
+    lowerer->block = join;
+    IrInstr load = {.op = IR_LOAD, .slot = result, .dst = new_temp(lowerer, type)};
+    *out = load.dst;
+    return emit(lowerer, load);
+}
+
+// abs is x < 0 ? -x : x, min and max pick with one compare
+static bool lower_math(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
+    const AstExpr *callee = expr->as.call.callee;
+    Type type = expr->type;
+    IrOperand a;
+    IrOperand b = {.kind = IR_OPERAND_ZERO, .type = type};
+    if (!lower_expr(lowerer, expr->as.call.args[0], &a))
+        return false;
+    if (expr->as.call.arg_count == 2 && !lower_expr(lowerer, expr->as.call.args[1], &b))
+        return false;
+
+    bool is_max = is_named(callee->as.ident.name, "max");
+    IrInstr test = {.op = is_max ? IR_GT : IR_LT, .a = a, .b = b, .dst = new_temp(lowerer, TYPE_BOOL)};
+    if (!emit(lowerer, test))
+        return false;
+
+    if (expr->as.call.arg_count == 2)
+        return choose(lowerer, test.dst, a, b, type, out);
+
+    // negating the smallest int overflows, the usual check panics there
+    IrInstr neg = {.op = IR_NEG, .a = a, .dst = new_temp(lowerer, type), .line = callee->line, .column = callee->column};
+    return emit(lowerer, neg) && choose(lowerer, test.dst, neg.dst, a, type, out);
+}
+
+static IrOperand message_operand(const char *text) {
+    IrOperand operand = {.kind = IR_OPERAND_STR, .type = TYPE_STR};
+    operand.as.str = (Token){TOKEN_STRING, text, strlen(text), 0, 0};
+    return operand;
+}
+
+// the value goes into a hidden slot and its tag is compared with the variant asked for
+static bool lower_helper(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
+    const AstExpr *callee = expr->as.call.callee;
+    Type type = callee->as.field.base->type;
+    const TypeInfo *info = type_info(type);
+    uint32_t variant = expr->as.call.variant;
+
+    IrInstr store = {.op = IR_STORE};
+    IrOperand tag;
+    if (!lower_expr(lowerer, callee->as.field.base, &store.a) || !hidden_slot(lowerer, type, &store.slot) ||
+        !emit(lowerer, store) || !read_field(lowerer, store.slot, type, 0, TYPE_INT, &tag))
+        return false;
+
+    IrInstr test = {.op = IR_EQ, .a = tag, .b = int_operand(TYPE_INT, variant), .dst = new_temp(lowerer, TYPE_BOOL)};
+    if (!emit(lowerer, test))
+        return false;
+    if (expr->as.call.helper == AST_HELPER_IS) {
+        *out = test.dst;
+        return true;
+    }
+
+    // the default is worked out before anything is picked, like any other argument
+    IrSlotRef fallback;
+    IrInstr keep = {.op = IR_STORE};
+    bool has_default = expr->as.call.helper == AST_HELPER_UNWRAP_OR;
+    if (has_default && (!lower_expr(lowerer, expr->as.call.args[0], &keep.a) ||
+                        !hidden_slot(lowerer, expr->type, &keep.slot) || !emit(lowerer, keep)))
+        return false;
+    fallback = keep.slot;
+
+    // only unwrap_or has two ends that meet again
+    uint32_t good;
+    uint32_t bad;
+    uint32_t join = 0;
+    IrSlotRef result = {0};
+    if (!new_block(lowerer, &good) || !new_block(lowerer, &bad) ||
+        (has_default && (!new_block(lowerer, &join) || !hidden_slot(lowerer, expr->type, &result))) ||
+        !emit(lowerer, (IrInstr){.op = IR_BR, .a = test.dst, .then_block = good, .else_block = bad}))
+        return false;
+
+    IrInstr fail = {.op = IR_CALL, .is_builtin = true, .builtin = IR_BUILTIN_PANIC, .line = callee->line,
+                    .column = callee->column, .arg_count = 1};
+    lowerer->block = bad;
+    if (!has_default) {
+        if (!(fail.args = calloc(1, sizeof(IrOperand))))
+            return false;
+        fail.args[0] = message_operand(info->generic == TYPE_GENERIC_OPTION ? "called unwrap on None" : "called unwrap on Err");
+        if (!emit(lowerer, fail)) {
+            free(fail.args);
+            return false;
+        }
+        if (!emit(lowerer, (IrInstr){.op = IR_UNREACHABLE}))
+            return false;
+    } else {
+        // the default is kept, an Err value is let go
+        IrInstr load = {.op = IR_LOAD, .slot = fallback, .dst = new_temp(lowerer, expr->type)};
+        uint32_t other = 1 - variant;
+        uint32_t err_field = 1 + info->variant_starts[other];
+        bool drop_err = info->variant_sizes[other] > 0 && type_owned(info->field_types[info->variant_starts[other]]);
+        if (!emit(lowerer, load) || (drop_err && !drop_field(lowerer, store.slot, type, err_field, info->error)) ||
+            !emit(lowerer, (IrInstr){.op = IR_STORE, .slot = result, .a = load.dst}) ||
+            !emit(lowerer, (IrInstr){.op = IR_JMP, .then_block = join}))
+            return false;
+    }
+
+    // the value inside is taken, an unused default is let go
+    lowerer->block = good;
+    IrOperand inside;
+    IrOperand fallback_ptr;
+    if (!read_field(lowerer, store.slot, type, 1 + info->variant_starts[variant], expr->type, &inside))
+        return false;
+    if (!has_default) {
+        *out = inside;
+        return true;
+    }
+    if (type_owned(expr->type) &&
+        (!emit_addr(lowerer, fallback, expr->type, &fallback_ptr) || !emit_drop_at(lowerer, fallback_ptr)))
+        return false;
+    if (!emit(lowerer, (IrInstr){.op = IR_STORE, .slot = result, .a = inside}) ||
+        !emit(lowerer, (IrInstr){.op = IR_JMP, .then_block = join}))
+        return false;
+
+    lowerer->block = join;
+    IrInstr load = {.op = IR_LOAD, .slot = result, .dst = new_temp(lowerer, expr->type)};
+    *out = load.dst;
+    return emit(lowerer, load);
 }
 
 static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
@@ -343,6 +491,8 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
 
     if (expr->as.call.is_variant)
         return lower_variant(lowerer, expr->type, expr->as.call.variant, expr->as.call.args, out);
+    if (expr->as.call.helper != AST_HELPER_NONE)
+        return lower_helper(lowerer, expr, out);
 
     // a String method, a mut self gets the string's address and anything else its value to read
     bool is_runtime = !target && callee->kind == AST_EXPR_FIELD;
@@ -357,6 +507,8 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
         Token name = callee->as.ident.name;
         if (is_named(name, "len"))
             return lower_len(lowerer, expr->as.call.args[0], out);
+        if (is_named(name, "abs") || is_named(name, "min") || is_named(name, "max"))
+            return lower_math(lowerer, expr, out);
 
         if (is_named(name, "box")) {
             IrInstr box = {.op = IR_BOX, .line = callee->line, .column = callee->column};
@@ -398,6 +550,18 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     }
 
     *out = instr.dst;
+
+    // builtins only read a String, so one made just for the call is let go after it
+    for (size_t i = 0; instr.is_builtin && instr.builtin != IR_BUILTIN_PANIC && i < expr->as.call.arg_count; i++) {
+        const AstExpr *arg = expr->as.call.args[i];
+        IrInstr keep = {.op = IR_STORE, .a = instr.args[i + has_self]};
+        IrOperand ptr;
+        if (arg->kind != AST_EXPR_CALL || arg->type != TYPE_STRING)
+            continue;
+        if (!hidden_slot(lowerer, arg->type, &keep.slot) || !emit(lowerer, keep) ||
+            !emit_addr(lowerer, keep.slot, arg->type, &ptr) || !emit_drop_at(lowerer, ptr))
+            return false;
+    }
 
     // nothing after a real panic runs, so the block ends here
     if (instr.is_builtin && instr.builtin == IR_BUILTIN_PANIC)

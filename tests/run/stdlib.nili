@@ -1,0 +1,35 @@
+func safe_div(a: int, b: int) -> Result[int, String] {
+    if b == 0 {
+        return Err(String.from("division by zero"));
+    }
+    return Ok(a / b);
+}
+
+func main() -> int {
+    seven: uint = 7;
+    print(abs(-5), abs(3), abs(-2.5), min(3, 9), max(3, 9), min(2.5, -1.0), max(seven, 2));
+    n = parse_int("-123");
+    print(n.is_some(), n.unwrap() + 1);
+    print(parse_int("12a").is_none(), parse_int("").is_none(), parse_int("+7").unwrap());
+    print(parse_int("9223372036854775807").unwrap(), parse_int("-9223372036854775808").unwrap());
+    print(parse_int("9223372036854775808").is_none());
+    print(parse_float("2.5").unwrap() * 2.0, parse_float("x").unwrap_or(-1.0));
+
+    r = safe_div(10, 2);
+    print(r.is_ok(), r.is_err(), r.unwrap());
+    bad = safe_div(1, 0);
+    print(bad.unwrap_or(0));
+
+    some = Some(box(4));
+    got = some.unwrap_or(box(0));
+    print(*got);
+    none: Option[Box[int]] = None;
+    other = none.unwrap_or(box(9));
+    print(*other);
+    msg: Result[String, String] = Err(String.from("no"));
+    print(msg.unwrap_or(String.from("fallback")));
+    line = Some(String.from("kept"));
+    print(line.is_some());
+    print(line.unwrap());
+    return 0;
+}

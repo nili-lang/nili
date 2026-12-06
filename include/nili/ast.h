@@ -67,6 +67,15 @@ typedef struct {
     uint32_t index;
 } AstFieldInit;
 
+// the methods every Option and Result has, sema picks them and lowering writes them out
+typedef enum {
+    AST_HELPER_NONE,
+    // is_some, is_none, is_ok and is_err test for one variant
+    AST_HELPER_IS,
+    AST_HELPER_UNWRAP,
+    AST_HELPER_UNWRAP_OR
+} AstHelper;
+
 struct AstExpr {
     AstExprKind kind;
     Type type;
@@ -114,7 +123,9 @@ struct AstExpr {
             AstStmt *target;
             // set by sema when the call builds an enum variant like Shape.Circle(1.0)
             bool is_variant;
+            // the variant built, or the one a helper looks for
             uint32_t variant;
+            AstHelper helper;
         } call;
 
         struct {

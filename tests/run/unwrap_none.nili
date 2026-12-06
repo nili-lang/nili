@@ -1,0 +1,5 @@
+func main() -> int {
+    n = parse_int("x");
+    print(n.unwrap());
+    return 0;
+}

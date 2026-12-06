@@ -228,8 +228,8 @@ void nili_read_line(const char *file, uint32_t line, uint32_t column, NiliOption
         out->value.len--;
 }
 
-// paths come as ptr and len, c wants them ending in a zero byte
-static char *c_path(const char *file, uint32_t line, uint32_t column, const char *ptr, int64_t len) {
+// text comes as ptr and len, c wants it ending in a zero byte
+static char *c_string(const char *file, uint32_t line, uint32_t column, const char *ptr, int64_t len) {
     char *path = malloc((size_t)len + 1);
     if (!path)
         out_of_memory(file, line, column);
@@ -254,7 +254,7 @@ static NiliString io_error(const char *file, uint32_t line, uint32_t column, con
 void nili_read_file(const char *file, uint32_t line, uint32_t column, NiliResultString *out, const char *path_ptr,
                     int64_t path_len) {
     *out = (NiliResultString){0};
-    char *path = c_path(file, line, column, path_ptr, path_len);
+    char *path = c_string(file, line, column, path_ptr, path_len);
     FILE *f = fopen(path, "rb");
     if (!f) {
         out->tag = 1;
@@ -282,7 +282,7 @@ void nili_read_file(const char *file, uint32_t line, uint32_t column, NiliResult
 void nili_write_file(const char *file, uint32_t line, uint32_t column, NiliResultInt *out, const char *path_ptr,
                      int64_t path_len, const char *text, int64_t text_len) {
     *out = (NiliResultInt){0};
-    char *path = c_path(file, line, column, path_ptr, path_len);
+    char *path = c_string(file, line, column, path_ptr, path_len);
     FILE *f = fopen(path, "wb");
     bool failed = !f || fwrite(text, 1, (size_t)text_len, f) != (size_t)text_len;
     // fclose flushes, so a full disk can show up only here
@@ -296,4 +296,60 @@ void nili_write_file(const char *file, uint32_t line, uint32_t column, NiliResul
         out->ok = text_len;
     }
     free(path);
+}
+
+typedef struct {
+    int64_t tag;
+    double value;
+} NiliOptionFloat;
+
+// the whole text has to be the number, no spaces around it
+void nili_parse_int(const char *file, uint32_t line, uint32_t column, NiliOptionInt *out, const char *ptr,
+                    int64_t len) {
+    (void)file;
+    (void)line;
+    (void)column;
+    *out = (NiliOptionInt){0};
+
+    int64_t i = 0;
+    bool negative = len > 0 && (ptr[0] == '-' || ptr[0] == '+');
+    if (negative)
+        i = 1;
+    negative = negative && ptr[0] == '-';
+    if (i == len)
+        return;
+
+    // counting down from zero reaches the smallest int, which has no positive twin
+    int64_t value = 0;
+    for (; i < len; i++) {
+        if (ptr[i] < '0' || ptr[i] > '9')
+            return;
+        int digit = ptr[i] - '0';
+        if (value < (INT64_MIN + digit) / 10)
+            return;
+        value = value * 10 - digit;
+    }
+    if (!negative && value == INT64_MIN)
+        return;
+
+    out->tag = 1;
+    out->value = negative ? value : -value;
+}
+
+void nili_parse_float(const char *file, uint32_t line, uint32_t column, NiliOptionFloat *out, const char *ptr,
+                      int64_t len) {
+    *out = (NiliOptionFloat){0};
+    if (len == 0 || ptr[0] == ' ' || ptr[0] == '\t' || ptr[0] == '\n')
+        return;
+
+    char *text = c_string(file, line, column, ptr, len);
+    char *end;
+    errno = 0;
+    double value = strtod(text, &end);
+    bool whole = end == text + len && errno == 0;
+    free(text);
+    if (whole) {
+        out->tag = 1;
+        out->value = value;
+    }
 }

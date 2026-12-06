@@ -1,0 +1,3 @@
+exit 101
+stderr:
+panic at tests/run/abs_overflow.nili:3:11: integer overflow

@@ -1,0 +1,5 @@
+func main() -> int {
+    n = parse_int("-9223372036854775808").unwrap();
+    print(abs(n));
+    return 0;
+}

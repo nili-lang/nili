@@ -128,10 +128,10 @@ static void test_if_without_else(void) {
 
 static void test_if_else_both_return(void) {
     expect_ir(
-        "func abs(x: int) -> int {\n"
+        "func magnitude(x: int) -> int {\n"
         "    if x < 0 { return -x; } else { return x; }\n"
         "}\n",
-        "func abs(int) -> int\n"
+        "func magnitude(int) -> int\n"
         "  slot x: int\n"
         "bb0:\n"
         "  store x, arg0\n"

@@ -80,7 +80,7 @@ static void test_valid_types(void) {
     expect_ok("func add(a: int, b: int) -> int { return a + b; } x: int = add(1, 2);");
     expect_ok("func take_u(u: uint) { } func main() { take_u(1); }");
     expect_ok("func f() -> uint { return 1; }");
-    expect_ok("func max(a: int, b: int) -> int { if a > b { return a; } else { return b; } }");
+    expect_ok("func bigger(a: int, b: int) -> int { if a > b { return a; } else { return b; } }");
     expect_ok("func sign(x: int) -> int { if x > 0 { return 1; } else if x < 0 { return -1; } else { return 0; } }");
 }
 
@@ -548,7 +548,7 @@ static void test_strings(void) {
     expect_ok("func f(s: &String) -> bool { return *s == \"x\" && s.contains(\"x\"); }");
     expect_ok("func f() -> Option[int] { s = String.new(); return s.find(\"a\"); }");
     expect_error("func f() { s = String.from(\"a\"); t = s; print(s); }", "use of moved value 's'");
-    expect_error("func f() { print(String.from(\"x\")); }", "store this String in a variable first, it owns memory");
+    expect_ok("func f() { print(String.from(\"x\")); }");
     expect_error("func f() { b = String.from(\"x\") == \"x\"; }", "store this String in a variable first, it owns memory");
     expect_error("func f() { s = String.new(); s.push(\"x\"); }", "cannot call a mut method on immutable 's'");
     expect_error("func f() { s = String.from(1); }", "expected str, found int");
@@ -563,6 +563,21 @@ static void test_io(void) {
     expect_error("func f() { r = read_file(1); }", "expected str, found int");
     expect_error("func f() { s: String = read_line(); }", "expected String, found Option[String]");
     expect_error("func f() { a = arg(\"x\"); }", "expected int, found str");
+}
+
+static void test_stdlib(void) {
+    expect_ok("func f(o: Option[int], r: Result[int, String]) -> int { return o.unwrap_or(1) + r.unwrap() + abs(-1); }");
+    expect_ok("func f(o: Option[Box[int]]) -> bool { a = o.is_some(); b = o.is_none(); c = o.unwrap(); return a; }");
+    expect_ok("x: float = max(1.0, 2.5); y = min(3, 4); z: Option[float] = parse_float(\"1\");");
+    expect_error("func f(o: Option[int]) { b = o.is_ok(); }", "no method 'is_ok' in Option[int]");
+    expect_error("func f(r: Result[int, int]) { b = r.is_some(); }", "no method 'is_some' in Result[int, int]");
+    expect_error("func f(o: Option[Box[int]]) { a = o.unwrap(); b = o.unwrap(); }", "use of moved value 'o'");
+    expect_error("func f(o: Option[int]) { a = o.unwrap_or(\"x\"); }", "expected int, found str");
+    expect_error("func f(o: Option[int]) { a = o.unwrap(1); }", "expected 0 arguments, got 1");
+    expect_error("a = abs(true);", "expected a number, found bool");
+    expect_error("a = min(1, 2.0);", "expected int, found float");
+    expect_error("a = max(1);", "expected 2 arguments, got 1");
+    expect_ok("func f() { max = 3; print(max); }");
 }
 
 static void test_error_position(void) {
@@ -602,6 +617,7 @@ int main(void) {
     test_defer();
     test_strings();
     test_io();
+    test_stdlib();
     test_error_position();
 
     printf("sema tests passed\n");
