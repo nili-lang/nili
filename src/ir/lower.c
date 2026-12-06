@@ -530,6 +530,44 @@ static bool lower_vec(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     return emit(lowerer, instr);
 }
 
+// Map.new() is an all zero map, the methods are ops on the map's address
+static bool lower_map(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
+    const AstExpr *callee = expr->as.call.callee;
+    const AstExpr *base = callee->as.field.base;
+    Token name = callee->as.field.name;
+    IrInstr instr = {.line = callee->line, .column = callee->column};
+
+    if (type_kind(base->type) != TYPE_KIND_MAP) {
+        *out = (IrOperand){.kind = IR_OPERAND_ZERO, .type = expr->type};
+        return true;
+    }
+
+    static const struct {
+        const char *name;
+        IrOp op;
+    } ops[] = {
+        {"insert", IR_MAP_INSERT}, {"get", IR_MAP_GET},   {"contains", IR_MAP_CONTAINS},
+        {"remove", IR_MAP_REMOVE}, {"keys", IR_MAP_KEYS}, {"clear", IR_MAP_CLEAR},
+    };
+    for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
+        if (is_named(name, ops[i].name))
+            instr.op = ops[i].op;
+    }
+
+    bool changes = instr.op == IR_MAP_INSERT || instr.op == IR_MAP_REMOVE || instr.op == IR_MAP_CLEAR;
+    if (changes ? !lower_place(lowerer, base, &instr.a) : !lower_address(lowerer, base, &instr.a))
+        return false;
+    if (expr->as.call.arg_count > 0 && !lower_expr(lowerer, expr->as.call.args[0], &instr.b))
+        return false;
+    if (expr->as.call.arg_count > 1 && !lower_expr(lowerer, expr->as.call.args[1], &instr.c))
+        return false;
+
+    if (expr->type != TYPE_VOID)
+        instr.dst = new_temp(lowerer, expr->type);
+    *out = instr.dst;
+    return emit(lowerer, instr);
+}
+
 static const char *to_string_function(Type type) {
     switch (type) {
         case TYPE_INT: return "nili_to_string_int";
@@ -550,6 +588,8 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
         return lower_variant(lowerer, expr->type, expr->as.call.variant, expr->as.call.args, out);
     if (expr->as.call.helper == AST_HELPER_VEC)
         return lower_vec(lowerer, expr, out);
+    if (expr->as.call.helper == AST_HELPER_MAP)
+        return lower_map(lowerer, expr, out);
     if (expr->as.call.helper != AST_HELPER_NONE)
         return lower_helper(lowerer, expr, out);
 
@@ -710,6 +750,17 @@ static bool lower_place(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
         instr.dst = new_temp(lowerer, ptr);
         *out = instr.dst;
         return emit(lowerer, instr);
+    }
+
+    // a map finds the value for the key and panics when there is none
+    if (type_kind(expr->as.index.base->type) == TYPE_KIND_MAP) {
+        IrInstr at = {.op = IR_MAP_AT, .line = expr->line, .column = expr->column};
+        if (ptr == TYPE_UNKNOWN || !lower_address(lowerer, expr->as.index.base, &at.a) ||
+            !lower_expr(lowerer, expr->as.index.index, &at.b))
+            return false;
+        at.dst = new_temp(lowerer, ptr);
+        *out = at.dst;
+        return emit(lowerer, at);
     }
 
     IrInstr instr = {.op = IR_INDEX, .line = expr->line, .column = expr->column};

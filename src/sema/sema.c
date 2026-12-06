@@ -230,7 +230,7 @@ static bool resolve_generic(Sema *sema, Scope *scope, const AstType *type, Type 
     if (symbol && symbol->is_type && symbol->generic)
         return resolve_instance(sema, scope, type, symbol->generic, out);
     bool one = is_word(name, "Option") || is_word(name, "Box") || is_word(name, "Vec");
-    size_t wanted = one ? 1 : is_word(name, "Result") ? 2 : 0;
+    size_t wanted = one ? 1 : is_word(name, "Result") || is_word(name, "Map") ? 2 : 0;
     if (wanted == 0) {
         set_error(sema, name.line, name.column, "unknown generic type '%.*s'", (int)name.length, name.start);
         return false;
@@ -248,8 +248,17 @@ static bool resolve_generic(Sema *sema, Scope *scope, const AstType *type, Type 
             return false;
     }
 
+    // keys are hashed and compared by their bytes or their text
+    bool plain_key = args[0] == TYPE_INT || args[0] == TYPE_UINT || args[0] == TYPE_CHAR || args[0] == TYPE_BOOL;
+    if (is_word(name, "Map") && !plain_key && args[0] != TYPE_STR && args[0] != TYPE_STRING) {
+        set_error(sema, name.line, name.column, "Map keys must be int, uint, char, bool, str or String, found %s",
+                  type_name(args[0]));
+        return false;
+    }
+
     *out = is_word(name, "Box")   ? type_box(args[0])
            : is_word(name, "Vec") ? type_vec(args[0])
+           : is_word(name, "Map") ? type_map(args[0], args[1])
            : wanted == 1          ? type_option(args[0])
                                   : type_result(args[0], args[1]);
     if (*out == TYPE_UNKNOWN) {
@@ -540,6 +549,11 @@ static bool unify(Sema *sema, const AstType *pattern, Type actual, const Token *
                 found_count = 2;
             else if ((is_word(name, "Box") && info->kind == TYPE_KIND_BOX) || (is_word(name, "Vec") && info->kind == TYPE_KIND_VEC))
                 found_count = 1;
+            else if (is_word(name, "Map") && info->kind == TYPE_KIND_MAP) {
+                inner[0] = info->key;
+                inner[1] = info->elem;
+                found_count = 2;
+            }
             else if (info->origin && same_name(type_decl_name(info->origin), name)) {
                 found = info->args;
                 found_count = info->arg_count;
@@ -1039,6 +1053,89 @@ static bool check_vec_method(Sema *sema, Scope *scope, AstExpr *call, Type vec) 
     return ok && check_borrows(sema, scope, call, changes);
 }
 
+// a key that only looks something up is read, and a String map takes a str too
+static bool check_map_key(Sema *sema, Scope *scope, AstExpr *arg, Type key) {
+    if (key != TYPE_STRING)
+        return check_value(sema, scope, arg, key);
+
+    if (!check_expr(sema, scope, arg, TYPE_UNKNOWN) || !not_owned_temp(sema, arg))
+        return false;
+    if (arg->type != TYPE_STR && arg->type != TYPE_STRING) {
+        set_error(sema, arg->line, arg->column, "expected str or String, found %s", type_name(arg->type));
+        return false;
+    }
+    return true;
+}
+
+// the methods of Map, insert takes the key and the value, the rest only look the key up
+static bool check_map_method(Sema *sema, Scope *scope, AstExpr *call, Type map) {
+    AstExpr *callee = call->as.call.callee;
+    AstExpr *base = callee->as.field.base;
+    Token name = callee->as.field.name;
+    const TypeInfo *info = type_info(map);
+    AstExpr **args = call->as.call.args;
+
+    struct {
+        const char *name;
+        size_t args;
+        bool changes;
+    } const methods[] = {
+        {"insert", 2, true}, {"get", 1, false},  {"contains", 1, false},
+        {"remove", 1, true}, {"keys", 0, false}, {"clear", 0, true},
+    };
+
+    size_t found = sizeof(methods) / sizeof(methods[0]);
+    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
+        if (is_word(name, methods[i].name))
+            found = i;
+    }
+    if (found == sizeof(methods) / sizeof(methods[0])) {
+        set_error(sema, name.line, name.column, "no method '%.*s' in %s", (int)name.length, name.start, type_name(map));
+        return false;
+    }
+    if (call->as.call.arg_count != methods[found].args) {
+        set_error(sema, call->line, call->column, "expected %zu arguments, got %zu", methods[found].args,
+                  call->as.call.arg_count);
+        return false;
+    }
+
+    bool changes = methods[found].changes;
+    if (changes ? !check_place(sema, scope, base, PLACE_METHOD) : !not_owned_temp(sema, base))
+        return false;
+
+    bool ok = true;
+    call->type = TYPE_VOID;
+    if (is_word(name, "insert")) {
+        ok = check_value(sema, scope, args[0], info->key) && check_vec_item(sema, scope, args[1], info->elem);
+    } else if (is_word(name, "get")) {
+        // shortcut: get copies the value out, an owned one would need a reference to come back
+        if (type_owned(info->elem)) {
+            set_error(sema, name.line, name.column, "cannot get a %s out of %s, use map[key] or remove",
+                      type_name(info->elem), type_name(map));
+            return false;
+        }
+        ok = check_map_key(sema, scope, args[0], info->key);
+        call->type = type_option(info->elem);
+    } else if (is_word(name, "contains")) {
+        ok = check_map_key(sema, scope, args[0], info->key);
+        call->type = TYPE_BOOL;
+    } else if (is_word(name, "remove")) {
+        ok = check_map_key(sema, scope, args[0], info->key);
+        call->type = type_option(info->elem);
+    } else if (is_word(name, "keys")) {
+        call->type = type_vec(info->key);
+    }
+
+    if (call->type == TYPE_UNKNOWN) {
+        set_error(sema, call->line, call->column, "out of memory");
+        return false;
+    }
+
+    callee->type = TYPE_FUNC;
+    call->as.call.helper = AST_HELPER_MAP;
+    return ok && check_borrows(sema, scope, call, changes);
+}
+
 // Vec.new() takes its type from where it goes, Vec.from(array) from the array
 static bool check_vec_static(Sema *sema, Scope *scope, AstExpr *call, Type expected) {
     AstExpr *callee = call->as.call.callee;
@@ -1134,6 +1231,10 @@ static bool check_method_callee(Sema *sema, Scope *scope, AstExpr *call, Type ex
     if (!is_static && kind == TYPE_KIND_VEC) {
         *out = NULL;
         return check_vec_method(sema, scope, call, owner);
+    }
+    if (!is_static && kind == TYPE_KIND_MAP) {
+        *out = NULL;
+        return check_map_method(sema, scope, call, owner);
     }
     bool has_methods = kind == TYPE_KIND_STRUCT || kind == TYPE_KIND_ENUM || owner == TYPE_STRING;
     Symbol *method = has_methods ? find_method_for(sema, scope, owner, name) : NULL;
@@ -1334,11 +1435,24 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
             return check_builtin_variant(sema, scope, expr, expected);
     }
 
-    // Vec.new() and Vec.from(...) unless the program has its own Vec
+    // Vec.new(), Vec.from(...) and Map.new() unless the program has its own Vec or Map
     AstExpr *static_base = callee->kind == AST_EXPR_FIELD ? callee->as.field.base : NULL;
-    if (static_base && static_base->kind == AST_EXPR_IDENT && is_word(static_base->as.ident.name, "Vec") &&
-        !lookup(scope, static_base->as.ident.name))
+    bool builtin_base = static_base && static_base->kind == AST_EXPR_IDENT && !lookup(scope, static_base->as.ident.name);
+    if (builtin_base && is_word(static_base->as.ident.name, "Vec"))
         return check_vec_static(sema, scope, expr, expected);
+    if (builtin_base && is_word(static_base->as.ident.name, "Map")) {
+        Token name = callee->as.field.name;
+        if (!is_word(name, "new") || expr->as.call.arg_count != 0 || type_kind(expected) != TYPE_KIND_MAP) {
+            set_error(sema, expr->line, expr->column, is_word(name, "new") && expr->as.call.arg_count == 0
+                                                          ? "cannot infer the type of Map.new(), write the Map type out"
+                                                          : "Map only has new()");
+            return false;
+        }
+        callee->type = TYPE_FUNC;
+        expr->as.call.helper = AST_HELPER_MAP;
+        expr->type = expected;
+        return true;
+    }
 
     Symbol *enum_type = callee->kind == AST_EXPR_FIELD ? enum_symbol(scope, callee->as.field.base) : NULL;
     uint32_t unused;
@@ -1455,9 +1569,11 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
             !not_owned_temp(sema, expr->as.call.args[0]) || !auto_deref(sema, &expr->as.call.args[0]))
             return false;
         AstExpr *arg = expr->as.call.args[0];
-        if (!is_sequence(arg->type) && arg->type != TYPE_STR && arg->type != TYPE_STRING &&
-            type_kind(arg->type) != TYPE_KIND_VEC) {
-            set_error(sema, arg->line, arg->column, "len needs an array, slice, Vec or string, found %s", type_name(arg->type));
+        TypeKind kind = type_kind(arg->type);
+        if (!is_sequence(arg->type) && arg->type != TYPE_STR && arg->type != TYPE_STRING && kind != TYPE_KIND_VEC &&
+            kind != TYPE_KIND_MAP) {
+            set_error(sema, arg->line, arg->column, "len needs an array, slice, Vec, Map or string, found %s",
+                      type_name(arg->type));
             return false;
         }
 
@@ -1576,6 +1692,8 @@ static bool check_position(Sema *sema, Scope *scope, AstExpr *index) {
     return true;
 }
 
+static bool check_map_key(Sema *sema, Scope *scope, AstExpr *arg, Type key);
+
 // a place already checked its base on the way down, so it skips that here
 static bool check_index(Sema *sema, Scope *scope, AstExpr *expr, bool base_checked) {
     AstExpr *base = expr->as.index.base;
@@ -1590,6 +1708,14 @@ static bool check_index(Sema *sema, Scope *scope, AstExpr *expr, bool base_check
     if (!auto_deref(sema, &expr->as.index.base))
         return false;
     base = expr->as.index.base;
+
+    // m[key] is the value for key and panics when there is none
+    if (type_kind(base->type) == TYPE_KIND_MAP) {
+        if (!check_map_key(sema, scope, index, type_info(base->type)->key))
+            return false;
+        expr->type = type_info(base->type)->elem;
+        return true;
+    }
 
     if (!is_sequence(base->type) && type_kind(base->type) != TYPE_KIND_VEC) {
         set_error(sema, expr->line, expr->column, "cannot index %s", type_name(base->type));
@@ -1992,8 +2118,9 @@ static bool holds_ref(Type type) {
         return false;
     if (info->kind == TYPE_KIND_REF)
         return true;
-    if (info->kind == TYPE_KIND_ARRAY || info->kind == TYPE_KIND_VEC || (info->kind == TYPE_KIND_ENUM && info->generic))
-        return holds_ref(info->elem) || holds_ref(info->error);
+    if (info->kind == TYPE_KIND_ARRAY || info->kind == TYPE_KIND_VEC || info->kind == TYPE_KIND_MAP ||
+        (info->kind == TYPE_KIND_ENUM && info->generic))
+        return holds_ref(info->elem) || holds_ref(info->error) || holds_ref(info->key);
     return false;
 }
 

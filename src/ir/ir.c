@@ -77,6 +77,13 @@ static const char *op_name(IrOp op) {
         case IR_VEC_CONTAINS: return "vec.contains";
         case IR_VEC_FROM: return "vec.from";
         case IR_VEC_CLONE: return "vec.clone";
+        case IR_MAP_INSERT: return "map.insert";
+        case IR_MAP_GET: return "map.get";
+        case IR_MAP_CONTAINS: return "map.contains";
+        case IR_MAP_REMOVE: return "map.remove";
+        case IR_MAP_KEYS: return "map.keys";
+        case IR_MAP_CLEAR: return "map.clear";
+        case IR_MAP_AT: return "map.at";
         case IR_CALL: return "call";
         case IR_RET: return "ret";
         case IR_JMP: return "jmp";
@@ -242,7 +249,14 @@ static void print_instr(FILE *out, const IrModule *module, const IrFunction *fun
         case IR_VEC_CLEAR:
         case IR_VEC_CONTAINS:
         case IR_VEC_FROM:
-        case IR_VEC_CLONE: {
+        case IR_VEC_CLONE:
+        case IR_MAP_INSERT:
+        case IR_MAP_GET:
+        case IR_MAP_CONTAINS:
+        case IR_MAP_REMOVE:
+        case IR_MAP_KEYS:
+        case IR_MAP_CLEAR:
+        case IR_MAP_AT: {
             const IrOperand *operands[] = {&instr->a, &instr->b, &instr->c};
             for (size_t i = 0; i < 3 && operands[i]->kind != IR_OPERAND_NONE; i++) {
                 fputs(i > 0 ? ", " : " ", out);

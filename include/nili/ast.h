@@ -74,8 +74,9 @@ typedef enum {
     AST_HELPER_IS,
     AST_HELPER_UNWRAP,
     AST_HELPER_UNWRAP_OR,
-    // a method of Vec, or Vec.new and Vec.from, told apart by name
-    AST_HELPER_VEC
+    // a method of Vec or Map, or Vec.new, Vec.from and Map.new, told apart by name
+    AST_HELPER_VEC,
+    AST_HELPER_MAP
 } AstHelper;
 
 struct AstExpr {

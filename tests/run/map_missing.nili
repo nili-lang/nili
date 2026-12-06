@@ -1,0 +1,6 @@
+func main() {
+    mut m: Map[str, int] = Map.new();
+    m.insert("a", 1);
+    print(m["a"]);
+    m["b"] = 2;
+}

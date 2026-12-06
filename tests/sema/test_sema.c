@@ -286,7 +286,7 @@ static void test_arrays(void) {
     expect_error("mut x = [\"a\"]; x[0] += \"b\";", "operator not supported for str");
     expect_error("x = [1]; y = x == x;", "operator not supported for [int; 1]");
     expect_error("print([1, 2]);", "cannot print [int; 2]");
-    expect_error("y = len(5);", "len needs an array, slice, Vec or string, found int");
+    expect_error("y = len(5);", "len needs an array, slice, Vec, Map or string, found int");
     expect_error("y = len();", "expected 1 arguments, got 0");
     expect_error("func f() { } x = [f()];", "cannot put a void value in an array");
     expect_error("x: [int; 99999999999999999999] = [];", "array length out of range");
@@ -600,6 +600,20 @@ static void test_vec(void) {
                  "cannot borrow 'v' as mutable while it is also borrowed");
 }
 
+static void test_map(void) {
+    expect_ok("func f() { mut m: Map[String, int] = Map.new(); m.insert(String.from(\"a\"), 1); m[\"a\"] += 1; "
+              "b = m.contains(\"a\") && m.get(\"a\").is_some(); r = m.remove(\"a\"); k: Vec[String] = m.keys(); n = len(m); }");
+    expect_ok("func f(m: &mut Map[int, Vec[int]]) { m[1].push(2); m.clear(); }");
+    expect_error("func f(m: Map[float, int]) {}", "Map keys must be int, uint, char, bool, str or String, found float");
+    expect_error("func f() { m = Map.new(); }", "cannot infer the type of Map.new(), write the Map type out");
+    expect_error("func f(m: Map[int, String]) { x = m.get(1); }", "cannot get a String out of Map[int, String], use map[key] or remove");
+    expect_error("func f(m: Map[int, int]) { m.insert(1, 2); }", "cannot call a mut method on immutable 'm'");
+    expect_error("func f(mut_m: Map[String, int]) { b = mut_m.contains(1); }", "expected str or String, found int");
+    expect_error("func f() { mut m: Map[String, int] = Map.new(); m.insert(\"a\", 1); }", "expected String, found str");
+    expect_error("func f(m: Map[String, String]) { s = m[\"a\"]; }", "cannot move String out of here, it owns memory");
+    expect_error("func f(m: Map[int, int]) { m.nope(); }", "no method 'nope' in Map[int, int]");
+}
+
 static void test_io(void) {
     expect_ok("func f() { p = arg(1); r = read_file(p); w: Result[int, String] = write_file(p, \"x\"); }");
     expect_ok("func f() -> Option[String] { n: int = arg_count(); return read_line(); }");
@@ -664,6 +678,7 @@ int main(void) {
     test_strings();
     test_generics();
     test_vec();
+    test_map();
     test_io();
     test_stdlib();
     test_error_position();

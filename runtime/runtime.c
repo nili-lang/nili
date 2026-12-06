@@ -487,3 +487,155 @@ void nili_vec_copy(const char *file, uint32_t line, uint32_t column, NiliVec *ou
     memcpy(out->ptr, data, (size_t)(count * size));
     out->len = count;
 }
+
+// Map is {entries, len, cap}. an entry is {int64 used, key, value} and size bytes long, the key always
+// starts at byte 8. kind 0 keys are compared as key_size bytes, kind 1 (String) and 2 (str) by their text
+typedef struct {
+    char *entries;
+    int64_t len;
+    int64_t cap;
+} NiliMap;
+
+static uint64_t hash_bytes(const char *data, int64_t length) {
+    uint64_t hash = 14695981039346656037u;
+    for (int64_t i = 0; i < length; i++) {
+        hash ^= (unsigned char)data[i];
+        hash *= 1099511628211u;
+    }
+    return hash;
+}
+
+static const char *entry_key(const char *entry, int64_t kind, int64_t key_size, int64_t *length) {
+    if (kind == 0) {
+        *length = key_size;
+        return entry + 8;
+    }
+    const char *text;
+    memcpy(&text, entry + 8, sizeof(text));
+    memcpy(length, entry + 8 + sizeof(text), sizeof(*length));
+    return text;
+}
+
+static int64_t entry_used(const char *entry) {
+    int64_t used;
+    memcpy(&used, entry, sizeof(used));
+    return used;
+}
+
+// the entry holding the key, or the empty one where it would go. cap is a power of two and never full
+static char *map_probe(const NiliMap *m, int64_t size, int64_t kind, int64_t key_size, const char *data,
+                       int64_t length, uint64_t hash) {
+    uint64_t mask = (uint64_t)m->cap - 1;
+    for (uint64_t i = hash & mask;; i = (i + 1) & mask) {
+        char *entry = m->entries + (int64_t)i * size;
+        if (!entry_used(entry))
+            return entry;
+
+        int64_t other_length;
+        const char *other = entry_key(entry, kind, key_size, &other_length);
+        if (other_length == length && memcmp(other, data, (size_t)length) == 0)
+            return entry;
+    }
+}
+
+static void map_grow(const char *file, uint32_t line, uint32_t column, NiliMap *m, int64_t size, int64_t kind,
+                     int64_t key_size) {
+    int64_t cap = m->cap == 0 ? 8 : m->cap * 2;
+    if (cap > INT64_MAX / size)
+        out_of_memory(file, line, column);
+    NiliMap grown = {calloc((size_t)cap, (size_t)size), m->len, cap};
+    if (!grown.entries)
+        out_of_memory(file, line, column);
+
+    for (int64_t i = 0; i < m->cap; i++) {
+        const char *entry = m->entries + i * size;
+        if (!entry_used(entry))
+            continue;
+        int64_t length;
+        const char *key = entry_key(entry, kind, key_size, &length);
+        memcpy(map_probe(&grown, size, kind, key_size, key, length, hash_bytes(key, length)), entry, (size_t)size);
+    }
+
+    free(m->entries);
+    *m = grown;
+}
+
+// the entry for a key, made when it is not there yet. fresh says which, a fresh entry has no key or value
+char *nili_map_slot(const char *file, uint32_t line, uint32_t column, NiliMap *m, int64_t size, int64_t kind,
+                    int64_t key_size, const char *data, int64_t length, int64_t *fresh) {
+    if ((m->len + 1) * 4 > m->cap * 3)
+        map_grow(file, line, column, m, size, kind, key_size);
+
+    char *entry = map_probe(m, size, kind, key_size, data, length, hash_bytes(data, length));
+    *fresh = !entry_used(entry);
+    if (*fresh) {
+        int64_t used = 1;
+        memcpy(entry, &used, sizeof(used));
+        m->len++;
+    }
+    return entry;
+}
+
+char *nili_map_find(NiliMap *m, int64_t size, int64_t kind, int64_t key_size, const char *data, int64_t length) {
+    if (m->cap == 0)
+        return NULL;
+    char *entry = map_probe(m, size, kind, key_size, data, length, hash_bytes(data, length));
+    return entry_used(entry) ? entry : NULL;
+}
+
+// copies the entry to out and closes the gap by moving later entries of the same run back
+int64_t nili_map_remove(NiliMap *m, int64_t size, int64_t kind, int64_t key_size, const char *data, int64_t length,
+                        char *out) {
+    char *entry = nili_map_find(m, size, kind, key_size, data, length);
+    if (!entry)
+        return 0;
+
+    memcpy(out, entry, (size_t)size);
+    uint64_t mask = (uint64_t)m->cap - 1;
+    uint64_t hole = (uint64_t)((entry - m->entries) / size);
+    for (uint64_t i = (hole + 1) & mask;; i = (i + 1) & mask) {
+        char *next = m->entries + (int64_t)i * size;
+        if (!entry_used(next))
+            break;
+
+        int64_t next_length;
+        const char *key = entry_key(next, kind, key_size, &next_length);
+        uint64_t home = hash_bytes(key, next_length) & mask;
+        bool stays = hole <= i ? hole < home && home <= i : hole < home || home <= i;
+        if (stays)
+            continue;
+        memcpy(m->entries + (int64_t)hole * size, next, (size_t)size);
+        hole = i;
+    }
+
+    memset(m->entries + (int64_t)hole * size, 0, (size_t)size);
+    m->len--;
+    return 1;
+}
+
+// a vec of copies of the keys, String keys get their own text
+void nili_map_keys(const char *file, uint32_t line, uint32_t column, NiliVec *out, NiliMap *m, int64_t size,
+                   int64_t kind, int64_t key_size) {
+    *out = (NiliVec){0};
+    for (int64_t i = 0; i < m->cap; i++) {
+        const char *entry = m->entries + i * size;
+        if (!entry_used(entry))
+            continue;
+
+        char *slot = nili_vec_push(file, line, column, out, key_size);
+        if (kind != 1) {
+            memcpy(slot, entry + 8, (size_t)key_size);
+            continue;
+        }
+
+        int64_t length;
+        const char *text = entry_key(entry, kind, key_size, &length);
+        NiliString copy = {0};
+        if (length > 0) {
+            reserve(file, line, column, &copy, length);
+            memcpy(copy.ptr, text, (size_t)length);
+            copy.len = length;
+        }
+        memcpy(slot, &copy, sizeof(copy));
+    }
+}

@@ -1,0 +1,4 @@
+1
+exit 101
+stderr:
+panic at tests/run/map_missing.nili:5:6: key not found in map

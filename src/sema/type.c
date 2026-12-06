@@ -84,7 +84,8 @@ static Type intern(TypeInfo info) {
         TypeInfo *other = compounds[i];
         bool nominal = other->kind == TYPE_KIND_STRUCT || (other->kind == TYPE_KIND_ENUM && !other->generic);
         if (other->kind == info.kind && !nominal && other->generic == info.generic &&
-            other->elem == info.elem && other->error == info.error && other->length == info.length &&
+            other->elem == info.elem && other->error == info.error && other->key == info.key &&
+            other->length == info.length &&
             other->mutable == info.mutable) {
             free(info.name);
             return (Type)(TYPE_FIRST_COMPOUND + i);
@@ -137,6 +138,7 @@ bool type_owned(Type type) {
     switch (info->kind) {
         case TYPE_KIND_BOX:
         case TYPE_KIND_VEC:
+        case TYPE_KIND_MAP:
             return true;
         case TYPE_KIND_ARRAY:
             return type_owned(info->elem);
@@ -165,6 +167,15 @@ Type type_vec(Type elem) {
     char name[256];
     snprintf(name, sizeof(name), "Vec[%s]", type_name(elem));
     TypeInfo info = {.kind = TYPE_KIND_VEC, .elem = elem, .name = malloc(strlen(name) + 1)};
+    if (info.name)
+        strcpy(info.name, name);
+    return intern(info);
+}
+
+Type type_map(Type key, Type value) {
+    char name[512];
+    snprintf(name, sizeof(name), "Map[%s, %s]", type_name(key), type_name(value));
+    TypeInfo info = {.kind = TYPE_KIND_MAP, .key = key, .elem = value, .name = malloc(strlen(name) + 1)};
     if (info.name)
         strcpy(info.name, name);
     return intern(info);

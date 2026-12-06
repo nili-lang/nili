@@ -36,6 +36,8 @@ typedef enum {
     TYPE_KIND_BOX,
     // a growable list {ptr, len, cap} of elem on the heap
     TYPE_KIND_VEC,
+    // a hash map {entries, len, cap} from key to elem
+    TYPE_KIND_MAP,
     TYPE_KIND_REF,
     // only used inside the compiler for addresses in the ir
     TYPE_KIND_PTR
@@ -57,6 +59,8 @@ typedef struct {
     // Option[elem] and Result[elem, error] are enums made once per type argument
     TypeGeneric generic;
     Type error;
+    // maps
+    Type key;
 
     // structs, and enums without the names. the names point into the source
     Token *field_names;
@@ -88,6 +92,7 @@ Type type_ptr(Type elem);
 Type type_slice(Type elem);
 Type type_box(Type elem);
 Type type_vec(Type elem);
+Type type_map(Type key, Type value);
 Type type_ref(Type elem, bool mutable);
 
 // owned values free memory when they go away, so they move instead of being copied

@@ -122,7 +122,8 @@ static LLVMTypeRef llvm_type(Codegen *gen, Type type) {
         return LLVMPointerTypeInContext(gen->context, 0);
     if (info && info->kind == TYPE_KIND_SLICE)
         return gen->slice_type;
-    if (info && info->kind == TYPE_KIND_VEC)
+    // a map has the same three fields, entries instead of items
+    if (info && (info->kind == TYPE_KIND_VEC || info->kind == TYPE_KIND_MAP))
         return gen->vec_type;
     // shortcut: variants do not share storage, an enum is as big as all its values together.
     // move to a union of bytes once enum sizes matter
@@ -572,6 +573,56 @@ static void drop_items(Codegen *gen, Type elem, LLVMValueRef data, LLVMValueRef 
     LLVMPositionBuilderAtEnd(builder, done);
 }
 
+// a map entry is {used, key, value}, the runtime finds the key at byte 8
+static LLVMTypeRef entry_type(Codegen *gen, const TypeInfo *map) {
+    LLVMTypeRef fields[] = {LLVMInt64TypeInContext(gen->context), llvm_type(gen, map->key), llvm_type(gen, map->elem)};
+    return LLVMStructTypeInContext(gen->context, fields, 3, false);
+}
+
+// drops the keys and values of every used entry, then the entries themselves
+static void drop_map(Codegen *gen, const TypeInfo *info, LLVMValueRef map) {
+    LLVMBuilderRef builder = gen->builder;
+    LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
+    LLVMValueRef entries;
+    LLVMValueRef ignored;
+    vec_parts(gen, map, &entries, &ignored);
+    LLVMValueRef cap = LLVMBuildLoad2(builder, i64, LLVMBuildStructGEP2(builder, gen->vec_type, map, 2, ""), "");
+
+    if (type_owned(info->key) || type_owned(info->elem)) {
+        LLVMTypeRef entry = entry_type(gen, info);
+        LLVMValueRef zero = LLVMConstInt(i64, 0, false);
+        LLVMBasicBlockRef before = LLVMGetInsertBlock(builder);
+        LLVMBasicBlockRef body = LLVMAppendBasicBlockInContext(gen->context, gen->func, "drop.entry");
+        LLVMBasicBlockRef used = LLVMAppendBasicBlockInContext(gen->context, gen->func, "drop.used");
+        LLVMBasicBlockRef step = LLVMAppendBasicBlockInContext(gen->context, gen->func, "drop.step");
+        LLVMBasicBlockRef done = LLVMAppendBasicBlockInContext(gen->context, gen->func, "drop.entries");
+        LLVMBuildCondBr(builder, LLVMBuildICmp(builder, LLVMIntEQ, cap, zero, ""), done, body);
+
+        LLVMPositionBuilderAtEnd(builder, body);
+        LLVMValueRef index = LLVMBuildPhi(builder, i64, "");
+        LLVMValueRef at = LLVMBuildGEP2(builder, entry, entries, &index, 1, "");
+        LLVMValueRef flag = LLVMBuildLoad2(builder, i64, LLVMBuildStructGEP2(builder, entry, at, 0, ""), "");
+        LLVMBuildCondBr(builder, LLVMBuildICmp(builder, LLVMIntNE, flag, zero, ""), used, step);
+
+        LLVMPositionBuilderAtEnd(builder, used);
+        if (type_owned(info->key))
+            call_drop(gen, info->key, LLVMBuildStructGEP2(builder, entry, at, 1, ""));
+        if (type_owned(info->elem))
+            call_drop(gen, info->elem, LLVMBuildStructGEP2(builder, entry, at, 2, ""));
+        LLVMBuildBr(builder, step);
+
+        LLVMPositionBuilderAtEnd(builder, step);
+        LLVMValueRef next = LLVMBuildAdd(builder, index, LLVMConstInt(i64, 1, false), "");
+        LLVMBuildCondBr(builder, LLVMBuildICmp(builder, LLVMIntEQ, next, cap, ""), done, body);
+        LLVMValueRef incoming[] = {zero, next};
+        LLVMBasicBlockRef from[] = {before, step};
+        LLVMAddIncoming(index, incoming, from, 2);
+        LLVMPositionBuilderAtEnd(builder, done);
+    }
+
+    LLVMBuildCall2(builder, gen->free_type, gen->free_func, &entries, 1, "");
+}
+
 // frees everything the value at ptr owns, by kind
 static void emit_drop_body(Codegen *gen, Type type, LLVMValueRef ptr) {
     LLVMBuilderRef builder = gen->builder;
@@ -623,6 +674,10 @@ static void emit_drop_body(Codegen *gen, Type type, LLVMValueRef ptr) {
             LLVMBuildCall2(builder, gen->free_type, gen->free_func, &data, 1, "");
             break;
         }
+
+        case TYPE_KIND_MAP:
+            drop_map(gen, info, ptr);
+            break;
 
         case TYPE_KIND_STRUCT:
             for (size_t i = 0; i < info->field_count; i++) {
@@ -858,6 +913,147 @@ static bool emit_vec(Codegen *gen, const IrInstr *instr, LLVMValueRef a, LLVMVal
 
         default:
             return fail(gen, "not a vec op");
+    }
+}
+
+// the bytes the runtime hashes for a key: the text of a string, or the key itself in a stack slot
+static void key_bytes(Codegen *gen, Type key, LLVMValueRef value, LLVMValueRef *data, LLVMValueRef *length) {
+    if (key == TYPE_STRING || key == TYPE_STR) {
+        *data = LLVMBuildExtractValue(gen->builder, value, 0, "");
+        *length = LLVMBuildExtractValue(gen->builder, value, 1, "");
+        return;
+    }
+    *data = entry_alloca(gen, llvm_type(gen, key));
+    LLVMBuildStore(gen->builder, value, *data);
+    *length = LLVMSizeOf(llvm_type(gen, key));
+}
+
+// Some(value) or None from an entry pointer that may be null, the value is only read when it is there
+static LLVMValueRef entry_option(Codegen *gen, LLVMTypeRef entry, LLVMValueRef found, Type option, Type value) {
+    LLVMBuilderRef builder = gen->builder;
+    LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
+    LLVMTypeRef type = llvm_type(gen, option);
+    LLVMValueRef slot = entry_alloca(gen, type);
+    LLVMBuildStore(builder, LLVMConstNull(type), slot);
+
+    LLVMBasicBlockRef some = LLVMAppendBasicBlockInContext(gen->context, gen->func, "map.some");
+    LLVMBasicBlockRef done = LLVMAppendBasicBlockInContext(gen->context, gen->func, "map.done");
+    LLVMBuildCondBr(builder, LLVMBuildIsNull(builder, found, ""), done, some);
+
+    LLVMPositionBuilderAtEnd(builder, some);
+    LLVMValueRef inside = LLVMBuildLoad2(builder, llvm_type(gen, value), LLVMBuildStructGEP2(builder, entry, found, 2, ""), "");
+    LLVMValueRef made = LLVMBuildInsertValue(builder, LLVMGetPoison(type), LLVMConstInt(i64, 1, false), 0, "");
+    LLVMBuildStore(builder, LLVMBuildInsertValue(builder, made, inside, 1, ""), slot);
+    LLVMBuildBr(builder, done);
+
+    LLVMPositionBuilderAtEnd(builder, done);
+    return LLVMBuildLoad2(builder, type, slot, "");
+}
+
+// the map ops, the runtime finds the entries and the keys and values are stored and loaded here
+static bool emit_map(Codegen *gen, const IrInstr *instr, LLVMValueRef a, LLVMValueRef b, LLVMValueRef *out) {
+    LLVMBuilderRef builder = gen->builder;
+    LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
+    LLVMTypeRef ptr = LLVMPointerTypeInContext(gen->context, 0);
+    const TypeInfo *info = type_info(type_info(instr->a.type)->elem);
+    LLVMTypeRef entry = entry_type(gen, info);
+    LLVMValueRef size = LLVMSizeOf(entry);
+    LLVMValueRef kind = LLVMConstInt(i64, info->key == TYPE_STRING ? 1 : info->key == TYPE_STR ? 2 : 0, false);
+    LLVMValueRef key_size = LLVMSizeOf(llvm_type(gen, info->key));
+    LLVMValueRef file = gen->source_name;
+    LLVMValueRef line = i32_const(gen, instr->line);
+    LLVMValueRef column = i32_const(gen, instr->column);
+
+    LLVMValueRef data = NULL;
+    LLVMValueRef length = NULL;
+    if (instr->b.kind != IR_OPERAND_NONE)
+        key_bytes(gen, info->key, b, &data, &length);
+
+    switch (instr->op) {
+        // a new key goes into a fresh entry, an old entry keeps its key and lets go of the new one and the old value
+        case IR_MAP_INSERT: {
+            LLVMValueRef value;
+            if (!operand(gen, instr->c, &value))
+                return false;
+            LLVMValueRef fresh = entry_alloca(gen, i64);
+            LLVMValueRef args[] = {file, line, column, a, size, kind, key_size, data, length, fresh};
+            LLVMValueRef at = call_runtime(gen, "nili_map_slot", ptr, args, 10);
+
+            LLVMBasicBlockRef put_key = LLVMAppendBasicBlockInContext(gen->context, gen->func, "map.new");
+            LLVMBasicBlockRef replace = LLVMAppendBasicBlockInContext(gen->context, gen->func, "map.old");
+            LLVMBasicBlockRef store = LLVMAppendBasicBlockInContext(gen->context, gen->func, "map.store");
+            LLVMValueRef is_fresh = LLVMBuildICmp(builder, LLVMIntNE, LLVMBuildLoad2(builder, i64, fresh, ""),
+                                                  LLVMConstInt(i64, 0, false), "");
+            LLVMBuildCondBr(builder, is_fresh, put_key, replace);
+
+            LLVMPositionBuilderAtEnd(builder, put_key);
+            LLVMBuildStore(builder, b, LLVMBuildStructGEP2(builder, entry, at, 1, ""));
+            LLVMBuildBr(builder, store);
+
+            LLVMPositionBuilderAtEnd(builder, replace);
+            if (type_owned(info->key)) {
+                LLVMValueRef spare = entry_alloca(gen, llvm_type(gen, info->key));
+                LLVMBuildStore(builder, b, spare);
+                call_drop(gen, info->key, spare);
+            }
+            if (type_owned(info->elem))
+                call_drop(gen, info->elem, LLVMBuildStructGEP2(builder, entry, at, 2, ""));
+            LLVMBuildBr(builder, store);
+
+            LLVMPositionBuilderAtEnd(builder, store);
+            LLVMBuildStore(builder, value, LLVMBuildStructGEP2(builder, entry, at, 2, ""));
+            return true;
+        }
+
+        case IR_MAP_GET:
+        case IR_MAP_CONTAINS:
+        case IR_MAP_AT: {
+            LLVMValueRef args[] = {a, size, kind, key_size, data, length};
+            LLVMValueRef found = call_runtime(gen, "nili_map_find", ptr, args, 6);
+            if (instr->op == IR_MAP_CONTAINS) {
+                *out = LLVMBuildIsNotNull(builder, found, "");
+            } else if (instr->op == IR_MAP_GET) {
+                *out = entry_option(gen, entry, found, instr->dst.type, info->elem);
+            } else {
+                emit_check(gen, instr, LLVMBuildIsNull(builder, found, ""), "key not found in map");
+                *out = LLVMBuildStructGEP2(gen->builder, entry, found, 2, "");
+            }
+            return true;
+        }
+
+        // the removed entry lands in a zeroed slot, so dropping its key is fine even when nothing was there
+        case IR_MAP_REMOVE: {
+            LLVMValueRef slot = entry_alloca(gen, entry);
+            LLVMBuildStore(builder, LLVMConstNull(entry), slot);
+            LLVMValueRef args[] = {a, size, kind, key_size, data, length, slot};
+            LLVMValueRef got = call_runtime(gen, "nili_map_remove", i64, args, 7);
+            if (type_owned(info->key))
+                call_drop(gen, info->key, LLVMBuildStructGEP2(builder, entry, slot, 1, ""));
+
+            LLVMTypeRef option = llvm_type(gen, instr->dst.type);
+            LLVMValueRef inside = LLVMBuildLoad2(builder, llvm_type(gen, info->elem), LLVMBuildStructGEP2(builder, entry, slot, 2, ""), "");
+            LLVMValueRef some = LLVMBuildInsertValue(builder, LLVMGetPoison(option), LLVMConstInt(i64, 1, false), 0, "");
+            some = LLVMBuildInsertValue(builder, some, inside, 1, "");
+            LLVMValueRef has = LLVMBuildICmp(builder, LLVMIntNE, got, LLVMConstInt(i64, 0, false), "");
+            *out = LLVMBuildSelect(builder, has, some, LLVMConstNull(option), "");
+            return true;
+        }
+
+        case IR_MAP_KEYS: {
+            LLVMValueRef result = entry_alloca(gen, gen->vec_type);
+            LLVMValueRef args[] = {file, line, column, result, a, size, kind, key_size};
+            call_runtime(gen, "nili_map_keys", LLVMVoidTypeInContext(gen->context), args, 8);
+            *out = LLVMBuildLoad2(builder, gen->vec_type, result, "");
+            return true;
+        }
+
+        case IR_MAP_CLEAR:
+            drop_map(gen, info, a);
+            LLVMBuildStore(builder, LLVMConstNull(gen->vec_type), a);
+            return true;
+
+        default:
+            return fail(gen, "not a map op");
     }
 }
 
@@ -1267,6 +1463,17 @@ static bool emit_instr(Codegen *gen, const IrFunction *func, const IrInstr *inst
         case IR_VEC_FROM:
         case IR_VEC_CLONE:
             if (!emit_vec(gen, instr, a, b, &result))
+                return false;
+            break;
+
+        case IR_MAP_INSERT:
+        case IR_MAP_GET:
+        case IR_MAP_CONTAINS:
+        case IR_MAP_REMOVE:
+        case IR_MAP_KEYS:
+        case IR_MAP_CLEAR:
+        case IR_MAP_AT:
+            if (!emit_map(gen, instr, a, b, &result))
                 return false;
             break;
 

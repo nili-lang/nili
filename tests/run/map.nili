@@ -1,0 +1,69 @@
+func count_words(text: Vec[String]) -> Map[String, int] {
+    mut counts: Map[String, int] = Map.new();
+    for i in 0..len(text) {
+        if counts.contains(text[i]) {
+            counts[text[i]] += 1;
+        } else {
+            counts.insert(text[i].clone(), 1);
+        }
+    }
+    return counts;
+}
+
+func main() -> int {
+    mut ages: Map[str, int] = Map.new();
+    ages.insert("ada", 36);
+    ages.insert("alan", 41);
+    ages.insert("ada", 37);
+    print(len(ages), ages["ada"], ages["alan"], ages.get("x").is_none(), ages.get("alan").unwrap());
+    ages["alan"] = 42;
+    print(ages["alan"], ages.contains("alan"), ages.remove("alan").unwrap(), ages.contains("alan"), len(ages));
+
+    words = Vec.from([String.from("a"), String.from("b"), String.from("a"), String.from("c"), String.from("a")]);
+    counts = count_words(words);
+    print(len(counts), counts["a"], counts["b"], counts["c"]);
+    keys = counts.keys();
+    print(len(keys));
+
+    mut squares: Map[int, int] = Map.new();
+    for i in 0..1000 {
+        squares.insert(i, i * i);
+    }
+    for i in 0..1000 {
+        if i % 2 == 0 {
+            squares.remove(i);
+        }
+    }
+    mut sum = 0;
+    for i in 0..1000 {
+        if squares.contains(i) {
+            sum += squares[i];
+        }
+    }
+    print(len(squares), sum, squares.get(999).unwrap(), squares.get(998).is_none());
+
+    mut groups: Map[char, Vec[String]] = Map.new();
+    groups.insert('x', Vec.new());
+    groups['x'].push(String.from("one"));
+    groups['x'].push(String.from("two"));
+    groups.insert('y', Vec.from([String.from("three")]));
+    print(len(groups['x']), groups['x'][1], groups['y'][0]);
+    old = groups.remove('x');
+    o = old.unwrap();
+    print(len(o), len(groups));
+    groups.insert('y', Vec.new());
+    print(len(groups['y']));
+
+    mut names: Map[String, String] = Map.new();
+    names.insert(String.from("k"), String.from("v1"));
+    names.insert(String.from("k"), String.from("v2"));
+    print(names["k"], len(names));
+    names.clear();
+    print(len(names), names.contains("k"));
+    names.insert(String.from("z"), String.from("w"));
+    print(names["z"]);
+
+    flags: Map[bool, int] = Map.new();
+    print(flags.get(true).is_none());
+    return 0;
+}
