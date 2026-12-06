@@ -821,6 +821,32 @@ fail:
     return false;
 }
 
+// the [T, U] after a generic declaration's name, nothing when there is no bracket
+static bool parse_type_params(Parser *parser, Token **out, size_t *count) {
+    *out = NULL;
+    *count = 0;
+    if (!match(parser, TOKEN_LEFT_BRACKET))
+        return true;
+
+    size_t capacity = 0;
+    do {
+        if (!consume(parser, TOKEN_IDENTIFIER, "expected type parameter name"))
+            return false;
+
+        if (*count == capacity) {
+            Token *grown = grow_array(*out, sizeof(Token), &capacity);
+            if (!grown) {
+                set_error(parser, parser->previous, "out of memory");
+                return false;
+            }
+            *out = grown;
+        }
+        (*out)[(*count)++] = parser->previous;
+    } while (match(parser, TOKEN_COMMA));
+
+    return consume(parser, TOKEN_RIGHT_BRACKET, "expected ']' after type parameters");
+}
+
 static void free_fields(AstField *fields, size_t count) {
     for (size_t i = 0; i < count; i++)
         ast_type_free(fields[i].type);
@@ -833,8 +859,13 @@ static AstStmt *parse_struct_decl(Parser *parser, Token start_tok) {
         return NULL;
 
     Token name = parser->previous;
-    if (!consume(parser, TOKEN_LEFT_BRACE, "expected '{' after struct name"))
+    Token *type_params;
+    size_t type_param_count;
+    if (!parse_type_params(parser, &type_params, &type_param_count) ||
+        !consume(parser, TOKEN_LEFT_BRACE, "expected '{' after struct name")) {
+        free(type_params);
         return NULL;
+    }
 
     AstField *fields = NULL;
     size_t count = 0;
@@ -866,11 +897,14 @@ static AstStmt *parse_struct_decl(Parser *parser, Token start_tok) {
         goto fail;
 
     stmt->as.struct_decl.name = name;
+    stmt->as.struct_decl.type_params = type_params;
+    stmt->as.struct_decl.type_param_count = type_param_count;
     stmt->as.struct_decl.fields = fields;
     stmt->as.struct_decl.count = count;
     return stmt;
 
 fail:
+    free(type_params);
     free_fields(fields, count);
     return NULL;
 }
@@ -887,7 +921,8 @@ static AstStmt *parse_func_decl(Parser *parser, bool is_ikwid, bool is_method, T
     stmt->as.func_decl.is_ikwid = is_ikwid;
     stmt->as.func_decl.name = parser->previous;
 
-    bool ok = consume(parser, TOKEN_LEFT_PAREN, "expected '(' after function name") &&
+    bool ok = parse_type_params(parser, &stmt->as.func_decl.type_params, &stmt->as.func_decl.type_param_count) &&
+              consume(parser, TOKEN_LEFT_PAREN, "expected '(' after function name") &&
               (!is_method || parse_self(parser, stmt)) &&
               parse_params(parser, &stmt->as.func_decl.params, &stmt->as.func_decl.param_count);
 
@@ -943,8 +978,13 @@ static AstStmt *parse_enum_decl(Parser *parser, Token start_tok) {
         return NULL;
 
     Token name = parser->previous;
-    if (!consume(parser, TOKEN_LEFT_BRACE, "expected '{' after enum name"))
+    Token *type_params;
+    size_t type_param_count;
+    if (!parse_type_params(parser, &type_params, &type_param_count) ||
+        !consume(parser, TOKEN_LEFT_BRACE, "expected '{' after enum name")) {
+        free(type_params);
         return NULL;
+    }
 
     AstVariant *variants = NULL;
     size_t count = 0;
@@ -978,11 +1018,14 @@ static AstStmt *parse_enum_decl(Parser *parser, Token start_tok) {
         goto fail;
 
     stmt->as.enum_decl.name = name;
+    stmt->as.enum_decl.type_params = type_params;
+    stmt->as.enum_decl.type_param_count = type_param_count;
     stmt->as.enum_decl.variants = variants;
     stmt->as.enum_decl.count = count;
     return stmt;
 
 fail:
+    free(type_params);
     free_variants(variants, count);
     return NULL;
 }
@@ -1079,7 +1122,8 @@ static AstStmt *parse_impl(Parser *parser, Token start_tok) {
     stmt->as.impl.name = parser->previous;
 
     size_t capacity = 0;
-    bool ok = consume(parser, TOKEN_LEFT_BRACE, "expected '{' after impl name");
+    bool ok = parse_type_params(parser, &stmt->as.impl.type_params, &stmt->as.impl.type_param_count) &&
+              consume(parser, TOKEN_LEFT_BRACE, "expected '{' after impl name");
 
     while (ok && !check(parser, TOKEN_RIGHT_BRACE)) {
         AstStmt *method = NULL;

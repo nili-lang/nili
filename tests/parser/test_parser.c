@@ -673,6 +673,30 @@ static void test_defer_stmt(void) {
     ast_program_free(program);
 }
 
+static void test_type_params(void) {
+    Lexer lexer;
+    lexer_init(&lexer, "func id[T](x: T) -> T { return x; } struct P[A, B] { a: A } enum E[T] { X(T) } impl P[A, B] {}");
+    Parser parser;
+    parser_init(&parser, &lexer);
+    AstProgram *program = parser_parse(&parser);
+    assert(program != NULL && program->count == 4);
+    assert(program->stmts[0]->as.func_decl.type_param_count == 1);
+    assert(program->stmts[1]->as.struct_decl.type_param_count == 2);
+    assert(program->stmts[2]->as.enum_decl.type_param_count == 1);
+    assert(program->stmts[3]->as.impl.type_param_count == 2);
+
+    // a copy owns everything it points at, freeing both must not double free
+    AstStmt *copy = ast_stmt_clone(program->stmts[0]);
+    assert(copy && copy != program->stmts[0] && copy->as.func_decl.body != program->stmts[0]->as.func_decl.body);
+    assert(copy->as.func_decl.type_params != program->stmts[0]->as.func_decl.type_params);
+    ast_stmt_free(copy);
+    ast_program_free(program);
+
+    lexer_init(&lexer, "func f[]() {}");
+    parser_init(&parser, &lexer);
+    assert(parser_parse(&parser) == NULL);
+}
+
 static void test_ast_print(void) {
     const char *source =
         "mut x: int = 1 + 2;\n"
@@ -739,6 +763,7 @@ int main(void) {
     test_deref();
     test_refs();
     test_defer_stmt();
+    test_type_params();
     test_ast_print();
 
     printf("parser tests passed\n");

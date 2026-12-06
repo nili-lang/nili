@@ -1,6 +1,7 @@
 #include <nili/ast.h>
 
 #include <stdlib.h>
+#include <string.h>
 
 void ast_type_free(AstType *type) {
     if (!type)
@@ -99,6 +100,7 @@ void ast_stmt_free(AstStmt *stmt) {
             for (size_t i = 0; i < stmt->as.impl.count; i++)
                 ast_stmt_free(stmt->as.impl.methods[i]);
             free(stmt->as.impl.methods);
+            free(stmt->as.impl.type_params);
             break;
 
         case AST_STMT_ENUM_DECL:
@@ -109,6 +111,7 @@ void ast_stmt_free(AstStmt *stmt) {
                 free(variant->types);
             }
             free(stmt->as.enum_decl.variants);
+            free(stmt->as.enum_decl.type_params);
             break;
 
         case AST_STMT_MATCH:
@@ -124,6 +127,7 @@ void ast_stmt_free(AstStmt *stmt) {
             for (size_t i = 0; i < stmt->as.struct_decl.count; i++)
                 ast_type_free(stmt->as.struct_decl.fields[i].type);
             free(stmt->as.struct_decl.fields);
+            free(stmt->as.struct_decl.type_params);
             break;
 
         case AST_STMT_FUNC_DECL:
@@ -132,6 +136,7 @@ void ast_stmt_free(AstStmt *stmt) {
             free(stmt->as.func_decl.params);
             ast_type_free(stmt->as.func_decl.return_type);
             ast_stmt_free(stmt->as.func_decl.body);
+            free(stmt->as.func_decl.type_params);
             break;
 
         case AST_STMT_IF:
@@ -193,6 +198,305 @@ void ast_program_free(AstProgram *program) {
     free(program);
 }
 
+// copies count items of size bytes, a null or empty source stays null
+static bool copy_array(const void *source, size_t count, size_t size, void **out) {
+    *out = NULL;
+    if (!source || count == 0)
+        return true;
+    *out = malloc(count * size);
+    if (*out)
+        memcpy(*out, source, count * size);
+    return *out != NULL;
+}
+
+// every owned pointer in a copy starts out null, so a failed clone frees only what it made
+AstType *ast_type_clone(const AstType *type) {
+    if (!type)
+        return NULL;
+
+    AstType *copy = malloc(sizeof(AstType));
+    if (!copy)
+        return NULL;
+    *copy = *type;
+    copy->elem = NULL;
+    copy->args = NULL;
+    copy->arg_count = 0;
+
+    bool ok = !type->elem || (copy->elem = ast_type_clone(type->elem));
+    if (ok && type->arg_count > 0)
+        ok = (copy->args = calloc(type->arg_count, sizeof(AstType *))) != NULL;
+    for (size_t i = 0; ok && i < type->arg_count; i++) {
+        ok = (copy->args[i] = ast_type_clone(type->args[i])) != NULL;
+        copy->arg_count = i + 1;
+    }
+
+    if (!ok) {
+        ast_type_free(copy);
+        return NULL;
+    }
+    return copy;
+}
+
+static bool clone_exprs(AstExpr *const *items, size_t count, AstExpr ***out) {
+    *out = NULL;
+    if (count == 0)
+        return true;
+    if (!(*out = calloc(count, sizeof(AstExpr *))))
+        return false;
+
+    for (size_t i = 0; i < count; i++) {
+        if (!((*out)[i] = ast_expr_clone(items[i]))) {
+            for (size_t j = 0; j < i; j++)
+                ast_expr_free((*out)[j]);
+            free(*out);
+            *out = NULL;
+            return false;
+        }
+    }
+    return true;
+}
+
+// clones an optional child, only a child that was there and could not be copied fails
+static bool clone_child(const AstExpr *expr, AstExpr **out) {
+    *out = ast_expr_clone(expr);
+    return !expr || *out;
+}
+
+AstExpr *ast_expr_clone(const AstExpr *expr) {
+    if (!expr)
+        return NULL;
+
+    AstExpr *copy = malloc(sizeof(AstExpr));
+    if (!copy)
+        return NULL;
+    *copy = *expr;
+
+    bool ok = true;
+    switch (expr->kind) {
+        case AST_EXPR_UNARY:
+            ok = clone_child(expr->as.unary.operand, &copy->as.unary.operand);
+            break;
+
+        case AST_EXPR_BINARY:
+            copy->as.binary.right = NULL;
+            ok = clone_child(expr->as.binary.left, &copy->as.binary.left) &&
+                 clone_child(expr->as.binary.right, &copy->as.binary.right);
+            break;
+
+        case AST_EXPR_CALL:
+            copy->as.call.args = NULL;
+            copy->as.call.arg_count = 0;
+            ok = clone_child(expr->as.call.callee, &copy->as.call.callee) &&
+                 clone_exprs(expr->as.call.args, expr->as.call.arg_count, &copy->as.call.args);
+            if (ok)
+                copy->as.call.arg_count = expr->as.call.arg_count;
+            break;
+
+        case AST_EXPR_CAST:
+            ok = clone_child(expr->as.cast.value, &copy->as.cast.value);
+            break;
+
+        case AST_EXPR_ARRAY:
+            copy->as.array.count = 0;
+            ok = clone_exprs(expr->as.array.items, expr->as.array.count, &copy->as.array.items);
+            if (ok)
+                copy->as.array.count = expr->as.array.count;
+            break;
+
+        case AST_EXPR_INDEX:
+            copy->as.index.index = NULL;
+            ok = clone_child(expr->as.index.base, &copy->as.index.base) &&
+                 clone_child(expr->as.index.index, &copy->as.index.index);
+            break;
+
+        case AST_EXPR_SLICE:
+            copy->as.slice.start = NULL;
+            copy->as.slice.end = NULL;
+            ok = clone_child(expr->as.slice.base, &copy->as.slice.base) &&
+                 clone_child(expr->as.slice.start, &copy->as.slice.start) &&
+                 clone_child(expr->as.slice.end, &copy->as.slice.end);
+            break;
+
+        case AST_EXPR_STRUCT: {
+            size_t count = expr->as.struct_lit.count;
+            copy->as.struct_lit.count = 0;
+            ok = copy_array(expr->as.struct_lit.fields, count, sizeof(AstFieldInit), (void **)&copy->as.struct_lit.fields);
+            for (size_t i = 0; ok && i < count; i++) {
+                ok = clone_child(expr->as.struct_lit.fields[i].value, &copy->as.struct_lit.fields[i].value);
+                copy->as.struct_lit.count = ok ? i + 1 : i;
+            }
+            break;
+        }
+
+        case AST_EXPR_FIELD:
+            ok = clone_child(expr->as.field.base, &copy->as.field.base);
+            break;
+
+        case AST_EXPR_DEREF:
+            ok = clone_child(expr->as.deref.operand, &copy->as.deref.operand);
+            break;
+
+        case AST_EXPR_REF:
+            ok = clone_child(expr->as.ref.operand, &copy->as.ref.operand);
+            break;
+
+        case AST_EXPR_INT:
+        case AST_EXPR_FLOAT:
+        case AST_EXPR_STRING:
+        case AST_EXPR_CHAR:
+        case AST_EXPR_BOOL:
+        case AST_EXPR_IDENT:
+            break;
+    }
+
+    if (!ok) {
+        ast_expr_free(copy);
+        return NULL;
+    }
+    return copy;
+}
+
+static bool clone_type_child(const AstType *type, AstType **out) {
+    *out = ast_type_clone(type);
+    return !type || *out;
+}
+
+static bool clone_stmt_child(const AstStmt *stmt, AstStmt **out) {
+    *out = ast_stmt_clone(stmt);
+    return !stmt || *out;
+}
+
+static bool clone_stmts(AstStmt *const *items, size_t count, AstStmt ***out, size_t *out_count) {
+    *out = NULL;
+    *out_count = 0;
+    if (count == 0)
+        return true;
+    if (!(*out = calloc(count, sizeof(AstStmt *))))
+        return false;
+
+    for (size_t i = 0; i < count; i++) {
+        if (!((*out)[i] = ast_stmt_clone(items[i])))
+            return false;
+        *out_count = i + 1;
+    }
+    return true;
+}
+
+AstStmt *ast_stmt_clone(const AstStmt *stmt) {
+    if (!stmt)
+        return NULL;
+
+    AstStmt *copy = malloc(sizeof(AstStmt));
+    if (!copy)
+        return NULL;
+    *copy = *stmt;
+
+    bool ok = true;
+    switch (stmt->kind) {
+        case AST_STMT_VAR_DECL:
+            copy->as.var_decl.value = NULL;
+            ok = clone_type_child(stmt->as.var_decl.type, &copy->as.var_decl.type) &&
+                 clone_child(stmt->as.var_decl.value, &copy->as.var_decl.value);
+            break;
+
+        case AST_STMT_FUNC_DECL: {
+            size_t count = stmt->as.func_decl.param_count;
+            copy->as.func_decl.param_count = 0;
+            copy->as.func_decl.return_type = NULL;
+            copy->as.func_decl.body = NULL;
+            copy->as.func_decl.type_params = NULL;
+            ok = copy_array(stmt->as.func_decl.params, count, sizeof(AstParam), (void **)&copy->as.func_decl.params);
+            for (size_t i = 0; ok && i < count; i++) {
+                ok = clone_type_child(stmt->as.func_decl.params[i].type, &copy->as.func_decl.params[i].type);
+                copy->as.func_decl.param_count = ok ? i + 1 : i;
+            }
+            ok = ok && copy_array(stmt->as.func_decl.type_params, stmt->as.func_decl.type_param_count, sizeof(Token),
+                                  (void **)&copy->as.func_decl.type_params) &&
+                 clone_type_child(stmt->as.func_decl.return_type, &copy->as.func_decl.return_type) &&
+                 clone_stmt_child(stmt->as.func_decl.body, &copy->as.func_decl.body);
+            break;
+        }
+
+        case AST_STMT_MATCH: {
+            size_t count = stmt->as.match.count;
+            copy->as.match.count = 0;
+            copy->as.match.arms = NULL;
+            ok = clone_child(stmt->as.match.value, &copy->as.match.value) &&
+                 copy_array(stmt->as.match.arms, count, sizeof(AstMatchArm), (void **)&copy->as.match.arms);
+            for (size_t i = 0; ok && i < count; i++) {
+                AstMatchArm *arm = &copy->as.match.arms[i];
+                arm->body = NULL;
+                ok = copy_array(stmt->as.match.arms[i].bindings, arm->binding_count, sizeof(Token),
+                                (void **)&arm->bindings);
+                copy->as.match.count = i + 1;
+                ok = ok && clone_stmt_child(stmt->as.match.arms[i].body, &arm->body);
+            }
+            break;
+        }
+
+        case AST_STMT_IF:
+            copy->as.if_stmt.then_branch = NULL;
+            copy->as.if_stmt.else_branch = NULL;
+            ok = clone_child(stmt->as.if_stmt.condition, &copy->as.if_stmt.condition) &&
+                 clone_stmt_child(stmt->as.if_stmt.then_branch, &copy->as.if_stmt.then_branch) &&
+                 clone_stmt_child(stmt->as.if_stmt.else_branch, &copy->as.if_stmt.else_branch);
+            break;
+
+        case AST_STMT_WHILE:
+            copy->as.while_stmt.body = NULL;
+            ok = clone_child(stmt->as.while_stmt.condition, &copy->as.while_stmt.condition) &&
+                 clone_stmt_child(stmt->as.while_stmt.body, &copy->as.while_stmt.body);
+            break;
+
+        case AST_STMT_FOR:
+            copy->as.for_stmt.end = NULL;
+            copy->as.for_stmt.body = NULL;
+            ok = clone_child(stmt->as.for_stmt.start, &copy->as.for_stmt.start) &&
+                 clone_child(stmt->as.for_stmt.end, &copy->as.for_stmt.end) &&
+                 clone_stmt_child(stmt->as.for_stmt.body, &copy->as.for_stmt.body);
+            break;
+
+        case AST_STMT_DEFER:
+            ok = clone_stmt_child(stmt->as.defer.body, &copy->as.defer.body);
+            break;
+
+        case AST_STMT_ASSIGN:
+            copy->as.assign.value = NULL;
+            ok = clone_child(stmt->as.assign.target, &copy->as.assign.target) &&
+                 clone_child(stmt->as.assign.value, &copy->as.assign.value);
+            break;
+
+        case AST_STMT_RETURN:
+            ok = clone_child(stmt->as.ret.value, &copy->as.ret.value);
+            break;
+
+        case AST_STMT_EXPR:
+            ok = clone_child(stmt->as.expr.expr, &copy->as.expr.expr);
+            break;
+
+        case AST_STMT_BLOCK:
+            ok = clone_stmts(stmt->as.block.stmts, stmt->as.block.count, &copy->as.block.stmts, &copy->as.block.count);
+            break;
+
+        case AST_STMT_BREAK:
+        case AST_STMT_CONTINUE:
+            break;
+
+        // declarations only live at the top level, which is never copied
+        case AST_STMT_STRUCT_DECL:
+        case AST_STMT_ENUM_DECL:
+        case AST_STMT_IMPL:
+            free(copy);
+            return NULL;
+    }
+
+    if (!ok) {
+        ast_stmt_free(copy);
+        return NULL;
+    }
+    return copy;
+}
+
 static void print_indent(FILE *out, int depth) {
     for (int i = 0; i < depth; i++)
         fputs("  ", out);
@@ -200,6 +504,15 @@ static void print_indent(FILE *out, int depth) {
 
 static void print_token(FILE *out, Token token) {
     fprintf(out, "%.*s", (int)token.length, token.start);
+}
+
+static void print_type_params(FILE *out, const Token *params, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        fputs(i == 0 ? "[" : ", ", out);
+        print_token(out, params[i]);
+    }
+    if (count > 0)
+        fputs("]", out);
 }
 
 static void print_type(FILE *out, const AstType *type) {
@@ -354,6 +667,7 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
         case AST_STMT_ENUM_DECL:
             fputs("enum ", out);
             print_token(out, stmt->as.enum_decl.name);
+            print_type_params(out, stmt->as.enum_decl.type_params, stmt->as.enum_decl.type_param_count);
             fputc('\n', out);
             for (size_t i = 0; i < stmt->as.enum_decl.count; i++) {
                 AstVariant *variant = &stmt->as.enum_decl.variants[i];
@@ -396,6 +710,7 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
         case AST_STMT_IMPL:
             fputs("impl ", out);
             print_token(out, stmt->as.impl.name);
+            print_type_params(out, stmt->as.impl.type_params, stmt->as.impl.type_param_count);
             fputc('\n', out);
             for (size_t i = 0; i < stmt->as.impl.count; i++)
                 print_stmt(out, stmt->as.impl.methods[i], depth + 1);
@@ -404,6 +719,7 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
         case AST_STMT_STRUCT_DECL:
             fputs("struct ", out);
             print_token(out, stmt->as.struct_decl.name);
+            print_type_params(out, stmt->as.struct_decl.type_params, stmt->as.struct_decl.type_param_count);
             fputc('\n', out);
             for (size_t i = 0; i < stmt->as.struct_decl.count; i++) {
                 print_indent(out, depth + 1);
@@ -419,6 +735,7 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
                 fputs("ikwid ", out);
             fputs("func ", out);
             print_token(out, stmt->as.func_decl.name);
+            print_type_params(out, stmt->as.func_decl.type_params, stmt->as.func_decl.type_param_count);
             fputc('(', out);
             if (stmt->as.func_decl.has_self)
                 fputs(stmt->as.func_decl.self_mutable ? "mut self" : "self", out);

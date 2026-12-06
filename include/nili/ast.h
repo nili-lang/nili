@@ -243,6 +243,9 @@ struct AstStmt {
         struct {
             bool is_ikwid;
             bool has_return_type;
+            // func name[T, U](...), a template that sema copies once per set of types
+            Token *type_params;
+            size_t type_param_count;
             // methods only: `self` takes a copy, `mut self` the caller's value
             bool has_self;
             bool self_mutable;
@@ -261,12 +264,17 @@ struct AstStmt {
 
         struct {
             Token name;
+            // impl Name[T] { ... } on a generic type
+            Token *type_params;
+            size_t type_param_count;
             AstStmt **methods;
             size_t count;
         } impl;
 
         struct {
             Token name;
+            Token *type_params;
+            size_t type_param_count;
             AstVariant *variants;
             size_t count;
         } enum_decl;
@@ -279,6 +287,8 @@ struct AstStmt {
 
         struct {
             Token name;
+            Token *type_params;
+            size_t type_param_count;
             AstField *fields;
             size_t count;
         } struct_decl;
@@ -337,6 +347,11 @@ void ast_type_free(AstType *type);
 void ast_expr_free(AstExpr *expr);
 void ast_stmt_free(AstStmt *stmt);
 void ast_program_free(AstProgram *program);
+
+// a deep copy, null when out of memory. tokens still point into the same source
+AstType *ast_type_clone(const AstType *type);
+AstExpr *ast_expr_clone(const AstExpr *expr);
+AstStmt *ast_stmt_clone(const AstStmt *stmt);
 
 void ast_program_print(FILE *out, const AstProgram *program);
 
