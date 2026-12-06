@@ -525,6 +525,84 @@ static bool check_method_callee(Sema *sema, Scope *scope, AstExpr *callee, Symbo
     return true;
 }
 
+// the variable a place lives in, null for anything else
+static AstExpr *place_root(AstExpr *expr) {
+    switch (expr->kind) {
+        case AST_EXPR_IDENT: return expr->as.ident.is_variant ? NULL : expr;
+        case AST_EXPR_FIELD: return expr->as.field.is_variant ? NULL : place_root(expr->as.field.base);
+        case AST_EXPR_INDEX: return place_root(expr->as.index.base);
+        case AST_EXPR_DEREF: return place_root(expr->as.deref.operand);
+        default: return NULL;
+    }
+}
+
+typedef enum {
+    USE_SHARED,
+    USE_MUT,
+    USE_MOVE
+} UseKind;
+
+typedef struct {
+    Symbol *root;
+    UseKind kind;
+    const AstExpr *at;
+} Use;
+
+static Use use_of(Scope *scope, AstExpr *arg, bool receiver_mut) {
+    Use use = {.at = arg};
+    AstExpr *root = NULL;
+    if (receiver_mut) {
+        root = place_root(arg);
+        use.kind = USE_MUT;
+    } else if (arg->kind == AST_EXPR_REF) {
+        root = place_root(arg->as.ref.operand);
+        use.kind = arg->as.ref.is_mut ? USE_MUT : USE_SHARED;
+    } else if (arg->kind == AST_EXPR_IDENT && arg->as.ident.is_move) {
+        root = arg;
+        use.kind = USE_MOVE;
+    }
+    use.root = root ? lookup(scope, root->as.ident.name) : NULL;
+    return use;
+}
+
+// references live for one call, so two uses of the same variable in it are the only way they can clash
+static bool check_borrows(Sema *sema, Scope *scope, AstExpr *expr, bool receiver_mut) {
+    AstExpr *callee = expr->as.call.callee;
+    size_t count = expr->as.call.arg_count;
+    Use *uses = calloc(count + 1, sizeof(Use));
+    if (!uses) {
+        set_error(sema, expr->line, expr->column, "out of memory");
+        return false;
+    }
+
+    size_t used = 0;
+    if (callee->kind == AST_EXPR_FIELD && callee->type == TYPE_FUNC)
+        uses[used++] = use_of(scope, callee->as.field.base, receiver_mut);
+    for (size_t i = 0; i < count; i++)
+        uses[used++] = use_of(scope, expr->as.call.args[i], false);
+
+    bool ok = true;
+    for (size_t i = 0; ok && i < used; i++) {
+        for (size_t j = i + 1; ok && j < used; j++) {
+            Use a = uses[i];
+            Use b = uses[j];
+            if (!a.root || a.root != b.root || (a.kind == USE_SHARED && b.kind == USE_SHARED))
+                continue;
+
+            Token name = a.root->name;
+            const char *message = a.kind == USE_MOVE || b.kind == USE_MOVE ? "cannot move '%.*s' while it is borrowed"
+                                  : a.kind == USE_MUT && b.kind == USE_MUT
+                                      ? "cannot borrow '%.*s' as mutable more than once in a call"
+                                      : "cannot borrow '%.*s' as mutable while it is also borrowed";
+            set_error(sema, b.at->line, b.at->column, message, (int)name.length, name.start);
+            ok = false;
+        }
+    }
+
+    free(uses);
+    return ok;
+}
+
 static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
     AstExpr *callee = expr->as.call.callee;
     Symbol *symbol = callee->kind == AST_EXPR_IDENT ? lookup(scope, callee->as.ident.name) : NULL;
@@ -629,6 +707,9 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
             return false;
         }
     }
+
+    if (!check_borrows(sema, scope, expr, symbol->self_mutable))
+        return false;
 
     expr->type = symbol->return_type;
     return true;
@@ -1076,6 +1157,20 @@ static bool check_ref(Sema *sema, Scope *scope, AstExpr *expr) {
     if (operand->type == TYPE_FUNC || type_kind(operand->type) == TYPE_KIND_REF) {
         set_error(sema, operand->line, operand->column, "cannot borrow %s", type_name(operand->type));
         return false;
+    }
+
+    // the callee could replace a global's box, so nothing inside one can be borrowed
+    AstExpr *root = place_root(operand);
+    Symbol *global = root ? lookup(scope, root->as.ident.name) : NULL;
+    for (AstExpr *step = operand; global && global->is_global && step != root;) {
+        if (step->kind == AST_EXPR_DEREF && type_kind(step->as.deref.operand->type) == TYPE_KIND_BOX) {
+            set_error(sema, operand->line, operand->column, "cannot borrow inside the box of global '%.*s'",
+                      (int)global->name.length, global->name.start);
+            return false;
+        }
+        step = step->kind == AST_EXPR_FIELD ? step->as.field.base
+               : step->kind == AST_EXPR_INDEX ? step->as.index.base
+                                              : step->as.deref.operand;
     }
 
     expr->type = type_ref(operand->type, expr->as.ref.is_mut);

@@ -514,6 +514,25 @@ static void test_references(void) {
     expect_error("func f(b: &Box[int]) { c = *b; }", "cannot move Box[int] out of here, it owns memory");
 }
 
+static void test_borrows(void) {
+    expect_ok("func f(a: &int, b: &int) { } func g() { x = 1; f(&x, &x); }");
+    expect_ok("func f(a: &mut int, b: &mut int) { } func g() { mut x = 1; mut y = 2; f(&mut x, &mut y); }");
+    expect_ok("struct P { a: int, b: int } func f(a: &mut int, b: int) { } func g() { mut p = P { a: 1, b: 2 }; f(&mut p.a, p.a); }");
+    expect_ok("func f(a: &mut int) { } func g() { mut x = 1; f(&mut x); f(&mut x); }");
+    expect_error("func f(a: &mut int, b: &int) { } func g() { mut x = 1; f(&mut x, &x); }",
+                 "cannot borrow 'x' as mutable while it is also borrowed");
+    expect_error("func f(a: &mut int, b: &mut int) { } func g() { mut x = [1, 2]; f(&mut x[0], &mut x[1]); }",
+                 "cannot borrow 'x' as mutable more than once in a call");
+    expect_error("func f(a: &int, b: Box[int]) { } func g() { b = box(1); f(&*b, b); }",
+                 "cannot move 'b' while it is borrowed");
+    expect_error("struct P { x: int } impl P { func set(mut self, n: &int) { } } func g() { mut p = P { x: 1 }; p.set(&p.x); }",
+                 "cannot borrow 'p' as mutable while it is also borrowed");
+    expect_error("func f(a: &mut int, b: &int) { } func g(r: &mut int) { f(&mut *r, &*r); }",
+                 "cannot borrow 'r' as mutable while it is also borrowed");
+    expect_error("g = box(1); func f(a: &int) { } func h() { f(&*g); }", "cannot borrow inside the box of global 'g'");
+    expect_ok("g = 1; func f(a: &int) { } func h() { f(&g); }");
+}
+
 static void test_error_position(void) {
     Sema sema;
     assert(!check_source("a = 1;\nprint(b);", &sema));
@@ -547,6 +566,7 @@ int main(void) {
     test_option_result();
     test_ownership();
     test_references();
+    test_borrows();
     test_error_position();
 
     printf("sema tests passed\n");
