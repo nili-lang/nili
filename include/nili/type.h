@@ -61,6 +61,11 @@ typedef struct {
     Type *field_types;
     size_t field_count;
 
+    // structs and enums made from a generic declaration: that declaration and the types it was given
+    const void *origin;
+    Type *args;
+    size_t arg_count;
+
     // enums only, variant i owns field_types[variant_starts[i]] and the next variant_sizes[i]
     Token *variant_names;
     uint32_t *variant_starts;
@@ -92,6 +97,9 @@ bool type_set_fields(Type type, const Token *names, const Type *types, size_t co
 
 // the same goes for enums. sizes holds how many values each variant has, types all of them in order
 Type type_enum(Token name);
+
+// a struct or enum made from the generic declaration origin, named like Pair[int, str]
+Type type_instance(TypeKind kind, Token name, const void *origin, const Type *args, size_t count);
 Type type_option(Type elem);
 Type type_result(Type elem, Type error);
 bool type_set_variants(Type type, const Token *names, const uint32_t *sizes, size_t count, const Type *types);

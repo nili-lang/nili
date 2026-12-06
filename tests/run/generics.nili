@@ -1,0 +1,120 @@
+func id[T](x: T) -> T {
+    return x;
+}
+
+func pick[T](a: T, b: T, first: bool) -> T {
+    if first {
+        return a;
+    }
+    return b;
+}
+
+func wrap[T](x: T) -> Option[T] {
+    return Some(x);
+}
+
+func count[T](items: []T) -> int {
+    return len(items);
+}
+
+func run_functions() {
+    print(id(5), id("hi"), id(2.5));
+    s = id(String.from("owned"));
+    print(s);
+    print(pick(1, 2, false), pick('a', 'b', true));
+    w = wrap(7);
+    print(w.unwrap());
+    arr = [1, 2, 3];
+    print(count(arr[..]));
+    u: uint = id(3);
+    print(u);
+}
+
+struct Pair[A, B] {
+    first: A,
+    second: B,
+}
+
+impl Pair[A, B] {
+    func swap(self) -> Pair[B, A] {
+        return Pair { first: self.second, second: self.first };
+    }
+
+    func make(a: A, b: B) -> Pair[A, B] {
+        return Pair { first: a, second: b };
+    }
+}
+
+enum Tree[T] {
+    Leaf,
+    Node(T, Box[Tree[T]], Box[Tree[T]]),
+}
+
+enum Either[L, R] {
+    Left(L),
+    Right(R),
+}
+
+func show(e: Either[int, String]) {
+    match e {
+        Either.Left(n) => {
+            print("left", n);
+        }
+        Right(s) => {
+            print("right", s);
+        }
+    }
+}
+
+func depth(t: Tree[int]) -> int {
+    match t {
+        Tree.Leaf => {
+            return 0;
+        }
+        _ => {
+            return 1;
+        }
+    }
+}
+
+struct Stack[T] {
+    items: [T; 4],
+    size: int,
+}
+
+impl Stack[T] {
+    func push(mut self, x: T) {
+        self.items[self.size] = x;
+        self.size += 1;
+    }
+
+    func top(self) -> T {
+        return self.items[self.size - 1];
+    }
+}
+
+func run_types() {
+    p = Pair { first: 1, second: "one" };
+    q = p.swap();
+    print(q.first, q.second);
+    r: Pair[float, bool] = Pair.make(1.5, true);
+    print(r.first, r.second);
+
+    leaf: Tree[int] = Tree.Leaf;
+    t = Tree.Node(1, box(Tree.Node(2, box(Tree.Leaf), box(Tree.Leaf))), box(leaf));
+    print(depth(t));
+    show(Either.Left(4));
+    show(Either.Right(String.from("x")));
+    e: Either[int, String] = Either.Left(5);
+    show(e);
+
+    mut s = Stack { items: [0; 4], size: 0 };
+    s.push(3);
+    s.push(9);
+    print(s.top(), s.size);
+}
+
+func main() {
+    run_functions();
+    run_types();
+}

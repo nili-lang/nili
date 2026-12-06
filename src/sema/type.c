@@ -189,6 +189,31 @@ Type type_enum(Token name) {
     return named(TYPE_KIND_ENUM, name);
 }
 
+Type type_instance(TypeKind kind, Token name, const void *origin, const Type *args, size_t count) {
+    size_t length = name.length + 3;
+    for (size_t i = 0; i < count; i++)
+        length += strlen(type_name(args[i])) + 2;
+
+    TypeInfo info = {.kind = kind, .origin = origin, .name = malloc(length), .args = malloc((count + 1) * sizeof(Type))};
+    if (!info.name || !info.args) {
+        free(info.name);
+        free(info.args);
+        return TYPE_UNKNOWN;
+    }
+
+    size_t used = (size_t)snprintf(info.name, length, "%.*s[", (int)name.length, name.start);
+    for (size_t i = 0; i < count; i++)
+        used += (size_t)snprintf(info.name + used, length - used, "%s%s", i > 0 ? ", " : "", type_name(args[i]));
+    snprintf(info.name + used, length - used, "]");
+    memcpy(info.args, args, count * sizeof(Type));
+    info.arg_count = count;
+
+    Type type = add_compound(info);
+    if (type == TYPE_UNKNOWN)
+        free(info.args);
+    return type;
+}
+
 static Token word(const char *text) {
     return (Token){.type = TOKEN_IDENTIFIER, .start = text, .length = strlen(text)};
 }

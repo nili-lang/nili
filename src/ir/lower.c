@@ -1510,10 +1510,18 @@ static bool enter_init(Lowerer *lowerer) {
     return true;
 }
 
+// generic functions and impls only exist as their copies, which sema put at the end
+static bool is_template(const AstStmt *stmt) {
+    return (stmt->kind == AST_STMT_FUNC_DECL && stmt->as.func_decl.type_param_count > 0) ||
+           (stmt->kind == AST_STMT_IMPL && stmt->as.impl.type_param_count > 0);
+}
+
 static bool lower_program(Lowerer *lowerer, const AstProgram *program) {
     // same order as the ids sema gave out
     for (size_t i = 0; i < program->count; i++) {
         const AstStmt *stmt = program->stmts[i];
+        if (is_template(stmt))
+            continue;
         if (stmt->kind == AST_STMT_FUNC_DECL && !declare_func(lowerer->module, stmt))
             return false;
         for (size_t m = 0; stmt->kind == AST_STMT_IMPL && m < stmt->as.impl.count; m++) {
@@ -1525,6 +1533,8 @@ static bool lower_program(Lowerer *lowerer, const AstProgram *program) {
     for (size_t i = 0; i < program->count; i++) {
         const AstStmt *stmt = program->stmts[i];
 
+        if (is_template(stmt))
+            continue;
         if (stmt->kind == AST_STMT_FUNC_DECL) {
             if (!lower_func(lowerer, stmt))
                 return false;

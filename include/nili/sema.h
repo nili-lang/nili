@@ -18,6 +18,9 @@ typedef struct {
 
     // an ikwid panic may return, then code after a panic call is not dead
     bool panic_overridden;
+
+    // the copies made of generic functions and types, only alive during sema_check
+    struct SemaGenerics *generics;
 } Sema;
 
 bool sema_check(Sema *sema, AstProgram *program);

@@ -557,6 +557,30 @@ static void test_strings(void) {
     expect_error("func f() { s = String.new(); b = s < s; }", "operator not supported for String");
 }
 
+static void test_generics(void) {
+    expect_ok("func id[T](x: T) -> T { return x; } func f() { a: uint = id(1); b = id(\"x\"); c = id(String.new()); }");
+    expect_ok("struct P[T] { x: T } impl P[T] { func get(self) -> T { return self.x; } } func f() -> int { return P { x: 1 }.get(); }");
+    expect_ok("enum E[T] { A, B(T) } func f() { a: E[int] = E.A; b = E.B(true); }");
+    expect_ok("func none[T]() -> Option[T] { return None; } func f() { x: Option[int] = none(); }");
+    expect_error("func none[T]() -> Option[T] { return None; } func f() { x = none(); }", "cannot infer type parameter 'T'");
+    expect_error("func p[T](a: T, b: T) {} func f() { p(1, true); }", "type parameter 'T' is both int and bool");
+    expect_error("struct P[T] { x: T } func f(p: P) {}", "'P' needs type arguments, like P[...]");
+    expect_error("struct P[T] { x: T } func f(p: P[int, int]) {}", "P takes 1 types, got 2");
+    expect_error("struct P[T] { p: P[T] } func f(p: Option[P[int]]) {}", "P[int] contains itself");
+    expect_error("struct P[T] { x: T } impl P { func f(self) {} }", "impl P needs 1 type parameters, like impl P[T]");
+    expect_error("struct P { x: int } impl P[T] {}", "'P' is not generic");
+    expect_error("struct P { x: int } impl P { func f[T](self) {} }", "methods cannot have type parameters yet");
+    expect_error("func f[T, T]() {}", "type parameter 'T' is already declared");
+    expect_error("func main[T]() {}", "main cannot be generic");
+    expect_error("func f[T](x: T) { f(box(x)); } func g() { f(1); }",
+                 "too many generic copies, does a generic use itself with ever bigger types?");
+    expect_error("enum E[T] { A, B(T) } func f() { a = E.A; }", "cannot infer the types of E here, write the type out");
+    // templates are checked per copy, so the body fails only for the types it does not fit
+    expect_ok("func add[T](a: T, b: T) -> T { return a + b; } func f() -> int { return add(1, 2); }");
+    expect_error("func add[T](a: T, b: T) -> T { return a + b; } func f() { add(true, false); }",
+                 "operator not supported for bool");
+}
+
 static void test_io(void) {
     expect_ok("func f() { p = arg(1); r = read_file(p); w: Result[int, String] = write_file(p, \"x\"); }");
     expect_ok("func f() -> Option[String] { n: int = arg_count(); return read_line(); }");
@@ -619,6 +643,7 @@ int main(void) {
     test_borrows();
     test_defer();
     test_strings();
+    test_generics();
     test_io();
     test_stdlib();
     test_error_position();
