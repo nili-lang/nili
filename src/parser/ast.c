@@ -3,8 +3,13 @@
 #include <stdlib.h>
 
 void ast_type_free(AstType *type) {
-    if (type)
-        ast_type_free(type->elem);
+    if (!type)
+        return;
+
+    ast_type_free(type->elem);
+    for (size_t i = 0; i < type->arg_count; i++)
+        ast_type_free(type->args[i]);
+    free(type->args);
     free(type);
 }
 
@@ -201,6 +206,14 @@ static void print_type(FILE *out, const AstType *type) {
             fputs("[]", out);
             print_type(out, type->elem);
             break;
+        case AST_TYPE_GENERIC:
+            print_token(out, type->name);
+            for (size_t i = 0; i < type->arg_count; i++) {
+                fputs(i == 0 ? "[" : ", ", out);
+                print_type(out, type->args[i]);
+            }
+            fputc(']', out);
+            break;
     }
 }
 
@@ -337,8 +350,10 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
                 if (arm->is_wildcard) {
                     fputs("_", out);
                 } else {
-                    print_token(out, arm->enum_name);
-                    fputc('.', out);
+                    if (arm->has_enum_name) {
+                        print_token(out, arm->enum_name);
+                        fputc('.', out);
+                    }
                     print_token(out, arm->variant);
                     for (size_t b = 0; b < arm->binding_count; b++) {
                         fputs(b == 0 ? "(" : ", ", out);

@@ -445,6 +445,26 @@ static void test_enums(void) {
     }
 }
 
+static void test_option_result(void) {
+    expect_ok("a = Some(1); b: Option[int] = a; c: Option[int] = None; d: Option[uint] = Some(2);");
+    expect_ok("r: Result[int, str] = Ok(1); e: Result[int, str] = Err(\"bad\"); xs = [Some(1), None];");
+    expect_ok("func f() -> Result[[int; 2], str] { return Ok([1, 2]); } func g(o: Option[str]) { } g(None);");
+    expect_ok("func f(o: Option[int]) -> int { match o { Some(n) => { return n; } None => { return 0; } } }");
+    expect_ok("func Some(x: int) -> int { return x; } y: int = Some(1);");
+    expect_ok("a: Option[int] = Some(1); b: Option[int] = a; c: Option[uint] = Some(1);");
+    expect_error("a = None;", "cannot infer the type of None, write the Option type out");
+    expect_error("a = Ok(1);", "cannot infer the type of Ok(...), write the Result type out");
+    expect_error("a = Some();", "Some takes 1 value, got 0");
+    expect_error("a: Option[int] = Some(true);", "expected int, found bool");
+    expect_error("a: Result[int, str] = Err(1);", "expected str, found int");
+    expect_error("a: Option[int] = Some(1); b: Option[uint] = a;", "expected Option[uint], found Option[int]");
+    expect_error("a: Option[int, str] = None;", "Option takes 1 types, got 2");
+    expect_error("a: Maybe[int] = None;", "unknown generic type 'Maybe'");
+    expect_error("a = Some(1); match a { Some(x) => { } }", "match is missing variant 'None'");
+    expect_error("a = Some(1); match a { Ok(x) => { } _ => { } }", "no variant 'Ok' in Option[int]");
+    expect_error("func f() { } a = Some(f());", "cannot put a void value in Some");
+}
+
 static void test_error_position(void) {
     Sema sema;
     assert(!check_source("a = 1;\nprint(b);", &sema));
@@ -475,6 +495,7 @@ int main(void) {
     test_structs();
     test_methods();
     test_enums();
+    test_option_result();
     test_error_position();
 
     printf("sema tests passed\n");

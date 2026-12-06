@@ -61,6 +61,41 @@ static bool is_type_token(TokenType type) {
     }
 }
 
+static void *grow_array(void *ptr, size_t elem_size, size_t *capacity) {
+    size_t new_cap = (*capacity == 0) ? 4 : (*capacity * 2);
+    void *new_ptr = realloc(ptr, new_cap * elem_size);
+    if (!new_ptr)
+        return NULL;
+
+    *capacity = new_cap;
+    return new_ptr;
+}
+
+static AstType *parse_type(Parser *parser);
+
+// the [arg, ...] of a generic type, after the opening bracket
+static bool parse_type_args(Parser *parser, AstType *type) {
+    size_t capacity = 0;
+    do {
+        AstType *arg = parse_type(parser);
+        if (!arg)
+            return false;
+
+        if (type->arg_count == capacity) {
+            AstType **grown = grow_array(type->args, sizeof(AstType *), &capacity);
+            if (!grown) {
+                set_error(parser, type->name, "out of memory");
+                ast_type_free(arg);
+                return false;
+            }
+            type->args = grown;
+        }
+        type->args[type->arg_count++] = arg;
+    } while (match(parser, TOKEN_COMMA));
+
+    return consume(parser, TOKEN_RIGHT_BRACKET, "expected ']' after type arguments");
+}
+
 static AstType *parse_type(Parser *parser) {
     if (!is_type_token(parser->current.type)) {
         set_error(parser, parser->current, "expected type name");
@@ -75,6 +110,15 @@ static AstType *parse_type(Parser *parser) {
 
     type->name = parser->current;
     advance_token(parser);
+    if (type->name.type == TOKEN_IDENTIFIER && match(parser, TOKEN_LEFT_BRACKET)) {
+        type->kind = AST_TYPE_GENERIC;
+        if (!parse_type_args(parser, type)) {
+            ast_type_free(type);
+            return NULL;
+        }
+        return type;
+    }
+
     if (type->name.type != TOKEN_LEFT_BRACKET) {
         type->kind = AST_TYPE_NAME;
         return type;
@@ -111,16 +155,6 @@ static void free_params(AstParam *params, size_t count) {
     for (size_t i = 0; i < count; i++)
         ast_type_free(params[i].type);
     free(params);
-}
-
-static void *grow_array(void *ptr, size_t elem_size, size_t *capacity) {
-    size_t new_cap = (*capacity == 0) ? 4 : (*capacity * 2);
-    void *new_ptr = realloc(ptr, new_cap * elem_size);
-    if (!new_ptr)
-        return NULL;
-
-    *capacity = new_cap;
-    return new_ptr;
 }
 
 static AstExpr *alloc_expr(Parser *parser, AstExprKind kind, Token token) {
@@ -918,11 +952,14 @@ static bool parse_pattern(Parser *parser, AstMatchArm *arm) {
         return true;
     }
 
-    arm->enum_name = first;
-    if (!consume(parser, TOKEN_DOT, "expected '.' after enum name in pattern") ||
-        !consume(parser, TOKEN_IDENTIFIER, "expected variant name"))
-        return false;
-    arm->variant = parser->previous;
+    arm->variant = first;
+    if (match(parser, TOKEN_DOT)) {
+        if (!consume(parser, TOKEN_IDENTIFIER, "expected variant name"))
+            return false;
+        arm->has_enum_name = true;
+        arm->enum_name = first;
+        arm->variant = parser->previous;
+    }
 
     if (!match(parser, TOKEN_LEFT_PAREN))
         return true;

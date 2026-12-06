@@ -511,6 +511,9 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
             return true;
 
         case AST_EXPR_IDENT: {
+            if (expr->as.ident.is_variant)
+                return lower_variant(lowerer, expr->type, 0, NULL, out);
+
             if (is_ref(lowerer, expr)) {
                 IrInstr read = {.op = IR_READ};
                 if (!lower_place(lowerer, expr, &read.a))

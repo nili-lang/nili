@@ -1,0 +1,78 @@
+struct User {
+    name: str,
+    age: Option[int],
+}
+
+func find(xs: []int, wanted: int) -> Option[int] {
+    for i in 0..len(xs) {
+        if xs[i] == wanted {
+            return Some(i);
+        }
+    }
+    return None;
+}
+
+func parse_digit(c: char) -> Result[int, str] {
+    if c < '0' || c > '9' {
+        return Err("not a digit");
+    }
+    return Ok(int(c) - int('0'));
+}
+
+func show(r: Result[int, str]) {
+    match r {
+        Ok(n) => {
+            print("ok", n);
+        }
+        Err(e) => {
+            print("error:", e);
+        }
+    }
+}
+
+func main() -> int {
+    xs = [4, 8, 15, 16];
+    for wanted in 15..=17 {
+        match find(xs[..], wanted) {
+            Some(i) => {
+                print(wanted, "is at", i);
+            }
+            None => {
+                print(wanted, "is missing");
+            }
+        }
+    }
+
+    show(parse_digit('7'));
+    show(parse_digit('x'));
+
+    users = [User { name: "ada", age: Some(36) }, User { name: "bob", age: None }];
+    for i in 0..2 {
+        match users[i].age {
+            Some(age) => {
+                print(users[i].name, age);
+            }
+            None => {
+                print(users[i].name, "unknown age");
+            }
+        }
+    }
+
+    mut maybe: Option[str] = None;
+    maybe = Some("later");
+    nested = Some(Some(1));
+    match nested {
+        Some(inner) => {
+            match inner {
+                Some(n) => { print("nested", n); }
+                None => { }
+            }
+        }
+        None => { }
+    }
+    match maybe {
+        Some(s) => { print(s); }
+        _ => { }
+    }
+    return 0;
+}

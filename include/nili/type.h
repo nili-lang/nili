@@ -34,11 +34,20 @@ typedef enum {
     TYPE_KIND_PTR
 } TypeKind;
 
+typedef enum {
+    TYPE_GENERIC_NONE,
+    TYPE_GENERIC_OPTION,
+    TYPE_GENERIC_RESULT
+} TypeGeneric;
+
 typedef struct {
     TypeKind kind;
     char *name;
     Type elem;
     uint64_t length;
+    // Option[elem] and Result[elem, error] are enums made once per type argument
+    TypeGeneric generic;
+    Type error;
 
     // structs, and enums without the names. the names point into the source
     Token *field_names;
@@ -71,6 +80,8 @@ bool type_set_fields(Type type, const Token *names, const Type *types, size_t co
 
 // the same goes for enums. sizes holds how many values each variant has, types all of them in order
 Type type_enum(Token name);
+Type type_option(Type elem);
+Type type_result(Type elem, Type error);
 bool type_set_variants(Type type, const Token *names, const uint32_t *sizes, size_t count, const Type *types);
 
 #endif

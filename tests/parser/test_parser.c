@@ -567,13 +567,13 @@ static void test_enums(void) {
     assert(m->as.match.arms[2].is_wildcard);
     ast_program_free(program);
 
-    const char *bad[] = {"enum { }", "enum E { A(int }", "enum E { 1 }", "match e { E => { } }", "match e { E.A { } }",
+    const char *bad[] = {"enum { }", "enum E { A(int }", "enum E { 1 }", "match e { E. => { } }", "match e { E.A { } }",
                          "match e { E.A => x; }", "match e { E.A(1) => { } }"};
     const char *messages[] = {
         "expected enum name",
         "expected ')' after variant types",
         "expected variant name",
-        "expected '.' after enum name in pattern",
+        "expected variant name",
         "expected '=>' after pattern",
         "expected '{' after '=>'",
         "expected a name to bind"
@@ -590,6 +590,33 @@ static void test_enums(void) {
             assert(0);
         }
     }
+}
+
+static void test_generic_types(void) {
+    Lexer lexer;
+    lexer_init(&lexer, "x: Result[Option[int], [str; 2]] = y; match x { Ok(v) => { } Err(_) => { } }");
+    Parser parser;
+    parser_init(&parser, &lexer);
+    AstProgram *program = parser_parse(&parser);
+    assert(program != NULL);
+
+    AstType *type = program->stmts[0]->as.var_decl.type;
+    assert(type->kind == AST_TYPE_GENERIC && type->arg_count == 2);
+    assert_token_text(type->name, "Result");
+    assert(type->args[0]->kind == AST_TYPE_GENERIC && type->args[0]->arg_count == 1);
+    assert(type->args[1]->kind == AST_TYPE_ARRAY);
+
+    AstMatchArm *arm = &program->stmts[1]->as.match.arms[0];
+    assert(!arm->has_enum_name && !arm->is_wildcard);
+    assert_token_text(arm->variant, "Ok");
+    ast_program_free(program);
+
+    Lexer l;
+    lexer_init(&l, "x: Option[int = y;");
+    Parser p;
+    parser_init(&p, &l);
+    assert(parser_parse(&p) == NULL);
+    assert(strcmp(p.error_message, "expected ']' after type arguments") == 0);
 }
 
 static void test_ast_print(void) {
@@ -654,6 +681,7 @@ int main(void) {
     test_structs();
     test_impl();
     test_enums();
+    test_generic_types();
     test_ast_print();
 
     printf("parser tests passed\n");

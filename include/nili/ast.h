@@ -16,7 +16,9 @@ typedef struct AstType AstType;
 typedef enum {
     AST_TYPE_NAME,
     AST_TYPE_ARRAY,
-    AST_TYPE_SLICE
+    AST_TYPE_SLICE,
+    // Name[arg, ...] like Option[int]
+    AST_TYPE_GENERIC
 } AstTypeKind;
 
 // a type as written in the source, sema turns it into a Type
@@ -27,6 +29,9 @@ struct AstType {
     // arrays and slices
     AstType *elem;
     Token length;
+    // generics
+    AstType **args;
+    size_t arg_count;
 };
 
 typedef enum {
@@ -67,6 +72,8 @@ struct AstExpr {
 
         struct {
             Token name;
+            // set by sema for None, which is a variant and not a variable
+            bool is_variant;
         } ident;
 
         struct {
@@ -151,9 +158,10 @@ typedef struct {
     size_t count;
 } AstVariant;
 
-// Enum.Variant(a, b) => { ... } or _ => { ... }
+// Enum.Variant(a, b) => { ... }, Variant(a, b) => { ... } or _ => { ... }
 typedef struct {
     bool is_wildcard;
+    bool has_enum_name;
     Token enum_name;
     Token variant;
     // `_` in here skips that value

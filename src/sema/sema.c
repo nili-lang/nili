@@ -177,6 +177,41 @@ static bool array_length(Sema *sema, Token token, uint64_t *out) {
     return false;
 }
 
+static bool resolve_type(Sema *sema, Scope *scope, const AstType *type, Type *out);
+
+static bool is_word(Token token, const char *text) {
+    return token.length == strlen(text) && memcmp(token.start, text, token.length) == 0;
+}
+
+// Option[T] and Result[T, E] are the only generic types
+static bool resolve_generic(Sema *sema, Scope *scope, const AstType *type, Type *out) {
+    Token name = type->name;
+    size_t wanted = is_word(name, "Option") ? 1 : is_word(name, "Result") ? 2 : 0;
+    if (wanted == 0) {
+        set_error(sema, name.line, name.column, "unknown generic type '%.*s'", (int)name.length, name.start);
+        return false;
+    }
+
+    if (type->arg_count != wanted) {
+        set_error(sema, name.line, name.column, "%.*s takes %zu types, got %zu",
+                  (int)name.length, name.start, wanted, type->arg_count);
+        return false;
+    }
+
+    Type args[2];
+    for (size_t i = 0; i < wanted; i++) {
+        if (!resolve_type(sema, scope, type->args[i], &args[i]))
+            return false;
+    }
+
+    *out = wanted == 1 ? type_option(args[0]) : type_result(args[0], args[1]);
+    if (*out == TYPE_UNKNOWN) {
+        set_error(sema, name.line, name.column, "out of memory");
+        return false;
+    }
+    return true;
+}
+
 static bool resolve_type(Sema *sema, Scope *scope, const AstType *type, Type *out) {
     switch (type->kind) {
         case AST_TYPE_NAME:
@@ -195,6 +230,9 @@ static bool resolve_type(Sema *sema, Scope *scope, const AstType *type, Type *ou
                 return false;
             return slice_type(sema, type->name.line, type->name.column, elem, out);
         }
+
+        case AST_TYPE_GENERIC:
+            return resolve_generic(sema, scope, type, out);
     }
 
     return false;
@@ -356,6 +394,57 @@ static bool check_variant_call(Sema *sema, Scope *scope, AstExpr *expr, Type typ
     return true;
 }
 
+static bool is_generic(Type type, TypeGeneric generic) {
+    const TypeInfo *info = type_info(type);
+    return info && info->generic == generic;
+}
+
+// Some(x) knows its type from x, Ok and Err need the Result type from where the value goes
+static bool check_builtin_variant(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
+    Token name = expr->as.call.callee->as.ident.name;
+    bool is_some = is_word(name, "Some");
+    TypeGeneric generic = is_some ? TYPE_GENERIC_OPTION : TYPE_GENERIC_RESULT;
+
+    if (expr->as.call.arg_count != 1) {
+        set_error(sema, expr->line, expr->column, "%.*s takes 1 value, got %zu", (int)name.length, name.start,
+                  expr->as.call.arg_count);
+        return false;
+    }
+
+    AstExpr *arg = expr->as.call.args[0];
+    if (!is_generic(expected, generic)) {
+        if (!is_some) {
+            set_error(sema, name.line, name.column, "cannot infer the type of %.*s(...), write the Result type out",
+                      (int)name.length, name.start);
+            return false;
+        }
+
+        if (!check_expr(sema, scope, arg, TYPE_UNKNOWN))
+            return false;
+        if (arg->type == TYPE_VOID) {
+            set_error(sema, arg->line, arg->column, "cannot put a void value in Some");
+            return false;
+        }
+
+        expected = type_option(arg->type);
+        if (expected == TYPE_UNKNOWN) {
+            set_error(sema, expr->line, expr->column, "out of memory");
+            return false;
+        }
+    }
+
+    const TypeInfo *info = type_info(expected);
+    bool is_err = is_word(name, "Err");
+    if (!check_value(sema, scope, arg, is_err ? info->error : info->elem))
+        return false;
+
+    // None and Ok come first in their enums
+    expr->as.call.is_variant = true;
+    expr->as.call.variant = is_some || is_err;
+    expr->type = expected;
+    return true;
+}
+
 // value.method() or Struct.method(), the method's symbol goes to out
 static bool check_method_callee(Sema *sema, Scope *scope, AstExpr *callee, Symbol **out) {
     AstExpr *base = callee->as.field.base;
@@ -395,9 +484,16 @@ static bool check_method_callee(Sema *sema, Scope *scope, AstExpr *callee, Symbo
     return true;
 }
 
-static bool check_call(Sema *sema, Scope *scope, AstExpr *expr) {
+static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
     AstExpr *callee = expr->as.call.callee;
     Symbol *symbol = callee->kind == AST_EXPR_IDENT ? lookup(scope, callee->as.ident.name) : NULL;
+
+    // Some, Ok and Err are builtin variants unless the program has its own
+    if (callee->kind == AST_EXPR_IDENT && !symbol) {
+        Token name = callee->as.ident.name;
+        if (is_word(name, "Some") || is_word(name, "Ok") || is_word(name, "Err"))
+            return check_builtin_variant(sema, scope, expr, expected);
+    }
 
     Symbol *enum_type = callee->kind == AST_EXPR_FIELD ? enum_symbol(scope, callee->as.field.base) : NULL;
     uint32_t unused;
@@ -707,6 +803,16 @@ static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
             Token name = expr->as.ident.name;
             Symbol *symbol = lookup(scope, name);
 
+            if (!symbol && is_word(name, "None")) {
+                if (!is_generic(expected, TYPE_GENERIC_OPTION)) {
+                    set_error(sema, name.line, name.column, "cannot infer the type of None, write the Option type out");
+                    return false;
+                }
+                expr->as.ident.is_variant = true;
+                expr->type = expected;
+                return true;
+            }
+
             if (!symbol) {
                 set_error(sema, name.line, name.column, "undefined name '%.*s'", (int)name.length, name.start);
                 return false;
@@ -733,7 +839,7 @@ static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
             return check_binary(sema, scope, expr, expected);
 
         case AST_EXPR_CALL:
-            return check_call(sema, scope, expr);
+            return check_call(sema, scope, expr, expected);
 
         case AST_EXPR_CAST:
             return check_cast(sema, scope, expr);
@@ -1064,9 +1170,9 @@ static bool check_arm(Sema *sema, Scope *scope, AstMatchArm *arm, Type type, boo
     bool ok = true;
 
     if (!arm->is_wildcard) {
-        Symbol *symbol = lookup(scope, arm->enum_name);
+        Symbol *symbol = arm->has_enum_name ? lookup(scope, arm->enum_name) : NULL;
         Token name = arm->enum_name;
-        if (!symbol || !symbol->is_type || symbol->type != type) {
+        if (arm->has_enum_name && (!symbol || !symbol->is_type || symbol->type != type)) {
             set_error(sema, name.line, name.column, "expected a %s pattern, found '%.*s'",
                       type_name(type), (int)name.length, name.start);
             return false;

@@ -5,7 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-static TypeInfo *compounds;
+// each info has its own allocation, so pointers from type_info stay valid when the table grows
+static TypeInfo **compounds;
 static size_t compound_count;
 static size_t compound_capacity;
 
@@ -41,7 +42,7 @@ bool type_from_token(TokenType token_type, Type *out) {
 const TypeInfo *type_info(Type type) {
     if (type < TYPE_FIRST_COMPOUND || type - TYPE_FIRST_COMPOUND >= compound_count)
         return NULL;
-    return &compounds[type - TYPE_FIRST_COMPOUND];
+    return compounds[type - TYPE_FIRST_COMPOUND];
 }
 
 TypeKind type_kind(Type type) {
@@ -53,27 +54,36 @@ static Type add_compound(TypeInfo info) {
     if (!info.name)
         return TYPE_UNKNOWN;
 
+    TypeInfo *stored = malloc(sizeof(TypeInfo));
+    if (!stored) {
+        free(info.name);
+        return TYPE_UNKNOWN;
+    }
+
     if (compound_count == compound_capacity) {
         size_t new_cap = compound_capacity == 0 ? 16 : compound_capacity * 2;
-        TypeInfo *grown = realloc(compounds, new_cap * sizeof(TypeInfo));
+        TypeInfo **grown = realloc(compounds, new_cap * sizeof(TypeInfo *));
         if (!grown) {
             free(info.name);
+            free(stored);
             return TYPE_UNKNOWN;
         }
         compounds = grown;
         compound_capacity = new_cap;
     }
 
-    compounds[compound_count] = info;
+    *stored = info;
+    compounds[compound_count] = stored;
     return (Type)(TYPE_FIRST_COMPOUND + compound_count++);
 }
 
 // the same shape always gives the same index, so types compare with ==
 static Type intern(TypeInfo info) {
     for (size_t i = 0; i < compound_count; i++) {
-        TypeInfo *other = &compounds[i];
-        if (other->kind == info.kind && other->kind != TYPE_KIND_STRUCT &&
-            other->elem == info.elem && other->length == info.length) {
+        TypeInfo *other = compounds[i];
+        bool nominal = other->kind == TYPE_KIND_STRUCT || (other->kind == TYPE_KIND_ENUM && !other->generic);
+        if (other->kind == info.kind && !nominal && other->generic == info.generic &&
+            other->elem == info.elem && other->error == info.error && other->length == info.length) {
             free(info.name);
             return (Type)(TYPE_FIRST_COMPOUND + i);
         }
@@ -136,8 +146,43 @@ Type type_enum(Token name) {
     return named(TYPE_KIND_ENUM, name);
 }
 
+static Token word(const char *text) {
+    return (Token){.type = TOKEN_IDENTIFIER, .start = text, .length = strlen(text)};
+}
+
+// the variants are filled in only the first time, interning hands back the same type later
+static Type generic_enum(TypeGeneric generic, Type elem, Type error, const char *name,
+                         const char *first, const char *second, const Type *types, uint32_t first_size) {
+    size_t before = compound_count;
+    TypeInfo info = {.kind = TYPE_KIND_ENUM, .generic = generic, .elem = elem, .error = error};
+    info.name = malloc(strlen(name) + 1);
+    if (info.name)
+        strcpy(info.name, name);
+
+    Type type = intern(info);
+    if (type == TYPE_UNKNOWN || compound_count == before)
+        return type;
+
+    Token names[] = {word(first), word(second)};
+    uint32_t sizes[] = {first_size, 1};
+    return type_set_variants(type, names, sizes, 2, types) ? type : TYPE_UNKNOWN;
+}
+
+Type type_option(Type elem) {
+    char name[256];
+    snprintf(name, sizeof(name), "Option[%s]", type_name(elem));
+    return generic_enum(TYPE_GENERIC_OPTION, elem, TYPE_UNKNOWN, name, "None", "Some", &elem, 0);
+}
+
+Type type_result(Type elem, Type error) {
+    char name[256];
+    snprintf(name, sizeof(name), "Result[%s, %s]", type_name(elem), type_name(error));
+    Type types[] = {elem, error};
+    return generic_enum(TYPE_GENERIC_RESULT, elem, error, name, "Ok", "Err", types, 1);
+}
+
 bool type_set_variants(Type type, const Token *names, const uint32_t *sizes, size_t count, const Type *types) {
-    TypeInfo *info = &compounds[type - TYPE_FIRST_COMPOUND];
+    TypeInfo *info = compounds[type - TYPE_FIRST_COMPOUND];
     size_t total = 0;
     for (size_t i = 0; i < count; i++)
         total += sizes[i];
@@ -172,7 +217,7 @@ bool type_set_variants(Type type, const Token *names, const uint32_t *sizes, siz
 }
 
 bool type_set_fields(Type type, const Token *names, const Type *types, size_t count) {
-    TypeInfo *info = &compounds[type - TYPE_FIRST_COMPOUND];
+    TypeInfo *info = compounds[type - TYPE_FIRST_COMPOUND];
     if (count == 0)
         return true;
 
