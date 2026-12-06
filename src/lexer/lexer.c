@@ -93,6 +93,8 @@ static const struct {
     {"in", TOKEN_KW_IN},
     {"struct", TOKEN_KW_STRUCT},
     {"impl", TOKEN_KW_IMPL},
+    {"enum", TOKEN_KW_ENUM},
+    {"match", TOKEN_KW_MATCH},
     {"int", TOKEN_TYPE_INT},
     {"uint", TOKEN_TYPE_UINT},
     {"float", TOKEN_TYPE_FLOAT},
@@ -497,7 +499,7 @@ Token lexer_next(Lexer *lexer) {
 
         case '=':
             return make_token(lexer,
-                match(lexer, '=') ? TOKEN_EQUAL_EQUAL : TOKEN_EQUAL,
+                match(lexer, '=') ? TOKEN_EQUAL_EQUAL : match(lexer, '>') ? TOKEN_FAT_ARROW : TOKEN_EQUAL,
                 lexer->source + start_pos,
                 lexer->position - start_pos,
                 line, column);

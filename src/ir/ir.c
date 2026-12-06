@@ -117,6 +117,9 @@ static void print_operand(FILE *out, IrOperand operand) {
             print_token(out, operand.as.str);
             fputc('"', out);
             break;
+        case IR_OPERAND_ZERO:
+            fputs("zero", out);
+            break;
     }
 }
 

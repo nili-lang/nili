@@ -16,7 +16,9 @@ typedef enum {
     IR_OPERAND_INT,
     IR_OPERAND_FLOAT,
     IR_OPERAND_BOOL,
-    IR_OPERAND_STR
+    IR_OPERAND_STR,
+    // all zero bits of any type, fills the values of the other variants in an enum
+    IR_OPERAND_ZERO
 } IrOperandKind;
 
 typedef struct {

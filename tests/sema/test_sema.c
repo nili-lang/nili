@@ -371,13 +371,76 @@ static void test_methods(void) {
         "no method 'get' in int",
         "expected int, found bool",
         "method 'get' is already declared for P",
-        "unknown struct 'Q'",
+        "unknown type 'Q'",
         "impl blocks can only be at top level",
         "cannot assign to immutable 'self'",
         "undefined name 'self'"
     };
     for (size_t i = 0; i < 12; i++) {
         snprintf(source, sizeof(source), "%s%s", point, bad[i]);
+        expect_error(source, messages[i]);
+    }
+}
+
+static void test_enums(void) {
+    const char *shape = "enum S { Dot, Box(int, int), Named(str) } ";
+    char source[512];
+
+    const char *ok[] = {
+        "s = S.Box(1, 2); t: S = S.Dot; u = [S.Named(\"a\"), s];",
+        ("func area(s: S) -> int { match s { S.Box(w, h) => { return w * h; } S.Dot => { return 0; } "
+         "S.Named(_) => { return 1; } } }"),
+        "func f(s: S) -> int { match s { S.Dot => { return 0; } _ => { return 1; } } }",
+        "impl S { func dot() -> S { return S.Dot; } func id(self) -> S { return self; } } x = S.dot().id();",
+        "enum List { Nil, Items([]List) } enum Wrap { One(S) }"
+    };
+    for (size_t i = 0; i < 5; i++) {
+        snprintf(source, sizeof(source), "%s%s", shape, ok[i]);
+        expect_ok(source);
+    }
+
+    const char *bad[] = {
+        "s = S.Nope;",
+        "s = S.Box;",
+        "s = S.Box(1);",
+        "s = S.Dot();",
+        "s = S.Box(1, true);",
+        "s = S.Dot; match s { S.Dot => { } }",
+        "s = S.Dot; match s { S.Dot => { } S.Dot => { } _ => { } }",
+        "s = S.Dot; match s { _ => { } S.Dot => { } }",
+        "s = S.Dot; match s { S.Box(a) => { } _ => { } }",
+        "s = S.Dot; match s { T.Dot => { } _ => { } }",
+        "s = S.Dot; match s { S.Named(n) => { n = \"b\"; } _ => { } }",
+        "x = 1; match x { _ => { } }",
+        "func f(s: S) -> int { match s { S.Dot => { return 0; } _ => { } } }",
+        "enum S { A }",
+        "enum E { A, A }",
+        "enum E { A(E) }",
+        "s = S.Dot; t = s == s;",
+        "s = S.Dot; y = s.x;"
+    };
+    const char *messages[] = {
+        "no variant 'Nope' in S",
+        "variant 'Box' takes 2 values, use S.Box(...)",
+        "variant 'Box' takes 2 values, got 1",
+        "variant 'Dot' takes 0 values, got 0",
+        "expected int, found bool",
+        "match is missing variant 'Box'",
+        "variant 'Dot' is already matched",
+        "unreachable arm after '_'",
+        "variant 'Box' has 2 values, the pattern binds 1",
+        "expected a S pattern, found 'T'",
+        "cannot assign to immutable 'n'",
+        "cannot match on int",
+        "missing return in function 'f'",
+        "'S' is already declared",
+        "variant 'A' is already declared",
+        "enum 'E' contains itself",
+        "operator not supported for S",
+        "S has no fields"
+    };
+    for (size_t i = 0; i < 18; i++) {
+        snprintf(source, sizeof(source), "%s%s", shape, bad[i]);
         expect_error(source, messages[i]);
     }
 }
@@ -411,6 +474,7 @@ int main(void) {
     test_slices();
     test_structs();
     test_methods();
+    test_enums();
     test_error_position();
 
     printf("sema tests passed\n");

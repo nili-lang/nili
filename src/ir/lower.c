@@ -215,11 +215,15 @@ static bool lower_len(Lowerer *lowerer, const AstExpr *arg, IrOperand *out) {
 }
 
 static bool lower_place(Lowerer *lowerer, const AstExpr *expr, IrOperand *out);
+static bool lower_variant(Lowerer *lowerer, Type type, uint32_t variant, AstExpr *const *values, IrOperand *out);
 
 static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     const AstExpr *callee = expr->as.call.callee;
     const AstStmt *target = expr->as.call.target;
     IrInstr instr = {.op = IR_CALL, .line = callee->line, .column = callee->column};
+
+    if (expr->as.call.is_variant)
+        return lower_variant(lowerer, expr->type, expr->as.call.variant, expr->as.call.args, out);
 
     if (!target) {
         Token name = callee->as.ident.name;
@@ -386,6 +390,33 @@ static bool lower_slice(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     instr.dst = new_temp(lowerer, expr->type);
     *out = instr.dst;
     return emit(lowerer, instr);
+}
+
+// the tag first, then this variant's values in its own spots and zero everywhere else
+static bool lower_variant(Lowerer *lowerer, Type type, uint32_t variant, AstExpr *const *values, IrOperand *out) {
+    const TypeInfo *info = type_info(type);
+    IrInstr instr = {.op = IR_STRUCT, .arg_count = info->field_count + 1};
+    if (!(instr.args = calloc(instr.arg_count, sizeof(IrOperand))))
+        return false;
+
+    instr.args[0] = int_operand(TYPE_INT, variant);
+    for (size_t i = 0; i < info->field_count; i++)
+        instr.args[i + 1] = (IrOperand){.kind = IR_OPERAND_ZERO, .type = info->field_types[i]};
+
+    for (uint32_t i = 0; i < info->variant_sizes[variant]; i++) {
+        if (!lower_expr(lowerer, values[i], &instr.args[1 + info->variant_starts[variant] + i])) {
+            free(instr.args);
+            return false;
+        }
+    }
+
+    instr.dst = new_temp(lowerer, type);
+    *out = instr.dst;
+    if (!emit(lowerer, instr)) {
+        free(instr.args);
+        return false;
+    }
+    return true;
 }
 
 // fields run in source order but land in declaration order
@@ -555,6 +586,9 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
             return lower_struct(lowerer, expr, out);
 
         case AST_EXPR_FIELD:
+            if (expr->as.field.is_variant)
+                return lower_variant(lowerer, expr->type, expr->as.field.index, NULL, out);
+            // fall through, reading a field works like reading an element
         case AST_EXPR_INDEX: {
             IrInstr read = {.op = IR_READ};
             if (!lower_place(lowerer, expr, &read.a))
@@ -812,6 +846,92 @@ static bool lower_for(Lowerer *lowerer, const AstStmt *stmt) {
     return true;
 }
 
+// reads field `field` of the value in slot, field 0 of an enum is its tag
+static bool read_field(Lowerer *lowerer, IrSlotRef slot, Type type, uint32_t field, Type field_type, IrOperand *out) {
+    IrOperand base;
+    Type ptr = type_ptr(field_type);
+    if (ptr == TYPE_UNKNOWN || !emit_addr(lowerer, slot, type, &base))
+        return false;
+
+    IrInstr step = {.op = IR_FIELD, .a = base, .b = int_operand(TYPE_INT, field), .dst = new_temp(lowerer, ptr)};
+    IrInstr read = {.op = IR_READ, .a = step.dst, .dst = new_temp(lowerer, field_type)};
+    *out = read.dst;
+    return emit(lowerer, step) && emit(lowerer, read);
+}
+
+// the value is copied into a hidden slot once, then a chain of tag tests picks the arm.
+// the last arm needs no test because sema made sure the match covers everything
+static bool lower_match(Lowerer *lowerer, const AstStmt *stmt) {
+    const AstExpr *value = stmt->as.match.value;
+    const TypeInfo *info = type_info(value->type);
+    size_t count = stmt->as.match.count;
+    IrInstr store = {.op = IR_STORE};
+    uint32_t end_block;
+
+    if (!lower_expr(lowerer, value, &store.a) || !hidden_slot(lowerer, value->type, &store.slot) ||
+        !emit(lowerer, store) || !new_block(lowerer, &end_block))
+        return false;
+
+    // an enum without variants has no values, so nothing can reach here
+    if (count == 0) {
+        bool ok = emit(lowerer, (IrInstr){.op = IR_UNREACHABLE});
+        lowerer->block = end_block;
+        return ok;
+    }
+
+    uint32_t *arm_blocks = calloc(count, sizeof(uint32_t));
+    bool ok = arm_blocks != NULL;
+    for (size_t i = 0; ok && i < count; i++)
+        ok = new_block(lowerer, &arm_blocks[i]);
+
+    for (size_t i = 0; ok && i < count; i++) {
+        const AstMatchArm *arm = &stmt->as.match.arms[i];
+        if (arm->is_wildcard || i == count - 1) {
+            ok = emit(lowerer, (IrInstr){.op = IR_JMP, .then_block = arm_blocks[i]});
+            break;
+        }
+
+        IrOperand tag;
+        uint32_t next_block = 0;
+        IrInstr test = {.op = IR_EQ, .b = int_operand(TYPE_INT, arm->variant_index)};
+        ok = read_field(lowerer, store.slot, value->type, 0, TYPE_INT, &tag) && new_block(lowerer, &next_block);
+        test.a = tag;
+        test.dst = new_temp(lowerer, TYPE_BOOL);
+        ok = ok && emit(lowerer, test) &&
+             emit(lowerer, (IrInstr){.op = IR_BR, .a = test.dst, .then_block = arm_blocks[i], .else_block = next_block});
+        lowerer->block = next_block;
+    }
+
+    for (size_t i = 0; ok && i < count; i++) {
+        const AstMatchArm *arm = &stmt->as.match.arms[i];
+        size_t mark = lowerer->binding_count;
+        lowerer->block = arm_blocks[i];
+        lowerer->scope_depth++;
+
+        uint32_t start = arm->is_wildcard ? 0 : info->variant_starts[arm->variant_index];
+        for (size_t b = 0; ok && b < arm->binding_count; b++) {
+            Token name = arm->bindings[b];
+            if (name.length == 1 && name.start[0] == '_')
+                continue;
+
+            Type type = info->field_types[start + b];
+            IrInstr bind_store = {.op = IR_STORE};
+            ok = read_field(lowerer, store.slot, value->type, (uint32_t)(1 + start + b), type, &bind_store.a) &&
+                 declare_slot(lowerer, name, type, &bind_store.slot) && emit(lowerer, bind_store);
+        }
+
+        ok = ok && lower_stmt(lowerer, arm->body);
+        lowerer->scope_depth--;
+        lowerer->binding_count = mark;
+        if (ok && !block_terminated(lowerer))
+            ok = emit(lowerer, (IrInstr){.op = IR_JMP, .then_block = end_block});
+    }
+
+    free(arm_blocks);
+    lowerer->block = end_block;
+    return ok;
+}
+
 static bool lower_jump(Lowerer *lowerer, const AstStmt *stmt) {
     Loop loop = lowerer->loops[lowerer->loop_count - 1];
     uint32_t target = stmt->kind == AST_STMT_BREAK ? loop.break_block : loop.continue_block;
@@ -825,9 +945,13 @@ static bool lower_stmt(Lowerer *lowerer, const AstStmt *stmt) {
 
         case AST_STMT_FUNC_DECL:
         case AST_STMT_STRUCT_DECL:
+        case AST_STMT_ENUM_DECL:
         case AST_STMT_IMPL:
-            // top level only, functions are handled by lower_func and structs need no code
+            // top level only, functions are handled by lower_func and types need no code
             return true;
+
+        case AST_STMT_MATCH:
+            return lower_match(lowerer, stmt);
 
         case AST_STMT_IF:
             return lower_if(lowerer, stmt);
@@ -993,7 +1117,7 @@ static bool lower_program(Lowerer *lowerer, const AstProgram *program) {
                 if (!lower_func(lowerer, stmt->as.impl.methods[m]))
                     return false;
             }
-        } else if (stmt->kind != AST_STMT_STRUCT_DECL) {
+        } else if (stmt->kind != AST_STMT_STRUCT_DECL && stmt->kind != AST_STMT_ENUM_DECL) {
             if (!enter_init(lowerer) || !lower_stmt(lowerer, stmt))
                 return false;
             lowerer->init_block = lowerer->block;

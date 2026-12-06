@@ -27,6 +27,8 @@ const char *token_type_name(TokenType type) {
         [TOKEN_KW_IN] = "KW_IN",
         [TOKEN_KW_STRUCT] = "KW_STRUCT",
         [TOKEN_KW_IMPL] = "KW_IMPL",
+        [TOKEN_KW_ENUM] = "KW_ENUM",
+        [TOKEN_KW_MATCH] = "KW_MATCH",
 
         [TOKEN_TYPE_INT] = "TYPE_INT",
         [TOKEN_TYPE_UINT] = "TYPE_UINT",
@@ -69,6 +71,7 @@ const char *token_type_name(TokenType type) {
         [TOKEN_COLON] = "COLON",
         [TOKEN_SEMICOLON] = "SEMICOLON",
         [TOKEN_ARROW] = "ARROW",
+        [TOKEN_FAT_ARROW] = "FAT_ARROW",
         [TOKEN_DOT] = "DOT",
         [TOKEN_DOT_DOT] = "DOT_DOT",
         [TOKEN_DOT_DOT_EQUAL] = "DOT_DOT_EQUAL"

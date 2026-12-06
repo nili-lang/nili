@@ -119,13 +119,56 @@ Type type_slice(Type elem) {
     return intern(info);
 }
 
-Type type_struct(Token name) {
-    TypeInfo info = {.kind = TYPE_KIND_STRUCT, .name = malloc(name.length + 1)};
+static Type named(TypeKind kind, Token name) {
+    TypeInfo info = {.kind = kind, .name = malloc(name.length + 1)};
     if (info.name) {
         memcpy(info.name, name.start, name.length);
         info.name[name.length] = '\0';
     }
     return add_compound(info);
+}
+
+Type type_struct(Token name) {
+    return named(TYPE_KIND_STRUCT, name);
+}
+
+Type type_enum(Token name) {
+    return named(TYPE_KIND_ENUM, name);
+}
+
+bool type_set_variants(Type type, const Token *names, const uint32_t *sizes, size_t count, const Type *types) {
+    TypeInfo *info = &compounds[type - TYPE_FIRST_COMPOUND];
+    size_t total = 0;
+    for (size_t i = 0; i < count; i++)
+        total += sizes[i];
+
+    info->variant_names = malloc((count + 1) * sizeof(Token));
+    info->variant_starts = malloc((count + 1) * sizeof(uint32_t));
+    info->variant_sizes = malloc((count + 1) * sizeof(uint32_t));
+    info->field_types = malloc((total + 1) * sizeof(Type));
+    if (!info->variant_names || !info->variant_starts || !info->variant_sizes || !info->field_types) {
+        free(info->variant_names);
+        free(info->variant_starts);
+        free(info->variant_sizes);
+        free(info->field_types);
+        info->variant_names = NULL;
+        info->variant_starts = NULL;
+        info->variant_sizes = NULL;
+        info->field_types = NULL;
+        return false;
+    }
+
+    uint32_t start = 0;
+    for (size_t i = 0; i < count; i++) {
+        info->variant_names[i] = names[i];
+        info->variant_starts[i] = start;
+        info->variant_sizes[i] = sizes[i];
+        start += sizes[i];
+    }
+    memcpy(info->field_types, types, total * sizeof(Type));
+    info->field_count = total;
+    info->variant_count = count;
+    return true;
 }
 
 bool type_set_fields(Type type, const Token *names, const Type *types, size_t count) {

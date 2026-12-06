@@ -577,6 +577,44 @@ static void test_methods(void) {
     );
 }
 
+static void test_match(void) {
+    expect_ir(
+        "enum E { A, B(int) } func f(e: E) -> int { match e { E.B(n) => { return n; } E.A => { } } return 0; }\n"
+        "func g() -> E { return E.B(5); }",
+        "func f(E) -> int\n"
+        "  slot e: E\n"
+        "  slot .tmp: E\n"
+        "  slot n: int\n"
+        "bb0:\n"
+        "  store e, arg0\n"
+        "  %0: E = load e\n"
+        "  store .tmp, %0\n"
+        "  %1: *E = addr .tmp\n"
+        "  %2: *int = field %1, 0\n"
+        "  %3: int = read %2\n"
+        "  %4: bool = eq %3, 1\n"
+        "  br %4, bb2, bb4\n"
+        "bb1:\n"
+        "  ret 0\n"
+        "bb2:\n"
+        "  %5: *E = addr .tmp\n"
+        "  %6: *int = field %5, 1\n"
+        "  %7: int = read %6\n"
+        "  store n, %7\n"
+        "  %8: int = load n\n"
+        "  ret %8\n"
+        "bb3:\n"
+        "  jmp bb1\n"
+        "bb4:\n"
+        "  jmp bb3\n"
+        "\n"
+        "func g() -> E\n"
+        "bb0:\n"
+        "  %0: E = struct 1, 5\n"
+        "  ret %0\n"
+    );
+}
+
 int main(void) {
     test_return_constant();
     test_globals_and_init();
@@ -599,6 +637,7 @@ int main(void) {
     test_slices();
     test_structs();
     test_methods();
+    test_match();
 
     printf("ir tests passed\n");
     return 0;

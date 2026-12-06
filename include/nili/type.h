@@ -28,6 +28,8 @@ typedef enum {
     // a read only view {ptr, len} into an array
     TYPE_KIND_SLICE,
     TYPE_KIND_STRUCT,
+    // a tag plus the values of every variant side by side in field_types
+    TYPE_KIND_ENUM,
     // only used inside the compiler for addresses in the ir
     TYPE_KIND_PTR
 } TypeKind;
@@ -38,10 +40,16 @@ typedef struct {
     Type elem;
     uint64_t length;
 
-    // structs only, the names point into the source
+    // structs, and enums without the names. the names point into the source
     Token *field_names;
     Type *field_types;
     size_t field_count;
+
+    // enums only, variant i owns field_types[variant_starts[i]] and the next variant_sizes[i]
+    Token *variant_names;
+    uint32_t *variant_starts;
+    uint32_t *variant_sizes;
+    size_t variant_count;
 } TypeInfo;
 
 const char *type_name(Type type);
@@ -60,5 +68,9 @@ Type type_slice(Type elem);
 // the fields come later because they may name structs declared further down
 Type type_struct(Token name);
 bool type_set_fields(Type type, const Token *names, const Type *types, size_t count);
+
+// the same goes for enums. sizes holds how many values each variant has, types all of them in order
+Type type_enum(Token name);
+bool type_set_variants(Type type, const Token *names, const uint32_t *sizes, size_t count, const Type *types);
 
 #endif

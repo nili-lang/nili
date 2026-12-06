@@ -825,9 +825,169 @@ static AstStmt *parse_func_decl(Parser *parser, bool is_ikwid, bool is_method, T
     return stmt;
 }
 
+static void free_variants(AstVariant *variants, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        for (size_t t = 0; t < variants[i].count; t++)
+            ast_type_free(variants[i].types[t]);
+        free(variants[i].types);
+    }
+    free(variants);
+}
+
+// the (type, ...) after a variant name
+static bool parse_variant_types(Parser *parser, AstVariant *variant) {
+    size_t capacity = 0;
+    do {
+        AstType *type = parse_type(parser);
+        if (!type)
+            return false;
+
+        if (variant->count == capacity) {
+            AstType **grown = grow_array(variant->types, sizeof(AstType *), &capacity);
+            if (!grown) {
+                set_error(parser, variant->name, "out of memory");
+                ast_type_free(type);
+                return false;
+            }
+            variant->types = grown;
+        }
+        variant->types[variant->count++] = type;
+    } while (match(parser, TOKEN_COMMA));
+
+    return consume(parser, TOKEN_RIGHT_PAREN, "expected ')' after variant types");
+}
+
+// enum Name { A, B(int, str), ... }
+static AstStmt *parse_enum_decl(Parser *parser, Token start_tok) {
+    if (!consume(parser, TOKEN_IDENTIFIER, "expected enum name"))
+        return NULL;
+
+    Token name = parser->previous;
+    if (!consume(parser, TOKEN_LEFT_BRACE, "expected '{' after enum name"))
+        return NULL;
+
+    AstVariant *variants = NULL;
+    size_t count = 0;
+    size_t capacity = 0;
+
+    while (!check(parser, TOKEN_RIGHT_BRACE)) {
+        if (!consume(parser, TOKEN_IDENTIFIER, "expected variant name"))
+            goto fail;
+
+        if (count == capacity) {
+            AstVariant *grown = grow_array(variants, sizeof(AstVariant), &capacity);
+            if (!grown) {
+                set_error(parser, parser->previous, "out of memory");
+                goto fail;
+            }
+            variants = grown;
+        }
+
+        AstVariant *variant = &variants[count++];
+        *variant = (AstVariant){.name = parser->previous};
+        if (match(parser, TOKEN_LEFT_PAREN) && !parse_variant_types(parser, variant))
+            goto fail;
+
+        if (!match(parser, TOKEN_COMMA))
+            break;
+    }
+
+    AstStmt *stmt = NULL;
+    if (!consume(parser, TOKEN_RIGHT_BRACE, "expected '}' after enum variants") ||
+        !(stmt = alloc_stmt(parser, AST_STMT_ENUM_DECL, start_tok)))
+        goto fail;
+
+    stmt->as.enum_decl.name = name;
+    stmt->as.enum_decl.variants = variants;
+    stmt->as.enum_decl.count = count;
+    return stmt;
+
+fail:
+    free_variants(variants, count);
+    return NULL;
+}
+
+// `_` or Enum.Variant with optional (name, ...) bindings
+static bool parse_pattern(Parser *parser, AstMatchArm *arm) {
+    Token first = parser->current;
+    if (!consume(parser, TOKEN_IDENTIFIER, "expected pattern"))
+        return false;
+
+    if (first.length == 1 && first.start[0] == '_') {
+        arm->is_wildcard = true;
+        return true;
+    }
+
+    arm->enum_name = first;
+    if (!consume(parser, TOKEN_DOT, "expected '.' after enum name in pattern") ||
+        !consume(parser, TOKEN_IDENTIFIER, "expected variant name"))
+        return false;
+    arm->variant = parser->previous;
+
+    if (!match(parser, TOKEN_LEFT_PAREN))
+        return true;
+
+    size_t capacity = 0;
+    do {
+        if (!consume(parser, TOKEN_IDENTIFIER, "expected a name to bind"))
+            return false;
+
+        if (arm->binding_count == capacity) {
+            Token *grown = grow_array(arm->bindings, sizeof(Token), &capacity);
+            if (!grown) {
+                set_error(parser, parser->previous, "out of memory");
+                return false;
+            }
+            arm->bindings = grown;
+        }
+        arm->bindings[arm->binding_count++] = parser->previous;
+    } while (match(parser, TOKEN_COMMA));
+
+    return consume(parser, TOKEN_RIGHT_PAREN, "expected ')' after bindings");
+}
+
+// match value { pattern => { ... } ... }
+static AstStmt *parse_match(Parser *parser, Token start_tok) {
+    AstStmt *stmt = alloc_stmt(parser, AST_STMT_MATCH, start_tok);
+    if (!stmt)
+        return NULL;
+
+    size_t capacity = 0;
+    bool ok = (stmt->as.match.value = parse_header(parser)) != NULL &&
+              consume(parser, TOKEN_LEFT_BRACE, "expected '{' after match value");
+
+    while (ok && !check(parser, TOKEN_RIGHT_BRACE)) {
+        if (stmt->as.match.count == capacity) {
+            AstMatchArm *grown = grow_array(stmt->as.match.arms, sizeof(AstMatchArm), &capacity);
+            if (!grown) {
+                set_error(parser, parser->current, "out of memory");
+                ok = false;
+                break;
+            }
+            stmt->as.match.arms = grown;
+        }
+
+        // counted before parsing so a half read arm is freed with the rest
+        AstMatchArm *arm = &stmt->as.match.arms[stmt->as.match.count++];
+        *arm = (AstMatchArm){0};
+        ok = parse_pattern(parser, arm) &&
+             consume(parser, TOKEN_FAT_ARROW, "expected '=>' after pattern") &&
+             consume(parser, TOKEN_LEFT_BRACE, "expected '{' after '=>'") &&
+             (arm->body = parse_block(parser)) != NULL;
+
+        match(parser, TOKEN_COMMA);
+    }
+
+    if (!ok || !consume(parser, TOKEN_RIGHT_BRACE, "expected '}' after match arms")) {
+        ast_stmt_free(stmt);
+        return NULL;
+    }
+    return stmt;
+}
+
 // impl Name { func ... }
 static AstStmt *parse_impl(Parser *parser, Token start_tok) {
-    if (!consume(parser, TOKEN_IDENTIFIER, "expected struct name after 'impl'"))
+    if (!consume(parser, TOKEN_IDENTIFIER, "expected type name after 'impl'"))
         return NULL;
 
     AstStmt *stmt = alloc_stmt(parser, AST_STMT_IMPL, start_tok);
@@ -1087,6 +1247,12 @@ static AstStmt *parse_statement(Parser *parser) {
 
     if (match(parser, TOKEN_KW_IMPL))
         return parse_impl(parser, parser->previous);
+
+    if (match(parser, TOKEN_KW_ENUM))
+        return parse_enum_decl(parser, parser->previous);
+
+    if (match(parser, TOKEN_KW_MATCH))
+        return parse_match(parser, parser->previous);
 
     if (match(parser, TOKEN_KW_MUT))
         return parse_var_decl(parser, true, parser->previous);

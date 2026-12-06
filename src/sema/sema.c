@@ -306,6 +306,56 @@ static bool check_binary(Sema *sema, Scope *scope, AstExpr *expr, Type expected)
     return true;
 }
 
+static bool find_variant(const TypeInfo *info, Token name, uint32_t *out) {
+    for (size_t i = 0; i < info->variant_count; i++) {
+        if (same_name(info->variant_names[i], name)) {
+            *out = (uint32_t)i;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Enum.Variant when base names an enum, null otherwise
+static Symbol *enum_symbol(Scope *scope, const AstExpr *base) {
+    Symbol *symbol = base->kind == AST_EXPR_IDENT ? lookup(scope, base->as.ident.name) : NULL;
+    return symbol && symbol->is_type && type_kind(symbol->type) == TYPE_KIND_ENUM ? symbol : NULL;
+}
+
+static bool check_variant_name(Sema *sema, Type type, Token name, uint32_t *out) {
+    if (find_variant(type_info(type), name, out))
+        return true;
+
+    set_error(sema, name.line, name.column, "no variant '%.*s' in %s", (int)name.length, name.start, type_name(type));
+    return false;
+}
+
+// Shape.Circle(1.0) builds a variant, the values are checked like call arguments
+static bool check_variant_call(Sema *sema, Scope *scope, AstExpr *expr, Type type) {
+    Token name = expr->as.call.callee->as.field.name;
+    uint32_t variant;
+    if (!check_variant_name(sema, type, name, &variant))
+        return false;
+
+    const TypeInfo *info = type_info(type);
+    uint32_t size = info->variant_sizes[variant];
+    if (expr->as.call.arg_count != size || size == 0) {
+        set_error(sema, expr->line, expr->column, "variant '%.*s' takes %u values, got %zu",
+                  (int)name.length, name.start, size, expr->as.call.arg_count);
+        return false;
+    }
+
+    for (size_t i = 0; i < size; i++) {
+        if (!check_value(sema, scope, expr->as.call.args[i], info->field_types[info->variant_starts[variant] + i]))
+            return false;
+    }
+
+    expr->as.call.is_variant = true;
+    expr->as.call.variant = variant;
+    expr->type = type;
+    return true;
+}
+
 // value.method() or Struct.method(), the method's symbol goes to out
 static bool check_method_callee(Sema *sema, Scope *scope, AstExpr *callee, Symbol **out) {
     AstExpr *base = callee->as.field.base;
@@ -317,7 +367,8 @@ static bool check_method_callee(Sema *sema, Scope *scope, AstExpr *callee, Symbo
         return false;
 
     Type owner = is_static ? type_symbol->type : base->type;
-    Symbol *method = type_kind(owner) == TYPE_KIND_STRUCT ? find_method(scope, owner, name) : NULL;
+    TypeKind kind = type_kind(owner);
+    Symbol *method = kind == TYPE_KIND_STRUCT || kind == TYPE_KIND_ENUM ? find_method(scope, owner, name) : NULL;
     if (!method) {
         set_error(sema, name.line, name.column, "no method '%.*s' in %s", (int)name.length, name.start, type_name(owner));
         return false;
@@ -347,6 +398,11 @@ static bool check_method_callee(Sema *sema, Scope *scope, AstExpr *callee, Symbo
 static bool check_call(Sema *sema, Scope *scope, AstExpr *expr) {
     AstExpr *callee = expr->as.call.callee;
     Symbol *symbol = callee->kind == AST_EXPR_IDENT ? lookup(scope, callee->as.ident.name) : NULL;
+
+    Symbol *enum_type = callee->kind == AST_EXPR_FIELD ? enum_symbol(scope, callee->as.field.base) : NULL;
+    uint32_t unused;
+    if (enum_type && find_variant(type_info(enum_type->type), callee->as.field.name, &unused))
+        return check_variant_call(sema, scope, expr, enum_type->type);
 
     if (callee->kind == AST_EXPR_FIELD) {
         if (!check_method_callee(sema, scope, callee, &symbol))
@@ -537,7 +593,7 @@ static bool check_struct_literal(Sema *sema, Scope *scope, AstExpr *expr) {
     Token name = expr->as.struct_lit.name;
     Symbol *symbol = lookup(scope, name);
 
-    if (!symbol || !symbol->is_type) {
+    if (!symbol || !symbol->is_type || type_kind(symbol->type) != TYPE_KIND_STRUCT) {
         set_error(sema, name.line, name.column, "unknown struct '%.*s'", (int)name.length, name.start);
         return false;
     }
@@ -586,6 +642,26 @@ static bool check_struct_literal(Sema *sema, Scope *scope, AstExpr *expr) {
 static bool check_field(Sema *sema, Scope *scope, AstExpr *expr, bool base_checked) {
     AstExpr *base = expr->as.field.base;
     Token name = expr->as.field.name;
+
+    // Shape.Empty is a variant without values
+    Symbol *enum_type = base_checked ? NULL : enum_symbol(scope, base);
+    if (enum_type) {
+        uint32_t variant;
+        if (!check_variant_name(sema, enum_type->type, name, &variant))
+            return false;
+
+        uint32_t size = type_info(enum_type->type)->variant_sizes[variant];
+        if (size > 0) {
+            set_error(sema, name.line, name.column, "variant '%.*s' takes %u values, use %s.%.*s(...)",
+                      (int)name.length, name.start, size, type_name(enum_type->type), (int)name.length, name.start);
+            return false;
+        }
+
+        expr->as.field.is_variant = true;
+        expr->as.field.index = variant;
+        expr->type = enum_type->type;
+        return true;
+    }
 
     if (!base_checked && !check_expr(sema, scope, base, TYPE_UNKNOWN))
         return false;
@@ -725,6 +801,14 @@ static bool stmt_returns(const Sema *sema, const AstStmt *stmt) {
         case AST_STMT_EXPR:
             return is_builtin_panic(sema, stmt->as.expr.expr);
 
+        // sema made sure some arm runs, so it returns when all of them do
+        case AST_STMT_MATCH:
+            for (size_t i = 0; i < stmt->as.match.count; i++) {
+                if (!stmt_returns(sema, stmt->as.match.arms[i].body))
+                    return false;
+            }
+            return true;
+
         // shortcut: a loop never counts as returning, even `while true`
         case AST_STMT_WHILE:
         case AST_STMT_FOR:
@@ -734,6 +818,7 @@ static bool stmt_returns(const Sema *sema, const AstStmt *stmt) {
         case AST_STMT_VAR_DECL:
         case AST_STMT_FUNC_DECL:
         case AST_STMT_STRUCT_DECL:
+        case AST_STMT_ENUM_DECL:
         case AST_STMT_IMPL:
             return false;
     }
@@ -972,6 +1057,94 @@ static bool check_for_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current
     return ok;
 }
 
+// one arm, its bindings live in a scope of their own around the body
+static bool check_arm(Sema *sema, Scope *scope, AstMatchArm *arm, Type type, bool *covered, Type current_return) {
+    const TypeInfo *info = type_info(type);
+    Scope arm_scope = {.parent = scope};
+    bool ok = true;
+
+    if (!arm->is_wildcard) {
+        Symbol *symbol = lookup(scope, arm->enum_name);
+        Token name = arm->enum_name;
+        if (!symbol || !symbol->is_type || symbol->type != type) {
+            set_error(sema, name.line, name.column, "expected a %s pattern, found '%.*s'",
+                      type_name(type), (int)name.length, name.start);
+            return false;
+        }
+
+        if (!check_variant_name(sema, type, arm->variant, &arm->variant_index))
+            return false;
+
+        Token variant = arm->variant;
+        uint32_t size = info->variant_sizes[arm->variant_index];
+        if (covered[arm->variant_index]) {
+            set_error(sema, variant.line, variant.column, "variant '%.*s' is already matched", (int)variant.length, variant.start);
+            return false;
+        }
+        if (arm->binding_count != size) {
+            set_error(sema, variant.line, variant.column, "variant '%.*s' has %u values, the pattern binds %zu",
+                      (int)variant.length, variant.start, size, arm->binding_count);
+            return false;
+        }
+        covered[arm->variant_index] = true;
+
+        for (size_t b = 0; ok && b < arm->binding_count; b++) {
+            Token binding = arm->bindings[b];
+            if (binding.length == 1 && binding.start[0] == '_')
+                continue;
+            ok = scope_add(sema, &arm_scope, binding, false, info->field_types[info->variant_starts[arm->variant_index] + b]);
+        }
+    }
+
+    ok = ok && check_stmt(sema, &arm_scope, arm->body, current_return);
+    scope_free(&arm_scope);
+    return ok;
+}
+
+// every variant needs an arm unless a `_` arm takes the rest
+static bool check_match(Sema *sema, Scope *scope, AstStmt *stmt, Type current_return) {
+    AstExpr *value = stmt->as.match.value;
+    if (!check_expr(sema, scope, value, TYPE_UNKNOWN))
+        return false;
+
+    if (type_kind(value->type) != TYPE_KIND_ENUM) {
+        set_error(sema, value->line, value->column, "cannot match on %s", type_name(value->type));
+        return false;
+    }
+
+    const TypeInfo *info = type_info(value->type);
+    bool *covered = calloc(info->variant_count + 1, sizeof(bool));
+    if (!covered) {
+        set_error(sema, stmt->line, stmt->column, "out of memory");
+        return false;
+    }
+
+    bool ok = true;
+    bool has_wildcard = false;
+    for (size_t i = 0; ok && i < stmt->as.match.count; i++) {
+        AstMatchArm *arm = &stmt->as.match.arms[i];
+        if (has_wildcard) {
+            set_error(sema, arm->body->line, arm->body->column, "unreachable arm after '_'");
+            ok = false;
+            break;
+        }
+
+        has_wildcard = arm->is_wildcard;
+        ok = check_arm(sema, scope, arm, value->type, covered, current_return);
+    }
+
+    for (size_t v = 0; ok && !has_wildcard && v < info->variant_count; v++) {
+        if (!covered[v]) {
+            Token name = info->variant_names[v];
+            set_error(sema, stmt->line, stmt->column, "match is missing variant '%.*s'", (int)name.length, name.start);
+            ok = false;
+        }
+    }
+
+    free(covered);
+    return ok;
+}
+
 static bool check_jump(Sema *sema, AstStmt *stmt) {
     if (sema->loop_depth > 0)
         return true;
@@ -994,6 +1167,10 @@ static bool check_block(Sema *sema, Scope *scope, AstStmt *stmt, Type current_re
         } else if (inner->kind == AST_STMT_STRUCT_DECL) {
             Token name = inner->as.struct_decl.name;
             set_error(sema, name.line, name.column, "structs can only be declared at top level");
+            ok = false;
+        } else if (inner->kind == AST_STMT_ENUM_DECL) {
+            Token name = inner->as.enum_decl.name;
+            set_error(sema, name.line, name.column, "enums can only be declared at top level");
             ok = false;
         } else if (inner->kind == AST_STMT_IMPL) {
             set_error(sema, inner->line, inner->column, "impl blocks can only be at top level");
@@ -1026,7 +1203,11 @@ static bool check_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current_ret
 
         // declare_structs already did all the work
         case AST_STMT_STRUCT_DECL:
+        case AST_STMT_ENUM_DECL:
             return true;
+
+        case AST_STMT_MATCH:
+            return check_match(sema, scope, stmt, current_return);
 
         case AST_STMT_IF:
             return check_if_stmt(sema, scope, stmt, current_return);
@@ -1098,7 +1279,8 @@ static bool holds(Type type, Type target, size_t depth) {
     if (info->kind == TYPE_KIND_ARRAY)
         return holds(info->elem, target, depth);
 
-    for (size_t i = 0; info->kind == TYPE_KIND_STRUCT && i < info->field_count; i++) {
+    bool has_fields = info->kind == TYPE_KIND_STRUCT || info->kind == TYPE_KIND_ENUM;
+    for (size_t i = 0; has_fields && i < info->field_count; i++) {
         if (holds(info->field_types[i], target, depth - 1))
             return true;
     }
@@ -1145,17 +1327,68 @@ static bool declare_struct_fields(Sema *sema, Scope *globals, const AstStmt *stm
     return ok;
 }
 
-// names first, so fields and functions can use structs declared further down
+static bool declare_enum_variants(Sema *sema, Scope *globals, const AstStmt *stmt, Type type) {
+    size_t count = stmt->as.enum_decl.count;
+    size_t total = 0;
+    for (size_t i = 0; i < count; i++)
+        total += stmt->as.enum_decl.variants[i].count;
+
+    Token *names = malloc((count + 1) * sizeof(Token));
+    uint32_t *sizes = malloc((count + 1) * sizeof(uint32_t));
+    Type *types = malloc((total + 1) * sizeof(Type));
+    bool ok = names && sizes && types;
+    if (!ok)
+        set_error(sema, stmt->line, stmt->column, "out of memory");
+
+    size_t next = 0;
+    for (size_t i = 0; ok && i < count; i++) {
+        const AstVariant *variant = &stmt->as.enum_decl.variants[i];
+        names[i] = variant->name;
+        sizes[i] = (uint32_t)variant->count;
+
+        for (size_t t = 0; ok && t < variant->count; t++)
+            ok = resolve_type(sema, globals, variant->types[t], &types[next++]);
+
+        for (size_t j = 0; ok && j < i; j++) {
+            if (same_name(names[j], names[i])) {
+                set_error(sema, names[i].line, names[i].column, "variant '%.*s' is already declared",
+                          (int)names[i].length, names[i].start);
+                ok = false;
+            }
+        }
+    }
+
+    if (ok && !type_set_variants(type, names, sizes, count, types)) {
+        set_error(sema, stmt->line, stmt->column, "out of memory");
+        ok = false;
+    }
+
+    free(names);
+    free(sizes);
+    free(types);
+    return ok;
+}
+
+static bool is_type_decl(const AstStmt *stmt) {
+    return stmt->kind == AST_STMT_STRUCT_DECL || stmt->kind == AST_STMT_ENUM_DECL;
+}
+
+static Token type_decl_name(const AstStmt *stmt) {
+    return stmt->kind == AST_STMT_STRUCT_DECL ? stmt->as.struct_decl.name : stmt->as.enum_decl.name;
+}
+
+// names first, so fields and functions can use structs and enums declared further down
 static bool declare_structs(Sema *sema, Scope *globals, AstProgram *program) {
     size_t struct_count = 0;
 
     for (size_t i = 0; i < program->count; i++) {
         AstStmt *stmt = program->stmts[i];
-        if (stmt->kind != AST_STMT_STRUCT_DECL)
+        if (!is_type_decl(stmt))
             continue;
 
-        Token name = stmt->as.struct_decl.name;
-        Symbol symbol = {.name = name, .is_type = true, .type = type_struct(name)};
+        Token name = type_decl_name(stmt);
+        Type type = stmt->kind == AST_STMT_STRUCT_DECL ? type_struct(name) : type_enum(name);
+        Symbol symbol = {.name = name, .is_type = true, .type = type};
         if (symbol.type == TYPE_UNKNOWN) {
             set_error(sema, name.line, name.column, "out of memory");
             return false;
@@ -1170,16 +1403,20 @@ static bool declare_structs(Sema *sema, Scope *globals, AstProgram *program) {
         if (stmt->kind == AST_STMT_STRUCT_DECL &&
             !declare_struct_fields(sema, globals, stmt, lookup(globals, stmt->as.struct_decl.name)->type))
             return false;
+        if (stmt->kind == AST_STMT_ENUM_DECL &&
+            !declare_enum_variants(sema, globals, stmt, lookup(globals, stmt->as.enum_decl.name)->type))
+            return false;
     }
 
     for (size_t i = 0; i < program->count; i++) {
         AstStmt *stmt = program->stmts[i];
-        if (stmt->kind != AST_STMT_STRUCT_DECL)
+        if (!is_type_decl(stmt))
             continue;
 
-        Token name = stmt->as.struct_decl.name;
+        Token name = type_decl_name(stmt);
         if (holds_itself(lookup(globals, name)->type, struct_count)) {
-            set_error(sema, name.line, name.column, "struct '%.*s' contains itself", (int)name.length, name.start);
+            set_error(sema, name.line, name.column, "%s '%.*s' contains itself",
+                      stmt->kind == AST_STMT_STRUCT_DECL ? "struct" : "enum", (int)name.length, name.start);
             return false;
         }
     }
@@ -1259,7 +1496,7 @@ static bool declare_methods(Sema *sema, Scope *builtins, Scope *globals, AstStmt
     Symbol *owner = lookup(globals, type_name_token);
 
     if (!owner || !owner->is_type) {
-        set_error(sema, type_name_token.line, type_name_token.column, "unknown struct '%.*s'",
+        set_error(sema, type_name_token.line, type_name_token.column, "unknown type '%.*s'",
                   (int)type_name_token.length, type_name_token.start);
         return false;
     }

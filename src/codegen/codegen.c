@@ -66,13 +66,17 @@ static LLVMTypeRef struct_type(Codegen *gen, const TypeInfo *info) {
     memcpy(name, "nili.", 5);
     memcpy(name + 5, info->name, length + 1);
 
+    // an enum starts with its tag
+    unsigned skip = info->kind == TYPE_KIND_ENUM;
     LLVMTypeRef type = LLVMGetTypeByName2(gen->context, name);
     if (!type) {
         type = LLVMStructCreateNamed(gen->context, name);
-        LLVMTypeRef *fields = calloc(info->field_count + 1, sizeof(LLVMTypeRef));
+        LLVMTypeRef *fields = calloc(info->field_count + 2, sizeof(LLVMTypeRef));
+        if (fields && skip)
+            fields[0] = LLVMInt64TypeInContext(gen->context);
         for (size_t i = 0; fields && i < info->field_count; i++)
-            fields[i] = llvm_type(gen, info->field_types[i]);
-        LLVMStructSetBody(type, fields, (unsigned)info->field_count, false);
+            fields[i + skip] = llvm_type(gen, info->field_types[i]);
+        LLVMStructSetBody(type, fields, (unsigned)info->field_count + skip, false);
         free(fields);
     }
 
@@ -102,7 +106,9 @@ static LLVMTypeRef llvm_type(Codegen *gen, Type type) {
         return LLVMPointerTypeInContext(gen->context, 0);
     if (info && info->kind == TYPE_KIND_SLICE)
         return gen->slice_type;
-    if (info && info->kind == TYPE_KIND_STRUCT)
+    // shortcut: variants do not share storage, an enum is as big as all its values together.
+    // move to a union of bytes once enum sizes matter
+    if (info && (info->kind == TYPE_KIND_STRUCT || info->kind == TYPE_KIND_ENUM))
         return struct_type(gen, info);
     return LLVMVoidTypeInContext(gen->context);
 }
@@ -211,6 +217,9 @@ static bool operand(Codegen *gen, IrOperand op, LLVMValueRef *out) {
             return true;
         case IR_OPERAND_BOOL:
             *out = LLVMConstInt(llvm_type(gen, TYPE_BOOL), op.as.bool_value, false);
+            return true;
+        case IR_OPERAND_ZERO:
+            *out = LLVMConstNull(llvm_type(gen, op.type));
             return true;
         case IR_OPERAND_STR: {
             char *bytes;

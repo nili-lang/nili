@@ -32,6 +32,8 @@ typedef enum {
     TOKEN_KW_IN,
     TOKEN_KW_STRUCT,
     TOKEN_KW_IMPL,
+    TOKEN_KW_ENUM,
+    TOKEN_KW_MATCH,
 
     // Types
     TOKEN_TYPE_INT,
@@ -80,6 +82,7 @@ typedef enum {
     TOKEN_COLON,
     TOKEN_SEMICOLON,
     TOKEN_ARROW,
+    TOKEN_FAT_ARROW,
     TOKEN_DOT,
     TOKEN_DOT_DOT,
     TOKEN_DOT_DOT_EQUAL

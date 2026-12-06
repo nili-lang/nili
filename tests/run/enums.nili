@@ -1,0 +1,97 @@
+enum Shape {
+    Circle(float),
+    Rect(float, float),
+    Empty,
+}
+
+impl Shape {
+    func area(self) -> float {
+        match self {
+            Shape.Circle(r) => {
+                return 3.0 * r * r;
+            }
+            Shape.Rect(w, h) => {
+                return w * h;
+            }
+            Shape.Empty => {
+                return 0.0;
+            }
+        }
+    }
+
+    func is_round(self) -> bool {
+        match self {
+            Shape.Circle(_) => {
+                return true;
+            }
+            _ => {
+                return false;
+            }
+        }
+    }
+}
+
+enum Token {
+    Number(int),
+    Word(str),
+    Pair(int, str),
+    End,
+}
+
+func describe(t: Token) -> str {
+    match t {
+        Token.Number(n) => {
+            if n < 0 {
+                return "negative number";
+            }
+            return "number";
+        }
+        Token.Word(w) => {
+            print("word:", w);
+            return "word";
+        }
+        Token.Pair(n, w) => {
+            print("pair:", n, w);
+            return "pair";
+        }
+        Token.End => {
+            return "end";
+        }
+    }
+}
+
+struct Drawing {
+    shapes: [Shape; 3],
+}
+
+func main() -> int {
+    shapes = [Shape.Circle(2.0), Shape.Rect(3.0, 4.0), Shape.Empty];
+    for i in 0..len(shapes) {
+        print(shapes[i].area(), shapes[i].is_round());
+    }
+
+    tokens = [Token.Number(-3), Token.Word("hi"), Token.Pair(7, "x"), Token.End];
+    for i in 0..4 {
+        print(describe(tokens[i]));
+    }
+
+    mut d = Drawing { shapes: shapes };
+    d.shapes[2] = Shape.Rect(1.0, 1.5);
+    mut total = 0.0;
+    for i in 0..3 {
+        total += d.shapes[i].area();
+    }
+    print(total);
+
+    mut count = 0;
+    match d.shapes[0] {
+        Shape.Rect(_, _) => {
+            count = 1;
+        }
+        _ => {
+            count = 2;
+        }
+    }
+    print(count);
+    return 0;
+}

@@ -86,6 +86,9 @@ struct AstExpr {
             size_t arg_count;
             // set by sema, the called function or method, null for builtins
             AstStmt *target;
+            // set by sema when the call builds an enum variant like Shape.Circle(1.0)
+            bool is_variant;
+            uint32_t variant;
         } call;
 
         struct {
@@ -123,8 +126,9 @@ struct AstExpr {
         struct {
             AstExpr *base;
             Token name;
-            // set by sema
+            // set by sema, the field index, or the variant for a variant without values like Shape.Empty
             uint32_t index;
+            bool is_variant;
         } field;
     } as;
 };
@@ -141,11 +145,32 @@ typedef struct {
     AstType *type;
 } AstField;
 
+typedef struct {
+    Token name;
+    AstType **types;
+    size_t count;
+} AstVariant;
+
+// Enum.Variant(a, b) => { ... } or _ => { ... }
+typedef struct {
+    bool is_wildcard;
+    Token enum_name;
+    Token variant;
+    // `_` in here skips that value
+    Token *bindings;
+    size_t binding_count;
+    AstStmt *body;
+    // set by sema
+    uint32_t variant_index;
+} AstMatchArm;
+
 typedef enum {
     AST_STMT_VAR_DECL,
     AST_STMT_FUNC_DECL,
     AST_STMT_STRUCT_DECL,
     AST_STMT_IMPL,
+    AST_STMT_ENUM_DECL,
+    AST_STMT_MATCH,
     AST_STMT_IF,
     AST_STMT_WHILE,
     AST_STMT_FOR,
@@ -199,6 +224,18 @@ struct AstStmt {
             AstStmt **methods;
             size_t count;
         } impl;
+
+        struct {
+            Token name;
+            AstVariant *variants;
+            size_t count;
+        } enum_decl;
+
+        struct {
+            AstExpr *value;
+            AstMatchArm *arms;
+            size_t count;
+        } match;
 
         struct {
             Token name;

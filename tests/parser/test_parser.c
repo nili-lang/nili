@@ -518,7 +518,7 @@ static void test_impl(void) {
     const char *bad[] = {"impl { }", "impl P func a() { } }", "impl P { x = 1; }", "impl P { func a(self x) { } }",
                          "func f(self) { }"};
     const char *messages[] = {
-        "expected struct name after 'impl'",
+        "expected type name after 'impl'",
         "expected '{' after impl name",
         "expected 'func' in impl block",
         "expected ',' or ')' after self",
@@ -526,6 +526,60 @@ static void test_impl(void) {
     };
 
     for (size_t i = 0; i < 5; i++) {
+        Lexer l;
+        lexer_init(&l, bad[i]);
+        Parser p;
+        parser_init(&p, &l);
+        assert(parser_parse(&p) == NULL);
+        if (strcmp(p.error_message, messages[i]) != 0) {
+            fprintf(stderr, "expected '%s', got '%s'\n", messages[i], p.error_message);
+            assert(0);
+        }
+    }
+}
+
+static void test_enums(void) {
+    const char *source =
+        "enum E { A, B(int), C(str, []int), }\n"
+        "match e { E.A => { } E.C(s, _) => { x = 1; }, _ => { } }\n";
+
+    Lexer lexer;
+    lexer_init(&lexer, source);
+    Parser parser;
+    parser_init(&parser, &lexer);
+    AstProgram *program = parser_parse(&parser);
+    assert(program != NULL);
+
+    AstStmt *decl = program->stmts[0];
+    assert(decl->kind == AST_STMT_ENUM_DECL && decl->as.enum_decl.count == 3);
+    assert(decl->as.enum_decl.variants[0].count == 0);
+    assert(decl->as.enum_decl.variants[2].count == 2);
+    assert(decl->as.enum_decl.variants[2].types[1]->kind == AST_TYPE_SLICE);
+
+    AstStmt *m = program->stmts[1];
+    assert(m->kind == AST_STMT_MATCH && m->as.match.count == 3);
+    assert(m->as.match.value->kind == AST_EXPR_IDENT);
+    assert_token_text(m->as.match.arms[0].variant, "A");
+    assert(m->as.match.arms[0].binding_count == 0);
+    assert(m->as.match.arms[1].binding_count == 2);
+    assert_token_text(m->as.match.arms[1].bindings[1], "_");
+    assert(m->as.match.arms[1].body->as.block.count == 1);
+    assert(m->as.match.arms[2].is_wildcard);
+    ast_program_free(program);
+
+    const char *bad[] = {"enum { }", "enum E { A(int }", "enum E { 1 }", "match e { E => { } }", "match e { E.A { } }",
+                         "match e { E.A => x; }", "match e { E.A(1) => { } }"};
+    const char *messages[] = {
+        "expected enum name",
+        "expected ')' after variant types",
+        "expected variant name",
+        "expected '.' after enum name in pattern",
+        "expected '=>' after pattern",
+        "expected '{' after '=>'",
+        "expected a name to bind"
+    };
+
+    for (size_t i = 0; i < 7; i++) {
         Lexer l;
         lexer_init(&l, bad[i]);
         Parser p;
@@ -599,6 +653,7 @@ int main(void) {
     test_slices();
     test_structs();
     test_impl();
+    test_enums();
     test_ast_print();
 
     printf("parser tests passed\n");

@@ -88,6 +88,25 @@ void ast_stmt_free(AstStmt *stmt) {
             free(stmt->as.impl.methods);
             break;
 
+        case AST_STMT_ENUM_DECL:
+            for (size_t i = 0; i < stmt->as.enum_decl.count; i++) {
+                AstVariant *variant = &stmt->as.enum_decl.variants[i];
+                for (size_t t = 0; t < variant->count; t++)
+                    ast_type_free(variant->types[t]);
+                free(variant->types);
+            }
+            free(stmt->as.enum_decl.variants);
+            break;
+
+        case AST_STMT_MATCH:
+            ast_expr_free(stmt->as.match.value);
+            for (size_t i = 0; i < stmt->as.match.count; i++) {
+                free(stmt->as.match.arms[i].bindings);
+                ast_stmt_free(stmt->as.match.arms[i].body);
+            }
+            free(stmt->as.match.arms);
+            break;
+
         case AST_STMT_STRUCT_DECL:
             for (size_t i = 0; i < stmt->as.struct_decl.count; i++)
                 ast_type_free(stmt->as.struct_decl.fields[i].type);
@@ -291,6 +310,46 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
             }
             fputc('\n', out);
             print_expr(out, stmt->as.var_decl.value, depth + 1);
+            break;
+
+        case AST_STMT_ENUM_DECL:
+            fputs("enum ", out);
+            print_token(out, stmt->as.enum_decl.name);
+            fputc('\n', out);
+            for (size_t i = 0; i < stmt->as.enum_decl.count; i++) {
+                AstVariant *variant = &stmt->as.enum_decl.variants[i];
+                print_indent(out, depth + 1);
+                print_token(out, variant->name);
+                for (size_t t = 0; t < variant->count; t++) {
+                    fputs(t == 0 ? "(" : ", ", out);
+                    print_type(out, variant->types[t]);
+                }
+                fputs(variant->count > 0 ? ")\n" : "\n", out);
+            }
+            break;
+
+        case AST_STMT_MATCH:
+            fputs("match\n", out);
+            print_expr(out, stmt->as.match.value, depth + 1);
+            for (size_t i = 0; i < stmt->as.match.count; i++) {
+                AstMatchArm *arm = &stmt->as.match.arms[i];
+                print_indent(out, depth + 1);
+                if (arm->is_wildcard) {
+                    fputs("_", out);
+                } else {
+                    print_token(out, arm->enum_name);
+                    fputc('.', out);
+                    print_token(out, arm->variant);
+                    for (size_t b = 0; b < arm->binding_count; b++) {
+                        fputs(b == 0 ? "(" : ", ", out);
+                        print_token(out, arm->bindings[b]);
+                    }
+                    if (arm->binding_count > 0)
+                        fputc(')', out);
+                }
+                fputs(" =>\n", out);
+                print_stmt(out, arm->body, depth + 2);
+            }
             break;
 
         case AST_STMT_IMPL:
