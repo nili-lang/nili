@@ -1,12 +1,15 @@
 #include <nili/ir.h>
 #include <nili/lexer.h>
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 typedef struct {
     Token name;
     IrSlotRef ref;
+    // the slot holds the address of the value, like `mut self`
+    bool is_ref;
 } Binding;
 
 typedef struct {
@@ -105,7 +108,7 @@ static bool bind(Lowerer *lowerer, Token name, IrSlotRef ref) {
     if (!grow((void **)&lowerer->bindings, &lowerer->binding_capacity, lowerer->binding_count, sizeof(Binding)))
         return false;
 
-    lowerer->bindings[lowerer->binding_count++] = (Binding){name, ref};
+    lowerer->bindings[lowerer->binding_count++] = (Binding){name, ref, false};
     return true;
 }
 
@@ -148,13 +151,21 @@ static bool hidden_slot(Lowerer *lowerer, Type type, IrSlotRef *out) {
 }
 
 // sema already resolved every name, so this always finds one
-static IrSlotRef lookup(Lowerer *lowerer, Token name) {
+static Binding find_binding(Lowerer *lowerer, Token name) {
     for (size_t i = lowerer->binding_count; i > 0; i--) {
         if (same_name(lowerer->bindings[i - 1].name, name))
-            return lowerer->bindings[i - 1].ref;
+            return lowerer->bindings[i - 1];
     }
 
-    return (IrSlotRef){0};
+    return (Binding){0};
+}
+
+static IrSlotRef lookup(Lowerer *lowerer, Token name) {
+    return find_binding(lowerer, name).ref;
+}
+
+static bool is_ref(Lowerer *lowerer, const AstExpr *expr) {
+    return expr->kind == AST_EXPR_IDENT && find_binding(lowerer, expr->as.ident.name).is_ref;
 }
 
 static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out);
@@ -203,44 +214,42 @@ static bool lower_len(Lowerer *lowerer, const AstExpr *arg, IrOperand *out) {
     return emit(lowerer, len);
 }
 
+static bool lower_place(Lowerer *lowerer, const AstExpr *expr, IrOperand *out);
+
 static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     const AstExpr *callee = expr->as.call.callee;
-    IrInstr instr = {.op = IR_CALL, .is_builtin = true, .line = callee->line, .column = callee->column};
-    Token name = expr->as.call.callee->as.ident.name;
-    IrModule *module = lowerer->module;
+    const AstStmt *target = expr->as.call.target;
+    IrInstr instr = {.op = IR_CALL, .line = callee->line, .column = callee->column};
 
-    instr.builtin = is_named(name, "panic") ? IR_BUILTIN_PANIC : IR_BUILTIN_PRINT;
-
-    // a user function wins over the builtin it overrides with ikwid
-    for (size_t i = 0; i < module->func_count; i++) {
-        if (!module->funcs[i].is_init && same_name(module->funcs[i].name, name)) {
-            instr.is_builtin = false;
-            instr.func = (uint32_t)i;
-            break;
-        }
+    if (!target) {
+        Token name = callee->as.ident.name;
+        if (is_named(name, "len"))
+            return lower_len(lowerer, expr->as.call.args[0], out);
+        instr.is_builtin = true;
+        instr.builtin = is_named(name, "panic") ? IR_BUILTIN_PANIC : IR_BUILTIN_PRINT;
+    } else {
+        instr.func = target->as.func_decl.id;
     }
 
-    if (instr.is_builtin && is_named(name, "len"))
-        return lower_len(lowerer, expr->as.call.args[0], out);
-
-    size_t arg_count = expr->as.call.arg_count;
-    if (arg_count > 0) {
-        instr.args = calloc(arg_count, sizeof(IrOperand));
-        if (!instr.args)
-            return false;
-    }
+    // a method's receiver is its first argument, by address for mut self
+    bool has_self = target && target->as.func_decl.has_self;
+    size_t arg_count = expr->as.call.arg_count + has_self;
+    if (arg_count > 0 && !(instr.args = calloc(arg_count, sizeof(IrOperand))))
+        return false;
     instr.arg_count = arg_count;
 
-    for (size_t i = 0; i < arg_count; i++) {
-        if (!lower_expr(lowerer, expr->as.call.args[i], &instr.args[i])) {
-            free(instr.args);
-            return false;
-        }
+    bool ok = true;
+    if (has_self) {
+        const AstExpr *receiver = callee->as.field.base;
+        ok = target->as.func_decl.self_mutable ? lower_place(lowerer, receiver, &instr.args[0])
+                                               : lower_expr(lowerer, receiver, &instr.args[0]);
     }
 
-    instr.dst = expr->type == TYPE_VOID ? (IrOperand){0} : new_temp(lowerer, expr->type);
+    for (size_t i = 0; ok && i < expr->as.call.arg_count; i++)
+        ok = lower_expr(lowerer, expr->as.call.args[i], &instr.args[i + has_self]);
 
-    if (!emit(lowerer, instr)) {
+    instr.dst = expr->type == TYPE_VOID ? (IrOperand){0} : new_temp(lowerer, expr->type);
+    if (!ok || !emit(lowerer, instr)) {
         free(instr.args);
         return false;
     }
@@ -307,8 +316,16 @@ static bool emit_addr(Lowerer *lowerer, IrSlotRef slot, Type type, IrOperand *ou
 
 // the address of a variable or of an element or field inside one
 static bool lower_place(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
-    if (expr->kind == AST_EXPR_IDENT)
-        return emit_addr(lowerer, lookup(lowerer, expr->as.ident.name), expr->type, out);
+    if (expr->kind == AST_EXPR_IDENT) {
+        Binding binding = find_binding(lowerer, expr->as.ident.name);
+        if (!binding.is_ref)
+            return emit_addr(lowerer, binding.ref, expr->type, out);
+
+        Type ptr = type_ptr(expr->type);
+        IrInstr load = {.op = IR_LOAD, .slot = binding.ref, .dst = new_temp(lowerer, ptr)};
+        *out = load.dst;
+        return ptr != TYPE_UNKNOWN && emit(lowerer, load);
+    }
 
     Type ptr = type_ptr(expr->type);
     if (expr->kind == AST_EXPR_FIELD) {
@@ -463,6 +480,15 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
             return true;
 
         case AST_EXPR_IDENT: {
+            if (is_ref(lowerer, expr)) {
+                IrInstr read = {.op = IR_READ};
+                if (!lower_place(lowerer, expr, &read.a))
+                    return false;
+                read.dst = new_temp(lowerer, expr->type);
+                *out = read.dst;
+                return emit(lowerer, read);
+            }
+
             IrInstr instr = {.op = IR_LOAD, .slot = lookup(lowerer, expr->as.ident.name)};
             instr.dst = new_temp(lowerer, expr->type);
             *out = instr.dst;
@@ -549,6 +575,15 @@ static bool lower_var_decl(Lowerer *lowerer, const AstStmt *stmt) {
     if (!lower_expr(lowerer, stmt->as.var_decl.value, &instr.a))
         return false;
 
+    // `self = ...` in a mut self method writes to the caller's value
+    Binding binding = find_binding(lowerer, stmt->as.var_decl.name);
+    if (stmt->as.var_decl.is_assignment && binding.is_ref) {
+        IrInstr write = {.op = IR_WRITE, .b = instr.a};
+        AstExpr name = {.kind = AST_EXPR_IDENT, .type = stmt->as.var_decl.resolved_type};
+        name.as.ident.name = stmt->as.var_decl.name;
+        return lower_place(lowerer, &name, &write.a) && emit(lowerer, write);
+    }
+
     // the value is lowered first so `mut x = x + 1` reads the outer x
     if (stmt->as.var_decl.is_assignment)
         instr.slot = lookup(lowerer, stmt->as.var_decl.name);
@@ -571,7 +606,7 @@ static IrOp compound_op(TokenType op) {
 // the value runs first, then the target is read for compound ops
 static bool lower_assign(Lowerer *lowerer, const AstStmt *stmt) {
     const AstExpr *target = stmt->as.assign.target;
-    bool is_var = target->kind == AST_EXPR_IDENT;
+    bool is_var = target->kind == AST_EXPR_IDENT && !is_ref(lowerer, target);
     IrOperand value;
     IrOperand ptr = {0};
 
@@ -790,6 +825,7 @@ static bool lower_stmt(Lowerer *lowerer, const AstStmt *stmt) {
 
         case AST_STMT_FUNC_DECL:
         case AST_STMT_STRUCT_DECL:
+        case AST_STMT_IMPL:
             // top level only, functions are handled by lower_func and structs need no code
             return true;
 
@@ -837,23 +873,28 @@ static bool finish_func(Lowerer *lowerer) {
     return emit(lowerer, (IrInstr){.op = op});
 }
 
-static bool lower_func(Lowerer *lowerer, size_t index, const AstStmt *stmt) {
-    lowerer->func = index;
+static bool lower_func(Lowerer *lowerer, const AstStmt *stmt) {
+    lowerer->func = stmt->as.func_decl.id;
     if (!new_block(lowerer, &lowerer->block))
         return false;
 
     size_t mark = lowerer->binding_count;
     lowerer->scope_depth = 1;
 
+    bool has_self = stmt->as.func_decl.has_self;
     bool ok = true;
-    for (size_t i = 0; ok && i < stmt->as.func_decl.param_count; i++) {
+    for (size_t i = 0; ok && i < stmt->as.func_decl.param_count + has_self; i++) {
         IrInstr store = {.op = IR_STORE};
         store.a = (IrOperand){.kind = IR_OPERAND_PARAM, .type = current_func(lowerer)->param_types[i]};
         store.a.as.index = (uint32_t)i;
 
-        ok = declare_slot(lowerer, stmt->as.func_decl.params[i].name, store.a.type, &store.slot) &&
-             emit(lowerer, store);
+        Token name = has_self && i == 0 ? stmt->as.func_decl.self_name : stmt->as.func_decl.params[i - has_self].name;
+        ok = declare_slot(lowerer, name, store.a.type, &store.slot) && emit(lowerer, store);
     }
+
+    // mut self arrives as an address, reads and writes of self go through it
+    if (ok && has_self && stmt->as.func_decl.self_mutable)
+        lowerer->bindings[lowerer->binding_count - stmt->as.func_decl.param_count - 1].is_ref = true;
 
     if (ok)
         ok = lower_stmt(lowerer, stmt->as.func_decl.body) && finish_func(lowerer);
@@ -871,24 +912,38 @@ static bool add_func(IrModule *module, IrFunction func) {
     return true;
 }
 
+// methods are named Struct.method and take self first
 static bool declare_func(IrModule *module, const AstStmt *stmt) {
     Token name = stmt->as.func_decl.name;
-    IrFunction func = {.name = name, .return_type = TYPE_VOID, .line = name.line, .column = name.column};
-
+    IrFunction func = {.name = name, .line = name.line, .column = name.column};
     func.return_type = stmt->as.func_decl.resolved_return;
 
-    func.param_count = stmt->as.func_decl.param_count;
-    if (func.param_count > 0) {
-        func.param_types = malloc(func.param_count * sizeof(Type));
-        if (!func.param_types)
+    Type owner = stmt->as.func_decl.owner;
+    if (owner != TYPE_UNKNOWN) {
+        const char *owner_name = type_name(owner);
+        size_t length = strlen(owner_name) + 1 + name.length;
+        if (!(func.owned_name = malloc(length + 1)))
             return false;
-
-        for (size_t i = 0; i < func.param_count; i++)
-            func.param_types[i] = stmt->as.func_decl.params[i].resolved_type;
+        snprintf(func.owned_name, length + 1, "%s.%.*s", owner_name, (int)name.length, name.start);
+        func.name.start = func.owned_name;
+        func.name.length = length;
     }
+
+    bool has_self = stmt->as.func_decl.has_self;
+    func.param_count = stmt->as.func_decl.param_count + has_self;
+    if (func.param_count > 0 && !(func.param_types = malloc(func.param_count * sizeof(Type)))) {
+        free(func.owned_name);
+        return false;
+    }
+
+    if (has_self)
+        func.param_types[0] = stmt->as.func_decl.self_mutable ? type_ptr(owner) : owner;
+    for (size_t i = 0; i < stmt->as.func_decl.param_count; i++)
+        func.param_types[i + has_self] = stmt->as.func_decl.params[i].resolved_type;
 
     if (!add_func(module, func)) {
         free(func.param_types);
+        free(func.owned_name);
         return false;
     }
 
@@ -916,18 +971,28 @@ static bool enter_init(Lowerer *lowerer) {
 }
 
 static bool lower_program(Lowerer *lowerer, const AstProgram *program) {
+    // same order as the ids sema gave out
     for (size_t i = 0; i < program->count; i++) {
-        if (program->stmts[i]->kind == AST_STMT_FUNC_DECL && !declare_func(lowerer->module, program->stmts[i]))
+        const AstStmt *stmt = program->stmts[i];
+        if (stmt->kind == AST_STMT_FUNC_DECL && !declare_func(lowerer->module, stmt))
             return false;
+        for (size_t m = 0; stmt->kind == AST_STMT_IMPL && m < stmt->as.impl.count; m++) {
+            if (!declare_func(lowerer->module, stmt->as.impl.methods[m]))
+                return false;
+        }
     }
 
-    size_t func_index = 0;
     for (size_t i = 0; i < program->count; i++) {
         const AstStmt *stmt = program->stmts[i];
 
         if (stmt->kind == AST_STMT_FUNC_DECL) {
-            if (!lower_func(lowerer, func_index++, stmt))
+            if (!lower_func(lowerer, stmt))
                 return false;
+        } else if (stmt->kind == AST_STMT_IMPL) {
+            for (size_t m = 0; m < stmt->as.impl.count; m++) {
+                if (!lower_func(lowerer, stmt->as.impl.methods[m]))
+                    return false;
+            }
         } else if (stmt->kind != AST_STMT_STRUCT_DECL) {
             if (!enter_init(lowerer) || !lower_stmt(lowerer, stmt))
                 return false;

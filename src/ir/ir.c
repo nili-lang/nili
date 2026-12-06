@@ -21,6 +21,7 @@ void ir_module_free(IrModule *module) {
         free(func->blocks);
         free(func->slots);
         free(func->param_types);
+        free(func->owned_name);
     }
 
     free(module->funcs);

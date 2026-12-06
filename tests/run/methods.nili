@@ -1,0 +1,65 @@
+struct Counter {
+    count: int,
+    step: int,
+}
+
+impl Counter {
+    func new(step: int) -> Counter {
+        return Counter { count: 0, step: step };
+    }
+
+    func tick(mut self) {
+        self.count += self.step;
+    }
+
+    func ticks(mut self, n: int) -> int {
+        for i in 0..n {
+            self.tick();
+        }
+        return self.count;
+    }
+
+    func doubled(self) -> Counter {
+        mut copy = self;
+        copy.step *= 2;
+        return copy;
+    }
+
+    func reset(mut self) {
+        self = Counter.new(self.step);
+    }
+
+    func len(self) -> int {
+        return self.count;
+    }
+}
+
+struct Board {
+    counters: [Counter; 2],
+}
+
+impl Board {
+    func bump(mut self, i: int) {
+        self.counters[i].tick();
+    }
+}
+
+func main() -> int {
+    mut c = Counter.new(3);
+    c.tick();
+    c.tick();
+    print(c.count, c.ticks(2), c.len());
+
+    fast = c.doubled();
+    print(fast.step, c.step, fast.doubled().step);
+
+    c.reset();
+    print(c.count, c.step);
+
+    mut board = Board { counters: [Counter.new(1), Counter.new(10)] };
+    board.bump(1);
+    board.bump(1);
+    board.counters[0].tick();
+    print(board.counters[0].count, board.counters[1].count);
+    return 0;
+}

@@ -82,6 +82,12 @@ void ast_stmt_free(AstStmt *stmt) {
             ast_expr_free(stmt->as.var_decl.value);
             break;
 
+        case AST_STMT_IMPL:
+            for (size_t i = 0; i < stmt->as.impl.count; i++)
+                ast_stmt_free(stmt->as.impl.methods[i]);
+            free(stmt->as.impl.methods);
+            break;
+
         case AST_STMT_STRUCT_DECL:
             for (size_t i = 0; i < stmt->as.struct_decl.count; i++)
                 ast_type_free(stmt->as.struct_decl.fields[i].type);
@@ -287,6 +293,14 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
             print_expr(out, stmt->as.var_decl.value, depth + 1);
             break;
 
+        case AST_STMT_IMPL:
+            fputs("impl ", out);
+            print_token(out, stmt->as.impl.name);
+            fputc('\n', out);
+            for (size_t i = 0; i < stmt->as.impl.count; i++)
+                print_stmt(out, stmt->as.impl.methods[i], depth + 1);
+            break;
+
         case AST_STMT_STRUCT_DECL:
             fputs("struct ", out);
             print_token(out, stmt->as.struct_decl.name);
@@ -306,8 +320,10 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
             fputs("func ", out);
             print_token(out, stmt->as.func_decl.name);
             fputc('(', out);
+            if (stmt->as.func_decl.has_self)
+                fputs(stmt->as.func_decl.self_mutable ? "mut self" : "self", out);
             for (size_t i = 0; i < stmt->as.func_decl.param_count; i++) {
-                if (i > 0)
+                if (i > 0 || stmt->as.func_decl.has_self)
                     fputs(", ", out);
                 print_token(out, stmt->as.func_decl.params[i].name);
                 fputs(": ", out);

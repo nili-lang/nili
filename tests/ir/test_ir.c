@@ -540,6 +540,43 @@ static void test_structs(void) {
     );
 }
 
+static void test_methods(void) {
+    expect_ir(
+        "struct C { n: int } impl C { func bump(mut self) { self.n += 1; } func get(self) -> int { return self.n; } }\n"
+        "func f() -> int { mut c = C { n: 1 }; c.bump(); return c.get(); }",
+        "func C.bump(*C)\n"
+        "  slot self: *C\n"
+        "bb0:\n"
+        "  store self, arg0\n"
+        "  %0: *C = load self\n"
+        "  %1: *int = field %0, 0\n"
+        "  %2: int = read %1\n"
+        "  %3: int = add %2, 1\n"
+        "  write %1, %3\n"
+        "  ret\n"
+        "\n"
+        "func C.get(C) -> int\n"
+        "  slot self: C\n"
+        "bb0:\n"
+        "  store self, arg0\n"
+        "  %0: *C = addr self\n"
+        "  %1: *int = field %0, 0\n"
+        "  %2: int = read %1\n"
+        "  ret %2\n"
+        "\n"
+        "func f() -> int\n"
+        "  slot c: C\n"
+        "bb0:\n"
+        "  %0: C = struct 1\n"
+        "  store c, %0\n"
+        "  %1: *C = addr c\n"
+        "  call @C.bump(%1)\n"
+        "  %2: C = load c\n"
+        "  %3: int = call @C.get(%2)\n"
+        "  ret %3\n"
+    );
+}
+
 int main(void) {
     test_return_constant();
     test_globals_and_init();
@@ -561,6 +598,7 @@ int main(void) {
     test_arrays();
     test_slices();
     test_structs();
+    test_methods();
 
     printf("ir tests passed\n");
     return 0;

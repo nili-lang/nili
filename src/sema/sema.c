@@ -14,6 +14,12 @@ typedef struct {
     bool is_len;
     // a struct name, type holds the struct
     bool is_type;
+    // methods have the struct they belong to as owner and are only found through it
+    Type owner;
+    bool has_self;
+    bool self_mutable;
+    // the declaration of a user function or method
+    AstStmt *decl;
     Type type;
     Type return_type;
     Type *param_types;
@@ -53,10 +59,22 @@ static bool same_name(Token a, Token b) {
 
 static Symbol *scope_find(Scope *scope, Token name) {
     for (size_t i = 0; i < scope->count; i++) {
-        if (same_name(scope->symbols[i].name, name))
+        if (scope->symbols[i].owner == TYPE_UNKNOWN && same_name(scope->symbols[i].name, name))
             return &scope->symbols[i];
     }
 
+    return NULL;
+}
+
+// methods live in the outermost scope next to the builtins
+static Symbol *find_method(Scope *scope, Type owner, Token name) {
+    while (scope->parent)
+        scope = scope->parent;
+
+    for (size_t i = 0; i < scope->count; i++) {
+        if (scope->symbols[i].owner == owner && same_name(scope->symbols[i].name, name))
+            return &scope->symbols[i];
+    }
     return NULL;
 }
 
@@ -68,6 +86,23 @@ static Symbol *lookup(Scope *scope, Token name) {
     }
 
     return NULL;
+}
+
+static Symbol *scope_push(Sema *sema, Scope *scope, Symbol symbol) {
+    if (scope->count == scope->capacity) {
+        size_t new_cap = scope->capacity == 0 ? 8 : scope->capacity * 2;
+        Symbol *grown = realloc(scope->symbols, new_cap * sizeof(Symbol));
+        if (!grown) {
+            set_error(sema, symbol.name.line, symbol.name.column, "out of memory");
+            return NULL;
+        }
+
+        scope->symbols = grown;
+        scope->capacity = new_cap;
+    }
+
+    scope->symbols[scope->count] = symbol;
+    return &scope->symbols[scope->count++];
 }
 
 static Symbol *scope_add_symbol(Sema *sema, Scope *scope, Symbol symbol) {
@@ -83,20 +118,7 @@ static Symbol *scope_add_symbol(Sema *sema, Scope *scope, Symbol symbol) {
         return NULL;
     }
 
-    if (scope->count == scope->capacity) {
-        size_t new_cap = scope->capacity == 0 ? 8 : scope->capacity * 2;
-        Symbol *grown = realloc(scope->symbols, new_cap * sizeof(Symbol));
-        if (!grown) {
-            set_error(sema, symbol.name.line, symbol.name.column, "out of memory");
-            return NULL;
-        }
-
-        scope->symbols = grown;
-        scope->capacity = new_cap;
-    }
-
-    scope->symbols[scope->count] = symbol;
-    return &scope->symbols[scope->count++];
+    return scope_push(sema, scope, symbol);
 }
 
 static bool scope_add(Sema *sema, Scope *scope, Token name, bool is_mutable, Type type) {
@@ -202,6 +224,7 @@ static bool check_int_literal(Sema *sema, AstExpr *expr, Type expected, bool neg
 static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected);
 static bool check_value(Sema *sema, Scope *scope, AstExpr *value, Type expected);
 static bool check_field(Sema *sema, Scope *scope, AstExpr *expr, bool base_checked);
+static bool check_place(Sema *sema, Scope *scope, AstExpr *target, bool for_method);
 
 static bool check_unary(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
     AstExpr *operand = expr->as.unary.operand;
@@ -283,11 +306,52 @@ static bool check_binary(Sema *sema, Scope *scope, AstExpr *expr, Type expected)
     return true;
 }
 
+// value.method() or Struct.method(), the method's symbol goes to out
+static bool check_method_callee(Sema *sema, Scope *scope, AstExpr *callee, Symbol **out) {
+    AstExpr *base = callee->as.field.base;
+    Token name = callee->as.field.name;
+    Symbol *type_symbol = base->kind == AST_EXPR_IDENT ? lookup(scope, base->as.ident.name) : NULL;
+    bool is_static = type_symbol && type_symbol->is_type;
+
+    if (!is_static && !check_expr(sema, scope, base, TYPE_UNKNOWN))
+        return false;
+
+    Type owner = is_static ? type_symbol->type : base->type;
+    Symbol *method = type_kind(owner) == TYPE_KIND_STRUCT ? find_method(scope, owner, name) : NULL;
+    if (!method) {
+        set_error(sema, name.line, name.column, "no method '%.*s' in %s", (int)name.length, name.start, type_name(owner));
+        return false;
+    }
+
+    if (is_static && method->has_self) {
+        set_error(sema, name.line, name.column, "method '%.*s' needs a %s value to call it on",
+                  (int)name.length, name.start, type_name(owner));
+        return false;
+    }
+
+    if (!is_static && !method->has_self) {
+        set_error(sema, name.line, name.column, "method '%.*s' has no self, call it as %s.%.*s",
+                  (int)name.length, name.start, type_name(owner), (int)name.length, name.start);
+        return false;
+    }
+
+    // a mut self method changes the receiver, so it has to be a mutable place
+    if (method->self_mutable && !check_place(sema, scope, base, true))
+        return false;
+
+    callee->type = TYPE_FUNC;
+    *out = method;
+    return true;
+}
+
 static bool check_call(Sema *sema, Scope *scope, AstExpr *expr) {
     AstExpr *callee = expr->as.call.callee;
     Symbol *symbol = callee->kind == AST_EXPR_IDENT ? lookup(scope, callee->as.ident.name) : NULL;
 
-    if (symbol && symbol->type == TYPE_FUNC) {
+    if (callee->kind == AST_EXPR_FIELD) {
+        if (!check_method_callee(sema, scope, callee, &symbol))
+            return false;
+    } else if (symbol && symbol->type == TYPE_FUNC) {
         callee->type = TYPE_FUNC;
     } else {
         if (!check_expr(sema, scope, callee, TYPE_UNKNOWN))
@@ -295,6 +359,8 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr) {
         set_error(sema, callee->line, callee->column, "only functions can be called");
         return false;
     }
+
+    expr->as.call.target = symbol->decl;
 
     if (symbol->is_len) {
         if (expr->as.call.arg_count != 1) {
@@ -668,6 +734,7 @@ static bool stmt_returns(const Sema *sema, const AstStmt *stmt) {
         case AST_STMT_VAR_DECL:
         case AST_STMT_FUNC_DECL:
         case AST_STMT_STRUCT_DECL:
+        case AST_STMT_IMPL:
             return false;
     }
 
@@ -727,13 +794,14 @@ static bool check_var_decl(Sema *sema, Scope *scope, AstStmt *stmt) {
 }
 
 // a place is a mutable variable or an element or field inside one
-static bool check_place(Sema *sema, Scope *scope, AstExpr *target) {
+// for_method is set for the receiver of a mut self method, it only changes the messages
+static bool check_place(Sema *sema, Scope *scope, AstExpr *target, bool for_method) {
     if (target->kind == AST_EXPR_FIELD)
-        return check_place(sema, scope, target->as.field.base) && check_field(sema, scope, target, true);
+        return check_place(sema, scope, target->as.field.base, for_method) && check_field(sema, scope, target, true);
 
     if (target->kind == AST_EXPR_INDEX) {
         AstExpr *base = target->as.index.base;
-        if (!check_place(sema, scope, base) || !check_index(sema, scope, target, true))
+        if (!check_place(sema, scope, base, for_method) || !check_index(sema, scope, target, true))
             return false;
 
         if (type_kind(base->type) == TYPE_KIND_SLICE) {
@@ -744,7 +812,8 @@ static bool check_place(Sema *sema, Scope *scope, AstExpr *target) {
     }
 
     if (target->kind != AST_EXPR_IDENT) {
-        set_error(sema, target->line, target->column, "invalid assignment target");
+        set_error(sema, target->line, target->column,
+                  for_method ? "a mut method needs a variable it can change" : "invalid assignment target");
         return false;
     }
 
@@ -767,7 +836,9 @@ static bool check_place(Sema *sema, Scope *scope, AstExpr *target) {
     }
 
     if (!symbol->is_mutable) {
-        set_error(sema, name.line, name.column, "cannot assign to immutable '%.*s'", (int)name.length, name.start);
+        set_error(sema, name.line, name.column,
+                  for_method ? "cannot call a mut method on immutable '%.*s'" : "cannot assign to immutable '%.*s'",
+                  (int)name.length, name.start);
         return false;
     }
 
@@ -779,7 +850,7 @@ static bool check_place(Sema *sema, Scope *scope, AstExpr *target) {
 static bool check_assign(Sema *sema, Scope *scope, AstStmt *stmt) {
     AstExpr *target = stmt->as.assign.target;
 
-    if (!check_place(sema, scope, target))
+    if (!check_place(sema, scope, target, false))
         return false;
 
     if (stmt->as.assign.op != TOKEN_EQUAL && !is_numeric(target->type)) {
@@ -790,17 +861,17 @@ static bool check_assign(Sema *sema, Scope *scope, AstStmt *stmt) {
     return check_value(sema, scope, stmt->as.assign.value, target->type);
 }
 
-static bool check_func_body(Sema *sema, Scope *scope, AstStmt *stmt) {
-    Symbol *func_sym = lookup(scope, stmt->as.func_decl.name);
-    Type return_type = func_sym ? func_sym->return_type : TYPE_VOID;
-
+static bool check_func_body(Sema *sema, Scope *scope, AstStmt *stmt, Symbol *func_sym) {
+    Type return_type = func_sym->return_type;
     Scope params = {.parent = scope};
     bool ok = true;
 
+    if (stmt->as.func_decl.has_self)
+        ok = scope_add(sema, &params, stmt->as.func_decl.self_name, stmt->as.func_decl.self_mutable, func_sym->owner);
+
     for (size_t i = 0; ok && i < stmt->as.func_decl.param_count; i++) {
         AstParam param = stmt->as.func_decl.params[i];
-        Type type = func_sym ? func_sym->param_types[i] : TYPE_UNKNOWN;
-        ok = scope_add(sema, &params, param.name, false, type);
+        ok = scope_add(sema, &params, param.name, false, func_sym->param_types[i]);
     }
 
     if (ok)
@@ -924,6 +995,9 @@ static bool check_block(Sema *sema, Scope *scope, AstStmt *stmt, Type current_re
             Token name = inner->as.struct_decl.name;
             set_error(sema, name.line, name.column, "structs can only be declared at top level");
             ok = false;
+        } else if (inner->kind == AST_STMT_IMPL) {
+            set_error(sema, inner->line, inner->column, "impl blocks can only be at top level");
+            ok = false;
         } else {
             ok = check_stmt(sema, &block, inner, current_return);
         }
@@ -939,7 +1013,16 @@ static bool check_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current_ret
             return check_var_decl(sema, scope, stmt);
 
         case AST_STMT_FUNC_DECL:
-            return check_func_body(sema, scope, stmt);
+            return check_func_body(sema, scope, stmt, lookup(scope, stmt->as.func_decl.name));
+
+        case AST_STMT_IMPL:
+            for (size_t i = 0; i < stmt->as.impl.count; i++) {
+                AstStmt *method = stmt->as.impl.methods[i];
+                Symbol *symbol = find_method(scope, method->as.func_decl.owner, method->as.func_decl.name);
+                if (!check_func_body(sema, scope, method, symbol))
+                    return false;
+            }
+            return true;
 
         // declare_structs already did all the work
         case AST_STMT_STRUCT_DECL:
@@ -1104,63 +1187,121 @@ static bool declare_structs(Sema *sema, Scope *globals, AstProgram *program) {
     return true;
 }
 
-// functions are collected first so they can be called before they appear
+// resolves the parameter and return types into a symbol for the function or method
+static bool declare_signature(Sema *sema, Scope *globals, AstStmt *stmt, Symbol *out) {
+    Token name = stmt->as.func_decl.name;
+    Type return_type = TYPE_VOID;
+
+    if (stmt->as.func_decl.has_return_type &&
+        !resolve_type(sema, globals, stmt->as.func_decl.return_type, &return_type))
+        return false;
+    stmt->as.func_decl.resolved_return = return_type;
+
+    size_t param_count = stmt->as.func_decl.param_count;
+    Type *param_types = NULL;
+    if (param_count > 0 && !(param_types = malloc(param_count * sizeof(Type)))) {
+        set_error(sema, name.line, name.column, "out of memory");
+        return false;
+    }
+
+    for (size_t p = 0; p < param_count; p++) {
+        if (!resolve_type(sema, globals, stmt->as.func_decl.params[p].type, &param_types[p])) {
+            free(param_types);
+            return false;
+        }
+        stmt->as.func_decl.params[p].resolved_type = param_types[p];
+    }
+
+    *out = (Symbol){
+        .name = name,
+        .type = TYPE_FUNC,
+        .return_type = return_type,
+        .param_types = param_types,
+        .param_count = param_count,
+        .owner = stmt->as.func_decl.owner,
+        .has_self = stmt->as.func_decl.has_self,
+        .self_mutable = stmt->as.func_decl.self_mutable,
+        .decl = stmt
+    };
+    return true;
+}
+
+static bool declare_func(Sema *sema, Scope *builtins, Scope *globals, AstStmt *stmt) {
+    Token name = stmt->as.func_decl.name;
+    bool is_builtin = scope_find(builtins, name) != NULL;
+
+    if (stmt->as.func_decl.is_ikwid && !is_builtin) {
+        set_error(sema, name.line, name.column, "ikwid func '%.*s' overrides nothing", (int)name.length, name.start);
+        return false;
+    }
+
+    if (stmt->as.func_decl.is_ikwid && name.length == 5 && memcmp(name.start, "panic", 5) == 0)
+        sema->panic_overridden = true;
+
+    if (!stmt->as.func_decl.is_ikwid && is_builtin) {
+        set_error(sema, name.line, name.column, "'%.*s' is a builtin, use ikwid func to override", (int)name.length, name.start);
+        return false;
+    }
+
+    Symbol symbol;
+    if (!declare_signature(sema, globals, stmt, &symbol))
+        return false;
+
+    if (!scope_add_symbol(sema, globals, symbol)) {
+        free(symbol.param_types);
+        return false;
+    }
+    return true;
+}
+
+static bool declare_methods(Sema *sema, Scope *builtins, Scope *globals, AstStmt *impl, uint32_t *next_id) {
+    Token type_name_token = impl->as.impl.name;
+    Symbol *owner = lookup(globals, type_name_token);
+
+    if (!owner || !owner->is_type) {
+        set_error(sema, type_name_token.line, type_name_token.column, "unknown struct '%.*s'",
+                  (int)type_name_token.length, type_name_token.start);
+        return false;
+    }
+
+    for (size_t i = 0; i < impl->as.impl.count; i++) {
+        AstStmt *method = impl->as.impl.methods[i];
+        Token name = method->as.func_decl.name;
+        method->as.func_decl.owner = owner->type;
+        method->as.func_decl.id = (*next_id)++;
+
+        if (find_method(globals, owner->type, name)) {
+            set_error(sema, name.line, name.column, "method '%.*s' is already declared for %s",
+                      (int)name.length, name.start, type_name(owner->type));
+            return false;
+        }
+
+        Symbol symbol;
+        if (!declare_signature(sema, globals, method, &symbol))
+            return false;
+
+        // methods never clash with plain names, find_method already ruled out a second one
+        if (!scope_push(sema, builtins, symbol)) {
+            free(symbol.param_types);
+            return false;
+        }
+    }
+    return true;
+}
+
+// functions are collected first so they can be called before they appear.
+// ids follow the source, which is also the order lowering puts them in
 static bool declare_funcs(Sema *sema, Scope *builtins, Scope *globals, AstProgram *program) {
+    uint32_t next_id = 0;
+
     for (size_t i = 0; i < program->count; i++) {
         AstStmt *stmt = program->stmts[i];
-        if (stmt->kind != AST_STMT_FUNC_DECL)
-            continue;
 
-        Token name = stmt->as.func_decl.name;
-        bool is_builtin = scope_find(builtins, name) != NULL;
-
-        if (stmt->as.func_decl.is_ikwid && !is_builtin) {
-            set_error(sema, name.line, name.column, "ikwid func '%.*s' overrides nothing", (int)name.length, name.start);
-            return false;
-        }
-
-        if (stmt->as.func_decl.is_ikwid && name.length == 5 && memcmp(name.start, "panic", 5) == 0)
-            sema->panic_overridden = true;
-
-        if (!stmt->as.func_decl.is_ikwid && is_builtin) {
-            set_error(sema, name.line, name.column, "'%.*s' is a builtin, use ikwid func to override", (int)name.length, name.start);
-            return false;
-        }
-
-        Type return_type = TYPE_VOID;
-        if (stmt->as.func_decl.has_return_type &&
-            !resolve_type(sema, globals, stmt->as.func_decl.return_type, &return_type))
-            return false;
-        stmt->as.func_decl.resolved_return = return_type;
-
-        size_t param_count = stmt->as.func_decl.param_count;
-        Type *param_types = NULL;
-        if (param_count > 0) {
-            param_types = malloc(param_count * sizeof(Type));
-            if (!param_types) {
-                set_error(sema, name.line, name.column, "out of memory");
+        if (stmt->kind == AST_STMT_FUNC_DECL) {
+            stmt->as.func_decl.id = next_id++;
+            if (!declare_func(sema, builtins, globals, stmt))
                 return false;
-            }
-
-            for (size_t p = 0; p < param_count; p++) {
-                if (!resolve_type(sema, globals, stmt->as.func_decl.params[p].type, &param_types[p])) {
-                    free(param_types);
-                    return false;
-                }
-                stmt->as.func_decl.params[p].resolved_type = param_types[p];
-            }
-        }
-
-        Symbol sym = {
-            .name = name,
-            .type = TYPE_FUNC,
-            .return_type = return_type,
-            .param_types = param_types,
-            .param_count = param_count
-        };
-
-        if (!scope_add_symbol(sema, globals, sym)) {
-            free(param_types);
+        } else if (stmt->kind == AST_STMT_IMPL && !declare_methods(sema, builtins, globals, stmt, &next_id)) {
             return false;
         }
     }

@@ -123,6 +123,8 @@ typedef struct {
 
 typedef struct {
     Token name;
+    // methods get a made up name like Point.len, owned here
+    char *owned_name;
     bool is_init;
     Type return_type;
     // where the function is declared, for panics that belong to the whole function

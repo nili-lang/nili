@@ -331,6 +331,57 @@ static void test_structs(void) {
                  "cannot assign through a slice, slices are read only");
 }
 
+static void test_methods(void) {
+    const char *point = "struct P { x: int } impl P { func get(self) -> int { return self.x; } "
+                        "func set(mut self, v: int) { self.x = v; } func zero() -> P { return P { x: 0 }; } "
+                        "func len(self) -> int { return 1; } } ";
+    char source[512];
+
+    const char *ok[] = {
+        "mut p = P.zero(); p.set(2); n: int = p.get() + p.len() + len([1]);",
+        "func f() -> int { return P.zero().get(); }",
+        "mut ps = [P.zero(); 2]; ps[1].set(3); struct W { p: P } mut w = W { p: P.zero() }; w.p.set(1);",
+        "func get() -> int { return 2; } n = get();"
+    };
+    for (size_t i = 0; i < 4; i++) {
+        snprintf(source, sizeof(source), "%s%s", point, ok[i]);
+        expect_ok(source);
+    }
+
+    const char *bad[] = {
+        "p = P.zero(); p.set(1);",
+        "P.zero().set(1);",
+        "p = P.zero(); n = p.nope();",
+        "n = P.get();",
+        "p = P.zero(); q = p.zero();",
+        "x = 1; y = x.get();",
+        "mut p = P.zero(); p.set(true);",
+        "impl P { func get(self) -> int { return 0; } }",
+        "impl Q { func a() { } }",
+        "func f() { impl P { } }",
+        "impl P { func bad(self) { self.x = 1; } }",
+        "impl P { func bad() -> int { return self.x; } }"
+    };
+    const char *messages[] = {
+        "cannot call a mut method on immutable 'p'",
+        "a mut method needs a variable it can change",
+        "no method 'nope' in P",
+        "method 'get' needs a P value to call it on",
+        "method 'zero' has no self, call it as P.zero",
+        "no method 'get' in int",
+        "expected int, found bool",
+        "method 'get' is already declared for P",
+        "unknown struct 'Q'",
+        "impl blocks can only be at top level",
+        "cannot assign to immutable 'self'",
+        "undefined name 'self'"
+    };
+    for (size_t i = 0; i < 12; i++) {
+        snprintf(source, sizeof(source), "%s%s", point, bad[i]);
+        expect_error(source, messages[i]);
+    }
+}
+
 static void test_error_position(void) {
     Sema sema;
     assert(!check_source("a = 1;\nprint(b);", &sema));
@@ -359,6 +410,7 @@ int main(void) {
     test_arrays();
     test_slices();
     test_structs();
+    test_methods();
     test_error_position();
 
     printf("sema tests passed\n");

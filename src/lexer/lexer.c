@@ -92,6 +92,7 @@ static const struct {
     {"for", TOKEN_KW_FOR},
     {"in", TOKEN_KW_IN},
     {"struct", TOKEN_KW_STRUCT},
+    {"impl", TOKEN_KW_IMPL},
     {"int", TOKEN_TYPE_INT},
     {"uint", TOKEN_TYPE_UINT},
     {"float", TOKEN_TYPE_FLOAT},

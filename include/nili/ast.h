@@ -84,6 +84,8 @@ struct AstExpr {
             AstExpr *callee;
             AstExpr **args;
             size_t arg_count;
+            // set by sema, the called function or method, null for builtins
+            AstStmt *target;
         } call;
 
         struct {
@@ -143,6 +145,7 @@ typedef enum {
     AST_STMT_VAR_DECL,
     AST_STMT_FUNC_DECL,
     AST_STMT_STRUCT_DECL,
+    AST_STMT_IMPL,
     AST_STMT_IF,
     AST_STMT_WHILE,
     AST_STMT_FOR,
@@ -175,6 +178,10 @@ struct AstStmt {
         struct {
             bool is_ikwid;
             bool has_return_type;
+            // methods only: `self` takes a copy, `mut self` the caller's value
+            bool has_self;
+            bool self_mutable;
+            Token self_name;
             Token name;
             AstParam *params;
             size_t param_count;
@@ -182,7 +189,16 @@ struct AstStmt {
             AstStmt *body;
             // set by sema, void when there is no return type
             Type resolved_return;
+            // set by sema: functions and methods are numbered in source order, and the struct of a method
+            uint32_t id;
+            Type owner;
         } func_decl;
+
+        struct {
+            Token name;
+            AstStmt **methods;
+            size_t count;
+        } impl;
 
         struct {
             Token name;

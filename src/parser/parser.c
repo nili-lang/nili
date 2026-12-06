@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static void set_error(Parser *parser, Token token, const char *message) {
     if (parser->had_error)
@@ -684,6 +685,26 @@ static bool add_param(Parser *parser, AstParam **params, size_t *count, size_t *
     return true;
 }
 
+static bool is_self(Token token) {
+    return token.type == TOKEN_IDENTIFIER && token.length == 4 && memcmp(token.start, "self", 4) == 0;
+}
+
+// a method may start with `self` or `mut self`, stmt keeps which one
+static bool parse_self(Parser *parser, AstStmt *stmt) {
+    bool is_mutable = check(parser, TOKEN_KW_MUT) && is_self(parser->next);
+    if (!is_mutable && !is_self(parser->current))
+        return true;
+
+    if (is_mutable)
+        advance_token(parser);
+    stmt->as.func_decl.has_self = true;
+    stmt->as.func_decl.self_mutable = is_mutable;
+    stmt->as.func_decl.self_name = parser->current;
+    advance_token(parser);
+
+    return check(parser, TOKEN_RIGHT_PAREN) || consume(parser, TOKEN_COMMA, "expected ',' or ')' after self");
+}
+
 // reads `name: type, ...` up to and including the closing paren
 static bool parse_params(Parser *parser, AstParam **out_params, size_t *out_count) {
     AstParam *params = NULL;
@@ -774,41 +795,73 @@ fail:
     return NULL;
 }
 
-static AstStmt *parse_func_decl(Parser *parser, bool is_ikwid, Token start_tok) {
+// the statement is made first so a method can note its self parameter in it
+static AstStmt *parse_func_decl(Parser *parser, bool is_ikwid, bool is_method, Token start_tok) {
     if (!consume(parser, TOKEN_IDENTIFIER, "expected function name"))
         return NULL;
 
-    Token name = parser->previous;
-    AstParam *params = NULL;
-    size_t param_count = 0;
-
-    if (!consume(parser, TOKEN_LEFT_PAREN, "expected '(' after function name") ||
-        !parse_params(parser, &params, &param_count))
+    AstStmt *stmt = alloc_stmt(parser, AST_STMT_FUNC_DECL, start_tok);
+    if (!stmt)
         return NULL;
-
-    AstType *return_type = NULL;
-    AstStmt *body = NULL;
-    AstStmt *stmt = NULL;
-
-    if ((!match(parser, TOKEN_ARROW) || (return_type = parse_type(parser))) &&
-        consume(parser, TOKEN_LEFT_BRACE, "expected '{' before function body") &&
-        (body = parse_block(parser)))
-        stmt = alloc_stmt(parser, AST_STMT_FUNC_DECL, start_tok);
-
-    if (!stmt) {
-        free_params(params, param_count);
-        ast_type_free(return_type);
-        ast_stmt_free(body);
-        return NULL;
-    }
 
     stmt->as.func_decl.is_ikwid = is_ikwid;
-    stmt->as.func_decl.has_return_type = return_type != NULL;
-    stmt->as.func_decl.name = name;
-    stmt->as.func_decl.params = params;
-    stmt->as.func_decl.param_count = param_count;
-    stmt->as.func_decl.return_type = return_type;
-    stmt->as.func_decl.body = body;
+    stmt->as.func_decl.name = parser->previous;
+
+    bool ok = consume(parser, TOKEN_LEFT_PAREN, "expected '(' after function name") &&
+              (!is_method || parse_self(parser, stmt)) &&
+              parse_params(parser, &stmt->as.func_decl.params, &stmt->as.func_decl.param_count);
+
+    if (ok && match(parser, TOKEN_ARROW))
+        ok = (stmt->as.func_decl.return_type = parse_type(parser)) != NULL;
+    stmt->as.func_decl.has_return_type = stmt->as.func_decl.return_type != NULL;
+
+    ok = ok && consume(parser, TOKEN_LEFT_BRACE, "expected '{' before function body") &&
+         (stmt->as.func_decl.body = parse_block(parser)) != NULL;
+
+    if (!ok) {
+        ast_stmt_free(stmt);
+        return NULL;
+    }
+    return stmt;
+}
+
+// impl Name { func ... }
+static AstStmt *parse_impl(Parser *parser, Token start_tok) {
+    if (!consume(parser, TOKEN_IDENTIFIER, "expected struct name after 'impl'"))
+        return NULL;
+
+    AstStmt *stmt = alloc_stmt(parser, AST_STMT_IMPL, start_tok);
+    if (!stmt)
+        return NULL;
+    stmt->as.impl.name = parser->previous;
+
+    size_t capacity = 0;
+    bool ok = consume(parser, TOKEN_LEFT_BRACE, "expected '{' after impl name");
+
+    while (ok && !check(parser, TOKEN_RIGHT_BRACE)) {
+        AstStmt *method = NULL;
+        ok = consume(parser, TOKEN_KW_FUNC, "expected 'func' in impl block") &&
+             (method = parse_func_decl(parser, false, true, parser->previous)) != NULL;
+
+        if (ok && stmt->as.impl.count == capacity) {
+            AstStmt **grown = grow_array(stmt->as.impl.methods, sizeof(AstStmt *), &capacity);
+            if (!grown) {
+                set_error(parser, start_tok, "out of memory");
+                ast_stmt_free(method);
+                ok = false;
+            } else {
+                stmt->as.impl.methods = grown;
+            }
+        }
+
+        if (ok)
+            stmt->as.impl.methods[stmt->as.impl.count++] = method;
+    }
+
+    if (!ok || !consume(parser, TOKEN_RIGHT_BRACE, "expected '}' after impl block")) {
+        ast_stmt_free(stmt);
+        return NULL;
+    }
     return stmt;
 }
 
@@ -1023,14 +1076,17 @@ static AstStmt *parse_statement(Parser *parser) {
         Token start_tok = parser->previous;
         if (!consume(parser, TOKEN_KW_FUNC, "expected 'func' after 'ikwid'"))
             return NULL;
-        return parse_func_decl(parser, true, start_tok);
+        return parse_func_decl(parser, true, false, start_tok);
     }
 
     if (match(parser, TOKEN_KW_FUNC))
-        return parse_func_decl(parser, false, parser->previous);
+        return parse_func_decl(parser, false, false, parser->previous);
 
     if (match(parser, TOKEN_KW_STRUCT))
         return parse_struct_decl(parser, parser->previous);
+
+    if (match(parser, TOKEN_KW_IMPL))
+        return parse_impl(parser, parser->previous);
 
     if (match(parser, TOKEN_KW_MUT))
         return parse_var_decl(parser, true, parser->previous);

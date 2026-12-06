@@ -492,6 +492,52 @@ static void test_structs(void) {
     }
 }
 
+static void test_impl(void) {
+    const char *source = "impl P { func a(self) { } func b(mut self, x: int) -> int { return x; } func c() { } }";
+
+    Lexer lexer;
+    lexer_init(&lexer, source);
+    Parser parser;
+    parser_init(&parser, &lexer);
+    AstProgram *program = parser_parse(&parser);
+    assert(program != NULL);
+
+    AstStmt *impl = program->stmts[0];
+    assert(impl->kind == AST_STMT_IMPL && impl->as.impl.count == 3);
+    assert_token_text(impl->as.impl.name, "P");
+
+    AstStmt *a = impl->as.impl.methods[0];
+    AstStmt *b = impl->as.impl.methods[1];
+    AstStmt *c = impl->as.impl.methods[2];
+    assert(a->as.func_decl.has_self && !a->as.func_decl.self_mutable && a->as.func_decl.param_count == 0);
+    assert(b->as.func_decl.has_self && b->as.func_decl.self_mutable && b->as.func_decl.param_count == 1);
+    assert(!c->as.func_decl.has_self);
+    ast_program_free(program);
+
+    // self is only special as the first parameter of a method
+    const char *bad[] = {"impl { }", "impl P func a() { } }", "impl P { x = 1; }", "impl P { func a(self x) { } }",
+                         "func f(self) { }"};
+    const char *messages[] = {
+        "expected struct name after 'impl'",
+        "expected '{' after impl name",
+        "expected 'func' in impl block",
+        "expected ',' or ')' after self",
+        "expected ':' after parameter name"
+    };
+
+    for (size_t i = 0; i < 5; i++) {
+        Lexer l;
+        lexer_init(&l, bad[i]);
+        Parser p;
+        parser_init(&p, &l);
+        assert(parser_parse(&p) == NULL);
+        if (strcmp(p.error_message, messages[i]) != 0) {
+            fprintf(stderr, "expected '%s', got '%s'\n", messages[i], p.error_message);
+            assert(0);
+        }
+    }
+}
+
 static void test_ast_print(void) {
     const char *source =
         "mut x: int = 1 + 2;\n"
@@ -552,6 +598,7 @@ int main(void) {
     test_arrays();
     test_slices();
     test_structs();
+    test_impl();
     test_ast_print();
 
     printf("parser tests passed\n");
