@@ -517,6 +517,29 @@ static void test_slices(void) {
     );
 }
 
+static void test_structs(void) {
+    expect_ir(
+        "struct P { x: int, y: int } func f(a: int) -> int { mut p = P { y: a, x: 2 }; p.y += 1; return p.x; }",
+        "func f(int) -> int\n"
+        "  slot a: int\n"
+        "  slot p: P\n"
+        "bb0:\n"
+        "  store a, arg0\n"
+        "  %0: int = load a\n"
+        "  %1: P = struct 2, %0\n"
+        "  store p, %1\n"
+        "  %2: *P = addr p\n"
+        "  %3: *int = field %2, 1\n"
+        "  %4: int = read %3\n"
+        "  %5: int = add %4, 1\n"
+        "  write %3, %5\n"
+        "  %6: *P = addr p\n"
+        "  %7: *int = field %6, 0\n"
+        "  %8: int = read %7\n"
+        "  ret %8\n"
+    );
+}
+
 int main(void) {
     test_return_constant();
     test_globals_and_init();
@@ -537,6 +560,7 @@ int main(void) {
     test_panic_call();
     test_arrays();
     test_slices();
+    test_structs();
 
     printf("ir tests passed\n");
     return 0;

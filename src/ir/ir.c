@@ -59,7 +59,9 @@ static const char *op_name(IrOp op) {
         case IR_INDEX: return "index";
         case IR_READ: return "read";
         case IR_WRITE: return "write";
+        case IR_FIELD: return "field";
         case IR_ARRAY: return "array";
+        case IR_STRUCT: return "struct";
         case IR_FILL: return "fill";
         case IR_SLICE: return "slice";
         case IR_LEN: return "len";
@@ -181,6 +183,7 @@ static void print_instr(FILE *out, const IrModule *module, const IrFunction *fun
         case IR_GT:
         case IR_GE:
         case IR_INDEX:
+        case IR_FIELD:
         case IR_WRITE:
             fputc(' ', out);
             print_operand(out, instr->a);
@@ -214,6 +217,7 @@ static void print_instr(FILE *out, const IrModule *module, const IrFunction *fun
             break;
 
         case IR_ARRAY:
+        case IR_STRUCT:
             for (size_t i = 0; i < instr->arg_count; i++) {
                 fputs(i > 0 ? ", " : " ", out);
                 print_operand(out, instr->args[i]);

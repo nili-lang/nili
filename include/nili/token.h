@@ -30,6 +30,7 @@ typedef enum {
     TOKEN_KW_CONTINUE,
     TOKEN_KW_FOR,
     TOKEN_KW_IN,
+    TOKEN_KW_STRUCT,
 
     // Types
     TOKEN_TYPE_INT,

@@ -42,8 +42,17 @@ typedef enum {
     AST_EXPR_CAST,
     AST_EXPR_ARRAY,
     AST_EXPR_INDEX,
-    AST_EXPR_SLICE
+    AST_EXPR_SLICE,
+    AST_EXPR_STRUCT,
+    AST_EXPR_FIELD
 } AstExprKind;
+
+typedef struct {
+    Token name;
+    AstExpr *value;
+    // set by sema, the field's position in the declaration
+    uint32_t index;
+} AstFieldInit;
 
 struct AstExpr {
     AstExprKind kind;
@@ -101,6 +110,20 @@ struct AstExpr {
             AstExpr *start;
             AstExpr *end;
         } slice;
+
+        // Name { field: value, ... }
+        struct {
+            Token name;
+            AstFieldInit *fields;
+            size_t count;
+        } struct_lit;
+
+        struct {
+            AstExpr *base;
+            Token name;
+            // set by sema
+            uint32_t index;
+        } field;
     } as;
 };
 
@@ -111,9 +134,15 @@ typedef struct {
     Type resolved_type;
 } AstParam;
 
+typedef struct {
+    Token name;
+    AstType *type;
+} AstField;
+
 typedef enum {
     AST_STMT_VAR_DECL,
     AST_STMT_FUNC_DECL,
+    AST_STMT_STRUCT_DECL,
     AST_STMT_IF,
     AST_STMT_WHILE,
     AST_STMT_FOR,
@@ -154,6 +183,12 @@ struct AstStmt {
             // set by sema, void when there is no return type
             Type resolved_return;
         } func_decl;
+
+        struct {
+            Token name;
+            AstField *fields;
+            size_t count;
+        } struct_decl;
 
         struct {
             AstExpr *condition;

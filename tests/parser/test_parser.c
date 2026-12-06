@@ -426,6 +426,72 @@ static void test_slices(void) {
     assert(strcmp(p.error_message, "expected ']' after slice range") == 0);
 }
 
+static void test_structs(void) {
+    const char *source =
+        "struct P { x: int, tags: []str, }\n"
+        "struct E {}\n"
+        "p = P { x: 1, tags: t };\n"
+        "q = ps[0].pos.x;\n"
+        "if ok { p.x = 2; }\n"
+        "while f(P { x: 1 }) { }\n";
+
+    Lexer lexer;
+    lexer_init(&lexer, source);
+    Parser parser;
+    parser_init(&parser, &lexer);
+    AstProgram *program = parser_parse(&parser);
+    if (!program)
+        fprintf(stderr, "%s\n", parser.error_message);
+    assert(program != NULL);
+    assert(program->count == 6);
+
+    AstStmt *decl = program->stmts[0];
+    assert(decl->kind == AST_STMT_STRUCT_DECL && decl->as.struct_decl.count == 2);
+    assert_token_text(decl->as.struct_decl.fields[1].name, "tags");
+    assert(decl->as.struct_decl.fields[1].type->kind == AST_TYPE_SLICE);
+    assert(program->stmts[1]->as.struct_decl.count == 0);
+
+    AstExpr *literal = program->stmts[2]->as.var_decl.value;
+    assert(literal->kind == AST_EXPR_STRUCT && literal->as.struct_lit.count == 2);
+    assert_token_text(literal->as.struct_lit.fields[1].name, "tags");
+
+    AstExpr *field = program->stmts[3]->as.var_decl.value;
+    assert(field->kind == AST_EXPR_FIELD);
+    assert_token_text(field->as.field.name, "x");
+    assert(field->as.field.base->kind == AST_EXPR_FIELD);
+    assert(field->as.field.base->as.field.base->kind == AST_EXPR_INDEX);
+
+    // `ok {` in a header opens the body, inside call parens a literal is fine again
+    AstStmt *branch = program->stmts[4];
+    assert(branch->as.if_stmt.condition->kind == AST_EXPR_IDENT);
+    assert(branch->as.if_stmt.then_branch->as.block.stmts[0]->kind == AST_STMT_ASSIGN);
+    assert(program->stmts[5]->as.while_stmt.condition->as.call.args[0]->kind == AST_EXPR_STRUCT);
+    ast_program_free(program);
+
+    const char *bad[] = {"struct { }", "struct P x: int }", "struct P { x int }", "struct P { x: int y: int }",
+                         "p = P { x 1 };", "p = a.1;"};
+    const char *messages[] = {
+        "expected struct name",
+        "expected '{' after struct name",
+        "expected ':' after field name",
+        "expected '}' after struct fields",
+        "expected ':' after field name",
+        "expected field name after '.'"
+    };
+
+    for (size_t i = 0; i < 6; i++) {
+        Lexer l;
+        lexer_init(&l, bad[i]);
+        Parser p;
+        parser_init(&p, &l);
+        assert(parser_parse(&p) == NULL);
+        if (strcmp(p.error_message, messages[i]) != 0) {
+            fprintf(stderr, "expected '%s', got '%s'\n", messages[i], p.error_message);
+            assert(0);
+        }
+    }
+}
+
 static void test_ast_print(void) {
     const char *source =
         "mut x: int = 1 + 2;\n"
@@ -485,6 +551,7 @@ int main(void) {
     test_declarations_need_values();
     test_arrays();
     test_slices();
+    test_structs();
     test_ast_print();
 
     printf("parser tests passed\n");

@@ -1,0 +1,5 @@
+ada 3 13 7 10
+0 7 5 2 brave
+-1 4 2 4
+parens allow literals in conditions
+exit 0

@@ -50,6 +50,16 @@ void ast_expr_free(AstExpr *expr) {
             ast_expr_free(expr->as.slice.end);
             break;
 
+        case AST_EXPR_STRUCT:
+            for (size_t i = 0; i < expr->as.struct_lit.count; i++)
+                ast_expr_free(expr->as.struct_lit.fields[i].value);
+            free(expr->as.struct_lit.fields);
+            break;
+
+        case AST_EXPR_FIELD:
+            ast_expr_free(expr->as.field.base);
+            break;
+
         case AST_EXPR_INT:
         case AST_EXPR_FLOAT:
         case AST_EXPR_STRING:
@@ -70,6 +80,12 @@ void ast_stmt_free(AstStmt *stmt) {
         case AST_STMT_VAR_DECL:
             ast_type_free(stmt->as.var_decl.type);
             ast_expr_free(stmt->as.var_decl.value);
+            break;
+
+        case AST_STMT_STRUCT_DECL:
+            for (size_t i = 0; i < stmt->as.struct_decl.count; i++)
+                ast_type_free(stmt->as.struct_decl.fields[i].type);
+            free(stmt->as.struct_decl.fields);
             break;
 
         case AST_STMT_FUNC_DECL:
@@ -228,6 +244,25 @@ static void print_expr(FILE *out, const AstExpr *expr, int depth) {
                 print_expr(out, expr->as.slice.end, depth + 1);
             break;
 
+        case AST_EXPR_STRUCT:
+            fputs("struct ", out);
+            print_token(out, expr->as.struct_lit.name);
+            fputc('\n', out);
+            for (size_t i = 0; i < expr->as.struct_lit.count; i++) {
+                print_indent(out, depth + 1);
+                print_token(out, expr->as.struct_lit.fields[i].name);
+                fputs(":\n", out);
+                print_expr(out, expr->as.struct_lit.fields[i].value, depth + 2);
+            }
+            break;
+
+        case AST_EXPR_FIELD:
+            fputs("field ", out);
+            print_token(out, expr->as.field.name);
+            fputc('\n', out);
+            print_expr(out, expr->as.field.base, depth + 1);
+            break;
+
         case AST_EXPR_CALL:
             fputs("call\n", out);
             print_expr(out, expr->as.call.callee, depth + 1);
@@ -250,6 +285,19 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
             }
             fputc('\n', out);
             print_expr(out, stmt->as.var_decl.value, depth + 1);
+            break;
+
+        case AST_STMT_STRUCT_DECL:
+            fputs("struct ", out);
+            print_token(out, stmt->as.struct_decl.name);
+            fputc('\n', out);
+            for (size_t i = 0; i < stmt->as.struct_decl.count; i++) {
+                print_indent(out, depth + 1);
+                print_token(out, stmt->as.struct_decl.fields[i].name);
+                fputs(": ", out);
+                print_type(out, stmt->as.struct_decl.fields[i].type);
+                fputc('\n', out);
+            }
             break;
 
         case AST_STMT_FUNC_DECL:

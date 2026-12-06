@@ -49,16 +49,7 @@ TypeKind type_kind(Type type) {
     return info ? info->kind : TYPE_KIND_BASIC;
 }
 
-// the same shape always gives the same index, so types compare with ==
-static Type intern(TypeInfo info) {
-    for (size_t i = 0; i < compound_count; i++) {
-        TypeInfo *other = &compounds[i];
-        if (other->kind == info.kind && other->elem == info.elem && other->length == info.length) {
-            free(info.name);
-            return (Type)(TYPE_FIRST_COMPOUND + i);
-        }
-    }
-
+static Type add_compound(TypeInfo info) {
     if (!info.name)
         return TYPE_UNKNOWN;
 
@@ -75,6 +66,20 @@ static Type intern(TypeInfo info) {
 
     compounds[compound_count] = info;
     return (Type)(TYPE_FIRST_COMPOUND + compound_count++);
+}
+
+// the same shape always gives the same index, so types compare with ==
+static Type intern(TypeInfo info) {
+    for (size_t i = 0; i < compound_count; i++) {
+        TypeInfo *other = &compounds[i];
+        if (other->kind == info.kind && other->kind != TYPE_KIND_STRUCT &&
+            other->elem == info.elem && other->length == info.length) {
+            free(info.name);
+            return (Type)(TYPE_FIRST_COMPOUND + i);
+        }
+    }
+
+    return add_compound(info);
 }
 
 static char *array_name(Type elem, uint64_t length) {
@@ -114,8 +119,32 @@ Type type_slice(Type elem) {
     return intern(info);
 }
 
-void type_reset(void) {
-    for (size_t i = 0; i < compound_count; i++)
-        free(compounds[i].name);
-    compound_count = 0;
+Type type_struct(Token name) {
+    TypeInfo info = {.kind = TYPE_KIND_STRUCT, .name = malloc(name.length + 1)};
+    if (info.name) {
+        memcpy(info.name, name.start, name.length);
+        info.name[name.length] = '\0';
+    }
+    return add_compound(info);
+}
+
+bool type_set_fields(Type type, const Token *names, const Type *types, size_t count) {
+    TypeInfo *info = &compounds[type - TYPE_FIRST_COMPOUND];
+    if (count == 0)
+        return true;
+
+    info->field_names = malloc(count * sizeof(Token));
+    info->field_types = malloc(count * sizeof(Type));
+    if (!info->field_names || !info->field_types) {
+        free(info->field_names);
+        free(info->field_types);
+        info->field_names = NULL;
+        info->field_types = NULL;
+        return false;
+    }
+
+    memcpy(info->field_names, names, count * sizeof(Token));
+    memcpy(info->field_types, types, count * sizeof(Type));
+    info->field_count = count;
+    return true;
 }

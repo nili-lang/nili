@@ -304,6 +304,33 @@ static void test_slices(void) {
     expect_error("func f(xs: []int) { } f([1, 2]);", "expected []int, found [int; 2]");
 }
 
+static void test_structs(void) {
+    expect_ok("struct P { x: int, y: uint } p = P { y: 1, x: -1 }; a: int = p.x; b: uint = p.y;");
+    expect_ok("func f(l: Line) -> P { return l.end; } struct Line { start: P, end: P } struct P { x: int }");
+    expect_ok("struct P { x: int } mut ps = [P { x: 1 }; 2]; ps[1].x += 2; s = ps[..]; n = s[0].x;");
+    expect_ok("struct Node { kids: []Node, id: int } leaves: [Node; 0] = []; n = Node { kids: leaves[..], id: 1 };");
+    expect_error("struct P { x: int } p = P { x: 1 }; p.x = 2;", "cannot assign to immutable 'p'");
+    expect_error("struct P { x: int } p = P { };", "missing field 'x' in P");
+    expect_error("struct P { x: int } p = P { x: 1, x: 2 };", "field 'x' is given twice");
+    expect_error("struct P { x: int } p = P { x: 1, z: 2 };", "no field 'z' in P");
+    expect_error("struct P { x: int } p = P { x: true };", "expected int, found bool");
+    expect_error("struct P { x: int } p = P { x: 1 }; y = p.z;", "no field 'z' in P");
+    expect_error("x = 1; y = x.z;", "int has no fields");
+    expect_error("p = Q { x: 1 };", "unknown struct 'Q'");
+    expect_error("struct P { x: int, x: int }", "field 'x' is already declared");
+    expect_error("struct P { q: Q } struct Q { ps: [P; 2] }", "struct 'P' contains itself");
+    expect_error("struct P { p: P }", "struct 'P' contains itself");
+    expect_error("struct P { x: Nope }", "unknown type 'Nope'");
+    expect_error("struct P { x: int } y = P;", "'P' is a type, not a value");
+    expect_error("struct P { x: int } P = 1;", "cannot assign to type 'P'");
+    expect_error("struct P { x: int } func P() { }", "'P' is already declared");
+    expect_error("func f() { struct P { x: int } }", "structs can only be declared at top level");
+    expect_error("struct P { x: int } a = P { x: 1 }; b = a == a;", "operator not supported for P");
+    expect_error("struct P { x: int } print(P { x: 1 });", "cannot print P");
+    expect_error("struct P { x: int } s = [P { x: 1 }][..]; mut t = s; t[0].x = 2;",
+                 "cannot assign through a slice, slices are read only");
+}
+
 static void test_error_position(void) {
     Sema sema;
     assert(!check_source("a = 1;\nprint(b);", &sema));
@@ -331,6 +358,7 @@ int main(void) {
     test_no_reads_before_declaration();
     test_arrays();
     test_slices();
+    test_structs();
     test_error_position();
 
     printf("sema tests passed\n");

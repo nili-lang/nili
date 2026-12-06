@@ -25,6 +25,7 @@ const char *token_type_name(TokenType type) {
         [TOKEN_KW_CONTINUE] = "KW_CONTINUE",
         [TOKEN_KW_FOR] = "KW_FOR",
         [TOKEN_KW_IN] = "KW_IN",
+        [TOKEN_KW_STRUCT] = "KW_STRUCT",
 
         [TOKEN_TYPE_INT] = "TYPE_INT",
         [TOKEN_TYPE_UINT] = "TYPE_UINT",

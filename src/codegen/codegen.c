@@ -55,6 +55,31 @@ static bool fail(Codegen *gen, const char *format, ...) {
 
 static void emit_check(Codegen *gen, const IrInstr *instr, LLVMValueRef failed, const char *message);
 
+static LLVMTypeRef llvm_type(Codegen *gen, Type type);
+
+// made once per module and found again by name, struct names are unique in a program
+static LLVMTypeRef struct_type(Codegen *gen, const TypeInfo *info) {
+    size_t length = strlen(info->name);
+    char *name = malloc(length + 6);
+    if (!name)
+        return LLVMVoidTypeInContext(gen->context);
+    memcpy(name, "nili.", 5);
+    memcpy(name + 5, info->name, length + 1);
+
+    LLVMTypeRef type = LLVMGetTypeByName2(gen->context, name);
+    if (!type) {
+        type = LLVMStructCreateNamed(gen->context, name);
+        LLVMTypeRef *fields = calloc(info->field_count + 1, sizeof(LLVMTypeRef));
+        for (size_t i = 0; fields && i < info->field_count; i++)
+            fields[i] = llvm_type(gen, info->field_types[i]);
+        LLVMStructSetBody(type, fields, (unsigned)info->field_count, false);
+        free(fields);
+    }
+
+    free(name);
+    return type;
+}
+
 static LLVMTypeRef llvm_type(Codegen *gen, Type type) {
     switch (type) {
         case TYPE_INT:
@@ -77,6 +102,8 @@ static LLVMTypeRef llvm_type(Codegen *gen, Type type) {
         return LLVMPointerTypeInContext(gen->context, 0);
     if (info && info->kind == TYPE_KIND_SLICE)
         return gen->slice_type;
+    if (info && info->kind == TYPE_KIND_STRUCT)
+        return struct_type(gen, info);
     return LLVMVoidTypeInContext(gen->context);
 }
 
@@ -445,7 +472,8 @@ static LLVMValueRef emit_slice(Codegen *gen, const IrInstr *instr, LLVMValueRef 
     return LLVMBuildInsertValue(builder, slice, LLVMBuildSub(builder, end, start, ""), 1, "");
 }
 
-static bool emit_array(Codegen *gen, const IrInstr *instr, LLVMValueRef *out) {
+// arrays and structs, item i goes to position i
+static bool emit_aggregate(Codegen *gen, const IrInstr *instr, LLVMValueRef *out) {
     LLVMValueRef array = LLVMGetPoison(llvm_type(gen, instr->dst.type));
     for (size_t i = 0; i < instr->arg_count; i++) {
         LLVMValueRef item;
@@ -729,8 +757,14 @@ static bool emit_instr(Codegen *gen, const IrFunction *func, const IrInstr *inst
             LLVMBuildStore(builder, b, a);
             break;
 
+        case IR_FIELD:
+            result = LLVMBuildStructGEP2(builder, llvm_type(gen, type_info(instr->a.type)->elem), a,
+                                         (unsigned)instr->b.as.int_value, "");
+            break;
+
         case IR_ARRAY:
-            if (!emit_array(gen, instr, &result))
+        case IR_STRUCT:
+            if (!emit_aggregate(gen, instr, &result))
                 return false;
             break;
 

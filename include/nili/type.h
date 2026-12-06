@@ -27,6 +27,7 @@ typedef enum {
     TYPE_KIND_ARRAY,
     // a read only view {ptr, len} into an array
     TYPE_KIND_SLICE,
+    TYPE_KIND_STRUCT,
     // only used inside the compiler for addresses in the ir
     TYPE_KIND_PTR
 } TypeKind;
@@ -36,6 +37,11 @@ typedef struct {
     char *name;
     Type elem;
     uint64_t length;
+
+    // structs only, the names point into the source
+    Token *field_names;
+    Type *field_types;
+    size_t field_count;
 } TypeInfo;
 
 const char *type_name(Type type);
@@ -50,7 +56,9 @@ Type type_array(Type elem, uint64_t length);
 Type type_ptr(Type elem);
 Type type_slice(Type elem);
 
-// forgets every compound type, sema calls it before checking a program
-void type_reset(void);
+// structs are told apart by declaration, not by shape, so each call makes a new type.
+// the fields come later because they may name structs declared further down
+Type type_struct(Token name);
+bool type_set_fields(Type type, const Token *names, const Type *types, size_t count);
 
 #endif

@@ -12,6 +12,8 @@ typedef struct {
     bool is_variadic;
     // len takes any array, so its argument is checked by hand
     bool is_len;
+    // a struct name, type holds the struct
+    bool is_type;
     Type type;
     Type return_type;
     Type *param_types;
@@ -108,9 +110,15 @@ static void scope_free(Scope *scope) {
     free(scope->symbols);
 }
 
-static bool resolve_name(Sema *sema, Token name, Type *out) {
+static bool resolve_name(Sema *sema, Scope *scope, Token name, Type *out) {
     if (type_from_token(name.type, out))
         return true;
+
+    Symbol *symbol = name.type == TOKEN_IDENTIFIER ? lookup(scope, name) : NULL;
+    if (symbol && symbol->is_type) {
+        *out = symbol->type;
+        return true;
+    }
 
     set_error(sema, name.line, name.column, "unknown type '%.*s'", (int)name.length, name.start);
     return false;
@@ -147,21 +155,21 @@ static bool array_length(Sema *sema, Token token, uint64_t *out) {
     return false;
 }
 
-static bool resolve_type(Sema *sema, const AstType *type, Type *out) {
+static bool resolve_type(Sema *sema, Scope *scope, const AstType *type, Type *out) {
     switch (type->kind) {
         case AST_TYPE_NAME:
-            return resolve_name(sema, type->name, out);
+            return resolve_name(sema, scope, type->name, out);
 
         case AST_TYPE_ARRAY: {
             Type elem;
             uint64_t length;
-            return resolve_type(sema, type->elem, &elem) && array_length(sema, type->length, &length) &&
+            return resolve_type(sema, scope, type->elem, &elem) && array_length(sema, type->length, &length) &&
                    array_type(sema, type->name.line, type->name.column, elem, length, out);
         }
 
         case AST_TYPE_SLICE: {
             Type elem;
-            if (!resolve_type(sema, type->elem, &elem))
+            if (!resolve_type(sema, scope, type->elem, &elem))
                 return false;
             return slice_type(sema, type->name.line, type->name.column, elem, out);
         }
@@ -193,6 +201,7 @@ static bool check_int_literal(Sema *sema, AstExpr *expr, Type expected, bool neg
 
 static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected);
 static bool check_value(Sema *sema, Scope *scope, AstExpr *value, Type expected);
+static bool check_field(Sema *sema, Scope *scope, AstExpr *expr, bool base_checked);
 
 static bool check_unary(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
     AstExpr *operand = expr->as.unary.operand;
@@ -354,7 +363,7 @@ static bool convertible(Type from, Type to) {
 
 static bool check_cast(Sema *sema, Scope *scope, AstExpr *expr) {
     Type target;
-    if (!resolve_name(sema, expr->as.cast.target, &target))
+    if (!resolve_name(sema, scope, expr->as.cast.target, &target))
         return false;
 
     AstExpr *value = expr->as.cast.value;
@@ -448,6 +457,88 @@ static bool check_slice(Sema *sema, Scope *scope, AstExpr *expr) {
     return slice_type(sema, expr->line, expr->column, type_info(base->type)->elem, &expr->type);
 }
 
+static bool find_field(const TypeInfo *info, Token name, uint32_t *out) {
+    for (size_t i = 0; i < info->field_count; i++) {
+        if (same_name(info->field_names[i], name)) {
+            *out = (uint32_t)i;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool check_struct_literal(Sema *sema, Scope *scope, AstExpr *expr) {
+    Token name = expr->as.struct_lit.name;
+    Symbol *symbol = lookup(scope, name);
+
+    if (!symbol || !symbol->is_type) {
+        set_error(sema, name.line, name.column, "unknown struct '%.*s'", (int)name.length, name.start);
+        return false;
+    }
+
+    const TypeInfo *info = type_info(symbol->type);
+    size_t count = expr->as.struct_lit.count;
+
+    for (size_t i = 0; i < count; i++) {
+        AstFieldInit *init = &expr->as.struct_lit.fields[i];
+        Token field = init->name;
+
+        if (!find_field(info, field, &init->index)) {
+            set_error(sema, field.line, field.column, "no field '%.*s' in %s", (int)field.length, field.start, info->name);
+            return false;
+        }
+
+        for (size_t j = 0; j < i; j++) {
+            if (expr->as.struct_lit.fields[j].index == init->index) {
+                set_error(sema, field.line, field.column, "field '%.*s' is given twice", (int)field.length, field.start);
+                return false;
+            }
+        }
+
+        if (!check_value(sema, scope, init->value, info->field_types[init->index]))
+            return false;
+    }
+
+    // every field was found once, so a short count means some are missing
+    for (size_t f = 0; count < info->field_count && f < info->field_count; f++) {
+        bool given = false;
+        for (size_t i = 0; i < count; i++)
+            given = given || expr->as.struct_lit.fields[i].index == f;
+
+        if (!given) {
+            Token field = info->field_names[f];
+            set_error(sema, expr->line, expr->column, "missing field '%.*s' in %s", (int)field.length, field.start, info->name);
+            return false;
+        }
+    }
+
+    expr->type = symbol->type;
+    return true;
+}
+
+// like check_index, a place already checked its base
+static bool check_field(Sema *sema, Scope *scope, AstExpr *expr, bool base_checked) {
+    AstExpr *base = expr->as.field.base;
+    Token name = expr->as.field.name;
+
+    if (!base_checked && !check_expr(sema, scope, base, TYPE_UNKNOWN))
+        return false;
+
+    if (type_kind(base->type) != TYPE_KIND_STRUCT) {
+        set_error(sema, name.line, name.column, "%s has no fields", type_name(base->type));
+        return false;
+    }
+
+    const TypeInfo *info = type_info(base->type);
+    if (!find_field(info, name, &expr->as.field.index)) {
+        set_error(sema, name.line, name.column, "no field '%.*s' in %s", (int)name.length, name.start, info->name);
+        return false;
+    }
+
+    expr->type = info->field_types[expr->as.field.index];
+    return true;
+}
+
 // expected is only a hint for integer literals, callers compare the result
 static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
     switch (expr->kind) {
@@ -484,6 +575,11 @@ static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
                 return false;
             }
 
+            if (symbol->is_type) {
+                set_error(sema, name.line, name.column, "'%.*s' is a type, not a value", (int)name.length, name.start);
+                return false;
+            }
+
             expr->type = symbol->type;
             return true;
         }
@@ -508,6 +604,12 @@ static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
 
         case AST_EXPR_SLICE:
             return check_slice(sema, scope, expr);
+
+        case AST_EXPR_STRUCT:
+            return check_struct_literal(sema, scope, expr);
+
+        case AST_EXPR_FIELD:
+            return check_field(sema, scope, expr, false);
     }
 
     return true;
@@ -565,6 +667,7 @@ static bool stmt_returns(const Sema *sema, const AstStmt *stmt) {
         case AST_STMT_CONTINUE:
         case AST_STMT_VAR_DECL:
         case AST_STMT_FUNC_DECL:
+        case AST_STMT_STRUCT_DECL:
             return false;
     }
 
@@ -586,6 +689,11 @@ static bool check_var_decl(Sema *sema, Scope *scope, AstStmt *stmt) {
             return false;
         }
 
+        if (existing && existing->is_type) {
+            set_error(sema, name.line, name.column, "cannot assign to type '%.*s'", (int)name.length, name.start);
+            return false;
+        }
+
         if (existing && !existing->is_mutable) {
             set_error(sema, name.line, name.column, "cannot assign to immutable '%.*s'", (int)name.length, name.start);
             return false;
@@ -600,7 +708,7 @@ static bool check_var_decl(Sema *sema, Scope *scope, AstStmt *stmt) {
 
     Type type = TYPE_UNKNOWN;
 
-    if (stmt->as.var_decl.has_type && !resolve_type(sema, stmt->as.var_decl.type, &type))
+    if (stmt->as.var_decl.has_type && !resolve_type(sema, scope, stmt->as.var_decl.type, &type))
         return false;
 
     if (!check_value(sema, scope, value, type))
@@ -618,8 +726,11 @@ static bool check_var_decl(Sema *sema, Scope *scope, AstStmt *stmt) {
     return scope_add(sema, scope, name, stmt->as.var_decl.is_mutable, type);
 }
 
-// a place is a mutable variable or an element inside one
+// a place is a mutable variable or an element or field inside one
 static bool check_place(Sema *sema, Scope *scope, AstExpr *target) {
+    if (target->kind == AST_EXPR_FIELD)
+        return check_place(sema, scope, target->as.field.base) && check_field(sema, scope, target, true);
+
     if (target->kind == AST_EXPR_INDEX) {
         AstExpr *base = target->as.index.base;
         if (!check_place(sema, scope, base) || !check_index(sema, scope, target, true))
@@ -647,6 +758,11 @@ static bool check_place(Sema *sema, Scope *scope, AstExpr *target) {
 
     if (symbol->type == TYPE_FUNC) {
         set_error(sema, name.line, name.column, "cannot assign to function '%.*s'", (int)name.length, name.start);
+        return false;
+    }
+
+    if (symbol->is_type) {
+        set_error(sema, name.line, name.column, "cannot assign to type '%.*s'", (int)name.length, name.start);
         return false;
     }
 
@@ -804,6 +920,10 @@ static bool check_block(Sema *sema, Scope *scope, AstStmt *stmt, Type current_re
             Token name = inner->as.func_decl.name;
             set_error(sema, name.line, name.column, "functions can only be declared at top level");
             ok = false;
+        } else if (inner->kind == AST_STMT_STRUCT_DECL) {
+            Token name = inner->as.struct_decl.name;
+            set_error(sema, name.line, name.column, "structs can only be declared at top level");
+            ok = false;
         } else {
             ok = check_stmt(sema, &block, inner, current_return);
         }
@@ -820,6 +940,10 @@ static bool check_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current_ret
 
         case AST_STMT_FUNC_DECL:
             return check_func_body(sema, scope, stmt);
+
+        // declare_structs already did all the work
+        case AST_STMT_STRUCT_DECL:
+            return true;
 
         case AST_STMT_IF:
             return check_if_stmt(sema, scope, stmt, current_return);
@@ -879,6 +1003,107 @@ static bool add_builtin(Sema *sema, Scope *scope, const char *name, bool is_vari
     return true;
 }
 
+// true when a value of type is or holds a target, a struct that holds itself would be infinitely big.
+// slices only point at their items, so they end the search. depth stops cycles that miss target
+static bool holds(Type type, Type target, size_t depth) {
+    const TypeInfo *info = type_info(type);
+    if (type == target)
+        return true;
+    if (!info || depth == 0)
+        return false;
+
+    if (info->kind == TYPE_KIND_ARRAY)
+        return holds(info->elem, target, depth);
+
+    for (size_t i = 0; info->kind == TYPE_KIND_STRUCT && i < info->field_count; i++) {
+        if (holds(info->field_types[i], target, depth - 1))
+            return true;
+    }
+    return false;
+}
+
+static bool holds_itself(Type type, size_t depth) {
+    const TypeInfo *info = type_info(type);
+    for (size_t i = 0; i < info->field_count; i++) {
+        if (holds(info->field_types[i], type, depth))
+            return true;
+    }
+    return false;
+}
+
+static bool declare_struct_fields(Sema *sema, Scope *globals, const AstStmt *stmt, Type type) {
+    size_t count = stmt->as.struct_decl.count;
+    Token *names = malloc((count + 1) * sizeof(Token));
+    Type *types = malloc((count + 1) * sizeof(Type));
+    bool ok = names && types;
+    if (!ok)
+        set_error(sema, stmt->line, stmt->column, "out of memory");
+
+    for (size_t i = 0; ok && i < count; i++) {
+        names[i] = stmt->as.struct_decl.fields[i].name;
+        ok = resolve_type(sema, globals, stmt->as.struct_decl.fields[i].type, &types[i]);
+
+        for (size_t j = 0; ok && j < i; j++) {
+            if (same_name(names[j], names[i])) {
+                set_error(sema, names[i].line, names[i].column, "field '%.*s' is already declared",
+                          (int)names[i].length, names[i].start);
+                ok = false;
+            }
+        }
+    }
+
+    if (ok && !type_set_fields(type, names, types, count)) {
+        set_error(sema, stmt->line, stmt->column, "out of memory");
+        ok = false;
+    }
+
+    free(names);
+    free(types);
+    return ok;
+}
+
+// names first, so fields and functions can use structs declared further down
+static bool declare_structs(Sema *sema, Scope *globals, AstProgram *program) {
+    size_t struct_count = 0;
+
+    for (size_t i = 0; i < program->count; i++) {
+        AstStmt *stmt = program->stmts[i];
+        if (stmt->kind != AST_STMT_STRUCT_DECL)
+            continue;
+
+        Token name = stmt->as.struct_decl.name;
+        Symbol symbol = {.name = name, .is_type = true, .type = type_struct(name)};
+        if (symbol.type == TYPE_UNKNOWN) {
+            set_error(sema, name.line, name.column, "out of memory");
+            return false;
+        }
+        if (!scope_add_symbol(sema, globals, symbol))
+            return false;
+        struct_count++;
+    }
+
+    for (size_t i = 0; i < program->count; i++) {
+        AstStmt *stmt = program->stmts[i];
+        if (stmt->kind == AST_STMT_STRUCT_DECL &&
+            !declare_struct_fields(sema, globals, stmt, lookup(globals, stmt->as.struct_decl.name)->type))
+            return false;
+    }
+
+    for (size_t i = 0; i < program->count; i++) {
+        AstStmt *stmt = program->stmts[i];
+        if (stmt->kind != AST_STMT_STRUCT_DECL)
+            continue;
+
+        Token name = stmt->as.struct_decl.name;
+        if (holds_itself(lookup(globals, name)->type, struct_count)) {
+            set_error(sema, name.line, name.column, "struct '%.*s' contains itself", (int)name.length, name.start);
+            return false;
+        }
+    }
+
+    return true;
+}
+
 // functions are collected first so they can be called before they appear
 static bool declare_funcs(Sema *sema, Scope *builtins, Scope *globals, AstProgram *program) {
     for (size_t i = 0; i < program->count; i++) {
@@ -904,7 +1129,7 @@ static bool declare_funcs(Sema *sema, Scope *builtins, Scope *globals, AstProgra
 
         Type return_type = TYPE_VOID;
         if (stmt->as.func_decl.has_return_type &&
-            !resolve_type(sema, stmt->as.func_decl.return_type, &return_type))
+            !resolve_type(sema, globals, stmt->as.func_decl.return_type, &return_type))
             return false;
         stmt->as.func_decl.resolved_return = return_type;
 
@@ -918,7 +1143,7 @@ static bool declare_funcs(Sema *sema, Scope *builtins, Scope *globals, AstProgra
             }
 
             for (size_t p = 0; p < param_count; p++) {
-                if (!resolve_type(sema, stmt->as.func_decl.params[p].type, &param_types[p])) {
+                if (!resolve_type(sema, globals, stmt->as.func_decl.params[p].type, &param_types[p])) {
                     free(param_types);
                     return false;
                 }
@@ -959,6 +1184,7 @@ bool sema_check(Sema *sema, AstProgram *program) {
     bool ok = add_builtin(sema, &builtins, "print", true, NULL, 0, TYPE_VOID) &&
               add_builtin(sema, &builtins, "panic", false, panic_params, 1, TYPE_VOID) &&
               add_builtin(sema, &builtins, "len", false, NULL, 0, TYPE_INT) &&
+              declare_structs(sema, &globals, program) &&
               declare_funcs(sema, &builtins, &globals, program);
 
     for (size_t i = 0; ok && i < program->count; i++)

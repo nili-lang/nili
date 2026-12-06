@@ -305,12 +305,22 @@ static bool emit_addr(Lowerer *lowerer, IrSlotRef slot, Type type, IrOperand *ou
     return emit(lowerer, instr);
 }
 
-// the address of a variable or of an element inside one
+// the address of a variable or of an element or field inside one
 static bool lower_place(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     if (expr->kind == AST_EXPR_IDENT)
         return emit_addr(lowerer, lookup(lowerer, expr->as.ident.name), expr->type, out);
 
     Type ptr = type_ptr(expr->type);
+    if (expr->kind == AST_EXPR_FIELD) {
+        IrInstr instr = {.op = IR_FIELD, .b = int_operand(TYPE_INT, expr->as.field.index)};
+        if (ptr == TYPE_UNKNOWN || !lower_address(lowerer, expr->as.field.base, &instr.a))
+            return false;
+
+        instr.dst = new_temp(lowerer, ptr);
+        *out = instr.dst;
+        return emit(lowerer, instr);
+    }
+
     IrInstr instr = {.op = IR_INDEX, .line = expr->line, .column = expr->column};
     if (ptr == TYPE_UNKNOWN ||
         !lower_sequence(lowerer, expr->as.index.base, &instr.a) ||
@@ -324,7 +334,7 @@ static bool lower_place(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
 
 // like lower_place, but any other value is first stored in a hidden slot so it has an address
 static bool lower_address(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
-    if (expr->kind == AST_EXPR_IDENT || expr->kind == AST_EXPR_INDEX)
+    if (expr->kind == AST_EXPR_IDENT || expr->kind == AST_EXPR_INDEX || expr->kind == AST_EXPR_FIELD)
         return lower_place(lowerer, expr, out);
 
     IrInstr store = {.op = IR_STORE};
@@ -359,6 +369,31 @@ static bool lower_slice(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     instr.dst = new_temp(lowerer, expr->type);
     *out = instr.dst;
     return emit(lowerer, instr);
+}
+
+// fields run in source order but land in declaration order
+static bool lower_struct(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
+    size_t count = expr->as.struct_lit.count;
+    IrInstr instr = {.op = IR_STRUCT, .arg_count = count};
+
+    if (count > 0 && !(instr.args = calloc(count, sizeof(IrOperand))))
+        return false;
+
+    for (size_t i = 0; i < count; i++) {
+        const AstFieldInit *field = &expr->as.struct_lit.fields[i];
+        if (!lower_expr(lowerer, field->value, &instr.args[field->index])) {
+            free(instr.args);
+            return false;
+        }
+    }
+
+    instr.dst = new_temp(lowerer, expr->type);
+    *out = instr.dst;
+    if (!emit(lowerer, instr)) {
+        free(instr.args);
+        return false;
+    }
+    return true;
 }
 
 static bool lower_array(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
@@ -490,6 +525,10 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
         case AST_EXPR_SLICE:
             return lower_slice(lowerer, expr, out);
 
+        case AST_EXPR_STRUCT:
+            return lower_struct(lowerer, expr, out);
+
+        case AST_EXPR_FIELD:
         case AST_EXPR_INDEX: {
             IrInstr read = {.op = IR_READ};
             if (!lower_place(lowerer, expr, &read.a))
@@ -750,7 +789,8 @@ static bool lower_stmt(Lowerer *lowerer, const AstStmt *stmt) {
             return lower_var_decl(lowerer, stmt);
 
         case AST_STMT_FUNC_DECL:
-            // top level only, handled by lower_func
+        case AST_STMT_STRUCT_DECL:
+            // top level only, functions are handled by lower_func and structs need no code
             return true;
 
         case AST_STMT_IF:
@@ -888,7 +928,7 @@ static bool lower_program(Lowerer *lowerer, const AstProgram *program) {
         if (stmt->kind == AST_STMT_FUNC_DECL) {
             if (!lower_func(lowerer, func_index++, stmt))
                 return false;
-        } else {
+        } else if (stmt->kind != AST_STMT_STRUCT_DECL) {
             if (!enter_init(lowerer) || !lower_stmt(lowerer, stmt))
                 return false;
             lowerer->init_block = lowerer->block;

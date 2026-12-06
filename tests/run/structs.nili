@@ -1,0 +1,52 @@
+struct Point {
+    x: int,
+    y: int,
+}
+
+struct Player {
+    name: str,
+    pos: Point,
+    scores: [int; 3],
+    tags: []str,
+}
+
+struct Empty {}
+
+func dist(a: Point, b: Point) -> int {
+    mut dx = a.x - b.x;
+    mut dy = a.y - b.y;
+    if dx < 0 {
+        dx = -dx;
+    }
+    if dy < 0 {
+        dy = -dy;
+    }
+    return dx + dy;
+}
+
+func moved(p: Player, dx: int) -> Player {
+    mut copy = p;
+    copy.pos.x += dx;
+    return copy;
+}
+
+origin = Point { y: 0, x: 0 };
+tag_list = ["fast", "brave"];
+
+func main() -> int {
+    mut ada = Player { name: "ada", pos: Point { x: 3, y: 4 }, scores: [0; 3], tags: tag_list[..] };
+    ada.scores[1] = 7;
+    ada.scores[2] += 5;
+    later = moved(ada, 10);
+    print(ada.name, ada.pos.x, later.pos.x, dist(origin, ada.pos), dist(ada.pos, later.pos));
+    print(ada.scores[0], ada.scores[1], ada.scores[2], len(ada.tags), ada.tags[1]);
+
+    mut team = [ada, later];
+    team[1].pos.y = -1;
+    print(team[1].pos.y, team[0].pos.y, Point { x: 1, y: 2 }.y, moved(ada, 1).pos.x);
+    if (Point { x: 1, y: 1 }).x == 1 {
+        print("parens allow literals in conditions");
+    }
+    e = Empty {};
+    return 0;
+}

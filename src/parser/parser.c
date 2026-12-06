@@ -151,6 +151,82 @@ static AstStmt *alloc_stmt(Parser *parser, AstStmtKind kind, Token token) {
 static AstExpr *parse_expression(Parser *parser);
 static AstStmt *parse_statement(Parser *parser);
 
+// brackets end any ambiguity with a body, so struct literals are fine again inside them
+static AstExpr *parse_nested(Parser *parser) {
+    bool saved = parser->no_struct_literal;
+    parser->no_struct_literal = false;
+    AstExpr *expr = parse_expression(parser);
+    parser->no_struct_literal = saved;
+    return expr;
+}
+
+// an if, while or for header, where `name {` starts the body and not a struct literal
+static AstExpr *parse_header(Parser *parser) {
+    bool saved = parser->no_struct_literal;
+    parser->no_struct_literal = true;
+    AstExpr *expr = parse_expression(parser);
+    parser->no_struct_literal = saved;
+    return expr;
+}
+
+// `name:` in struct declarations and literals
+static bool parse_field_name(Parser *parser, Token *out) {
+    if (!consume(parser, TOKEN_IDENTIFIER, "expected field name"))
+        return false;
+    *out = parser->previous;
+    return consume(parser, TOKEN_COLON, "expected ':' after field name");
+}
+
+static void free_field_inits(AstFieldInit *fields, size_t count) {
+    for (size_t i = 0; i < count; i++)
+        ast_expr_free(fields[i].value);
+    free(fields);
+}
+
+static AstExpr *parse_struct_literal(Parser *parser) {
+    Token name = parser->current;
+    advance_token(parser);
+    advance_token(parser);
+
+    AstFieldInit *fields = NULL;
+    size_t count = 0;
+    size_t capacity = 0;
+
+    while (!check(parser, TOKEN_RIGHT_BRACE)) {
+        AstFieldInit field = {0};
+        if (!parse_field_name(parser, &field.name) || !(field.value = parse_nested(parser)))
+            goto fail;
+
+        if (count == capacity) {
+            AstFieldInit *grown = grow_array(fields, sizeof(AstFieldInit), &capacity);
+            if (!grown) {
+                set_error(parser, field.name, "out of memory");
+                ast_expr_free(field.value);
+                goto fail;
+            }
+            fields = grown;
+        }
+        fields[count++] = field;
+
+        if (!match(parser, TOKEN_COMMA))
+            break;
+    }
+
+    AstExpr *expr = NULL;
+    if (!consume(parser, TOKEN_RIGHT_BRACE, "expected '}' after struct fields") ||
+        !(expr = alloc_expr(parser, AST_EXPR_STRUCT, name)))
+        goto fail;
+
+    expr->as.struct_lit.name = name;
+    expr->as.struct_lit.fields = fields;
+    expr->as.struct_lit.count = count;
+    return expr;
+
+fail:
+    free_field_inits(fields, count);
+    return NULL;
+}
+
 static void free_exprs(AstExpr **items, size_t count) {
     for (size_t i = 0; i < count; i++)
         ast_expr_free(items[i]);
@@ -167,7 +243,7 @@ static bool parse_expr_list(Parser *parser, AstExpr *first, TokenType closing, c
 
     if (item || !check(parser, closing)) {
         do {
-            if (!item && !(item = parse_expression(parser)))
+            if (!item && !(item = parse_nested(parser)))
                 goto fail;
 
             if (count == capacity) {
@@ -207,7 +283,7 @@ static AstExpr *parse_array(Parser *parser, Token bracket) {
         return expr;
     }
 
-    AstExpr *first = parse_expression(parser);
+    AstExpr *first = parse_nested(parser);
     if (!first) {
         ast_expr_free(expr);
         return NULL;
@@ -285,6 +361,9 @@ static AstExpr *parse_primary(Parser *parser) {
         return expr;
     }
 
+    if (check(parser, TOKEN_IDENTIFIER) && parser->next.type == TOKEN_LEFT_BRACE && !parser->no_struct_literal)
+        return parse_struct_literal(parser);
+
     if (match(parser, TOKEN_IDENTIFIER)) {
         AstExpr *expr = alloc_expr(parser, AST_EXPR_IDENT, token);
         if (expr)
@@ -323,7 +402,7 @@ static AstExpr *parse_primary(Parser *parser) {
         return parse_array(parser, token);
 
     if (match(parser, TOKEN_LEFT_PAREN)) {
-        AstExpr *inner = parse_expression(parser);
+        AstExpr *inner = parse_nested(parser);
         if (!inner)
             return NULL;
 
@@ -345,11 +424,11 @@ static AstExpr *parse_index(Parser *parser, AstExpr *base, Token bracket) {
     bool is_slice = false;
     AstExpr *expr = NULL;
 
-    bool ok = check(parser, TOKEN_DOT_DOT) || (start = parse_expression(parser)) != NULL;
+    bool ok = check(parser, TOKEN_DOT_DOT) || (start = parse_nested(parser)) != NULL;
     if (ok && match(parser, TOKEN_DOT_DOT)) {
         is_slice = true;
         if (!check(parser, TOKEN_RIGHT_BRACKET))
-            ok = (end = parse_expression(parser)) != NULL;
+            ok = (end = parse_nested(parser)) != NULL;
     }
 
     ok = ok && consume(parser, TOKEN_RIGHT_BRACKET, is_slice ? "expected ']' after slice range" : "expected ']' after index") &&
@@ -399,6 +478,14 @@ static AstExpr *parse_call(Parser *parser) {
         } else if (match(parser, TOKEN_LEFT_BRACKET)) {
             if (!(outer = parse_index(parser, expr, token)))
                 return NULL;
+        } else if (match(parser, TOKEN_DOT)) {
+            if (!consume(parser, TOKEN_IDENTIFIER, "expected field name after '.'") ||
+                !(outer = alloc_expr(parser, AST_EXPR_FIELD, token))) {
+                ast_expr_free(expr);
+                return NULL;
+            }
+            outer->as.field.base = expr;
+            outer->as.field.name = parser->previous;
         } else {
             break;
         }
@@ -633,6 +720,60 @@ fail:
     return false;
 }
 
+static void free_fields(AstField *fields, size_t count) {
+    for (size_t i = 0; i < count; i++)
+        ast_type_free(fields[i].type);
+    free(fields);
+}
+
+// struct Name { field: type, ... }
+static AstStmt *parse_struct_decl(Parser *parser, Token start_tok) {
+    if (!consume(parser, TOKEN_IDENTIFIER, "expected struct name"))
+        return NULL;
+
+    Token name = parser->previous;
+    if (!consume(parser, TOKEN_LEFT_BRACE, "expected '{' after struct name"))
+        return NULL;
+
+    AstField *fields = NULL;
+    size_t count = 0;
+    size_t capacity = 0;
+
+    while (!check(parser, TOKEN_RIGHT_BRACE)) {
+        AstField field = {0};
+        if (!parse_field_name(parser, &field.name) || !(field.type = parse_type(parser)))
+            goto fail;
+
+        if (count == capacity) {
+            AstField *grown = grow_array(fields, sizeof(AstField), &capacity);
+            if (!grown) {
+                set_error(parser, field.name, "out of memory");
+                ast_type_free(field.type);
+                goto fail;
+            }
+            fields = grown;
+        }
+        fields[count++] = field;
+
+        if (!match(parser, TOKEN_COMMA))
+            break;
+    }
+
+    AstStmt *stmt = NULL;
+    if (!consume(parser, TOKEN_RIGHT_BRACE, "expected '}' after struct fields") ||
+        !(stmt = alloc_stmt(parser, AST_STMT_STRUCT_DECL, start_tok)))
+        goto fail;
+
+    stmt->as.struct_decl.name = name;
+    stmt->as.struct_decl.fields = fields;
+    stmt->as.struct_decl.count = count;
+    return stmt;
+
+fail:
+    free_fields(fields, count);
+    return NULL;
+}
+
 static AstStmt *parse_func_decl(Parser *parser, bool is_ikwid, Token start_tok) {
     if (!consume(parser, TOKEN_IDENTIFIER, "expected function name"))
         return NULL;
@@ -672,7 +813,7 @@ static AstStmt *parse_func_decl(Parser *parser, bool is_ikwid, Token start_tok) 
 }
 
 static AstStmt *parse_if_stmt(Parser *parser, Token start_tok) {
-    AstExpr *condition = parse_expression(parser);
+    AstExpr *condition = parse_header(parser);
     if (!condition)
         return NULL;
 
@@ -717,7 +858,7 @@ static AstStmt *parse_if_stmt(Parser *parser, Token start_tok) {
 }
 
 static AstStmt *parse_while_stmt(Parser *parser, Token start_tok) {
-    AstExpr *condition = parse_expression(parser);
+    AstExpr *condition = parse_header(parser);
     if (!condition)
         return NULL;
 
@@ -752,7 +893,7 @@ static AstStmt *parse_for_stmt(Parser *parser, Token start_tok) {
     if (!consume(parser, TOKEN_KW_IN, "expected 'in' after loop variable"))
         return NULL;
 
-    AstExpr *start = parse_expression(parser);
+    AstExpr *start = parse_header(parser);
     if (!start)
         return NULL;
 
@@ -763,7 +904,7 @@ static AstStmt *parse_for_stmt(Parser *parser, Token start_tok) {
         return NULL;
     }
 
-    AstExpr *end = parse_expression(parser);
+    AstExpr *end = parse_header(parser);
     if (!end) {
         ast_expr_free(start);
         return NULL;
@@ -888,6 +1029,9 @@ static AstStmt *parse_statement(Parser *parser) {
     if (match(parser, TOKEN_KW_FUNC))
         return parse_func_decl(parser, false, parser->previous);
 
+    if (match(parser, TOKEN_KW_STRUCT))
+        return parse_struct_decl(parser, parser->previous);
+
     if (match(parser, TOKEN_KW_MUT))
         return parse_var_decl(parser, true, parser->previous);
 
@@ -928,6 +1072,7 @@ void parser_init(Parser *parser, Lexer *lexer) {
     parser->error_column = 0;
     parser->error_message[0] = '\0';
     parser->previous = (Token){0};
+    parser->no_struct_literal = false;
 
     parser->current = lexer_next(lexer);
     if (parser->current.type == TOKEN_ERROR) {
