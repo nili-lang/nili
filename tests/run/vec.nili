@@ -1,0 +1,77 @@
+struct Point {
+    x: int,
+    y: int,
+}
+
+func total(v: &Vec[int]) -> int {
+    mut sum = 0;
+    for i in 0..len(v) {
+        sum += v[i];
+    }
+    return sum;
+}
+
+func add_all(v: &mut Vec[int], n: int) {
+    for i in 0..n {
+        v.push(i);
+    }
+}
+
+func first[T](v: &Vec[T]) -> Option[T] {
+    if len(v) == 0 {
+        return None;
+    }
+    return Some(v[0]);
+}
+
+func main() -> int {
+    mut v: Vec[int] = Vec.new();
+    v.push(1);
+    v.push(2);
+    v.push(3);
+    print(len(v), v[0], v[2], total(&v));
+    v[1] = 20;
+    v[0] += 5;
+    print(v[0], v[1]);
+    add_all(&mut v, 100);
+    print(len(v), total(&v));
+    print(v.pop().unwrap(), len(v));
+    v.insert(0, 42);
+    print(v[0], v[1], v.remove(1), v[1]);
+    print(v.contains(42), v.contains(-1));
+    c = v.clone();
+    v.clear();
+    print(len(v), len(c), first(&c).unwrap());
+    e: Vec[int] = Vec.new();
+    print(first(&e).is_none());
+
+    mut words = Vec.from([String.from("a"), String.from("b")]);
+    words.push(String.from("c"));
+    words[1].push("bb");
+    print(words[0], words[1], words[2], words.contains("c"), words.contains("z"));
+    w = words.remove(0);
+    print(w, len(words));
+    mut last = words.pop();
+    print(last.unwrap());
+
+    mut grid: Vec[Vec[int]] = Vec.new();
+    for i in 0..3 {
+        mut row: Vec[int] = Vec.new();
+        for j in 0..i + 1 {
+            row.push(j);
+        }
+        grid.push(row);
+    }
+    print(len(grid[2]), grid[2][2]);
+    grid[0].push(9);
+    print(grid[0][1]);
+
+    mut pts: Vec[Point] = Vec.new();
+    pts.push(Point { x: 1, y: 2 });
+    pts[0].x = 10;
+    print(pts[0].x, pts[0].y);
+    u: Vec[uint] = Vec.from([1, 2]);
+    print(u[1]);
+
+    return 0;
+}

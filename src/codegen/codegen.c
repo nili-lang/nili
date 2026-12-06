@@ -30,6 +30,7 @@ typedef struct {
     LLVMValueRef panic_slice_func;
     LLVMTypeRef slice_type;
     LLVMTypeRef string_type;
+    LLVMTypeRef vec_type;
     LLVMTypeRef format_float_type;
     LLVMValueRef format_float_func;
     LLVMTypeRef malloc_type;
@@ -121,6 +122,8 @@ static LLVMTypeRef llvm_type(Codegen *gen, Type type) {
         return LLVMPointerTypeInContext(gen->context, 0);
     if (info && info->kind == TYPE_KIND_SLICE)
         return gen->slice_type;
+    if (info && info->kind == TYPE_KIND_VEC)
+        return gen->vec_type;
     // shortcut: variants do not share storage, an enum is as big as all its values together.
     // move to a union of bytes once enum sizes matter
     if (info && (info->kind == TYPE_KIND_STRUCT || info->kind == TYPE_KIND_ENUM))
@@ -423,13 +426,25 @@ static void emit_panic(Codegen *gen, const IrInstr *instr, LLVMValueRef message,
     LLVMBuildCall2(gen->builder, gen->panic_type, gen->panic_func, args, 5, "");
 }
 
-// the first element and the length of an array address or a slice
+// the items pointer and the length of the vec at address vec
+static void vec_parts(Codegen *gen, LLVMValueRef vec, LLVMValueRef *ptr, LLVMValueRef *length) {
+    LLVMBuilderRef builder = gen->builder;
+    *ptr = LLVMBuildLoad2(builder, LLVMPointerTypeInContext(gen->context, 0), LLVMBuildStructGEP2(builder, gen->vec_type, vec, 0, ""), "");
+    *length = LLVMBuildLoad2(builder, LLVMInt64TypeInContext(gen->context), LLVMBuildStructGEP2(builder, gen->vec_type, vec, 1, ""), "");
+}
+
+// the first element and the length of an array address, a vec address or a slice
 static Type sequence(Codegen *gen, Type type, LLVMValueRef value, LLVMValueRef *ptr, LLVMValueRef *length) {
     const TypeInfo *info = type_info(type);
     if (info->kind == TYPE_KIND_SLICE) {
         *ptr = LLVMBuildExtractValue(gen->builder, value, 0, "");
         *length = LLVMBuildExtractValue(gen->builder, value, 1, "");
         return info->elem;
+    }
+
+    if (type_kind(info->elem) == TYPE_KIND_VEC) {
+        vec_parts(gen, value, ptr, length);
+        return type_info(info->elem)->elem;
     }
 
     const TypeInfo *array = type_info(info->elem);
@@ -534,6 +549,29 @@ static void loop_end(Codegen *gen, uint64_t count, LLVMValueRef index, LLVMBasic
     LLVMPositionBuilderAtEnd(gen->builder, done);
 }
 
+// drops count items of type elem from data on, count is only known when the program runs
+static void drop_items(Codegen *gen, Type elem, LLVMValueRef data, LLVMValueRef count) {
+    LLVMBuilderRef builder = gen->builder;
+    LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
+    LLVMValueRef zero = LLVMConstInt(i64, 0, false);
+    LLVMBasicBlockRef before = LLVMGetInsertBlock(builder);
+    LLVMBasicBlockRef body = LLVMAppendBasicBlockInContext(gen->context, gen->func, "drop.item");
+    LLVMBasicBlockRef done = LLVMAppendBasicBlockInContext(gen->context, gen->func, "drop.items");
+    LLVMBuildCondBr(builder, LLVMBuildICmp(builder, LLVMIntEQ, count, zero, ""), done, body);
+
+    LLVMPositionBuilderAtEnd(builder, body);
+    LLVMValueRef index = LLVMBuildPhi(builder, i64, "");
+    call_drop(gen, elem, LLVMBuildGEP2(builder, llvm_type(gen, elem), data, &index, 1, ""));
+    LLVMValueRef next = LLVMBuildAdd(builder, index, LLVMConstInt(i64, 1, false), "");
+    LLVMBasicBlockRef last = LLVMGetInsertBlock(builder);
+    LLVMBuildCondBr(builder, LLVMBuildICmp(builder, LLVMIntEQ, next, count, ""), done, body);
+
+    LLVMValueRef incoming[] = {zero, next};
+    LLVMBasicBlockRef from[] = {before, last};
+    LLVMAddIncoming(index, incoming, from, 2);
+    LLVMPositionBuilderAtEnd(builder, done);
+}
+
 // frees everything the value at ptr owns, by kind
 static void emit_drop_body(Codegen *gen, Type type, LLVMValueRef ptr) {
     LLVMBuilderRef builder = gen->builder;
@@ -573,6 +611,16 @@ static void emit_drop_body(Codegen *gen, Type type, LLVMValueRef ptr) {
             LLVMValueRef indices[] = {LLVMConstInt(LLVMInt64TypeInContext(gen->context), 0, false), index};
             call_drop(gen, info->elem, LLVMBuildGEP2(builder, llvm, ptr, indices, 2, ""));
             loop_end(gen, info->length, index, done);
+            break;
+        }
+
+        case TYPE_KIND_VEC: {
+            LLVMValueRef data;
+            LLVMValueRef length;
+            vec_parts(gen, ptr, &data, &length);
+            if (type_owned(info->elem))
+                drop_items(gen, info->elem, data, length);
+            LLVMBuildCall2(builder, gen->free_type, gen->free_func, &data, 1, "");
             break;
         }
 
@@ -666,6 +714,151 @@ static LLVMValueRef emit_box(Codegen *gen, const IrInstr *instr, LLVMValueRef va
     emit_check(gen, instr, LLVMBuildIsNull(gen->builder, ptr, ""), "out of memory");
     LLVMBuildStore(gen->builder, value, ptr);
     return ptr;
+}
+
+// a c runtime function, declared the first time it is used with the types of its arguments
+static LLVMValueRef call_runtime(Codegen *gen, const char *name, LLVMTypeRef result, LLVMValueRef *args,
+                                 unsigned count) {
+    LLVMTypeRef types[16];
+    for (unsigned i = 0; i < count; i++)
+        types[i] = LLVMTypeOf(args[i]);
+
+    LLVMTypeRef type = LLVMFunctionType(result, types, count, false);
+    LLVMValueRef func = LLVMGetNamedFunction(gen->module, name);
+    if (!func)
+        func = LLVMAddFunction(gen->module, name, type);
+    return LLVMBuildCall2(gen->builder, type, func, args, count, "");
+}
+
+// true when the vec at address vec holds an item equal to value, one compare per item
+static LLVMValueRef vec_contains(Codegen *gen, Type elem, LLVMValueRef vec, LLVMValueRef value) {
+    LLVMBuilderRef builder = gen->builder;
+    LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
+    LLVMTypeRef i1 = LLVMInt1TypeInContext(gen->context);
+    LLVMValueRef zero = LLVMConstInt(i64, 0, false);
+    LLVMValueRef data;
+    LLVMValueRef length;
+    vec_parts(gen, vec, &data, &length);
+
+    LLVMBasicBlockRef before = LLVMGetInsertBlock(builder);
+    LLVMBasicBlockRef loop = LLVMAppendBasicBlockInContext(gen->context, gen->func, "contains");
+    LLVMBasicBlockRef step = LLVMAppendBasicBlockInContext(gen->context, gen->func, "contains.next");
+    LLVMBasicBlockRef done = LLVMAppendBasicBlockInContext(gen->context, gen->func, "contains.done");
+    LLVMBuildCondBr(builder, LLVMBuildICmp(builder, LLVMIntEQ, length, zero, ""), done, loop);
+
+    LLVMPositionBuilderAtEnd(builder, loop);
+    LLVMValueRef index = LLVMBuildPhi(builder, i64, "");
+    LLVMValueRef item = LLVMBuildLoad2(builder, llvm_type(gen, elem), LLVMBuildGEP2(builder, llvm_type(gen, elem), data, &index, 1, ""), "");
+    LLVMValueRef equal = compare(gen, IR_EQ, elem, item, value);
+    LLVMBasicBlockRef found = LLVMGetInsertBlock(builder);
+    LLVMBuildCondBr(builder, equal, done, step);
+
+    LLVMPositionBuilderAtEnd(builder, step);
+    LLVMValueRef next = LLVMBuildAdd(builder, index, LLVMConstInt(i64, 1, false), "");
+    LLVMBuildCondBr(builder, LLVMBuildICmp(builder, LLVMIntEQ, next, length, ""), done, loop);
+
+    LLVMValueRef indices[] = {zero, next};
+    LLVMBasicBlockRef index_from[] = {before, step};
+    LLVMAddIncoming(index, indices, index_from, 2);
+
+    LLVMPositionBuilderAtEnd(builder, done);
+    LLVMValueRef result = LLVMBuildPhi(builder, i1, "");
+    LLVMValueRef results[] = {LLVMConstInt(i1, 0, false), LLVMConstInt(i1, 1, false), LLVMConstInt(i1, 0, false)};
+    LLVMBasicBlockRef result_from[] = {before, found, step};
+    LLVMAddIncoming(result, results, result_from, 3);
+    return result;
+}
+
+// the vec ops, the runtime moves the bytes and the items are stored and loaded here
+static bool emit_vec(Codegen *gen, const IrInstr *instr, LLVMValueRef a, LLVMValueRef b, LLVMValueRef *out) {
+    LLVMBuilderRef builder = gen->builder;
+    LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
+    LLVMTypeRef ptr = LLVMPointerTypeInContext(gen->context, 0);
+    LLVMTypeRef void_type = LLVMVoidTypeInContext(gen->context);
+    Type vec = instr->op == IR_VEC_FROM ? instr->dst.type : type_info(instr->a.type)->elem;
+    Type elem = type_info(vec)->elem;
+    LLVMTypeRef item = llvm_type(gen, elem);
+    LLVMValueRef size = LLVMSizeOf(item);
+    LLVMValueRef file = gen->source_name;
+    LLVMValueRef line = i32_const(gen, instr->line);
+    LLVMValueRef column = i32_const(gen, instr->column);
+    LLVMValueRef is_signed = LLVMConstInt(i64, instr->b.type == TYPE_INT, false);
+
+    switch (instr->op) {
+        case IR_VEC_PUSH: {
+            LLVMValueRef args[] = {file, line, column, a, size};
+            LLVMBuildStore(builder, b, call_runtime(gen, "nili_vec_push", ptr, args, 5));
+            return true;
+        }
+
+        case IR_VEC_POP: {
+            LLVMValueRef slot = entry_alloca(gen, item);
+            LLVMBuildStore(builder, LLVMConstNull(item), slot);
+            LLVMValueRef args[] = {a, size, slot};
+            LLVMValueRef got = call_runtime(gen, "nili_vec_pop", i64, args, 3);
+
+            LLVMTypeRef option = llvm_type(gen, instr->dst.type);
+            LLVMValueRef some = LLVMBuildInsertValue(builder, LLVMGetPoison(option), LLVMConstInt(i64, 1, false), 0, "");
+            some = LLVMBuildInsertValue(builder, some, LLVMBuildLoad2(builder, item, slot, ""), 1, "");
+            LLVMValueRef has = LLVMBuildICmp(builder, LLVMIntNE, got, LLVMConstInt(i64, 0, false), "");
+            *out = LLVMBuildSelect(builder, has, some, LLVMConstNull(option), "");
+            return true;
+        }
+
+        case IR_VEC_INSERT: {
+            LLVMValueRef value;
+            if (!operand(gen, instr->c, &value))
+                return false;
+            LLVMValueRef args[] = {file, line, column, a, size, b, is_signed};
+            LLVMBuildStore(builder, value, call_runtime(gen, "nili_vec_insert", ptr, args, 7));
+            return true;
+        }
+
+        case IR_VEC_REMOVE: {
+            LLVMValueRef slot = entry_alloca(gen, item);
+            LLVMValueRef args[] = {file, line, column, a, size, b, is_signed, slot};
+            call_runtime(gen, "nili_vec_remove", void_type, args, 8);
+            *out = LLVMBuildLoad2(builder, item, slot, "");
+            return true;
+        }
+
+        case IR_VEC_CLEAR: {
+            LLVMValueRef data;
+            LLVMValueRef length;
+            vec_parts(gen, a, &data, &length);
+            if (type_owned(elem))
+                drop_items(gen, elem, data, length);
+            LLVMBuildStore(builder, LLVMConstInt(i64, 0, false), LLVMBuildStructGEP2(builder, gen->vec_type, a, 1, ""));
+            return true;
+        }
+
+        case IR_VEC_CONTAINS:
+            *out = vec_contains(gen, elem, a, b);
+            return true;
+
+        // from copies an array value, clone the items of another vec
+        case IR_VEC_FROM:
+        case IR_VEC_CLONE: {
+            LLVMValueRef data;
+            LLVMValueRef length;
+            if (instr->op == IR_VEC_FROM) {
+                data = entry_alloca(gen, LLVMTypeOf(a));
+                LLVMBuildStore(builder, a, data);
+                length = LLVMConstInt(i64, type_info(instr->a.type)->length, false);
+            } else {
+                vec_parts(gen, a, &data, &length);
+            }
+
+            LLVMValueRef result = entry_alloca(gen, gen->vec_type);
+            LLVMValueRef args[] = {file, line, column, result, data, length, size};
+            call_runtime(gen, "nili_vec_copy", void_type, args, 7);
+            *out = LLVMBuildLoad2(builder, gen->vec_type, result, "");
+            return true;
+        }
+
+        default:
+            return fail(gen, "not a vec op");
+    }
 }
 
 // arrays and structs, item i goes to position i
@@ -1065,6 +1258,18 @@ static bool emit_instr(Codegen *gen, const IrFunction *func, const IrInstr *inst
             call_drop(gen, type_info(instr->a.type)->elem, a);
             break;
 
+        case IR_VEC_PUSH:
+        case IR_VEC_POP:
+        case IR_VEC_INSERT:
+        case IR_VEC_REMOVE:
+        case IR_VEC_CLEAR:
+        case IR_VEC_CONTAINS:
+        case IR_VEC_FROM:
+        case IR_VEC_CLONE:
+            if (!emit_vec(gen, instr, a, b, &result))
+                return false;
+            break;
+
         case IR_CALL:
             return emit_call(gen, instr);
 
@@ -1238,6 +1443,8 @@ static bool build(Codegen *gen) {
     gen->string_type = LLVMStructCreateNamed(context, "String");
     LLVMTypeRef string_fields[] = {ptr, i64, i64};
     LLVMStructSetBody(gen->string_type, string_fields, 3, false);
+    gen->vec_type = LLVMStructCreateNamed(context, "Vec");
+    LLVMStructSetBody(gen->vec_type, string_fields, 3, false);
 
     LLVMTypeRef printf_params[] = {ptr};
     gen->printf_type = LLVMFunctionType(i32, printf_params, 1, true);

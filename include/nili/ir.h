@@ -70,6 +70,16 @@ typedef enum {
     // box puts a on the heap, drop frees everything the value at address a owns
     IR_BOX,
     IR_DROP,
+    // Vec: a is the vec's address. push and insert put in their last operand, pop and remove take out,
+    // from copies the array a onto the heap and clone copies the vec a
+    IR_VEC_PUSH,
+    IR_VEC_POP,
+    IR_VEC_INSERT,
+    IR_VEC_REMOVE,
+    IR_VEC_CLEAR,
+    IR_VEC_CONTAINS,
+    IR_VEC_FROM,
+    IR_VEC_CLONE,
     IR_CALL,
     IR_RET,
     IR_JMP,

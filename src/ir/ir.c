@@ -69,6 +69,14 @@ static const char *op_name(IrOp op) {
         case IR_LEN: return "len";
         case IR_BOX: return "box";
         case IR_DROP: return "drop";
+        case IR_VEC_PUSH: return "vec.push";
+        case IR_VEC_POP: return "vec.pop";
+        case IR_VEC_INSERT: return "vec.insert";
+        case IR_VEC_REMOVE: return "vec.remove";
+        case IR_VEC_CLEAR: return "vec.clear";
+        case IR_VEC_CONTAINS: return "vec.contains";
+        case IR_VEC_FROM: return "vec.from";
+        case IR_VEC_CLONE: return "vec.clone";
         case IR_CALL: return "call";
         case IR_RET: return "ret";
         case IR_JMP: return "jmp";
@@ -225,6 +233,23 @@ static void print_instr(FILE *out, const IrModule *module, const IrFunction *fun
             fputs(", ", out);
             print_operand(out, instr->c);
             break;
+
+        // whichever of a, b and c are there
+        case IR_VEC_PUSH:
+        case IR_VEC_POP:
+        case IR_VEC_INSERT:
+        case IR_VEC_REMOVE:
+        case IR_VEC_CLEAR:
+        case IR_VEC_CONTAINS:
+        case IR_VEC_FROM:
+        case IR_VEC_CLONE: {
+            const IrOperand *operands[] = {&instr->a, &instr->b, &instr->c};
+            for (size_t i = 0; i < 3 && operands[i]->kind != IR_OPERAND_NONE; i++) {
+                fputs(i > 0 ? ", " : " ", out);
+                print_operand(out, *operands[i]);
+            }
+            break;
+        }
 
         case IR_ARRAY:
         case IR_STRUCT:

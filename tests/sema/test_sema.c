@@ -286,7 +286,7 @@ static void test_arrays(void) {
     expect_error("mut x = [\"a\"]; x[0] += \"b\";", "operator not supported for str");
     expect_error("x = [1]; y = x == x;", "operator not supported for [int; 1]");
     expect_error("print([1, 2]);", "cannot print [int; 2]");
-    expect_error("y = len(5);", "len needs an array, slice or string, found int");
+    expect_error("y = len(5);", "len needs an array, slice, Vec or string, found int");
     expect_error("y = len();", "expected 1 arguments, got 0");
     expect_error("func f() { } x = [f()];", "cannot put a void value in an array");
     expect_error("x: [int; 99999999999999999999] = [];", "array length out of range");
@@ -581,6 +581,25 @@ static void test_generics(void) {
                  "operator not supported for bool");
 }
 
+static void test_vec(void) {
+    expect_ok("func f() { mut v: Vec[int] = Vec.new(); v.push(1); v[0] = 2; x = v.pop(); n = len(v) + v.remove(0); }");
+    expect_ok("func f(v: &mut Vec[String]) { v.push(String.new()); v[0].push(\"x\"); b = v.contains(\"x\"); }");
+    expect_ok("func f() { v: Vec[uint] = Vec.from([1, 2]); w = v.clone(); }");
+    expect_error("func f() { v = Vec.new(); }", "cannot infer the type of Vec.new(), write the Vec type out");
+    expect_error("func f() { v = Vec.from([1]); v.push(2); }", "cannot call a mut method on immutable 'v'");
+    expect_error("func f(v: &Vec[int]) { v.push(2); }", "cannot change anything through 'v', it is not a &mut reference");
+    expect_error("func f() { v = Vec.from([String.new()]); s = v[0]; }", "cannot move String out of here, it owns memory");
+    expect_error("func f() { v = Vec.from([String.new()]); w = v.clone(); }", "cannot clone Vec[String] yet, its items own memory");
+    expect_error("func f() { v = Vec.from([[1]]); b = v.contains([1]); }", "cannot search a Vec[[int; 1]], its items cannot be compared");
+    expect_error("func f(x: &int) { v = Vec.from([x]); }", "references can only be passed to functions, cannot keep [&int; 1]");
+    expect_error("func f() { v = Vec.from([1]); s = v[..]; }", "cannot slice Vec[int]");
+    expect_error("func f() { v = Vec.from([[1]]); s = v[0][..]; }", "cannot slice inside a Box or Vec, it may move or be freed");
+    expect_error("func f() { b = box([1]); s = b[..]; }", "cannot slice inside a Box or Vec, it may move or be freed");
+    expect_error("func f() { v = Vec.from(1); }", "Vec.from needs an array, found int");
+    expect_error("func g(a: &mut Vec[int], b: &int) {} func f() { mut v = Vec.from([1]); g(&mut v, &v[0]); }",
+                 "cannot borrow 'v' as mutable while it is also borrowed");
+}
+
 static void test_io(void) {
     expect_ok("func f() { p = arg(1); r = read_file(p); w: Result[int, String] = write_file(p, \"x\"); }");
     expect_ok("func f() -> Option[String] { n: int = arg_count(); return read_line(); }");
@@ -644,6 +663,7 @@ int main(void) {
     test_defer();
     test_strings();
     test_generics();
+    test_vec();
     test_io();
     test_stdlib();
     test_error_position();

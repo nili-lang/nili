@@ -229,7 +229,8 @@ static bool resolve_generic(Sema *sema, Scope *scope, const AstType *type, Type 
     Symbol *symbol = lookup(scope, name);
     if (symbol && symbol->is_type && symbol->generic)
         return resolve_instance(sema, scope, type, symbol->generic, out);
-    size_t wanted = is_word(name, "Option") || is_word(name, "Box") ? 1 : is_word(name, "Result") ? 2 : 0;
+    bool one = is_word(name, "Option") || is_word(name, "Box") || is_word(name, "Vec");
+    size_t wanted = one ? 1 : is_word(name, "Result") ? 2 : 0;
     if (wanted == 0) {
         set_error(sema, name.line, name.column, "unknown generic type '%.*s'", (int)name.length, name.start);
         return false;
@@ -247,7 +248,10 @@ static bool resolve_generic(Sema *sema, Scope *scope, const AstType *type, Type 
             return false;
     }
 
-    *out = is_word(name, "Box") ? type_box(args[0]) : wanted == 1 ? type_option(args[0]) : type_result(args[0], args[1]);
+    *out = is_word(name, "Box")   ? type_box(args[0])
+           : is_word(name, "Vec") ? type_vec(args[0])
+           : wanted == 1          ? type_option(args[0])
+                                  : type_result(args[0], args[1]);
     if (*out == TYPE_UNKNOWN) {
         set_error(sema, name.line, name.column, "out of memory");
         return false;
@@ -534,7 +538,7 @@ static bool unify(Sema *sema, const AstType *pattern, Type actual, const Token *
                 found_count = 1;
             else if (is_word(name, "Result") && info->generic == TYPE_GENERIC_RESULT)
                 found_count = 2;
-            else if (is_word(name, "Box") && info->kind == TYPE_KIND_BOX)
+            else if ((is_word(name, "Box") && info->kind == TYPE_KIND_BOX) || (is_word(name, "Vec") && info->kind == TYPE_KIND_VEC))
                 found_count = 1;
             else if (info->origin && same_name(type_decl_name(info->origin), name)) {
                 found = info->args;
@@ -938,6 +942,156 @@ static bool check_helper(Sema *sema, Scope *scope, AstExpr *call, const TypeInfo
 
 static AstStmt *generic_impl_method(const SemaGenerics *generics, const AstStmt *origin, Token name,
                                     const GenericImpl **impl_out);
+static bool check_position(Sema *sema, Scope *scope, AstExpr *index);
+static bool check_place(Sema *sema, Scope *scope, AstExpr *target, PlaceUse use);
+static bool check_borrows(Sema *sema, Scope *scope, AstExpr *expr, bool receiver_mut);
+
+// items go in by value and are owned by the vec, so references cannot go in at all
+static bool check_vec_item(Sema *sema, Scope *scope, AstExpr *value, Type elem) {
+    return check_value(sema, scope, value, elem) && not_kept_ref(sema, value);
+}
+
+// == works for the basic types, and a Vec[String] is searched with a str or a String
+static bool check_vec_contains(Sema *sema, Scope *scope, AstExpr *arg, Type elem) {
+    bool comparable = elem == TYPE_STRING || (type_kind(elem) == TYPE_KIND_BASIC && elem != TYPE_VOID && elem != TYPE_FUNC);
+    if (!comparable) {
+        set_error(sema, arg->line, arg->column, "cannot search a Vec[%s], its items cannot be compared", type_name(elem));
+        return false;
+    }
+    if (elem != TYPE_STRING)
+        return check_value(sema, scope, arg, elem);
+
+    if (!check_expr(sema, scope, arg, TYPE_UNKNOWN) || !not_owned_temp(sema, arg))
+        return false;
+    if (arg->type != TYPE_STR && arg->type != TYPE_STRING) {
+        set_error(sema, arg->line, arg->column, "expected str or String, found %s", type_name(arg->type));
+        return false;
+    }
+    return true;
+}
+
+// the methods of Vec, those that change it need a mutable place like a mut self method
+static bool check_vec_method(Sema *sema, Scope *scope, AstExpr *call, Type vec) {
+    AstExpr *callee = call->as.call.callee;
+    AstExpr *base = callee->as.field.base;
+    Token name = callee->as.field.name;
+    Type elem = type_info(vec)->elem;
+    AstExpr **args = call->as.call.args;
+
+    struct {
+        const char *name;
+        size_t args;
+        bool changes;
+    } const methods[] = {
+        {"push", 1, true},  {"pop", 0, true},       {"insert", 2, true}, {"remove", 1, true},
+        {"clear", 0, true}, {"contains", 1, false}, {"clone", 0, false},
+    };
+
+    size_t found = sizeof(methods) / sizeof(methods[0]);
+    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
+        if (is_word(name, methods[i].name))
+            found = i;
+    }
+    if (found == sizeof(methods) / sizeof(methods[0])) {
+        set_error(sema, name.line, name.column, "no method '%.*s' in %s", (int)name.length, name.start, type_name(vec));
+        return false;
+    }
+    if (call->as.call.arg_count != methods[found].args) {
+        set_error(sema, call->line, call->column, "expected %zu arguments, got %zu", methods[found].args,
+                  call->as.call.arg_count);
+        return false;
+    }
+
+    bool changes = methods[found].changes;
+    if (changes ? !check_place(sema, scope, base, PLACE_METHOD) : !not_owned_temp(sema, base))
+        return false;
+
+    bool ok = true;
+    call->type = TYPE_VOID;
+    if (is_word(name, "push")) {
+        ok = check_vec_item(sema, scope, args[0], elem);
+    } else if (is_word(name, "pop")) {
+        call->type = type_option(elem);
+    } else if (is_word(name, "insert")) {
+        ok = check_position(sema, scope, args[0]) && check_vec_item(sema, scope, args[1], elem);
+    } else if (is_word(name, "remove")) {
+        ok = check_position(sema, scope, args[0]);
+        call->type = elem;
+    } else if (is_word(name, "contains")) {
+        ok = check_vec_contains(sema, scope, args[0], elem);
+        call->type = TYPE_BOOL;
+    } else if (is_word(name, "clone")) {
+        // shortcut: items that own memory would need a deep copy, add one when it is needed
+        if (type_owned(elem)) {
+            set_error(sema, name.line, name.column, "cannot clone %s yet, its items own memory", type_name(vec));
+            return false;
+        }
+        call->type = vec;
+    }
+
+    if (call->type == TYPE_UNKNOWN) {
+        set_error(sema, call->line, call->column, "out of memory");
+        return false;
+    }
+
+    callee->type = TYPE_FUNC;
+    call->as.call.helper = AST_HELPER_VEC;
+    return ok && check_borrows(sema, scope, call, changes);
+}
+
+// Vec.new() takes its type from where it goes, Vec.from(array) from the array
+static bool check_vec_static(Sema *sema, Scope *scope, AstExpr *call, Type expected) {
+    AstExpr *callee = call->as.call.callee;
+    Token name = callee->as.field.name;
+    const TypeInfo *hint = type_kind(expected) == TYPE_KIND_VEC ? type_info(expected) : NULL;
+    size_t wanted = is_word(name, "new") ? 0 : is_word(name, "from") ? 1 : 2;
+
+    if (wanted == 2) {
+        set_error(sema, name.line, name.column, "no method '%.*s' in Vec", (int)name.length, name.start);
+        return false;
+    }
+    if (call->as.call.arg_count != wanted) {
+        set_error(sema, call->line, call->column, "expected %zu arguments, got %zu", wanted, call->as.call.arg_count);
+        return false;
+    }
+
+    callee->type = TYPE_FUNC;
+    call->as.call.helper = AST_HELPER_VEC;
+    if (wanted == 0) {
+        if (!hint) {
+            set_error(sema, call->line, call->column, "cannot infer the type of Vec.new(), write the Vec type out");
+            return false;
+        }
+        call->type = expected;
+        return true;
+    }
+
+    // an array literal learns its item type from the vec it goes into
+    AstExpr *arg = call->as.call.args[0];
+    Type array_hint = TYPE_UNKNOWN;
+    uint64_t length = arg->kind == AST_EXPR_ARRAY ? arg->as.array.count : 0;
+    if (hint && arg->kind == AST_EXPR_ARRAY && arg->as.array.is_repeat &&
+        !lexer_int_value(arg->as.array.repeat_count, &length))
+        length = 0;
+    if (hint && arg->kind == AST_EXPR_ARRAY)
+        array_hint = type_array(hint->elem, length);
+
+    if (!check_expr(sema, scope, arg, array_hint))
+        return false;
+    if (type_kind(arg->type) != TYPE_KIND_ARRAY) {
+        set_error(sema, arg->line, arg->column, "Vec.from needs an array, found %s", type_name(arg->type));
+        return false;
+    }
+    if (!take(sema, scope, arg) || !not_kept_ref(sema, arg))
+        return false;
+
+    call->type = type_vec(type_info(arg->type)->elem);
+    if (call->type == TYPE_UNKNOWN) {
+        set_error(sema, call->line, call->column, "out of memory");
+        return false;
+    }
+    return true;
+}
 
 // methods of a generic type are copied for each of its copies the first time one is called
 static Symbol *find_method_for(Sema *sema, Scope *scope, Type owner, Token name) {
@@ -976,6 +1130,10 @@ static bool check_method_callee(Sema *sema, Scope *scope, AstExpr *call, Type ex
     if (!is_static && kind == TYPE_KIND_ENUM && type_info(owner)->generic) {
         *out = NULL;
         return check_helper(sema, scope, call, type_info(owner));
+    }
+    if (!is_static && kind == TYPE_KIND_VEC) {
+        *out = NULL;
+        return check_vec_method(sema, scope, call, owner);
     }
     bool has_methods = kind == TYPE_KIND_STRUCT || kind == TYPE_KIND_ENUM || owner == TYPE_STRING;
     Symbol *method = has_methods ? find_method_for(sema, scope, owner, name) : NULL;
@@ -1176,6 +1334,12 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
             return check_builtin_variant(sema, scope, expr, expected);
     }
 
+    // Vec.new() and Vec.from(...) unless the program has its own Vec
+    AstExpr *static_base = callee->kind == AST_EXPR_FIELD ? callee->as.field.base : NULL;
+    if (static_base && static_base->kind == AST_EXPR_IDENT && is_word(static_base->as.ident.name, "Vec") &&
+        !lookup(scope, static_base->as.ident.name))
+        return check_vec_static(sema, scope, expr, expected);
+
     Symbol *enum_type = callee->kind == AST_EXPR_FIELD ? enum_symbol(scope, callee->as.field.base) : NULL;
     uint32_t unused;
     if (enum_type && !enum_type->generic && find_variant(type_info(enum_type->type), callee->as.field.name, &unused))
@@ -1291,8 +1455,9 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
             !not_owned_temp(sema, expr->as.call.args[0]) || !auto_deref(sema, &expr->as.call.args[0]))
             return false;
         AstExpr *arg = expr->as.call.args[0];
-        if (!is_sequence(arg->type) && arg->type != TYPE_STR && arg->type != TYPE_STRING) {
-            set_error(sema, arg->line, arg->column, "len needs an array, slice or string, found %s", type_name(arg->type));
+        if (!is_sequence(arg->type) && arg->type != TYPE_STR && arg->type != TYPE_STRING &&
+            type_kind(arg->type) != TYPE_KIND_VEC) {
+            set_error(sema, arg->line, arg->column, "len needs an array, slice, Vec or string, found %s", type_name(arg->type));
             return false;
         }
 
@@ -1426,7 +1591,7 @@ static bool check_index(Sema *sema, Scope *scope, AstExpr *expr, bool base_check
         return false;
     base = expr->as.index.base;
 
-    if (!is_sequence(base->type)) {
+    if (!is_sequence(base->type) && type_kind(base->type) != TYPE_KIND_VEC) {
         set_error(sema, expr->line, expr->column, "cannot index %s", type_name(base->type));
         return false;
     }
@@ -1453,6 +1618,20 @@ static bool check_slice(Sema *sema, Scope *scope, AstExpr *expr) {
     if (!is_sequence(base->type)) {
         set_error(sema, expr->line, expr->column, "cannot slice %s", type_name(base->type));
         return false;
+    }
+
+    // a box can be replaced and a vec can grow, a slice into either would point at freed memory
+    for (const AstExpr *step = base; step;) {
+        bool heap = (step->kind == AST_EXPR_INDEX && type_kind(step->as.index.base->type) == TYPE_KIND_VEC) ||
+                    (step->kind == AST_EXPR_DEREF && type_kind(step->as.deref.operand->type) == TYPE_KIND_BOX);
+        if (heap) {
+            set_error(sema, expr->line, expr->column, "cannot slice inside a Box or Vec, it may move or be freed");
+            return false;
+        }
+        step = step->kind == AST_EXPR_INDEX ? step->as.index.base
+               : step->kind == AST_EXPR_FIELD ? step->as.field.base
+               : step->kind == AST_EXPR_DEREF ? step->as.deref.operand
+                                              : NULL;
     }
 
     if ((expr->as.slice.start && !check_position(sema, scope, expr->as.slice.start)) ||
@@ -1813,7 +1992,7 @@ static bool holds_ref(Type type) {
         return false;
     if (info->kind == TYPE_KIND_REF)
         return true;
-    if (info->kind == TYPE_KIND_ARRAY || (info->kind == TYPE_KIND_ENUM && info->generic))
+    if (info->kind == TYPE_KIND_ARRAY || info->kind == TYPE_KIND_VEC || (info->kind == TYPE_KIND_ENUM && info->generic))
         return holds_ref(info->elem) || holds_ref(info->error);
     return false;
 }

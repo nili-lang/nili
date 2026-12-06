@@ -73,7 +73,9 @@ typedef enum {
     // is_some, is_none, is_ok and is_err test for one variant
     AST_HELPER_IS,
     AST_HELPER_UNWRAP,
-    AST_HELPER_UNWRAP_OR
+    AST_HELPER_UNWRAP_OR,
+    // a method of Vec, or Vec.new and Vec.from, told apart by name
+    AST_HELPER_VEC
 } AstHelper;
 
 struct AstExpr {

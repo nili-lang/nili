@@ -410,3 +410,80 @@ void nili_to_string_char(const char *file, uint32_t line, uint32_t column, NiliS
     *out = (NiliString){0};
     nili_string_push_char(file, line, column, out, value);
 }
+
+// Vec is {ptr, len, cap} with items of size bytes, the compiler stores and loads the items itself
+typedef struct {
+    char *ptr;
+    int64_t len;
+    int64_t cap;
+} NiliVec;
+
+static void vec_reserve(const char *file, uint32_t line, uint32_t column, NiliVec *v, int64_t size, int64_t extra) {
+    if (v->len + extra <= v->cap)
+        return;
+
+    int64_t cap = v->cap < 4 ? 4 : v->cap;
+    while (cap < v->len + extra)
+        cap *= 2;
+    if (size > 0 && cap > INT64_MAX / size)
+        out_of_memory(file, line, column);
+
+    // items of size 0 still get a real pointer
+    size_t bytes = (size_t)(cap * size);
+    char *grown = realloc(v->ptr, bytes > 0 ? bytes : 1);
+    if (!grown)
+        out_of_memory(file, line, column);
+    v->ptr = grown;
+    v->cap = cap;
+}
+
+// makes room at the end and returns where the new item goes
+char *nili_vec_push(const char *file, uint32_t line, uint32_t column, NiliVec *v, int64_t size) {
+    vec_reserve(file, line, column, v, size, 1);
+    return v->ptr + v->len++ * size;
+}
+
+// 1 and the last item in out, or 0 when the vec is empty
+int64_t nili_vec_pop(NiliVec *v, int64_t size, char *out) {
+    if (v->len == 0)
+        return 0;
+    v->len--;
+    memcpy(out, v->ptr + v->len * size, (size_t)size);
+    return 1;
+}
+
+// index may be len, everything from index on moves up one and the gap is returned
+char *nili_vec_insert(const char *file, uint32_t line, uint32_t column, NiliVec *v, int64_t size, uint64_t index,
+                      int64_t is_signed) {
+    if (index > (uint64_t)v->len)
+        nili_panic_index(file, line, column, index, (int)is_signed, (uint64_t)v->len);
+
+    vec_reserve(file, line, column, v, size, 1);
+    char *at = v->ptr + (int64_t)index * size;
+    memmove(at + size, at, (size_t)((v->len - (int64_t)index) * size));
+    v->len++;
+    return at;
+}
+
+void nili_vec_remove(const char *file, uint32_t line, uint32_t column, NiliVec *v, int64_t size, uint64_t index,
+                     int64_t is_signed, char *out) {
+    if (index >= (uint64_t)v->len)
+        nili_panic_index(file, line, column, index, (int)is_signed, (uint64_t)v->len);
+
+    char *at = v->ptr + (int64_t)index * size;
+    memcpy(out, at, (size_t)size);
+    memmove(at, at + size, (size_t)((v->len - (int64_t)index - 1) * size));
+    v->len--;
+}
+
+// a new vec holding a copy of count items, for Vec.from and clone
+void nili_vec_copy(const char *file, uint32_t line, uint32_t column, NiliVec *out, const char *data, int64_t count,
+                   int64_t size) {
+    *out = (NiliVec){0};
+    if (count == 0)
+        return;
+
+    vec_reserve(file, line, column, out, size, count);
+    memcpy(out->ptr, data, (size_t)(count * size));
+    out->len = count;
+}

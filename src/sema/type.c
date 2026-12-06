@@ -136,6 +136,7 @@ bool type_owned(Type type) {
 
     switch (info->kind) {
         case TYPE_KIND_BOX:
+        case TYPE_KIND_VEC:
             return true;
         case TYPE_KIND_ARRAY:
             return type_owned(info->elem);
@@ -155,6 +156,15 @@ Type type_box(Type elem) {
     char name[256];
     snprintf(name, sizeof(name), "Box[%s]", type_name(elem));
     TypeInfo info = {.kind = TYPE_KIND_BOX, .elem = elem, .name = malloc(strlen(name) + 1)};
+    if (info.name)
+        strcpy(info.name, name);
+    return intern(info);
+}
+
+Type type_vec(Type elem) {
+    char name[256];
+    snprintf(name, sizeof(name), "Vec[%s]", type_name(elem));
+    TypeInfo info = {.kind = TYPE_KIND_VEC, .elem = elem, .name = malloc(strlen(name) + 1)};
     if (info.name)
         strcpy(info.name, name);
     return intern(info);

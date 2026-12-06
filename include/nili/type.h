@@ -34,6 +34,8 @@ typedef enum {
     TYPE_KIND_ENUM,
     // an owned pointer to one elem on the heap
     TYPE_KIND_BOX,
+    // a growable list {ptr, len, cap} of elem on the heap
+    TYPE_KIND_VEC,
     TYPE_KIND_REF,
     // only used inside the compiler for addresses in the ir
     TYPE_KIND_PTR
@@ -85,6 +87,7 @@ Type type_array(Type elem, uint64_t length);
 Type type_ptr(Type elem);
 Type type_slice(Type elem);
 Type type_box(Type elem);
+Type type_vec(Type elem);
 Type type_ref(Type elem, bool mutable);
 
 // owned values free memory when they go away, so they move instead of being copied

@@ -307,6 +307,7 @@ static bool lower_len(Lowerer *lowerer, const AstExpr *arg, IrOperand *out) {
 }
 
 static bool lower_place(Lowerer *lowerer, const AstExpr *expr, IrOperand *out);
+static bool lower_address(Lowerer *lowerer, const AstExpr *expr, IrOperand *out);
 static bool lower_variant(Lowerer *lowerer, Type type, uint32_t variant, AstExpr *const *values, IrOperand *out);
 
 // String's methods are c functions named after them
@@ -484,6 +485,51 @@ static bool lower_helper(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) 
     return emit(lowerer, load);
 }
 
+// Vec.new() is an all zero vec, the rest are ops on the vec's address
+static bool lower_vec(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
+    const AstExpr *callee = expr->as.call.callee;
+    const AstExpr *base = callee->as.field.base;
+    Token name = callee->as.field.name;
+    IrInstr instr = {.line = callee->line, .column = callee->column};
+
+    if (type_kind(base->type) != TYPE_KIND_VEC) {
+        if (is_named(name, "new")) {
+            *out = (IrOperand){.kind = IR_OPERAND_ZERO, .type = expr->type};
+            return true;
+        }
+        instr.op = IR_VEC_FROM;
+        instr.dst = new_temp(lowerer, expr->type);
+        *out = instr.dst;
+        return lower_expr(lowerer, expr->as.call.args[0], &instr.a) && emit(lowerer, instr);
+    }
+
+    static const struct {
+        const char *name;
+        IrOp op;
+    } ops[] = {
+        {"push", IR_VEC_PUSH},   {"pop", IR_VEC_POP},           {"insert", IR_VEC_INSERT}, {"remove", IR_VEC_REMOVE},
+        {"clear", IR_VEC_CLEAR}, {"contains", IR_VEC_CONTAINS}, {"clone", IR_VEC_CLONE},
+    };
+    for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
+        if (is_named(name, ops[i].name))
+            instr.op = ops[i].op;
+    }
+
+    // the receiver comes first, then the arguments in order
+    bool changes = instr.op != IR_VEC_CONTAINS && instr.op != IR_VEC_CLONE;
+    if (changes ? !lower_place(lowerer, base, &instr.a) : !lower_address(lowerer, base, &instr.a))
+        return false;
+    if (expr->as.call.arg_count > 0 && !lower_expr(lowerer, expr->as.call.args[0], &instr.b))
+        return false;
+    if (expr->as.call.arg_count > 1 && !lower_expr(lowerer, expr->as.call.args[1], &instr.c))
+        return false;
+
+    if (expr->type != TYPE_VOID)
+        instr.dst = new_temp(lowerer, expr->type);
+    *out = instr.dst;
+    return emit(lowerer, instr);
+}
+
 static const char *to_string_function(Type type) {
     switch (type) {
         case TYPE_INT: return "nili_to_string_int";
@@ -502,6 +548,8 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
 
     if (expr->as.call.is_variant)
         return lower_variant(lowerer, expr->type, expr->as.call.variant, expr->as.call.args, out);
+    if (expr->as.call.helper == AST_HELPER_VEC)
+        return lower_vec(lowerer, expr, out);
     if (expr->as.call.helper != AST_HELPER_NONE)
         return lower_helper(lowerer, expr, out);
 
