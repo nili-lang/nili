@@ -32,6 +32,7 @@ typedef enum {
     TYPE_KIND_ENUM,
     // an owned pointer to one elem on the heap
     TYPE_KIND_BOX,
+    TYPE_KIND_REF,
     // only used inside the compiler for addresses in the ir
     TYPE_KIND_PTR
 } TypeKind;
@@ -47,6 +48,8 @@ typedef struct {
     char *name;
     Type elem;
     uint64_t length;
+    // &mut references
+    bool mutable;
     // Option[elem] and Result[elem, error] are enums made once per type argument
     TypeGeneric generic;
     Type error;
@@ -75,6 +78,7 @@ Type type_array(Type elem, uint64_t length);
 Type type_ptr(Type elem);
 Type type_slice(Type elem);
 Type type_box(Type elem);
+Type type_ref(Type elem, bool mutable);
 
 // owned values free memory when they go away, so they move instead of being copied
 bool type_owned(Type type);

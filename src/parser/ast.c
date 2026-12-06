@@ -69,6 +69,10 @@ void ast_expr_free(AstExpr *expr) {
             ast_expr_free(expr->as.deref.operand);
             break;
 
+        case AST_EXPR_REF:
+            ast_expr_free(expr->as.ref.operand);
+            break;
+
         case AST_EXPR_INT:
         case AST_EXPR_FLOAT:
         case AST_EXPR_STRING:
@@ -210,6 +214,10 @@ static void print_type(FILE *out, const AstType *type) {
             fputs("[]", out);
             print_type(out, type->elem);
             break;
+        case AST_TYPE_REF:
+            fputs(type->is_mut ? "&mut " : "&", out);
+            print_type(out, type->elem);
+            break;
         case AST_TYPE_GENERIC:
             print_token(out, type->name);
             for (size_t i = 0; i < type->arg_count; i++) {
@@ -301,6 +309,11 @@ static void print_expr(FILE *out, const AstExpr *expr, int depth) {
         case AST_EXPR_DEREF:
             fputs("deref\n", out);
             print_expr(out, expr->as.deref.operand, depth + 1);
+            break;
+
+        case AST_EXPR_REF:
+            fputs(expr->as.ref.is_mut ? "ref mut\n" : "ref\n", out);
+            print_expr(out, expr->as.ref.operand, depth + 1);
             break;
 
         case AST_EXPR_FIELD:

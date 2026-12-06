@@ -516,7 +516,7 @@ Token lexer_next(Lexer *lexer) {
             if (match(lexer, '&'))
                 return make_token(lexer, TOKEN_AND_AND,
                     lexer->source + start_pos, 2, line, column);
-            break;
+            return make_token(lexer, TOKEN_AMP, lexer->source + start_pos, 1, line, column);
 
         case '|':
             if (match(lexer, '|'))

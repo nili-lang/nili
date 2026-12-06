@@ -112,7 +112,7 @@ static LLVMTypeRef llvm_type(Codegen *gen, Type type) {
     const TypeInfo *info = type_info(type);
     if (info && info->kind == TYPE_KIND_ARRAY)
         return LLVMArrayType2(llvm_type(gen, info->elem), info->length);
-    if (info && (info->kind == TYPE_KIND_PTR || info->kind == TYPE_KIND_BOX))
+    if (info && (info->kind == TYPE_KIND_PTR || info->kind == TYPE_KIND_BOX || info->kind == TYPE_KIND_REF))
         return LLVMPointerTypeInContext(gen->context, 0);
     if (info && info->kind == TYPE_KIND_SLICE)
         return gen->slice_type;

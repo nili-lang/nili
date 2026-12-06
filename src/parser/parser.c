@@ -544,6 +544,20 @@ static AstExpr *parse_unary(Parser *parser) {
         return expr;
     }
 
+    if (match(parser, TOKEN_AMP)) {
+        Token amp = parser->previous;
+        bool is_mut = match(parser, TOKEN_KW_MUT);
+        AstExpr *operand = parse_unary(parser);
+        AstExpr *expr = operand ? alloc_expr(parser, AST_EXPR_REF, amp) : NULL;
+        if (!expr) {
+            ast_expr_free(operand);
+            return NULL;
+        }
+        expr->as.ref.operand = operand;
+        expr->as.ref.is_mut = is_mut;
+        return expr;
+    }
+
     if (match(parser, TOKEN_MINUS) || match(parser, TOKEN_BANG)) {
         Token op = parser->previous;
         AstExpr *operand = parse_unary(parser);
@@ -752,6 +766,26 @@ static bool parse_self(Parser *parser, AstStmt *stmt) {
 }
 
 // reads `name: type, ...` up to and including the closing paren
+// references only appear here, so they can never outlive the call that made them
+static AstType *parse_param_type(Parser *parser) {
+    if (!match(parser, TOKEN_AMP))
+        return parse_type(parser);
+
+    Token amp = parser->previous;
+    bool is_mut = match(parser, TOKEN_KW_MUT);
+    AstType *elem = parse_type(parser);
+    AstType *type = elem ? calloc(1, sizeof(AstType)) : NULL;
+    if (!type) {
+        if (elem)
+            set_error(parser, amp, "out of memory");
+        ast_type_free(elem);
+        return NULL;
+    }
+
+    *type = (AstType){.kind = AST_TYPE_REF, .name = amp, .elem = elem, .is_mut = is_mut};
+    return type;
+}
+
 static bool parse_params(Parser *parser, AstParam **out_params, size_t *out_count) {
     AstParam *params = NULL;
     size_t count = 0;
@@ -765,7 +799,7 @@ static bool parse_params(Parser *parser, AstParam **out_params, size_t *out_coun
             AstParam param = {.name = parser->previous};
 
             if (!consume(parser, TOKEN_COLON, "expected ':' after parameter name") ||
-                !(param.type = parse_type(parser)))
+                !(param.type = parse_param_type(parser)))
                 goto fail;
 
             if (!add_param(parser, &params, &count, &capacity, param)) {

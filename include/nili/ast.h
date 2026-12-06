@@ -18,7 +18,9 @@ typedef enum {
     AST_TYPE_ARRAY,
     AST_TYPE_SLICE,
     // Name[arg, ...] like Option[int]
-    AST_TYPE_GENERIC
+    AST_TYPE_GENERIC,
+    // &elem or &mut elem, only for parameters
+    AST_TYPE_REF
 } AstTypeKind;
 
 // a type as written in the source, sema turns it into a Type
@@ -32,6 +34,8 @@ struct AstType {
     // generics
     AstType **args;
     size_t arg_count;
+    // &mut
+    bool is_mut;
 };
 
 typedef enum {
@@ -50,8 +54,10 @@ typedef enum {
     AST_EXPR_SLICE,
     AST_EXPR_STRUCT,
     AST_EXPR_FIELD,
-    // *value, the value inside a box
-    AST_EXPR_DEREF
+    // *value, the value inside a box or behind a reference
+    AST_EXPR_DEREF,
+    // &place or &mut place
+    AST_EXPR_REF
 } AstExprKind;
 
 typedef struct {
@@ -83,6 +89,11 @@ struct AstExpr {
         struct {
             AstExpr *operand;
         } deref;
+
+        struct {
+            AstExpr *operand;
+            bool is_mut;
+        } ref;
 
         struct {
             TokenType op;

@@ -403,7 +403,7 @@ static bool lower_place(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
         return ptr != TYPE_UNKNOWN && emit(lowerer, load);
     }
 
-    // a box already is the address of the value inside
+    // a box or a reference already is the address of the value inside
     if (expr->kind == AST_EXPR_DEREF)
         return lower_expr(lowerer, expr->as.deref.operand, out);
 
@@ -668,6 +668,10 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
 
         case AST_EXPR_SLICE:
             return lower_slice(lowerer, expr, out);
+
+        // a reference is the address of its place
+        case AST_EXPR_REF:
+            return lower_place(lowerer, expr->as.ref.operand, out);
 
         case AST_EXPR_DEREF: {
             IrInstr read = {.op = IR_READ};

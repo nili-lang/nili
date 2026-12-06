@@ -635,6 +635,32 @@ static void test_deref(void) {
     ast_program_free(program);
 }
 
+static void test_refs(void) {
+    Lexer lexer;
+    lexer_init(&lexer, "func f(a: &int, b: &mut [int; 2]) { g(&x, &mut y.z); }");
+    Parser parser;
+    parser_init(&parser, &lexer);
+    AstProgram *program = parser_parse(&parser);
+    assert(program != NULL);
+
+    AstStmt *func = program->stmts[0];
+    assert(func->as.func_decl.params[0].type->kind == AST_TYPE_REF && !func->as.func_decl.params[0].type->is_mut);
+    AstType *second = func->as.func_decl.params[1].type;
+    assert(second->kind == AST_TYPE_REF && second->is_mut && second->elem->kind == AST_TYPE_ARRAY);
+
+    AstExpr *call = func->as.func_decl.body->as.block.stmts[0]->as.expr.expr;
+    assert(call->as.call.args[0]->kind == AST_EXPR_REF && !call->as.call.args[0]->as.ref.is_mut);
+    assert(call->as.call.args[1]->as.ref.is_mut && call->as.call.args[1]->as.ref.operand->kind == AST_EXPR_FIELD);
+    ast_program_free(program);
+
+    // a reference type anywhere but a parameter does not parse
+    Lexer kept;
+    lexer_init(&kept, "x: &int = 1;");
+    Parser kept_parser;
+    parser_init(&kept_parser, &kept);
+    assert(parser_parse(&kept_parser) == NULL);
+}
+
 static void test_ast_print(void) {
     const char *source =
         "mut x: int = 1 + 2;\n"
@@ -699,6 +725,7 @@ int main(void) {
     test_enums();
     test_generic_types();
     test_deref();
+    test_refs();
     test_ast_print();
 
     printf("parser tests passed\n");

@@ -68,6 +68,8 @@ typedef enum {
 
     // Logical operators
     TOKEN_AND_AND,
+    // a single & takes a reference
+    TOKEN_AMP,
     TOKEN_PIPE_PIPE,
     TOKEN_BANG,
 

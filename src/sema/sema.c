@@ -237,6 +237,18 @@ static bool resolve_type(Sema *sema, Scope *scope, const AstType *type, Type *ou
 
         case AST_TYPE_GENERIC:
             return resolve_generic(sema, scope, type, out);
+
+        case AST_TYPE_REF: {
+            Type elem;
+            if (!resolve_type(sema, scope, type->elem, &elem))
+                return false;
+            *out = type_ref(elem, type->is_mut);
+            if (*out == TYPE_UNKNOWN) {
+                set_error(sema, type->name.line, type->name.column, "out of memory");
+                return false;
+            }
+            return true;
+        }
     }
 
     return false;
@@ -266,7 +278,17 @@ static bool check_int_literal(Sema *sema, AstExpr *expr, Type expected, bool neg
 static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected);
 static bool check_value(Sema *sema, Scope *scope, AstExpr *value, Type expected);
 static bool check_field(Sema *sema, Scope *scope, AstExpr *expr, bool base_checked);
-static bool check_place(Sema *sema, Scope *scope, AstExpr *target, bool for_method);
+// what a place is needed for, it only changes the messages
+typedef enum {
+    PLACE_ASSIGN,
+    PLACE_METHOD,
+    PLACE_BORROW
+} PlaceUse;
+
+static bool check_place(Sema *sema, Scope *scope, AstExpr *target, PlaceUse use);
+static bool check_inner_place(Sema *sema, Scope *scope, AstExpr *base, PlaceUse use);
+static bool check_ref(Sema *sema, Scope *scope, AstExpr *expr);
+static bool not_kept_ref(Sema *sema, const AstExpr *value);
 static bool auto_deref(Sema *sema, AstExpr **base);
 static bool take(Sema *sema, Scope *scope, AstExpr *value);
 
@@ -493,7 +515,7 @@ static bool check_method_callee(Sema *sema, Scope *scope, AstExpr *callee, Symbo
     }
 
     // a mut self method changes the receiver, so it has to be a mutable place. a plain self takes it
-    if (method->self_mutable && !check_place(sema, scope, base, true))
+    if (method->self_mutable && !check_place(sema, scope, base, PLACE_METHOD))
         return false;
     if (!is_static && !method->self_mutable && !take(sema, scope, base))
         return false;
@@ -547,6 +569,8 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
             set_error(sema, arg->line, arg->column, "cannot box a void value");
             return false;
         }
+        if (!not_kept_ref(sema, arg))
+            return false;
 
         expr->type = type_box(arg->type);
         if (expr->type == TYPE_UNKNOWN) {
@@ -562,9 +586,10 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
             return false;
         }
 
-        AstExpr *arg = expr->as.call.args[0];
-        if (!check_expr(sema, scope, arg, TYPE_UNKNOWN) || !not_owned_temp(sema, arg))
+        if (!check_expr(sema, scope, expr->as.call.args[0], TYPE_UNKNOWN) ||
+            !not_owned_temp(sema, expr->as.call.args[0]) || !auto_deref(sema, &expr->as.call.args[0]))
             return false;
+        AstExpr *arg = expr->as.call.args[0];
         if (!is_sequence(arg->type)) {
             set_error(sema, arg->line, arg->column, "len needs an array or slice, found %s", type_name(arg->type));
             return false;
@@ -691,6 +716,10 @@ static bool check_index(Sema *sema, Scope *scope, AstExpr *expr, bool base_check
     if (!not_owned_temp(sema, base))
         return false;
 
+    if (!auto_deref(sema, &expr->as.index.base))
+        return false;
+    base = expr->as.index.base;
+
     if (!is_sequence(base->type)) {
         set_error(sema, expr->line, expr->column, "cannot index %s", type_name(base->type));
         return false;
@@ -710,6 +739,10 @@ static bool check_slice(Sema *sema, Scope *scope, AstExpr *expr) {
 
     if (!not_owned_temp(sema, base))
         return false;
+
+    if (!auto_deref(sema, &expr->as.slice.base))
+        return false;
+    base = expr->as.slice.base;
 
     if (!is_sequence(base->type)) {
         set_error(sema, expr->line, expr->column, "cannot slice %s", type_name(base->type));
@@ -840,7 +873,7 @@ static bool check_deref(Sema *sema, Scope *scope, AstExpr *expr, bool operand_ch
     if (!not_owned_temp(sema, operand))
         return false;
 
-    if (type_kind(operand->type) != TYPE_KIND_BOX) {
+    if (type_kind(operand->type) != TYPE_KIND_BOX && type_kind(operand->type) != TYPE_KIND_REF) {
         set_error(sema, expr->line, expr->column, "cannot dereference %s", type_name(operand->type));
         return false;
     }
@@ -849,10 +882,10 @@ static bool check_deref(Sema *sema, Scope *scope, AstExpr *expr, bool operand_ch
     return true;
 }
 
-// b.x on a Box of a struct means (*b).x, so a deref goes in between
+// b.x on a box or reference to a struct means (*b).x, so a deref goes in between
 static bool auto_deref(Sema *sema, AstExpr **base) {
     const TypeInfo *info = type_info((*base)->type);
-    if (!info || info->kind != TYPE_KIND_BOX)
+    if (!info || (info->kind != TYPE_KIND_BOX && info->kind != TYPE_KIND_REF))
         return true;
 
     AstExpr *deref = calloc(1, sizeof(AstExpr));
@@ -956,6 +989,9 @@ static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
 
         case AST_EXPR_DEREF:
             return check_deref(sema, scope, expr, false);
+
+        case AST_EXPR_REF:
+            return check_ref(sema, scope, expr);
     }
 
     return true;
@@ -1001,6 +1037,53 @@ static bool take(Sema *sema, Scope *scope, AstExpr *value) {
     // shortcut: moving out of a field, element or box would leave a hole behind, so it is not allowed yet
     set_error(sema, value->line, value->column, "cannot move %s out of here, it owns memory", type_name(value->type));
     return false;
+}
+
+// arrays and options can be built around a reference, structs never hold one
+static bool holds_ref(Type type) {
+    const TypeInfo *info = type_info(type);
+    if (!info)
+        return false;
+    if (info->kind == TYPE_KIND_REF)
+        return true;
+    if (info->kind == TYPE_KIND_ARRAY || (info->kind == TYPE_KIND_ENUM && info->generic))
+        return holds_ref(info->elem) || holds_ref(info->error);
+    return false;
+}
+
+// a reference lives only as long as the call it is passed to, so it cannot be kept anywhere
+static bool not_kept_ref(Sema *sema, const AstExpr *value) {
+    if (!holds_ref(value->type))
+        return true;
+    set_error(sema, value->line, value->column, "references can only be passed to functions, cannot keep %s",
+              type_name(value->type));
+    return false;
+}
+
+static bool check_ref(Sema *sema, Scope *scope, AstExpr *expr) {
+    AstExpr *operand = expr->as.ref.operand;
+    AstExprKind kind = operand->kind;
+    if (kind != AST_EXPR_IDENT && kind != AST_EXPR_FIELD && kind != AST_EXPR_INDEX && kind != AST_EXPR_DEREF) {
+        set_error(sema, operand->line, operand->column, "can only borrow a variable or a part of one");
+        return false;
+    }
+
+    bool ok = expr->as.ref.is_mut ? check_inner_place(sema, scope, operand, PLACE_BORROW)
+                                  : check_expr(sema, scope, operand, TYPE_UNKNOWN);
+    if (!ok)
+        return false;
+
+    if (operand->type == TYPE_FUNC || type_kind(operand->type) == TYPE_KIND_REF) {
+        set_error(sema, operand->line, operand->column, "cannot borrow %s", type_name(operand->type));
+        return false;
+    }
+
+    expr->type = type_ref(operand->type, expr->as.ref.is_mut);
+    if (expr->type == TYPE_UNKNOWN) {
+        set_error(sema, expr->line, expr->column, "out of memory");
+        return false;
+    }
+    return true;
 }
 
 // a value that goes somewhere, owned values are moved there
@@ -1165,6 +1248,9 @@ static bool check_var_decl(Sema *sema, Scope *scope, AstStmt *stmt) {
         return false;
     }
 
+    if (!not_kept_ref(sema, value))
+        return false;
+
     if (!stmt->as.var_decl.has_type)
         type = value->type;
 
@@ -1178,11 +1264,23 @@ static bool check_var_decl(Sema *sema, Scope *scope, AstStmt *stmt) {
 }
 
 // a place is a mutable variable or an element or field inside one
-static bool check_place(Sema *sema, Scope *scope, AstExpr *target, bool for_method);
+static bool check_place(Sema *sema, Scope *scope, AstExpr *target, PlaceUse use);
 
 // assigning a whole moved variable gives it a value again, but a part of it needs the rest to be there
-static bool check_inner_place(Sema *sema, Scope *scope, AstExpr *base, bool for_method) {
-    if (!check_place(sema, scope, base, for_method))
+static bool check_inner_place(Sema *sema, Scope *scope, AstExpr *base, PlaceUse use) {
+    // a reference is changed through, not reassigned, so it only has to be &mut
+    Symbol *ref = base->kind == AST_EXPR_IDENT ? lookup(scope, base->as.ident.name) : NULL;
+    if (ref && type_kind(ref->type) == TYPE_KIND_REF) {
+        base->type = ref->type;
+        if (type_info(ref->type)->mutable)
+            return true;
+        Token name = base->as.ident.name;
+        set_error(sema, name.line, name.column, "cannot change anything through '%.*s', it is not a &mut reference",
+                  (int)name.length, name.start);
+        return false;
+    }
+
+    if (!check_place(sema, scope, base, use))
         return false;
 
     Symbol *symbol = base->kind == AST_EXPR_IDENT ? lookup(scope, base->as.ident.name) : NULL;
@@ -1194,17 +1292,17 @@ static bool check_inner_place(Sema *sema, Scope *scope, AstExpr *base, bool for_
     return true;
 }
 
-// for_method is set for the receiver of a mut self method, it only changes the messages
-static bool check_place(Sema *sema, Scope *scope, AstExpr *target, bool for_method) {
+// use only changes the messages
+static bool check_place(Sema *sema, Scope *scope, AstExpr *target, PlaceUse use) {
     if (target->kind == AST_EXPR_DEREF)
-        return check_inner_place(sema, scope, target->as.deref.operand, for_method) && check_deref(sema, scope, target, true);
+        return check_inner_place(sema, scope, target->as.deref.operand, use) && check_deref(sema, scope, target, true);
 
     if (target->kind == AST_EXPR_FIELD)
-        return check_inner_place(sema, scope, target->as.field.base, for_method) && check_field(sema, scope, target, true);
+        return check_inner_place(sema, scope, target->as.field.base, use) && check_field(sema, scope, target, true);
 
     if (target->kind == AST_EXPR_INDEX) {
         AstExpr *base = target->as.index.base;
-        if (!check_inner_place(sema, scope, base, for_method) || !check_index(sema, scope, target, true))
+        if (!check_inner_place(sema, scope, base, use) || !check_index(sema, scope, target, true))
             return false;
 
         if (type_kind(base->type) == TYPE_KIND_SLICE) {
@@ -1216,7 +1314,9 @@ static bool check_place(Sema *sema, Scope *scope, AstExpr *target, bool for_meth
 
     if (target->kind != AST_EXPR_IDENT) {
         set_error(sema, target->line, target->column,
-                  for_method ? "a mut method needs a variable it can change" : "invalid assignment target");
+                  use == PLACE_METHOD ? "a mut method needs a variable it can change"
+                  : use == PLACE_BORROW ? "can only borrow a variable or a part of one"
+                                        : "invalid assignment target");
         return false;
     }
 
@@ -1240,7 +1340,9 @@ static bool check_place(Sema *sema, Scope *scope, AstExpr *target, bool for_meth
 
     if (!symbol->is_mutable) {
         set_error(sema, name.line, name.column,
-                  for_method ? "cannot call a mut method on immutable '%.*s'" : "cannot assign to immutable '%.*s'",
+                  use == PLACE_METHOD ? "cannot call a mut method on immutable '%.*s'"
+                  : use == PLACE_BORROW ? "cannot borrow immutable '%.*s' as mutable"
+                                        : "cannot assign to immutable '%.*s'",
                   (int)name.length, name.start);
         return false;
     }
@@ -1253,7 +1355,7 @@ static bool check_place(Sema *sema, Scope *scope, AstExpr *target, bool for_meth
 static bool check_assign(Sema *sema, Scope *scope, AstStmt *stmt) {
     AstExpr *target = stmt->as.assign.target;
 
-    if (!check_place(sema, scope, target, false))
+    if (!check_place(sema, scope, target, PLACE_ASSIGN))
         return false;
 
     if (stmt->as.assign.op != TOKEN_EQUAL && !is_numeric(target->type)) {
@@ -1489,7 +1591,7 @@ static bool check_match(Sema *sema, Scope *scope, AstStmt *stmt, Type current_re
     }
 
     // the arms take the values out, so an owned enum is moved into the match
-    if (!take(sema, scope, value))
+    if (!take(sema, scope, value) || !not_kept_ref(sema, value))
         return false;
 
     Moves start;

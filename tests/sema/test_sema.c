@@ -496,6 +496,24 @@ static void test_ownership(void) {
                  "use of moved value 'o'");
 }
 
+static void test_references(void) {
+    expect_ok("func f(n: &mut int) { *n += 1; } func g() { mut x = 1; f(&mut x); }");
+    expect_ok("struct P { x: int } func f(p: &P) -> int { return p.x; } p = P { x: 1 }; n = f(&p);");
+    expect_ok("func f(a: &mut [int; 2]) { a[0] = len(a); } mut a = [1, 2]; f(&mut a);");
+    expect_ok("func f(b: &Box[int]) -> int { return **b; } func g() { b = box(1); n = f(&b); m = f(&b); }");
+    expect_error("func f(n: &int) { *n = 2; }", "cannot change anything through 'n', it is not a &mut reference");
+    expect_error("struct P { x: int } func f(p: &P) { p.x = 2; }", "cannot change anything through 'p', it is not a &mut reference");
+    expect_error("func f(n: &mut int) { } x = 1; f(&mut x);", "cannot borrow immutable 'x' as mutable");
+    expect_error("func f(n: &mut int) { } mut x = 1; f(&x);", "expected &mut int, found &int");
+    expect_error("func f() { r = &1; }", "can only borrow a variable or a part of one");
+    expect_error("func f() { x = 1; r = &x; }", "references can only be passed to functions, cannot keep &int");
+    expect_error("func f(n: &int) { m = n; }", "references can only be passed to functions, cannot keep &int");
+    expect_error("func f() { x = 1; b = box(&x); }", "references can only be passed to functions, cannot keep &int");
+    expect_error("func f(n: &int) { } func g(n: &int) { f(&n); }", "cannot borrow &int");
+    expect_error("func f(b: &Box[int]) { } func g() { b = box(1); c = b; f(&b); }", "use of moved value 'b'");
+    expect_error("func f(b: &Box[int]) { c = *b; }", "cannot move Box[int] out of here, it owns memory");
+}
+
 static void test_error_position(void) {
     Sema sema;
     assert(!check_source("a = 1;\nprint(b);", &sema));
@@ -528,6 +546,7 @@ int main(void) {
     test_enums();
     test_option_result();
     test_ownership();
+    test_references();
     test_error_position();
 
     printf("sema tests passed\n");

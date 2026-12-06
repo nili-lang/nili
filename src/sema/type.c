@@ -83,7 +83,8 @@ static Type intern(TypeInfo info) {
         TypeInfo *other = compounds[i];
         bool nominal = other->kind == TYPE_KIND_STRUCT || (other->kind == TYPE_KIND_ENUM && !other->generic);
         if (other->kind == info.kind && !nominal && other->generic == info.generic &&
-            other->elem == info.elem && other->error == info.error && other->length == info.length) {
+            other->elem == info.elem && other->error == info.error && other->length == info.length &&
+            other->mutable == info.mutable) {
             free(info.name);
             return (Type)(TYPE_FIRST_COMPOUND + i);
         }
@@ -152,6 +153,12 @@ Type type_box(Type elem) {
     TypeInfo info = {.kind = TYPE_KIND_BOX, .elem = elem, .name = malloc(strlen(name) + 1)};
     if (info.name)
         strcpy(info.name, name);
+    return intern(info);
+}
+
+Type type_ref(Type elem, bool mutable) {
+    TypeInfo info = {.kind = TYPE_KIND_REF, .elem = elem, .mutable = mutable};
+    info.name = prefixed_name(mutable ? "&mut " : "&", elem);
     return intern(info);
 }
 

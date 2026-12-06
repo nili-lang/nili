@@ -85,6 +85,16 @@ static void test_loop_keywords(void) {
     expect_token(&lexer, TOKEN_EOF, "", 1, 28);
 }
 
+static void test_amp(void) {
+    Lexer lexer;
+    lexer_init(&lexer, "&x &&");
+
+    expect_token(&lexer, TOKEN_AMP, "&", 1, 1);
+    expect_token(&lexer, TOKEN_IDENTIFIER, "x", 1, 2);
+    expect_token(&lexer, TOKEN_AND_AND, "&&", 1, 4);
+    expect_token(&lexer, TOKEN_EOF, "", 1, 6);
+}
+
 static void test_logical_operators(void) {
     Lexer lexer;
     lexer_init(&lexer, "a && !b || c != d");
@@ -101,7 +111,7 @@ static void test_logical_operators(void) {
     Lexer single;
     lexer_init(&single, "a & b");
     expect_token(&single, TOKEN_IDENTIFIER, "a", 1, 1);
-    expect_token(&single, TOKEN_ERROR, "&", 1, 3);
+    expect_token(&single, TOKEN_AMP, "&", 1, 3);
 
     lexer_init(&single, "|");
     expect_token(&single, TOKEN_ERROR, "|", 1, 1);
@@ -321,6 +331,7 @@ int main(void) {
     test_keywords_and_types();
     test_loop_keywords();
     test_logical_operators();
+    test_amp();
     test_compound_assignment();
     test_operators_numbers_and_comments();
     test_strings_and_errors();

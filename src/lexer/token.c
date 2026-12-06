@@ -58,6 +58,7 @@ const char *token_type_name(TokenType type) {
         [TOKEN_PERCENT_EQUAL] = "PERCENT_EQUAL",
 
         [TOKEN_AND_AND] = "AND_AND",
+        [TOKEN_AMP] = "AMP",
         [TOKEN_PIPE_PIPE] = "PIPE_PIPE",
         [TOKEN_BANG] = "BANG",
 
