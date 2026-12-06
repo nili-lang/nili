@@ -13,6 +13,8 @@ typedef struct {
     // an owned local has a flag slot that says whether it still has to be dropped
     bool owned;
     IrSlotRef flag;
+    // not a variable but a defer, run where the drops run
+    const AstStmt *defer;
 } Binding;
 
 typedef struct {
@@ -203,10 +205,37 @@ static Type slot_type(Lowerer *lowerer, IrSlotRef ref) {
     return ref.is_global ? lowerer->module->globals[ref.index].type : current_func(lowerer)->slots[ref.index].type;
 }
 
-// drops the owned bindings from mark on, newest first, when leaving their scope
+static bool lower_stmt(Lowerer *lowerer, const AstStmt *stmt);
+
+// the body only sees the names from before the defer, so the newer bindings are put aside meanwhile
+static bool run_defer(Lowerer *lowerer, size_t index) {
+    size_t count = lowerer->binding_count;
+    size_t newer = count - index;
+    Binding *saved = malloc(newer * sizeof(Binding));
+    if (!saved)
+        return false;
+
+    memcpy(saved, &lowerer->bindings[index], newer * sizeof(Binding));
+    lowerer->binding_count = index;
+    bool ok = lower_stmt(lowerer, saved[0].defer);
+
+    // the body may have grown the array, the saved ones go back on top
+    memcpy(&lowerer->bindings[index], saved, newer * sizeof(Binding));
+    lowerer->binding_count = count;
+    free(saved);
+    return ok;
+}
+
+// drops the owned bindings and runs the defers from mark on, newest first, when leaving their scope
 static bool drop_from(Lowerer *lowerer, size_t mark) {
     for (size_t i = lowerer->binding_count; i > mark; i--) {
+        // a defer that panics ends the path, nothing after it can run
+        if (block_terminated(lowerer))
+            return true;
+
         Binding binding = lowerer->bindings[i - 1];
+        if (binding.defer && !run_defer(lowerer, i - 1))
+            return false;
         if (binding.owned && !drop_binding(lowerer, &binding, slot_type(lowerer, binding.ref)))
             return false;
     }
@@ -1110,6 +1139,12 @@ static bool lower_stmt(Lowerer *lowerer, const AstStmt *stmt) {
 
         case AST_STMT_FOR:
             return lower_for(lowerer, stmt);
+
+        case AST_STMT_DEFER:
+            if (!grow((void **)&lowerer->bindings, &lowerer->binding_capacity, lowerer->binding_count, sizeof(Binding)))
+                return false;
+            lowerer->bindings[lowerer->binding_count++] = (Binding){.defer = stmt->as.defer.body};
+            return true;
 
         case AST_STMT_BREAK:
         case AST_STMT_CONTINUE:

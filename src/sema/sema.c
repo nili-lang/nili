@@ -15,6 +15,8 @@ typedef struct {
     bool is_box;
     // an owned value was moved out and the variable cannot be used until it is assigned again
     bool moved;
+    // a defer reads it when the block ends, so it cannot be moved away before that
+    bool deferred;
     bool is_global;
     // a struct name, type holds the struct
     bool is_type;
@@ -1037,6 +1039,8 @@ static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
                 return false;
             }
 
+            if (sema->defer_depth > 0)
+                symbol->deferred = true;
             expr->type = symbol->type;
             return true;
         }
@@ -1092,6 +1096,15 @@ static bool take(Sema *sema, Scope *scope, AstExpr *value) {
             Token name = value->as.ident.name;
             if (symbol->is_global) {
                 set_error(sema, name.line, name.column, "cannot move out of global '%.*s'", (int)name.length, name.start);
+                return false;
+            }
+            if (sema->defer_depth > 0) {
+                set_error(sema, name.line, name.column, "cannot move '%.*s' inside a defer", (int)name.length, name.start);
+                return false;
+            }
+            if (symbol->deferred) {
+                set_error(sema, name.line, name.column, "cannot move '%.*s', a defer still uses it", (int)name.length,
+                          name.start);
                 return false;
             }
             symbol->moved = true;
@@ -1284,6 +1297,7 @@ static bool stmt_returns(const Sema *sema, const AstStmt *stmt) {
         case AST_STMT_ASSIGN:
         case AST_STMT_BREAK:
         case AST_STMT_CONTINUE:
+        case AST_STMT_DEFER:
         case AST_STMT_VAR_DECL:
         case AST_STMT_FUNC_DECL:
         case AST_STMT_STRUCT_DECL:
@@ -1495,6 +1509,11 @@ static bool check_func_body(Sema *sema, Scope *scope, AstStmt *stmt, Symbol *fun
 static bool check_return(Sema *sema, Scope *scope, AstStmt *stmt, Type current_return) {
     if (current_return == TYPE_UNKNOWN) {
         set_error(sema, stmt->line, stmt->column, "return outside function");
+        return false;
+    }
+
+    if (sema->defer_depth > 0) {
+        set_error(sema, stmt->line, stmt->column, "cannot return from inside a defer");
         return false;
     }
 
@@ -1743,9 +1762,30 @@ static bool check_match(Sema *sema, Scope *scope, AstStmt *stmt, Type current_re
     return ok;
 }
 
+// the body is checked where it is written, it only runs later
+static bool check_defer(Sema *sema, Scope *scope, AstStmt *stmt, Type current_return) {
+    if (current_return == TYPE_UNKNOWN) {
+        set_error(sema, stmt->line, stmt->column, "defer outside function");
+        return false;
+    }
+
+    uint32_t loops = sema->loop_depth;
+    sema->loop_depth = 0;
+    sema->defer_depth++;
+    bool ok = check_stmt(sema, scope, stmt->as.defer.body, current_return);
+    sema->defer_depth--;
+    sema->loop_depth = loops;
+    return ok;
+}
+
 static bool check_jump(Sema *sema, AstStmt *stmt) {
     if (sema->loop_depth > 0)
         return true;
+
+    if (sema->defer_depth > 0) {
+        set_error(sema, stmt->line, stmt->column, "cannot %s out of a defer", stmt->kind == AST_STMT_BREAK ? "break" : "continue");
+        return false;
+    }
 
     set_error(sema, stmt->line, stmt->column, "%s outside loop", stmt->kind == AST_STMT_BREAK ? "break" : "continue");
     return false;
@@ -1825,6 +1865,9 @@ static bool check_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current_ret
 
         case AST_STMT_RETURN:
             return check_return(sema, scope, stmt, current_return);
+
+        case AST_STMT_DEFER:
+            return check_defer(sema, scope, stmt, current_return);
 
         case AST_STMT_EXPR:
             return check_expr(sema, scope, stmt->as.expr.expr, TYPE_UNKNOWN);
@@ -2151,6 +2194,7 @@ bool sema_check(Sema *sema, AstProgram *program) {
     sema->error_column = 0;
     sema->error_message[0] = '\0';
     sema->loop_depth = 0;
+    sema->defer_depth = 0;
 
     sema->panic_overridden = false;
 

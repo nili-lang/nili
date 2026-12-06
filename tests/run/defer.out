@@ -1,0 +1,17 @@
+x was 1
+leaving early
+2
+in block
+inner block, x is 5
+x was 1
+leaving early
+0
+round 0
+end of round 0
+end of round 1
+end of round 2
+box holds 2
+defer loop 0 0
+defer loop 1 0
+main done
+exit 0

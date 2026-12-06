@@ -198,6 +198,8 @@ typedef enum {
     AST_STMT_IMPL,
     AST_STMT_ENUM_DECL,
     AST_STMT_MATCH,
+    // runs its statement when the enclosing block is left, newest first
+    AST_STMT_DEFER,
     AST_STMT_IF,
     AST_STMT_WHILE,
     AST_STMT_FOR,
@@ -299,6 +301,10 @@ struct AstStmt {
         struct {
             AstExpr *value;
         } ret;
+
+        struct {
+            AstStmt *body;
+        } defer;
 
         struct {
             AstExpr *expr;

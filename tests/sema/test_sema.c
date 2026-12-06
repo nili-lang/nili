@@ -533,6 +533,16 @@ static void test_borrows(void) {
     expect_ok("g = 1; func f(a: &int) { } func h() { f(&g); }");
 }
 
+static void test_defer(void) {
+    expect_ok("func f() { x = 1; defer print(x); defer { for i in 0..2 { if i == 1 { break; } } } }");
+    expect_ok("func f() { mut b = box(1); defer print(*b); b = box(2); }");
+    expect_error("defer print(1);", "defer outside function");
+    expect_error("func f() -> int { defer { return 1; } return 0; }", "cannot return from inside a defer");
+    expect_error("func f() { for i in 0..2 { defer { break; } } }", "cannot break out of a defer");
+    expect_error("func f() { b = box(1); defer { c = b; } }", "cannot move 'b' inside a defer");
+    expect_error("func f() { b = box(1); defer print(*b); c = b; }", "cannot move 'b', a defer still uses it");
+}
+
 static void test_error_position(void) {
     Sema sema;
     assert(!check_source("a = 1;\nprint(b);", &sema));
@@ -567,6 +577,7 @@ int main(void) {
     test_ownership();
     test_references();
     test_borrows();
+    test_defer();
     test_error_position();
 
     printf("sema tests passed\n");

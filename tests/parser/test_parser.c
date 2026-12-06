@@ -661,6 +661,18 @@ static void test_refs(void) {
     assert(parser_parse(&kept_parser) == NULL);
 }
 
+static void test_defer_stmt(void) {
+    Lexer lexer;
+    lexer_init(&lexer, "defer print(1); defer { x = 1; }");
+    Parser parser;
+    parser_init(&parser, &lexer);
+    AstProgram *program = parser_parse(&parser);
+    assert(program != NULL && program->count == 2);
+    assert(program->stmts[0]->kind == AST_STMT_DEFER && program->stmts[0]->as.defer.body->kind == AST_STMT_EXPR);
+    assert(program->stmts[1]->as.defer.body->kind == AST_STMT_BLOCK);
+    ast_program_free(program);
+}
+
 static void test_ast_print(void) {
     const char *source =
         "mut x: int = 1 + 2;\n"
@@ -726,6 +738,7 @@ int main(void) {
     test_generic_types();
     test_deref();
     test_refs();
+    test_defer_stmt();
     test_ast_print();
 
     printf("parser tests passed\n");

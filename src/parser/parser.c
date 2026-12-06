@@ -1349,6 +1349,18 @@ static AstStmt *parse_statement(Parser *parser) {
     if (match(parser, TOKEN_KW_FOR))
         return parse_for_stmt(parser, parser->previous);
 
+    if (match(parser, TOKEN_KW_DEFER)) {
+        Token start_tok = parser->previous;
+        AstStmt *body = parse_statement(parser);
+        AstStmt *stmt = body ? alloc_stmt(parser, AST_STMT_DEFER, start_tok) : NULL;
+        if (!stmt) {
+            ast_stmt_free(body);
+            return NULL;
+        }
+        stmt->as.defer.body = body;
+        return stmt;
+    }
+
     if (match(parser, TOKEN_KW_BREAK))
         return parse_jump_stmt(parser, AST_STMT_BREAK, parser->previous);
 

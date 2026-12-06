@@ -155,6 +155,10 @@ void ast_stmt_free(AstStmt *stmt) {
         case AST_STMT_CONTINUE:
             break;
 
+        case AST_STMT_DEFER:
+            ast_stmt_free(stmt->as.defer.body);
+            break;
+
         case AST_STMT_ASSIGN:
             ast_expr_free(stmt->as.assign.target);
             ast_expr_free(stmt->as.assign.value);
@@ -466,6 +470,11 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
 
         case AST_STMT_CONTINUE:
             fputs("continue\n", out);
+            break;
+
+        case AST_STMT_DEFER:
+            fputs("defer\n", out);
+            print_stmt(out, stmt->as.defer.body, depth + 1);
             break;
 
         case AST_STMT_ASSIGN:

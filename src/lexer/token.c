@@ -29,6 +29,7 @@ const char *token_type_name(TokenType type) {
         [TOKEN_KW_IMPL] = "KW_IMPL",
         [TOKEN_KW_ENUM] = "KW_ENUM",
         [TOKEN_KW_MATCH] = "KW_MATCH",
+        [TOKEN_KW_DEFER] = "KW_DEFER",
 
         [TOKEN_TYPE_INT] = "TYPE_INT",
         [TOKEN_TYPE_UINT] = "TYPE_UINT",
