@@ -1,0 +1,29 @@
+func half(x: f32) -> f32 {
+    return x / 2.0;
+}
+
+func main() -> int {
+    a: i8 = -128;
+    b: u8 = 255;
+    c: i32 = 2147483647;
+    d: u16 = 65535;
+    e: i64 = 5;
+    f: f32 = 1.5;
+    print(a, b, c, d, e, f, half(3.0));
+    print(i8(b), u8(a), i16(c), i32(d) + 1, int(a), u8(300));
+    print(to_string(a), to_string(b), to_string(f), float(f) * 2.0, f32(2.5) < f);
+    x: u32 = 7;
+    print(x / 2, x % 4, -c, u32(c) * 2);
+    bytes: [u8; 3] = [104, 105, 33];
+    mut sum: u32 = 0;
+    for i in 0..3 {
+        sum += u32(bytes[i]);
+    }
+    print(sum, char(bytes[0]), u8('A'), char(u8(65)));
+    mut m: Map[u8, i16] = Map.new();
+    m.insert(3, -4);
+    print(m[3]);
+    y: i8 = 100;
+    print(y + y);
+    return 0;
+}

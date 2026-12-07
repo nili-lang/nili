@@ -22,10 +22,59 @@ const char *type_name(Type type) {
         case TYPE_STR: return "str";
         case TYPE_STRING: return "String";
         case TYPE_FUNC: return "func";
+        case TYPE_I8: return "i8";
+        case TYPE_I16: return "i16";
+        case TYPE_I32: return "i32";
+        case TYPE_U8: return "u8";
+        case TYPE_U16: return "u16";
+        case TYPE_U32: return "u32";
+        case TYPE_F32: return "f32";
     }
 
     const TypeInfo *info = type_info(type);
     return info ? info->name : "unknown";
+}
+
+bool type_from_word(Token name, Type *out) {
+    static const struct {
+        const char *name;
+        Type type;
+    } words[] = {
+        {"i8", TYPE_I8},   {"i16", TYPE_I16}, {"i32", TYPE_I32}, {"i64", TYPE_INT},  {"u8", TYPE_U8},
+        {"u16", TYPE_U16}, {"u32", TYPE_U32}, {"u64", TYPE_UINT}, {"f32", TYPE_F32}, {"f64", TYPE_FLOAT},
+    };
+    for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); i++) {
+        if (name.length == strlen(words[i].name) && memcmp(name.start, words[i].name, name.length) == 0) {
+            *out = words[i].type;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool type_is_integer(Type type) {
+    return type == TYPE_INT || type == TYPE_UINT || (type >= TYPE_I8 && type <= TYPE_U32);
+}
+
+bool type_is_signed(Type type) {
+    return type == TYPE_INT || type == TYPE_I8 || type == TYPE_I16 || type == TYPE_I32;
+}
+
+bool type_is_float(Type type) {
+    return type == TYPE_FLOAT || type == TYPE_F32;
+}
+
+unsigned type_bits(Type type) {
+    switch (type) {
+        case TYPE_I8:
+        case TYPE_U8: return 8;
+        case TYPE_I16:
+        case TYPE_U16: return 16;
+        case TYPE_I32:
+        case TYPE_U32:
+        case TYPE_F32: return 32;
+        default: return 64;
+    }
 }
 
 bool type_from_token(TokenType token_type, Type *out) {

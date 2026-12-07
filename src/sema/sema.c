@@ -63,7 +63,7 @@ static void set_error(Sema *sema, uint32_t line, uint32_t column, const char *fo
 }
 
 static bool is_numeric(Type type) {
-    return type == TYPE_INT || type == TYPE_UINT || type == TYPE_FLOAT;
+    return type_is_integer(type) || type_is_float(type);
 }
 
 static bool same_name(Token a, Token b) {
@@ -168,6 +168,8 @@ static bool resolve_name(Sema *sema, Scope *scope, Token name, Type *out) {
         return true;
 
     Symbol *symbol = name.type == TOKEN_IDENTIFIER ? lookup(scope, name) : NULL;
+    if (!symbol && name.type == TOKEN_IDENTIFIER && type_from_word(name, out))
+        return true;
     if (symbol && symbol->is_type && symbol->generic) {
         set_error(sema, name.line, name.column, "'%.*s' needs type arguments, like %.*s[...]", (int)name.length,
                   name.start, (int)name.length, name.start);
@@ -273,9 +275,9 @@ static bool resolve_generic(Sema *sema, Scope *scope, const AstType *type, Type 
     }
 
     // keys are hashed and compared by their bytes or their text
-    bool plain_key = args[0] == TYPE_INT || args[0] == TYPE_UINT || args[0] == TYPE_CHAR || args[0] == TYPE_BOOL;
+    bool plain_key = type_is_integer(args[0]) || args[0] == TYPE_CHAR || args[0] == TYPE_BOOL;
     if (is_word(name, "Map") && !plain_key && args[0] != TYPE_STR && args[0] != TYPE_STRING) {
-        set_error(sema, name.line, name.column, "Map keys must be int, uint, char, bool, str or String, found %s",
+        set_error(sema, name.line, name.column, "Map keys must be integers, char, bool, str or String, found %s",
                   type_name(args[0]));
         return false;
     }
@@ -771,8 +773,9 @@ static bool is_int_literal(const AstExpr *expr) {
 
 // a negated literal may go one past INT64_MAX so -9223372036854775808 fits
 static bool check_int_literal(Sema *sema, AstExpr *expr, Type expected, bool negated) {
-    Type type = expected == TYPE_UINT ? TYPE_UINT : TYPE_INT;
-    uint64_t max = type == TYPE_UINT ? UINT64_MAX : (uint64_t)INT64_MAX + (negated ? 1 : 0);
+    Type type = type_is_integer(expected) ? expected : TYPE_INT;
+    unsigned bits = type_bits(type) - type_is_signed(type);
+    uint64_t max = (bits == 64 ? UINT64_MAX : ((uint64_t)1 << bits) - 1) + (negated && type_is_signed(type) ? 1 : 0);
     uint64_t value;
 
     if (!lexer_int_value(expr->as.literal.token, &value) || value > max) {
@@ -821,13 +824,13 @@ static bool check_unary(Sema *sema, Scope *scope, AstExpr *expr, Type expected) 
         return true;
     }
 
-    bool ok = operand->kind == AST_EXPR_INT && expected != TYPE_UINT
+    bool ok = operand->kind == AST_EXPR_INT && (!type_is_integer(expected) || type_is_signed(expected))
         ? check_int_literal(sema, operand, expected, true)
         : check_expr(sema, scope, operand, expected);
     if (!ok)
         return false;
 
-    if (operand->type != TYPE_INT && operand->type != TYPE_FLOAT && operand->type != TYPE_UNKNOWN) {
+    if (!type_is_signed(operand->type) && !type_is_float(operand->type) && operand->type != TYPE_UNKNOWN) {
         set_error(sema, expr->line, expr->column, "cannot negate %s", type_name(operand->type));
         return false;
     }
@@ -1535,7 +1538,26 @@ static bool check_generic_call(Sema *sema, Scope *scope, AstExpr *expr, Type exp
     return true;
 }
 
+static bool check_cast(Sema *sema, Scope *scope, AstExpr *expr);
+
 static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
+    // i32(x) and the other sized names convert like int(x), they are only names so the parser sees a call
+    AstExpr *callee_name = expr->as.call.callee;
+    Type sized;
+    if (callee_name->kind == AST_EXPR_IDENT && !callee_name->as.ident.has_module &&
+        !lookup(scope, callee_name->as.ident.name) && type_from_word(callee_name->as.ident.name, &sized) &&
+        expr->as.call.arg_count == 1) {
+        Token target = callee_name->as.ident.name;
+        AstExpr *value = expr->as.call.args[0];
+        free(expr->as.call.args);
+        ast_expr_free(callee_name);
+        memset(&expr->as, 0, sizeof(expr->as));
+        expr->kind = AST_EXPR_CAST;
+        expr->as.cast.target = target;
+        expr->as.cast.value = value;
+        return check_cast(sema, scope, expr);
+    }
+
     AstExpr *callee = expr->as.call.callee;
     Symbol *symbol = callee->kind == AST_EXPR_IDENT ? lookup_ident(sema, scope, callee) : NULL;
 
@@ -1738,7 +1760,7 @@ static bool convertible(Type from, Type to) {
 
     // an int to char conversion is checked when the program runs
     if (to == TYPE_CHAR)
-        return from == TYPE_INT || from == TYPE_UINT;
+        return type_is_integer(from);
 
     bool from_ok = is_numeric(from) || from == TYPE_BOOL || from == TYPE_CHAR;
     return from_ok && is_numeric(to);
@@ -2089,7 +2111,7 @@ static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
             return check_int_literal(sema, expr, expected, false);
 
         case AST_EXPR_FLOAT:
-            expr->type = TYPE_FLOAT;
+            expr->type = expected == TYPE_F32 ? TYPE_F32 : TYPE_FLOAT;
             return true;
 
         case AST_EXPR_STRING:

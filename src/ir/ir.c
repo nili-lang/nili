@@ -119,7 +119,7 @@ static void print_operand(FILE *out, IrOperand operand) {
             fprintf(out, "arg%" PRIu32, operand.as.index);
             break;
         case IR_OPERAND_INT:
-            if (operand.type == TYPE_INT)
+            if (type_is_signed(operand.type))
                 fprintf(out, "%" PRId64, (int64_t)operand.as.int_value);
             else
                 fprintf(out, "%" PRIu64, operand.as.int_value);

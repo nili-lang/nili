@@ -568,6 +568,14 @@ static bool lower_map(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     return emit(lowerer, instr);
 }
 
+static Type wide_type(Type type) {
+    if (type_is_float(type))
+        return TYPE_FLOAT;
+    if (type_is_integer(type))
+        return type_is_signed(type) ? TYPE_INT : TYPE_UINT;
+    return type;
+}
+
 static const char *to_string_function(Type type) {
     switch (type) {
         case TYPE_INT: return "nili_to_string_int";
@@ -623,7 +631,7 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
             instr.builtin = IR_BUILTIN_RUNTIME;
         if (is_named(name, "to_string")) {
             instr.builtin = IR_BUILTIN_RUNTIME;
-            instr.runtime = to_string_function(expr->as.call.args[0]->type);
+            instr.runtime = to_string_function(wide_type(expr->as.call.args[0]->type));
         }
     } else {
         instr.func = target->as.func_decl.id;
@@ -645,6 +653,14 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
 
     for (size_t i = 0; ok && i < expr->as.call.arg_count; i++)
         ok = lower_expr(lowerer, expr->as.call.args[i], &instr.args[i + has_self]);
+
+    // the runtime turns 64 bit numbers into text, smaller ones are widened first
+    IrOperand *first = arg_count > 0 ? &instr.args[0] : NULL;
+    if (ok && first && !target && callee->kind == AST_EXPR_IDENT && is_named(callee->as.ident.name, "to_string") && wide_type(first->type) != first->type) {
+        IrInstr widen = {.op = IR_CONVERT, .a = *first, .dst = new_temp(lowerer, wide_type(first->type))};
+        ok = emit(lowerer, widen);
+        *first = widen.dst;
+    }
 
     instr.dst = expr->type == TYPE_VOID ? (IrOperand){0} : new_temp(lowerer, expr->type);
     if (!ok || !emit(lowerer, instr)) {
@@ -904,7 +920,7 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
             return true;
 
         case AST_EXPR_FLOAT:
-            *out = (IrOperand){.kind = IR_OPERAND_FLOAT, .type = TYPE_FLOAT};
+            *out = (IrOperand){.kind = IR_OPERAND_FLOAT, .type = expr->type};
             out->as.float_value = lexer_float_value(expr->as.literal.token);
             return true;
 

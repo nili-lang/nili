@@ -21,6 +21,14 @@ enum {
     // an owned, growable string {ptr, len, cap}, str is a view
     TYPE_STRING,
     TYPE_FUNC,
+    // sized numbers, i64 u64 and f64 are int uint and float
+    TYPE_I8,
+    TYPE_I16,
+    TYPE_I32,
+    TYPE_U8,
+    TYPE_U16,
+    TYPE_U32,
+    TYPE_F32,
     TYPE_FIRST_COMPOUND
 };
 
@@ -80,6 +88,12 @@ typedef struct {
 } TypeInfo;
 
 const char *type_name(Type type);
+// i8 ... u64, f32 and f64 are plain names, not keywords
+bool type_from_word(Token name, Type *out);
+bool type_is_integer(Type type);
+bool type_is_signed(Type type);
+bool type_is_float(Type type);
+unsigned type_bits(Type type);
 bool type_from_token(TokenType token_type, Type *out);
 
 TypeKind type_kind(Type type);

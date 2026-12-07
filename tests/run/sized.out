@@ -1,0 +1,9 @@
+-128 255 2147483647 65535 5 1.5 1.5
+-1 128 -1 65536 -128 44
+-128 255 1.5 3.0 false
+3 3 -2147483647 4294967294
+242 h 65 A
+-4
+exit 101
+stderr:
+panic at tests/run/sized.nili:27:13: integer overflow

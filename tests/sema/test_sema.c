@@ -600,11 +600,20 @@ static void test_vec(void) {
                  "cannot borrow 'v' as mutable while it is also borrowed");
 }
 
+static void test_sized(void) {
+    expect_ok("func f() { a: i8 = -128; b: u8 = 255; c: u32 = u32(a) + 1; d: f32 = 1.5; e = float(d); g: i64 = 1; h: int = g; }");
+    expect_error("func f() { a: u8 = 256; }", "integer literal out of range for u8");
+    expect_error("func f() { a: i8 = -129; }", "integer literal out of range for i8");
+    expect_error("func f(a: i32, b: int) { c = a + b; }", "mismatched types i32 and int");
+    expect_error("func f(a: u16) { b = -a; }", "cannot negate u16");
+    expect_error("func f(a: f32) { b: float = a; }", "expected float, found f32");
+}
+
 static void test_map(void) {
     expect_ok("func f() { mut m: Map[String, int] = Map.new(); m.insert(String.from(\"a\"), 1); m[\"a\"] += 1; "
               "b = m.contains(\"a\") && m.get(\"a\").is_some(); r = m.remove(\"a\"); k: Vec[String] = m.keys(); n = len(m); }");
     expect_ok("func f(m: &mut Map[int, Vec[int]]) { m[1].push(2); m.clear(); }");
-    expect_error("func f(m: Map[float, int]) {}", "Map keys must be int, uint, char, bool, str or String, found float");
+    expect_error("func f(m: Map[float, int]) {}", "Map keys must be integers, char, bool, str or String, found float");
     expect_error("func f() { m = Map.new(); }", "cannot infer the type of Map.new(), write the Map type out");
     expect_error("func f(m: Map[int, String]) { x = m.get(1); }", "cannot get a String out of Map[int, String], use map[key] or remove");
     expect_error("func f(m: Map[int, int]) { m.insert(1, 2); }", "cannot call a mut method on immutable 'm'");
@@ -679,6 +688,7 @@ int main(void) {
     test_generics();
     test_vec();
     test_map();
+    test_sized();
     test_io();
     test_stdlib();
     test_error_position();

@@ -105,6 +105,17 @@ static LLVMTypeRef llvm_type(Codegen *gen, Type type) {
             return LLVMInt64TypeInContext(gen->context);
         case TYPE_FLOAT:
             return LLVMDoubleTypeInContext(gen->context);
+        case TYPE_F32:
+            return LLVMFloatTypeInContext(gen->context);
+        case TYPE_I8:
+        case TYPE_U8:
+            return LLVMInt8TypeInContext(gen->context);
+        case TYPE_I16:
+        case TYPE_U16:
+            return LLVMInt16TypeInContext(gen->context);
+        case TYPE_I32:
+        case TYPE_U32:
+            return LLVMInt32TypeInContext(gen->context);
         case TYPE_BOOL:
             return LLVMInt1TypeInContext(gen->context);
         case TYPE_CHAR:
@@ -228,11 +239,15 @@ static bool operand(Codegen *gen, IrOperand op, LLVMValueRef *out) {
         case IR_OPERAND_PARAM:
             *out = LLVMGetParam(gen->func, op.as.index);
             return true;
-        case IR_OPERAND_INT:
-            *out = LLVMConstInt(llvm_type(gen, op.type), op.as.int_value, false);
+        // llvm keeps bits above the width it is given, and folding later reads them, so they are cut here
+        case IR_OPERAND_INT: {
+            unsigned bits = op.type == TYPE_CHAR ? 32 : type_bits(op.type);
+            uint64_t value = bits < 64 ? op.as.int_value & (((uint64_t)1 << bits) - 1) : op.as.int_value;
+            *out = LLVMConstInt(llvm_type(gen, op.type), value, false);
             return true;
+        }
         case IR_OPERAND_FLOAT:
-            *out = LLVMConstReal(llvm_type(gen, TYPE_FLOAT), op.as.float_value);
+            *out = LLVMConstReal(llvm_type(gen, op.type), op.as.float_value);
             return true;
         case IR_OPERAND_BOOL:
             *out = LLVMConstInt(llvm_type(gen, TYPE_BOOL), op.as.bool_value, false);
@@ -292,7 +307,7 @@ static LLVMValueRef compare(Codegen *gen, IrOp op, Type type, LLVMValueRef a, LL
         return op == IR_EQ ? equal : LLVMBuildNot(builder, equal, "");
     }
 
-    if (type == TYPE_FLOAT) {
+    if (type_is_float(type)) {
         // une so nan != nan is true like everywhere else
         LLVMRealPredicate predicate =
             op == IR_EQ ? LLVMRealOEQ : op == IR_NE ? LLVMRealUNE :
@@ -301,7 +316,7 @@ static LLVMValueRef compare(Codegen *gen, IrOp op, Type type, LLVMValueRef a, LL
         return LLVMBuildFCmp(builder, predicate, a, b, "");
     }
 
-    bool is_signed = type == TYPE_INT;
+    bool is_signed = type_is_signed(type);
     LLVMIntPredicate predicate =
         op == IR_EQ ? LLVMIntEQ : op == IR_NE ? LLVMIntNE :
         op == IR_LT ? (is_signed ? LLVMIntSLT : LLVMIntULT) :
@@ -314,13 +329,14 @@ static LLVMValueRef compare(Codegen *gen, IrOp op, Type type, LLVMValueRef a, LL
 // llvm leaves x / 0 and INT_MIN / -1 undefined, so both panic before the division runs
 static void check_division(Codegen *gen, const IrInstr *instr, Type type, LLVMValueRef a, LLVMValueRef b) {
     LLVMBuilderRef builder = gen->builder;
-    LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
+    LLVMTypeRef ty = LLVMTypeOf(a);
 
-    emit_check(gen, instr, LLVMBuildICmp(builder, LLVMIntEQ, b, LLVMConstInt(i64, 0, false), ""), "division by zero");
+    emit_check(gen, instr, LLVMBuildICmp(builder, LLVMIntEQ, b, LLVMConstInt(ty, 0, false), ""), "division by zero");
 
-    if (type == TYPE_INT) {
-        LLVMValueRef is_min = LLVMBuildICmp(builder, LLVMIntEQ, a, LLVMConstInt(i64, (uint64_t)INT64_MIN, false), "");
-        LLVMValueRef is_minus_one = LLVMBuildICmp(builder, LLVMIntEQ, b, LLVMConstInt(i64, (uint64_t)-1, false), "");
+    if (type_is_signed(type)) {
+        uint64_t min = (uint64_t)1 << (type_bits(type) - 1);
+        LLVMValueRef is_min = LLVMBuildICmp(builder, LLVMIntEQ, a, LLVMConstInt(ty, min, false), "");
+        LLVMValueRef is_minus_one = LLVMBuildICmp(builder, LLVMIntEQ, b, LLVMConstAllOnes(ty), "");
         emit_check(gen, instr, LLVMBuildAnd(builder, is_min, is_minus_one, ""), "division overflow");
     }
 }
@@ -330,9 +346,9 @@ static LLVMValueRef call_intrinsic(Codegen *gen, const char *name, LLVMTypeRef *
 
 // +, - and * panic when the result does not fit, the same as rust in debug builds
 static LLVMValueRef checked(Codegen *gen, const IrInstr *instr, const char *name, LLVMValueRef a, LLVMValueRef b) {
-    LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
+    LLVMTypeRef ty = LLVMTypeOf(a);
     LLVMValueRef args[] = {a, b};
-    LLVMValueRef pair = call_intrinsic(gen, name, &i64, 1, args, 2);
+    LLVMValueRef pair = call_intrinsic(gen, name, &ty, 1, args, 2);
 
     emit_check(gen, instr, LLVMBuildExtractValue(gen->builder, pair, 1, ""), "integer overflow");
     return LLVMBuildExtractValue(gen->builder, pair, 0, "");
@@ -341,7 +357,7 @@ static LLVMValueRef checked(Codegen *gen, const IrInstr *instr, const char *name
 static LLVMValueRef arithmetic(Codegen *gen, const IrInstr *instr, IrOp op, Type type, LLVMValueRef a, LLVMValueRef b) {
     LLVMBuilderRef builder = gen->builder;
 
-    if (type == TYPE_FLOAT) {
+    if (type_is_float(type)) {
         switch (op) {
             case IR_ADD: return LLVMBuildFAdd(builder, a, b, "");
             case IR_SUB: return LLVMBuildFSub(builder, a, b, "");
@@ -351,7 +367,7 @@ static LLVMValueRef arithmetic(Codegen *gen, const IrInstr *instr, IrOp op, Type
         }
     }
 
-    bool is_signed = type == TYPE_INT;
+    bool is_signed = type_is_signed(type);
     if (op == IR_DIV || op == IR_REM)
         check_division(gen, instr, type, a, b);
 
@@ -1124,14 +1140,16 @@ static LLVMValueRef call_intrinsic(Codegen *gen, const char *name, LLVMTypeRef *
     return LLVMBuildCall2(gen->builder, func_type, func, args, arg_count, "");
 }
 
-// int <-> uint keep their bits, float -> int saturates and nan becomes 0, like rust's `as`
+// ints keep their low bits or extend by their sign, float -> int saturates and nan becomes 0, like rust's `as`
 static LLVMValueRef convert(Codegen *gen, const IrInstr *instr, Type from, Type to, LLVMValueRef value) {
     LLVMBuilderRef builder = gen->builder;
     LLVMTypeRef target = llvm_type(gen, to);
+    bool from_signed = type_is_signed(from);
 
     // a char must be a unicode scalar, the unsigned compare also catches negative ints
     if (to == TYPE_CHAR) {
         LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
+        value = LLVMBuildIntCast2(builder, value, i64, from_signed, "");
         LLVMValueRef too_big = LLVMBuildICmp(builder, LLVMIntUGT, value, LLVMConstInt(i64, 0x10FFFF, false), "");
         LLVMValueRef offset = LLVMBuildSub(builder, value, LLVMConstInt(i64, 0xD800, false), "");
         LLVMValueRef surrogate = LLVMBuildICmp(builder, LLVMIntULT, offset, LLVMConstInt(i64, 0x800, false), "");
@@ -1139,24 +1157,22 @@ static LLVMValueRef convert(Codegen *gen, const IrInstr *instr, Type from, Type 
         return LLVMBuildTrunc(builder, value, target, "");
     }
 
-    if (to == TYPE_FLOAT) {
-        if (from == TYPE_INT)
+    if (type_is_float(to)) {
+        if (type_is_float(from))
+            return LLVMBuildFPCast(builder, value, target, "");
+        if (from_signed)
             return LLVMBuildSIToFP(builder, value, target, "");
         return LLVMBuildUIToFP(builder, value, target, "");
     }
 
-    if (from == TYPE_FLOAT) {
-        LLVMTypeRef types[] = {target, llvm_type(gen, TYPE_FLOAT)};
-        const char *name = to == TYPE_INT ? "llvm.fptosi.sat" : "llvm.fptoui.sat";
+    if (type_is_float(from)) {
+        LLVMTypeRef types[] = {target, llvm_type(gen, from)};
+        const char *name = type_is_signed(to) ? "llvm.fptosi.sat" : "llvm.fptoui.sat";
         return call_intrinsic(gen, name, types, 2, &value, 1);
     }
 
-    if (from == TYPE_BOOL || from == TYPE_CHAR)
-        return LLVMBuildZExt(builder, value, target, "");
-
-    return value;
+    return LLVMBuildIntCast2(builder, value, target, from_signed, "");
 }
-
 
 // print writes its arguments separated by spaces and ends the line, like one printf call
 static bool emit_print(Codegen *gen, const IrInstr *instr) {
@@ -1184,7 +1200,17 @@ static bool emit_print(Codegen *gen, const IrInstr *instr) {
         if (i > 0)
             strcat(format, " ");
 
-        switch (instr->args[i].type) {
+        // sized numbers print through their 64 bit kin
+        Type type = instr->args[i].type;
+        if (type_is_float(type) && type != TYPE_FLOAT) {
+            value = LLVMBuildFPExt(builder, value, llvm_type(gen, TYPE_FLOAT), "");
+            type = TYPE_FLOAT;
+        } else if (type_is_integer(type) && type_bits(type) < 64) {
+            value = LLVMBuildIntCast2(builder, value, llvm_type(gen, TYPE_INT), type_is_signed(type), "");
+            type = type_is_signed(type) ? TYPE_INT : TYPE_UINT;
+        }
+
+        switch (type) {
             case TYPE_INT:
                 strcat(format, "%lld");
                 args[arg_count++] = value;
@@ -1372,7 +1398,7 @@ static bool emit_instr(Codegen *gen, const IrFunction *func, const IrInstr *inst
             break;
 
         case IR_NEG:
-            if (instr->a.type == TYPE_FLOAT)
+            if (type_is_float(instr->a.type))
                 result = LLVMBuildFNeg(builder, a, "");
             else
                 result = checked(gen, instr, "llvm.ssub.with.overflow", LLVMConstInt(LLVMTypeOf(a), 0, false), a);
