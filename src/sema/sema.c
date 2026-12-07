@@ -412,7 +412,16 @@ static Symbol *lookup_in(Sema *sema, Token module, Token name) {
     return symbol;
 }
 
+// the len a for loop makes for itself, lookup_ident knows this text by its address
+static const char builtin_len[] = "len";
+
 static Symbol *lookup_ident(Sema *sema, Scope *scope, const AstExpr *ident) {
+    // the len a for loop made for itself, a variable named len cannot hide it
+    if (ident->as.ident.name.start == builtin_len) {
+        while (scope->parent)
+            scope = scope->parent;
+        return scope_find(scope, ident->as.ident.name);
+    }
     if (ident->as.ident.has_module)
         return lookup_in(sema, ident->as.ident.module, ident->as.ident.name);
     return lookup(scope, ident->as.ident.name);
@@ -2781,7 +2790,217 @@ static bool check_while_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type curre
     return check_loop_body(sema, scope, stmt->as.while_stmt.body, current_return);
 }
 
+// the pieces check_for_each builds, all placed where the loop's items are written
+static AstExpr *made_expr(AstExprKind kind, uint32_t line, uint32_t column) {
+    AstExpr *expr = calloc(1, sizeof(AstExpr));
+    if (expr) {
+        expr->kind = kind;
+        expr->line = line;
+        expr->column = column;
+    }
+    return expr;
+}
+
+static Token made_token(TokenType type, const char *text, uint32_t line, uint32_t column) {
+    return (Token){type, text, strlen(text), line, column};
+}
+
+static AstExpr *made_ident(const char *text, uint32_t line, uint32_t column) {
+    AstExpr *expr = made_expr(AST_EXPR_IDENT, line, column);
+    if (expr)
+        expr->as.ident.name = made_token(TOKEN_IDENTIFIER, text, line, column);
+    return expr;
+}
+
+// callee(arg) or callee(), it owns what it is given, also when it fails
+static AstExpr *made_call(AstExpr *callee, AstExpr *arg, uint32_t line, uint32_t column) {
+    AstExpr *expr = callee ? made_expr(AST_EXPR_CALL, line, column) : NULL;
+    AstExpr **args = arg ? malloc(sizeof(AstExpr *)) : NULL;
+    if (!expr || (arg && !args)) {
+        free(expr);
+        free(args);
+        ast_expr_free(callee);
+        ast_expr_free(arg);
+        return NULL;
+    }
+    if (arg)
+        args[0] = arg;
+    expr->as.call.callee = callee;
+    expr->as.call.args = args;
+    expr->as.call.arg_count = arg != NULL;
+    return expr;
+}
+
+// base[index], it owns both
+static AstExpr *made_index(AstExpr *base, AstExpr *index, uint32_t line, uint32_t column) {
+    AstExpr *expr = base && index ? made_expr(AST_EXPR_INDEX, line, column) : NULL;
+    if (!expr) {
+        ast_expr_free(base);
+        ast_expr_free(index);
+        return NULL;
+    }
+    expr->as.index.base = base;
+    expr->as.index.index = index;
+    return expr;
+}
+
+static AstStmt *made_stmt(AstStmtKind kind, const AstStmt *at) {
+    AstStmt *stmt = calloc(1, sizeof(AstStmt));
+    if (stmt) {
+        stmt->kind = kind;
+        stmt->line = at->line;
+        stmt->column = at->column;
+        stmt->module = at->module;
+    }
+    return stmt;
+}
+
+// name = value, it owns value
+static AstStmt *made_decl(Token name, AstExpr *value, const AstStmt *at) {
+    AstStmt *stmt = value ? made_stmt(AST_STMT_VAR_DECL, at) : NULL;
+    if (!stmt) {
+        ast_expr_free(value);
+        return NULL;
+    }
+    stmt->as.var_decl.name = name;
+    stmt->as.var_decl.value = value;
+    return stmt;
+}
+
+// only a place can be read twice without making a second value
+static bool is_place_expr(const AstExpr *expr) {
+    if (expr->kind == AST_EXPR_FIELD)
+        return is_place_expr(expr->as.field.base);
+    if (expr->kind == AST_EXPR_INDEX)
+        return is_place_expr(expr->as.index.base);
+    return expr->kind == AST_EXPR_IDENT;
+}
+
+// name = value as the next part, checked right away. out is the name to use after it
+static bool name_value(Sema *sema, Scope *block, const AstStmt *at, const char *name, AstExpr *value, AstStmt **parts,
+                       size_t *count, AstExpr **out, Type current_return) {
+    uint32_t line = value ? value->line : at->line;
+    uint32_t column = value ? value->column : at->column;
+    AstStmt *decl = made_decl(made_token(TOKEN_IDENTIFIER, name, line, column), value, at);
+    *out = decl ? made_ident(name, line, column) : NULL;
+    if (decl)
+        parts[(*count)++] = decl;
+    if (!*out) {
+        set_error(sema, line, column, "out of memory");
+        return false;
+    }
+    return check_stmt(sema, block, decl, current_return);
+}
+
+// for for.index in 0..len(items) { var = items[for.index]; body }, it owns items and body
+static AstStmt *made_loop(Token var, AstExpr *items, AstStmt *body, const AstStmt *at) {
+    uint32_t line = items->line;
+    uint32_t column = items->column;
+    AstExpr *again = ast_expr_clone(items);
+    AstExpr *zero = made_expr(AST_EXPR_INT, line, column);
+    AstExpr *end = made_call(made_ident(builtin_len, line, column), items, line, column);
+    AstExpr *item = made_index(again, made_ident("for.index", line, column), line, column);
+    AstStmt *decl = made_decl(var, item, at);
+    AstStmt **inner = malloc(2 * sizeof(AstStmt *));
+    AstStmt *wrap = made_stmt(AST_STMT_BLOCK, at);
+    AstStmt *loop = made_stmt(AST_STMT_FOR, at);
+    if (!zero || !end || !decl || !inner || !wrap || !loop) {
+        ast_expr_free(zero);
+        ast_expr_free(end);
+        ast_stmt_free(decl);
+        ast_stmt_free(body);
+        free(inner);
+        free(wrap);
+        free(loop);
+        return NULL;
+    }
+
+    zero->as.literal.token = made_token(TOKEN_INTEGER, "0", line, column);
+    inner[0] = decl;
+    inner[1] = body;
+    wrap->as.block.stmts = inner;
+    wrap->as.block.count = 2;
+    loop->as.for_stmt.var = made_token(TOKEN_IDENTIFIER, "for.index", line, column);
+    loop->as.for_stmt.start = zero;
+    loop->as.for_stmt.end = end;
+    loop->as.for_stmt.body = wrap;
+    return loop;
+}
+
+// for x in items { body } becomes a block
+//     { for.items = items; for for.index in 0..len(for.items) { x = for.items[for.index]; body } }
+// a place is used as it is so nothing moves out of it, and text goes over its chars.
+// each part is checked as soon as it is made, so items is checked exactly once
+static bool check_for_each(Sema *sema, Scope *scope, AstStmt *stmt, Type current_return) {
+    AstExpr *items = stmt->as.for_stmt.start;
+    AstStmt *body = stmt->as.for_stmt.body;
+    Token var = stmt->as.for_stmt.var;
+    uint32_t line = items->line;
+    uint32_t column = items->column;
+
+    // the named items, the chars of text, then the loop
+    AstStmt **parts = calloc(3, sizeof(AstStmt *));
+    size_t count = 0;
+    Scope block = {.parent = scope};
+    bool ok = parts != NULL;
+    if (!ok)
+        set_error(sema, line, column, "out of memory");
+
+    // a fresh value is kept in a variable first, after that it is a place like any other
+    if (ok && !is_place_expr(items)) {
+        AstExpr *value = items;
+        items = NULL;
+        ok = name_value(sema, &block, stmt, "for.items", value, parts, &count, &items, current_return);
+    }
+    ok = ok && check_expr(sema, &block, items, TYPE_UNKNOWN);
+
+    Type type = ok ? items->type : TYPE_UNKNOWN;
+    if (type_kind(type) == TYPE_KIND_REF)
+        type = type_info(type)->elem;
+    if (ok && (type == TYPE_STR || type == TYPE_STRING)) {
+        AstExpr *method = made_expr(AST_EXPR_FIELD, line, column);
+        if (method) {
+            method->as.field.base = items;
+            method->as.field.name = made_token(TOKEN_IDENTIFIER, "chars", line, column);
+        } else {
+            ast_expr_free(items);
+        }
+        items = NULL;
+        ok = name_value(sema, &block, stmt, "for.chars", made_call(method, NULL, line, column), parts, &count, &items,
+                        current_return);
+        type = type_vec(TYPE_CHAR);
+    } else if (ok && !is_sequence(type) && type_kind(type) != TYPE_KIND_VEC) {
+        set_error(sema, line, column, "cannot loop over %s, only over arrays, slices, Vec and strings", type_name(type));
+        ok = false;
+    }
+
+    AstStmt *loop = NULL;
+    if (ok) {
+        loop = made_loop(var, items, body, stmt);
+        items = NULL;
+        body = NULL;
+        if (loop)
+            parts[count++] = loop;
+        else
+            set_error(sema, line, column, "out of memory");
+        ok = loop && check_stmt(sema, &block, loop, current_return);
+    }
+
+    // either way the for is a block of the parts now, and it is freed like one
+    ast_expr_free(items);
+    ast_stmt_free(body);
+    stmt->kind = AST_STMT_BLOCK;
+    stmt->as.block.stmts = parts;
+    stmt->as.block.count = count;
+    scope_free(&block);
+    return ok;
+}
+
+
 static bool check_for_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current_return) {
+    if (!stmt->as.for_stmt.end)
+        return check_for_each(sema, scope, stmt, current_return);
+
     AstExpr *first = stmt->as.for_stmt.start;
     AstExpr *second = stmt->as.for_stmt.end;
 

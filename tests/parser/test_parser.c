@@ -310,12 +310,19 @@ static void test_for_loop(void) {
 
     ast_program_free(program);
 
-    const char *bad[] = {"for in 0..1 { }", "for i 0..1 { }", "for i in 0 { }", "for i in 0..1 print(i);"};
+    // without a range it loops over the items of what follows in
+    lexer_init(&lexer, "for c in word { }");
+    parser_init(&parser, &lexer);
+    program = parser_parse(&parser);
+    assert(program != NULL && program->stmts[0]->as.for_stmt.end == NULL);
+    ast_program_free(program);
+
+    const char *bad[] = {"for in 0..1 { }", "for i 0..1 { }", "for i in 0..1 print(i);", "for i in v print(i);"};
     const char *messages[] = {
         "expected loop variable after 'for'",
         "expected 'in' after loop variable",
-        "expected '..' or '..=' in for range",
-        "expected '{' after for range"
+        "expected '{' after for header",
+        "expected '{' after for header"
     };
 
     for (size_t i = 0; i < 4; i++) {

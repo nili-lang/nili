@@ -1293,21 +1293,17 @@ static AstStmt *parse_for_stmt(Parser *parser, Token start_tok) {
     if (!start)
         return NULL;
 
+    // without a range it goes over the items of start, sema turns that into a range over their positions
     bool inclusive = check(parser, TOKEN_DOT_DOT_EQUAL);
-    if (!match(parser, TOKEN_DOT_DOT) && !match(parser, TOKEN_DOT_DOT_EQUAL)) {
-        set_error(parser, parser->current, "expected '..' or '..=' in for range");
-        ast_expr_free(start);
-        return NULL;
-    }
-
-    AstExpr *end = parse_header(parser);
-    if (!end) {
+    bool is_range = match(parser, TOKEN_DOT_DOT) || match(parser, TOKEN_DOT_DOT_EQUAL);
+    AstExpr *end = is_range ? parse_header(parser) : NULL;
+    if (is_range && !end) {
         ast_expr_free(start);
         return NULL;
     }
 
     AstStmt *body = NULL;
-    if (consume(parser, TOKEN_LEFT_BRACE, "expected '{' after for range"))
+    if (consume(parser, TOKEN_LEFT_BRACE, "expected '{' after for header"))
         body = parse_block(parser);
 
     AstStmt *stmt = body ? alloc_stmt(parser, AST_STMT_FOR, start_tok) : NULL;

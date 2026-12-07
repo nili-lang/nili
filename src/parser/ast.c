@@ -785,9 +785,10 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
         case AST_STMT_FOR:
             fputs("for ", out);
             print_token(out, stmt->as.for_stmt.var);
-            fputs(stmt->as.for_stmt.inclusive ? " in ..=\n" : " in ..\n", out);
+            fputs(!stmt->as.for_stmt.end ? " in\n" : stmt->as.for_stmt.inclusive ? " in ..=\n" : " in ..\n", out);
             print_expr(out, stmt->as.for_stmt.start, depth + 1);
-            print_expr(out, stmt->as.for_stmt.end, depth + 1);
+            if (stmt->as.for_stmt.end)
+                print_expr(out, stmt->as.for_stmt.end, depth + 1);
             print_stmt(out, stmt->as.for_stmt.body, depth + 1);
             break;
 
