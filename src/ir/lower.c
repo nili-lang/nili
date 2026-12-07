@@ -1441,6 +1441,7 @@ static bool lower_stmt(Lowerer *lowerer, const AstStmt *stmt) {
         case AST_STMT_STRUCT_DECL:
         case AST_STMT_ENUM_DECL:
         case AST_STMT_IMPL:
+        case AST_STMT_IMPORT:
             // top level only, functions are handled by lower_func and types need no code
             return true;
 
@@ -1551,19 +1552,24 @@ static bool add_func(IrModule *module, IrFunction func) {
     return true;
 }
 
-// methods are named Struct.method and take self first
-static bool declare_func(IrModule *module, const AstStmt *stmt) {
+// methods are named Struct.method and take self first, functions from an imported file module.name
+static bool declare_func(IrModule *module, const AstProgram *program, const AstStmt *stmt) {
     Token name = stmt->as.func_decl.name;
     IrFunction func = {.name = name, .line = name.line, .column = name.column};
     func.return_type = stmt->as.func_decl.resolved_return;
 
     Type owner = stmt->as.func_decl.owner;
-    if (owner != TYPE_UNKNOWN) {
-        const char *owner_name = type_name(owner);
-        size_t length = strlen(owner_name) + 1 + name.length;
+    Token module_name = stmt->module > 0 ? program->modules[stmt->module].name : (Token){0};
+    if (owner != TYPE_UNKNOWN || stmt->module > 0) {
+        const char *owner_name = owner != TYPE_UNKNOWN ? type_name(owner) : "";
+        size_t length = (owner != TYPE_UNKNOWN ? strlen(owner_name) : module_name.length) + 1 + name.length;
         if (!(func.owned_name = malloc(length + 1)))
             return false;
-        snprintf(func.owned_name, length + 1, "%s.%.*s", owner_name, (int)name.length, name.start);
+        if (owner != TYPE_UNKNOWN)
+            snprintf(func.owned_name, length + 1, "%s.%.*s", owner_name, (int)name.length, name.start);
+        else
+            snprintf(func.owned_name, length + 1, "%.*s.%.*s", (int)module_name.length, module_name.start,
+                     (int)name.length, name.start);
         func.name.start = func.owned_name;
         func.name.length = length;
     }
@@ -1621,10 +1627,10 @@ static bool lower_program(Lowerer *lowerer, const AstProgram *program) {
         const AstStmt *stmt = program->stmts[i];
         if (is_template(stmt))
             continue;
-        if (stmt->kind == AST_STMT_FUNC_DECL && !declare_func(lowerer->module, stmt))
+        if (stmt->kind == AST_STMT_FUNC_DECL && !declare_func(lowerer->module, program, stmt))
             return false;
         for (size_t m = 0; stmt->kind == AST_STMT_IMPL && m < stmt->as.impl.count; m++) {
-            if (!declare_func(lowerer->module, stmt->as.impl.methods[m]))
+            if (!declare_func(lowerer->module, program, stmt->as.impl.methods[m]))
                 return false;
         }
     }

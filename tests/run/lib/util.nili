@@ -1,0 +1,6 @@
+pub func square(x: int) -> int {
+    return x * x;
+}
+pub struct Point {
+    z: float,
+}

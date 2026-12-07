@@ -673,6 +673,28 @@ static void test_defer_stmt(void) {
     ast_program_free(program);
 }
 
+static void test_imports(void) {
+    Lexer lexer;
+    lexer_init(&lexer, "import a.b; pub func f() {} pub struct S { x: int } func g(p: b.S) { s = b.S { x: 1 }; match e { b.E.A => {} } }");
+    Parser parser;
+    parser_init(&parser, &lexer);
+    AstProgram *program = parser_parse(&parser);
+    assert(program != NULL && program->count == 4);
+    assert(program->stmts[0]->kind == AST_STMT_IMPORT && program->stmts[0]->as.import.count == 2);
+    assert(program->stmts[1]->as.func_decl.is_pub && program->stmts[2]->as.struct_decl.is_pub);
+    AstStmt *g = program->stmts[3];
+    assert(!g->as.func_decl.is_pub && g->as.func_decl.params[0].type->has_module);
+    AstStmt **body = g->as.func_decl.body->as.block.stmts;
+    assert(body[0]->as.var_decl.value->kind == AST_EXPR_STRUCT && body[0]->as.var_decl.value->as.struct_lit.has_module);
+    assert(body[1]->as.match.arms[0].has_module);
+    ast_program_free(program);
+
+    lexer_init(&lexer, "pub impl S {}");
+    parser_init(&parser, &lexer);
+    assert(parser_parse(&parser) == NULL);
+    assert(strcmp(parser.error_message, "only functions, structs and enums can be pub") == 0);
+}
+
 static void test_type_params(void) {
     Lexer lexer;
     lexer_init(&lexer, "func id[T](x: T) -> T { return x; } struct P[A, B] { a: A } enum E[T] { X(T) } impl P[A, B] {}");
@@ -764,6 +786,7 @@ int main(void) {
     test_refs();
     test_defer_stmt();
     test_type_params();
+    test_imports();
     test_ast_print();
 
     printf("parser tests passed\n");

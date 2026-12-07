@@ -96,6 +96,8 @@ static const struct {
     {"enum", TOKEN_KW_ENUM},
     {"match", TOKEN_KW_MATCH},
     {"defer", TOKEN_KW_DEFER},
+    {"import", TOKEN_KW_IMPORT},
+    {"pub", TOKEN_KW_PUB},
     {"int", TOKEN_TYPE_INT},
     {"uint", TOKEN_TYPE_UINT},
     {"float", TOKEN_TYPE_FLOAT},

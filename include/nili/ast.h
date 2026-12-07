@@ -36,6 +36,9 @@ struct AstType {
     size_t arg_count;
     // &mut
     bool is_mut;
+    // module.Name for a type from an imported file
+    bool has_module;
+    Token module;
 };
 
 typedef enum {
@@ -96,6 +99,9 @@ struct AstExpr {
             bool is_variant;
             // set by sema when this use moves an owned value out of the variable
             bool is_move;
+            // set by sema for module.name, which it turns into an ident looked up in that module
+            bool has_module;
+            Token module;
         } ident;
 
         struct {
@@ -156,8 +162,10 @@ struct AstExpr {
             AstExpr *end;
         } slice;
 
-        // Name { field: value, ... }
+        // Name { field: value, ... } or module.Name { ... }
         struct {
+            bool has_module;
+            Token module;
             Token name;
             AstFieldInit *fields;
             size_t count;
@@ -195,6 +203,9 @@ typedef struct {
 typedef struct {
     bool is_wildcard;
     bool has_enum_name;
+    // module.Enum.Variant
+    bool has_module;
+    Token module;
     Token enum_name;
     Token variant;
     // `_` in here skips that value
@@ -214,6 +225,8 @@ typedef enum {
     AST_STMT_MATCH,
     // runs its statement when the enclosing block is left, newest first
     AST_STMT_DEFER,
+    // import a.b; makes the file a/b.nili usable as b
+    AST_STMT_IMPORT,
     AST_STMT_IF,
     AST_STMT_WHILE,
     AST_STMT_FOR,
@@ -229,6 +242,8 @@ struct AstStmt {
     AstStmtKind kind;
     uint32_t line;
     uint32_t column;
+    // the file it is in, an index into the program's modules
+    uint32_t module;
 
     union {
         struct {
@@ -246,6 +261,7 @@ struct AstStmt {
         struct {
             bool is_ikwid;
             bool has_return_type;
+            bool is_pub;
             // func name[T, U](...), a template that sema copies once per set of types
             Token *type_params;
             size_t type_param_count;
@@ -275,6 +291,7 @@ struct AstStmt {
         } impl;
 
         struct {
+            bool is_pub;
             Token name;
             Token *type_params;
             size_t type_param_count;
@@ -289,6 +306,7 @@ struct AstStmt {
         } match;
 
         struct {
+            bool is_pub;
             Token name;
             Token *type_params;
             size_t type_param_count;
@@ -331,6 +349,13 @@ struct AstStmt {
         } defer;
 
         struct {
+            Token *path;
+            size_t count;
+            // set by the driver, the imported module
+            uint32_t module;
+        } import;
+
+        struct {
             AstExpr *expr;
         } expr;
 
@@ -341,9 +366,18 @@ struct AstStmt {
     } as;
 };
 
+// one source file. the main file is module 0, its name is empty
+typedef struct {
+    Token name;
+    const char *path;
+} AstModule;
+
 typedef struct {
     AstStmt **stmts;
     size_t count;
+    // the driver fills these in when it puts several files together, a lone file has none
+    AstModule *modules;
+    size_t module_count;
 } AstProgram;
 
 void ast_type_free(AstType *type);

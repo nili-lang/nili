@@ -110,6 +110,18 @@ static AstType *parse_type(Parser *parser) {
 
     type->name = parser->current;
     advance_token(parser);
+
+    // module.Name
+    if (type->name.type == TOKEN_IDENTIFIER && match(parser, TOKEN_DOT)) {
+        if (!consume(parser, TOKEN_IDENTIFIER, "expected type name after '.'")) {
+            ast_type_free(type);
+            return NULL;
+        }
+        type->has_module = true;
+        type->module = type->name;
+        type->name = parser->previous;
+    }
+
     if (type->name.type == TOKEN_IDENTIFIER && match(parser, TOKEN_LEFT_BRACKET)) {
         type->kind = AST_TYPE_GENERIC;
         if (!parse_type_args(parser, type)) {
@@ -218,9 +230,8 @@ static void free_field_inits(AstFieldInit *fields, size_t count) {
     free(fields);
 }
 
-static AstExpr *parse_struct_literal(Parser *parser) {
-    Token name = parser->current;
-    advance_token(parser);
+// the name is already read and the current token is the '{'
+static AstExpr *parse_struct_literal(Parser *parser, const Token *module, Token name) {
     advance_token(parser);
 
     AstFieldInit *fields = NULL;
@@ -253,6 +264,9 @@ static AstExpr *parse_struct_literal(Parser *parser) {
         goto fail;
 
     expr->as.struct_lit.name = name;
+    expr->as.struct_lit.has_module = module != NULL;
+    if (module)
+        expr->as.struct_lit.module = *module;
     expr->as.struct_lit.fields = fields;
     expr->as.struct_lit.count = count;
     return expr;
@@ -396,8 +410,10 @@ static AstExpr *parse_primary(Parser *parser) {
         return expr;
     }
 
-    if (check(parser, TOKEN_IDENTIFIER) && parser->next.type == TOKEN_LEFT_BRACE && !parser->no_struct_literal)
-        return parse_struct_literal(parser);
+    if (check(parser, TOKEN_IDENTIFIER) && parser->next.type == TOKEN_LEFT_BRACE && !parser->no_struct_literal) {
+        advance_token(parser);
+        return parse_struct_literal(parser, NULL, token);
+    }
 
     if (match(parser, TOKEN_IDENTIFIER)) {
         AstExpr *expr = alloc_expr(parser, AST_EXPR_IDENT, token);
@@ -521,6 +537,16 @@ static AstExpr *parse_call(Parser *parser) {
             }
             outer->as.field.base = expr;
             outer->as.field.name = parser->previous;
+
+            // module.Name { ... } is a struct literal from an imported file
+            if (expr->kind == AST_EXPR_IDENT && check(parser, TOKEN_LEFT_BRACE) && !parser->no_struct_literal) {
+                Token module = expr->as.ident.name;
+                Token name = outer->as.field.name;
+                ast_expr_free(outer);
+                outer = parse_struct_literal(parser, &module, name);
+                if (!outer)
+                    return NULL;
+            }
         } else {
             break;
         }
@@ -1050,6 +1076,16 @@ static bool parse_pattern(Parser *parser, AstMatchArm *arm) {
         arm->variant = parser->previous;
     }
 
+    // module.Enum.Variant
+    if (arm->has_enum_name && match(parser, TOKEN_DOT)) {
+        if (!consume(parser, TOKEN_IDENTIFIER, "expected variant name"))
+            return false;
+        arm->has_module = true;
+        arm->module = arm->enum_name;
+        arm->enum_name = arm->variant;
+        arm->variant = parser->previous;
+    }
+
     if (!match(parser, TOKEN_LEFT_PAREN))
         return true;
 
@@ -1445,6 +1481,66 @@ void parser_init(Parser *parser, Lexer *lexer) {
     parser->next = lexer_next(lexer);
 }
 
+// import a.b.c;
+static AstStmt *parse_import(Parser *parser, Token start_tok) {
+    AstStmt *stmt = alloc_stmt(parser, AST_STMT_IMPORT, start_tok);
+    if (!stmt)
+        return NULL;
+
+    size_t capacity = 0;
+    bool ok = true;
+    do {
+        ok = consume(parser, TOKEN_IDENTIFIER, "expected module name");
+        if (ok && stmt->as.import.count == capacity) {
+            Token *grown = grow_array(stmt->as.import.path, sizeof(Token), &capacity);
+            if (!grown) {
+                set_error(parser, parser->previous, "out of memory");
+                ok = false;
+            } else {
+                stmt->as.import.path = grown;
+            }
+        }
+        if (ok)
+            stmt->as.import.path[stmt->as.import.count++] = parser->previous;
+    } while (ok && match(parser, TOKEN_DOT));
+
+    if (!ok || !consume(parser, TOKEN_SEMICOLON, "expected ';' after import")) {
+        ast_stmt_free(stmt);
+        return NULL;
+    }
+    return stmt;
+}
+
+// imports and pub only make sense at the top of a file
+static AstStmt *parse_top_level(Parser *parser) {
+    if (match(parser, TOKEN_KW_IMPORT))
+        return parse_import(parser, parser->previous);
+    if (!match(parser, TOKEN_KW_PUB))
+        return parse_statement(parser);
+
+    Token pub = parser->previous;
+    AstStmt *stmt = parse_statement(parser);
+    if (!stmt)
+        return NULL;
+
+    switch (stmt->kind) {
+        case AST_STMT_FUNC_DECL:
+            stmt->as.func_decl.is_pub = true;
+            return stmt;
+        case AST_STMT_STRUCT_DECL:
+            stmt->as.struct_decl.is_pub = true;
+            return stmt;
+        case AST_STMT_ENUM_DECL:
+            stmt->as.enum_decl.is_pub = true;
+            return stmt;
+        // shortcut: variables stay inside their file, share them through a function until globals can cross files
+        default:
+            set_error(parser, pub, "only functions, structs and enums can be pub");
+            ast_stmt_free(stmt);
+            return NULL;
+    }
+}
+
 AstProgram *parser_parse(Parser *parser) {
     AstProgram *program = calloc(1, sizeof(AstProgram));
     if (!program) {
@@ -1454,7 +1550,7 @@ AstProgram *parser_parse(Parser *parser) {
 
     size_t cap = 0;
     while (!check(parser, TOKEN_EOF)) {
-        AstStmt *stmt = parse_statement(parser);
+        AstStmt *stmt = parse_top_level(parser);
         if (!stmt) {
             ast_program_free(program);
             return NULL;

@@ -10,7 +10,12 @@ typedef struct {
     bool had_error;
     uint32_t error_line;
     uint32_t error_column;
+    // the file the error is in, an index into the program's modules
+    uint32_t error_module;
     char error_message[128];
+
+    // the file being checked, its imports decide what module.name means
+    uint32_t module;
 
     uint32_t loop_depth;
     // inside a defer the loops outside it do not count, and nothing may leave or move

@@ -1,0 +1,46 @@
+import lib.util;
+
+pub struct Point {
+    x: int,
+    y: int,
+}
+
+impl Point {
+    func len2(self) -> int {
+        return util.square(self.x) + util.square(self.y);
+    }
+    func origin() -> Point {
+        return Point { x: 0, y: 0 };
+    }
+}
+
+pub enum Shape {
+    Dot(Point),
+    Line(Point, Point),
+    Empty,
+}
+
+pub struct Pair[T] {
+    a: T,
+    b: T,
+}
+
+pub func first[T](p: Pair[T]) -> T {
+    return p.a;
+}
+
+func hidden() -> int {
+    return 1;
+}
+
+pub func main() -> int {
+    return 99;
+}
+
+pub func area(s: Shape) -> int {
+    match s {
+        Shape.Dot(p) => { return 0; }
+        Shape.Line(a, b) => { return util.square(b.x - a.x); }
+        Empty => { return -1; }
+    }
+}

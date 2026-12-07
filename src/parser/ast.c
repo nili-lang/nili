@@ -164,6 +164,10 @@ void ast_stmt_free(AstStmt *stmt) {
             ast_stmt_free(stmt->as.defer.body);
             break;
 
+        case AST_STMT_IMPORT:
+            free(stmt->as.import.path);
+            break;
+
         case AST_STMT_ASSIGN:
             ast_expr_free(stmt->as.assign.target);
             ast_expr_free(stmt->as.assign.value);
@@ -195,6 +199,7 @@ void ast_program_free(AstProgram *program) {
         ast_stmt_free(program->stmts[i]);
 
     free(program->stmts);
+    free(program->modules);
     free(program);
 }
 
@@ -486,6 +491,7 @@ AstStmt *ast_stmt_clone(const AstStmt *stmt) {
         case AST_STMT_STRUCT_DECL:
         case AST_STMT_ENUM_DECL:
         case AST_STMT_IMPL:
+        case AST_STMT_IMPORT:
             free(copy);
             return NULL;
     }
@@ -792,6 +798,16 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
         case AST_STMT_DEFER:
             fputs("defer\n", out);
             print_stmt(out, stmt->as.defer.body, depth + 1);
+            break;
+
+        case AST_STMT_IMPORT:
+            fputs("import ", out);
+            for (size_t i = 0; i < stmt->as.import.count; i++) {
+                if (i > 0)
+                    fputc('.', out);
+                print_token(out, stmt->as.import.path[i]);
+            }
+            fputc('\n', out);
             break;
 
         case AST_STMT_ASSIGN:

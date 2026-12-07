@@ -1,0 +1,19 @@
+import lib.shapes;
+import lib.util;
+
+func main() -> int {
+    p = shapes.Point { x: 3, y: 4 };
+    print(p.len2(), shapes.Point.origin().x, shapes.main());
+    q: shapes.Point = p;
+    s = shapes.Shape.Line(shapes.Point { x: 1, y: 0 }, q);
+    print(shapes.area(s), shapes.area(shapes.Shape.Empty));
+    match s {
+        shapes.Shape.Line(a, b) => { print(a.x, b.y); }
+        _ => {}
+    }
+    pair = shapes.Pair { a: 5, b: 6 };
+    print(shapes.first(pair), util.square(7));
+    u = util.Point { z: 1.5 };
+    print(u.z);
+    return 0;
+}

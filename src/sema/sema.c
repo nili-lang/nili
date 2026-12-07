@@ -22,6 +22,8 @@ typedef struct {
     bool is_global;
     // a struct name, type holds the struct
     bool is_type;
+    // other files can use it as module.name
+    bool is_pub;
     // methods have the struct they belong to as owner and are only found through it
     Type owner;
     bool has_self;
@@ -50,6 +52,7 @@ static void set_error(Sema *sema, uint32_t line, uint32_t column, const char *fo
         return;
 
     sema->had_error = true;
+    sema->error_module = sema->module;
     sema->error_line = line;
     sema->error_column = column;
 
@@ -142,6 +145,24 @@ static void scope_free(Scope *scope) {
     free(scope->symbols);
 }
 
+static Symbol *lookup_in(Sema *sema, Token module, Token name);
+
+// module.Name, a type another file made pub
+static bool module_type(Sema *sema, const AstType *type, Type *out) {
+    Token name = type->name;
+    Symbol *symbol = lookup_in(sema, type->module, name);
+    if (!symbol)
+        return false;
+    if (!symbol->is_type || (symbol->generic != NULL) != (type->kind == AST_TYPE_GENERIC)) {
+        set_error(sema, name.line, name.column, symbol->generic ? "'%.*s' needs type arguments, like %.*s[...]"
+                                                                : "'%.*s' is not a type with arguments",
+                  (int)name.length, name.start, (int)name.length, name.start);
+        return false;
+    }
+    *out = symbol->type;
+    return true;
+}
+
 static bool resolve_name(Sema *sema, Scope *scope, Token name, Type *out) {
     if (type_from_token(name.type, out))
         return true;
@@ -226,7 +247,10 @@ static bool resolve_instance(Sema *sema, Scope *scope, const AstType *type, cons
 // Option, Result and Box are builtin, the rest come from the program
 static bool resolve_generic(Sema *sema, Scope *scope, const AstType *type, Type *out) {
     Token name = type->name;
-    Symbol *symbol = lookup(scope, name);
+    Type ignored;
+    if (type->has_module && !module_type(sema, type, &ignored))
+        return false;
+    Symbol *symbol = type->has_module ? lookup_in(sema, type->module, name) : lookup(scope, name);
     if (symbol && symbol->is_type && symbol->generic)
         return resolve_instance(sema, scope, type, symbol->generic, out);
     bool one = is_word(name, "Option") || is_word(name, "Box") || is_word(name, "Vec");
@@ -271,7 +295,7 @@ static bool resolve_generic(Sema *sema, Scope *scope, const AstType *type, Type 
 static bool resolve_type(Sema *sema, Scope *scope, const AstType *type, Type *out) {
     switch (type->kind) {
         case AST_TYPE_NAME:
-            return resolve_name(sema, scope, type->name, out);
+            return type->has_module ? module_type(sema, type, out) : resolve_name(sema, scope, type->name, out);
 
         case AST_TYPE_ARRAY: {
             Type elem;
@@ -331,7 +355,9 @@ typedef struct SemaGenerics SemaGenerics;
 
 struct SemaGenerics {
     AstProgram *program;
-    Scope *globals;
+    // one scope of globals per file, a generic is copied into the scope of the file it is written in
+    Scope *scopes;
+    size_t scope_count;
     Instance **instances;
     size_t count;
     size_t capacity;
@@ -342,6 +368,77 @@ struct SemaGenerics {
     uint32_t next_id;
     size_t type_count;
 };
+
+// import a.b in the file being checked makes b mean that module
+static bool find_import(const Sema *sema, Token name, uint32_t *out) {
+    const AstProgram *program = sema->generics->program;
+    for (size_t i = 0; i < program->count; i++) {
+        const AstStmt *stmt = program->stmts[i];
+        if (stmt->kind == AST_STMT_IMPORT && stmt->module == sema->module &&
+            same_name(stmt->as.import.path[stmt->as.import.count - 1], name)) {
+            *out = stmt->as.import.module;
+            return true;
+        }
+    }
+    return false;
+}
+
+// module.name from outside the module only sees what it made pub
+static Symbol *lookup_in(Sema *sema, Token module, Token name) {
+    uint32_t target;
+    if (!find_import(sema, module, &target)) {
+        set_error(sema, module.line, module.column, "unknown module '%.*s', import it first", (int)module.length,
+                  module.start);
+        return NULL;
+    }
+
+    Symbol *symbol = scope_find(&sema->generics->scopes[target], name);
+    if (!symbol || !symbol->is_pub) {
+        set_error(sema, name.line, name.column, symbol ? "'%.*s' is not pub in %.*s" : "no '%.*s' in %.*s",
+                  (int)name.length, name.start, (int)module.length, module.start);
+        return NULL;
+    }
+    return symbol;
+}
+
+static Symbol *lookup_ident(Sema *sema, Scope *scope, const AstExpr *ident) {
+    if (ident->as.ident.has_module)
+        return lookup_in(sema, ident->as.ident.module, ident->as.ident.name);
+    return lookup(scope, ident->as.ident.name);
+}
+
+// module.name becomes an ident that remembers the module, then everything else treats it like a plain name.
+// shortcut: an import hides a variable of the same name in module.x, rename one of them if both are needed
+static void qualify(Sema *sema, AstExpr *expr) {
+    if (expr->kind != AST_EXPR_FIELD)
+        return;
+    AstExpr *base = expr->as.field.base;
+    uint32_t target;
+    if (base->kind != AST_EXPR_IDENT || base->as.ident.has_module || !find_import(sema, base->as.ident.name, &target))
+        return;
+
+    Token module = base->as.ident.name;
+    Token name = expr->as.field.name;
+    ast_expr_free(base);
+    memset(&expr->as, 0, sizeof(expr->as));
+    expr->kind = AST_EXPR_IDENT;
+    expr->line = name.line;
+    expr->column = name.column;
+    expr->as.ident.name = name;
+    expr->as.ident.has_module = true;
+    expr->as.ident.module = module;
+}
+
+// types from an imported file are named module.Name, so two files can each have their own Point
+static Token type_label(const Sema *sema, const AstStmt *stmt, Token name, char *buffer, size_t size) {
+    if (stmt->module == 0)
+        return name;
+    Token module = sema->generics->program->modules[stmt->module].name;
+    int length = snprintf(buffer, size, "%.*s.%.*s", (int)module.length, module.start, (int)name.length, name.start);
+    name.start = buffer;
+    name.length = length < 0 ? 0 : (size_t)length < size ? (size_t)length : size - 1;
+    return name;
+}
 
 // shortcut: a generic that calls itself with ever bigger types would never stop, so copies are capped
 static const size_t max_instances = 4096;
@@ -410,7 +507,7 @@ static Instance *add_instance(Sema *sema, const AstStmt *origin, const Type *arg
     }
 
     memcpy(copy, args, count * sizeof(Type));
-    *instance = (Instance){.origin = origin, .args = copy, .arg_count = count, .scope = {.parent = generics->globals}};
+    *instance = (Instance){.origin = origin, .args = copy, .arg_count = count, .scope = {.parent = &generics->scopes[origin->module]}};
     generics->instances[generics->count++] = instance;
     return instance;
 }
@@ -436,18 +533,25 @@ static bool instance_type(Sema *sema, const AstStmt *origin, const Type *args, s
         return false;
 
     bool is_struct = origin->kind == AST_STMT_STRUCT_DECL;
+    char label[256];
     instance->checked = true;
-    instance->type = type_instance(is_struct ? TYPE_KIND_STRUCT : TYPE_KIND_ENUM, name, origin, args, count);
+    instance->type = type_instance(is_struct ? TYPE_KIND_STRUCT : TYPE_KIND_ENUM,
+                                   type_label(sema, origin, name, label, sizeof(label)), origin, args, count);
     if (instance->type == TYPE_UNKNOWN) {
         set_error(sema, name.line, name.column, "out of memory");
         return false;
     }
 
+    // the fields are written in the generic's own file
     size_t param_count;
     const Token *params = type_params_of(origin, &param_count);
+    uint32_t caller = sema->module;
+    sema->module = origin->module;
     bool ok = bind_type_params(sema, &instance->scope, params, param_count, args) &&
               (is_struct ? declare_struct_fields(sema, &instance->scope, origin, instance->type)
                          : declare_enum_variants(sema, &instance->scope, origin, instance->type));
+    if (ok)
+        sema->module = caller;
 
     if (ok && holds_itself(instance->type, generics->type_count + generics->count)) {
         set_error(sema, name.line, name.column, "%s contains itself", type_name(instance->type));
@@ -489,9 +593,12 @@ static Instance *instance_func(Sema *sema, AstStmt *origin, const Type *args, si
     generics->program->stmts[generics->program->count++] = decl;
     instance->decl = decl;
 
+    uint32_t caller = sema->module;
+    sema->module = origin->module;
     if (!bind_type_params(sema, &instance->scope, params, count, args) ||
         !declare_signature(sema, &instance->scope, decl, &instance->symbol))
         return NULL;
+    sema->module = caller;
     return instance;
 }
 
@@ -584,15 +691,19 @@ static bool mentions_unbound(const AstType *pattern, const Token *params, size_t
 
 // what a written type means with the parameters known so far, unknown while some are missing.
 // it tells literals what to become, like the 1 in push(v, 1) for a Vec[uint]
-static bool pattern_hint(Sema *sema, const AstType *pattern, const Token *params, size_t count, const Type *args,
-                         Type *out) {
+static bool pattern_hint(Sema *sema, const AstStmt *origin, const AstType *pattern, const Token *params, size_t count,
+                         const Type *args, Type *out) {
     *out = TYPE_UNKNOWN;
     if (mentions_unbound(pattern, params, count, args))
         return true;
 
-    Scope bound = {.parent = sema->generics->globals};
+    uint32_t caller = sema->module;
+    sema->module = origin->module;
+    Scope bound = {.parent = &sema->generics->scopes[origin->module]};
     bool ok = bind_type_params(sema, &bound, params, count, args) && resolve_type(sema, &bound, pattern, out);
     scope_free(&bound);
+    if (ok)
+        sema->module = caller;
     return ok;
 }
 
@@ -643,7 +754,7 @@ static bool infer_from_values(Sema *sema, Scope *scope, AstExpr *const *values, 
 
     for (size_t i = 0; ok && i < value_count; i++) {
         Type hint;
-        ok = pattern_hint(sema, patterns[i], params, count, args, &hint) && check_expr(sema, scope, values[i], hint) &&
+        ok = pattern_hint(sema, origin, patterns[i], params, count, args, &hint) && check_expr(sema, scope, values[i], hint) &&
              unify(sema, patterns[i], values[i]->type, params, count, args, values[i]);
     }
 
@@ -796,8 +907,8 @@ static bool find_variant(const TypeInfo *info, Token name, uint32_t *out) {
 }
 
 // Enum.Variant when base names an enum, null otherwise
-static Symbol *enum_symbol(Scope *scope, const AstExpr *base) {
-    Symbol *symbol = base->kind == AST_EXPR_IDENT ? lookup(scope, base->as.ident.name) : NULL;
+static Symbol *enum_symbol(Sema *sema, Scope *scope, const AstExpr *base) {
+    Symbol *symbol = base->kind == AST_EXPR_IDENT ? lookup_ident(sema, scope, base) : NULL;
     if (!symbol || !symbol->is_type)
         return NULL;
     if (symbol->generic)
@@ -1211,7 +1322,7 @@ static bool check_method_callee(Sema *sema, Scope *scope, AstExpr *call, Type ex
     AstExpr *callee = call->as.call.callee;
     AstExpr *base = callee->as.field.base;
     Token name = callee->as.field.name;
-    Symbol *type_symbol = base->kind == AST_EXPR_IDENT ? lookup(scope, base->as.ident.name) : NULL;
+    Symbol *type_symbol = base->kind == AST_EXPR_IDENT ? lookup_ident(sema, scope, base) : NULL;
     bool is_static = type_symbol && type_symbol->is_type;
 
     if (!is_static && (!check_expr(sema, scope, base, TYPE_UNKNOWN) || !auto_deref(sema, &callee->as.field.base)))
@@ -1404,7 +1515,7 @@ static bool check_generic_call(Sema *sema, Scope *scope, AstExpr *expr, Type exp
         AstExpr *arg = expr->as.call.args[i];
         const AstType *pattern = origin->as.func_decl.params[i].type;
         Type hint;
-        ok = pattern_hint(sema, pattern, params, count, args, &hint) && check_expr(sema, scope, arg, hint) &&
+        ok = pattern_hint(sema, origin, pattern, params, count, args, &hint) && check_expr(sema, scope, arg, hint) &&
              unify(sema, pattern, arg->type, params, count, args, arg);
     }
 
@@ -1426,7 +1537,7 @@ static bool check_generic_call(Sema *sema, Scope *scope, AstExpr *expr, Type exp
 
 static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
     AstExpr *callee = expr->as.call.callee;
-    Symbol *symbol = callee->kind == AST_EXPR_IDENT ? lookup(scope, callee->as.ident.name) : NULL;
+    Symbol *symbol = callee->kind == AST_EXPR_IDENT ? lookup_ident(sema, scope, callee) : NULL;
 
     // Some, Ok and Err are builtin variants unless the program has its own
     if (callee->kind == AST_EXPR_IDENT && !symbol) {
@@ -1437,7 +1548,7 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
 
     // Vec.new(), Vec.from(...) and Map.new() unless the program has its own Vec or Map
     AstExpr *static_base = callee->kind == AST_EXPR_FIELD ? callee->as.field.base : NULL;
-    bool builtin_base = static_base && static_base->kind == AST_EXPR_IDENT && !lookup(scope, static_base->as.ident.name);
+    bool builtin_base = static_base && static_base->kind == AST_EXPR_IDENT && !lookup_ident(sema, scope, static_base);
     if (builtin_base && is_word(static_base->as.ident.name, "Vec"))
         return check_vec_static(sema, scope, expr, expected);
     if (builtin_base && is_word(static_base->as.ident.name, "Map")) {
@@ -1454,7 +1565,7 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
         return true;
     }
 
-    Symbol *enum_type = callee->kind == AST_EXPR_FIELD ? enum_symbol(scope, callee->as.field.base) : NULL;
+    Symbol *enum_type = callee->kind == AST_EXPR_FIELD ? enum_symbol(sema, scope, callee->as.field.base) : NULL;
     uint32_t unused;
     if (enum_type && !enum_type->generic && find_variant(type_info(enum_type->type), callee->as.field.name, &unused))
         return check_variant_call(sema, scope, expr, enum_type->type, false);
@@ -1817,7 +1928,10 @@ static bool generic_literal_type(Sema *sema, Scope *scope, AstExpr *expr, const 
 
 static bool check_struct_literal(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
     Token name = expr->as.struct_lit.name;
-    Symbol *symbol = lookup(scope, name);
+    Symbol *symbol = expr->as.struct_lit.has_module ? lookup_in(sema, expr->as.struct_lit.module, name)
+                                                    : lookup(scope, name);
+    if (!symbol && expr->as.struct_lit.has_module)
+        return false;
     bool is_template = symbol && symbol->is_type && symbol->generic && symbol->generic->kind == AST_STMT_STRUCT_DECL;
 
     if (!symbol || !symbol->is_type || (!is_template && type_kind(symbol->type) != TYPE_KIND_STRUCT)) {
@@ -1878,7 +1992,7 @@ static bool check_field(Sema *sema, Scope *scope, AstExpr *expr, bool base_check
     Token name = expr->as.field.name;
 
     // Shape.Empty is a variant without values
-    Symbol *enum_type = base_checked ? NULL : enum_symbol(scope, base);
+    Symbol *enum_type = base_checked ? NULL : enum_symbol(sema, scope, base);
     if (enum_type) {
         uint32_t variant;
         Type type = enum_type->type;
@@ -1963,6 +2077,13 @@ static bool auto_deref(Sema *sema, AstExpr **base) {
 
 // expected is only a hint for integer literals, callers compare the result
 static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
+    // module.f(), module.T.new() and module.E.A, the parts that are looked at before they are checked
+    qualify(sema, expr);
+    AstExpr *inner = expr->kind == AST_EXPR_CALL ? expr->as.call.callee : expr;
+    qualify(sema, inner);
+    if (inner->kind == AST_EXPR_FIELD)
+        qualify(sema, inner->as.field.base);
+
     switch (expr->kind) {
         case AST_EXPR_INT:
             return check_int_literal(sema, expr, expected, false);
@@ -1985,7 +2106,9 @@ static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
 
         case AST_EXPR_IDENT: {
             Token name = expr->as.ident.name;
-            Symbol *symbol = lookup(scope, name);
+            Symbol *symbol = lookup_ident(sema, scope, expr);
+            if (!symbol && expr->as.ident.has_module)
+                return false;
 
             if (!symbol && is_word(name, "None")) {
                 if (!is_generic(expected, TYPE_GENERIC_OPTION)) {
@@ -2070,7 +2193,7 @@ static bool take(Sema *sema, Scope *scope, AstExpr *value) {
             if (value->as.ident.is_variant)
                 return true;
 
-            Symbol *symbol = lookup(scope, value->as.ident.name);
+            Symbol *symbol = lookup_ident(sema, scope, value);
             Token name = value->as.ident.name;
             if (symbol->is_global) {
                 set_error(sema, name.line, name.column, "cannot move out of global '%.*s'", (int)name.length, name.start);
@@ -2153,7 +2276,7 @@ static bool check_ref(Sema *sema, Scope *scope, AstExpr *expr) {
 
     // the callee could replace a global's box, so nothing inside one can be borrowed
     AstExpr *root = place_root(operand);
-    Symbol *global = root ? lookup(scope, root->as.ident.name) : NULL;
+    Symbol *global = root ? lookup_ident(sema, scope, root) : NULL;
     for (AstExpr *step = operand; global && global->is_global && step != root;) {
         if (step->kind == AST_EXPR_DEREF && type_kind(step->as.deref.operand->type) == TYPE_KIND_BOX) {
             set_error(sema, operand->line, operand->column, "cannot borrow inside the box of global '%.*s'",
@@ -2277,6 +2400,7 @@ static bool stmt_returns(const Sema *sema, const AstStmt *stmt) {
         case AST_STMT_BREAK:
         case AST_STMT_CONTINUE:
         case AST_STMT_DEFER:
+        case AST_STMT_IMPORT:
         case AST_STMT_VAR_DECL:
         case AST_STMT_FUNC_DECL:
         case AST_STMT_STRUCT_DECL:
@@ -2362,7 +2486,7 @@ static bool check_place(Sema *sema, Scope *scope, AstExpr *target, PlaceUse use)
 // assigning a whole moved variable gives it a value again, but a part of it needs the rest to be there
 static bool check_inner_place(Sema *sema, Scope *scope, AstExpr *base, PlaceUse use) {
     // a reference is changed through, not reassigned, so it only has to be &mut
-    Symbol *ref = base->kind == AST_EXPR_IDENT ? lookup(scope, base->as.ident.name) : NULL;
+    Symbol *ref = base->kind == AST_EXPR_IDENT ? lookup_ident(sema, scope, base) : NULL;
     if (ref && type_kind(ref->type) == TYPE_KIND_REF) {
         base->type = ref->type;
         if (type_info(ref->type)->mutable)
@@ -2376,7 +2500,7 @@ static bool check_inner_place(Sema *sema, Scope *scope, AstExpr *base, PlaceUse 
     if (!check_place(sema, scope, base, use))
         return false;
 
-    Symbol *symbol = base->kind == AST_EXPR_IDENT ? lookup(scope, base->as.ident.name) : NULL;
+    Symbol *symbol = base->kind == AST_EXPR_IDENT ? lookup_ident(sema, scope, base) : NULL;
     if (symbol && symbol->moved) {
         Token name = base->as.ident.name;
         set_error(sema, name.line, name.column, "use of moved value '%.*s'", (int)name.length, name.start);
@@ -2460,7 +2584,7 @@ static bool check_assign(Sema *sema, Scope *scope, AstStmt *stmt) {
         return false;
 
     if (target->kind == AST_EXPR_IDENT)
-        lookup(scope, target->as.ident.name)->moved = false;
+        lookup_ident(sema, scope, target)->moved = false;
     return true;
 }
 
@@ -2640,8 +2764,12 @@ static bool check_arm(Sema *sema, Scope *scope, AstMatchArm *arm, Type type, boo
     bool ok = true;
 
     if (!arm->is_wildcard) {
-        Symbol *symbol = arm->has_enum_name ? lookup(scope, arm->enum_name) : NULL;
+        Symbol *symbol = !arm->has_enum_name ? NULL
+                         : arm->has_module   ? lookup_in(sema, arm->module, arm->enum_name)
+                                             : lookup(scope, arm->enum_name);
         Token name = arm->enum_name;
+        if (arm->has_module && !symbol)
+            return false;
         if (arm->has_enum_name && (!symbol || !symbol->is_type || !symbol_names(symbol, type))) {
             set_error(sema, name.line, name.column, "expected a %s pattern, found '%.*s'",
                       type_name(type), (int)name.length, name.start);
@@ -2810,6 +2938,9 @@ static bool check_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current_ret
     switch (stmt->kind) {
         case AST_STMT_VAR_DECL:
             return check_var_decl(sema, scope, stmt);
+
+        case AST_STMT_IMPORT:
+            return true;
 
         case AST_STMT_FUNC_DECL:
             if (is_template(stmt))
@@ -3030,7 +3161,7 @@ static Token type_decl_name(const AstStmt *stmt) {
 }
 
 // names first, so fields and functions can use structs and enums declared further down
-static bool declare_structs(Sema *sema, Scope *globals, AstProgram *program) {
+static bool declare_structs(Sema *sema, Scope *scopes, AstProgram *program) {
     size_t struct_count = 0;
 
     for (size_t i = 0; i < program->count; i++) {
@@ -3038,21 +3169,26 @@ static bool declare_structs(Sema *sema, Scope *globals, AstProgram *program) {
         if (!is_type_decl(stmt))
             continue;
 
+        Scope *globals = &scopes[stmt->module];
+        bool is_pub = stmt->kind == AST_STMT_STRUCT_DECL ? stmt->as.struct_decl.is_pub : stmt->as.enum_decl.is_pub;
+        sema->module = stmt->module;
         Token name = type_decl_name(stmt);
         if (is_template(stmt)) {
             size_t count;
             const Token *params = type_params_of(stmt, &count);
             if (!distinct_type_params(sema, params, count))
                 return false;
-            Symbol symbol = {.name = name, .is_type = true, .generic = stmt};
+            Symbol symbol = {.name = name, .is_type = true, .is_pub = is_pub, .generic = stmt};
             if (!scope_add_symbol(sema, globals, symbol))
                 return false;
             struct_count++;
             continue;
         }
 
-        Type type = stmt->kind == AST_STMT_STRUCT_DECL ? type_struct(name) : type_enum(name);
-        Symbol symbol = {.name = name, .is_type = true, .type = type};
+        char label[256];
+        Token full = type_label(sema, stmt, name, label, sizeof(label));
+        Type type = stmt->kind == AST_STMT_STRUCT_DECL ? type_struct(full) : type_enum(full);
+        Symbol symbol = {.name = name, .is_type = true, .is_pub = is_pub, .type = type};
         if (symbol.type == TYPE_UNKNOWN) {
             set_error(sema, name.line, name.column, "out of memory");
             return false;
@@ -3065,6 +3201,8 @@ static bool declare_structs(Sema *sema, Scope *globals, AstProgram *program) {
     sema->generics->type_count = struct_count;
     for (size_t i = 0; i < program->count; i++) {
         AstStmt *stmt = program->stmts[i];
+        Scope *globals = &scopes[stmt->module];
+        sema->module = stmt->module;
         if (is_template(stmt))
             continue;
         if (stmt->kind == AST_STMT_STRUCT_DECL &&
@@ -3081,7 +3219,8 @@ static bool declare_structs(Sema *sema, Scope *globals, AstProgram *program) {
             continue;
 
         Token name = type_decl_name(stmt);
-        if (holds_itself(lookup(globals, name)->type, struct_count)) {
+        sema->module = stmt->module;
+        if (holds_itself(lookup(&scopes[stmt->module], name)->type, struct_count)) {
             set_error(sema, name.line, name.column, "%s '%.*s' contains itself",
                       stmt->kind == AST_STMT_STRUCT_DECL ? "struct" : "enum", (int)name.length, name.start);
             return false;
@@ -3155,13 +3294,14 @@ static bool declare_func(Sema *sema, Scope *builtins, Scope *globals, AstStmt *s
             set_error(sema, name.line, name.column, "main cannot be generic");
             return false;
         }
-        Symbol symbol = {.name = name, .type = TYPE_FUNC, .decl = stmt, .generic = stmt};
+        Symbol symbol = {.name = name, .type = TYPE_FUNC, .is_pub = stmt->as.func_decl.is_pub, .decl = stmt, .generic = stmt};
         return scope_add_symbol(sema, globals, symbol) != NULL;
     }
 
     Symbol symbol;
     if (!declare_signature(sema, globals, stmt, &symbol))
         return false;
+    symbol.is_pub = stmt->as.func_decl.is_pub;
 
     if (!scope_add_symbol(sema, globals, symbol)) {
         free(symbol.param_types);
@@ -3285,11 +3425,13 @@ static bool declare_methods(Sema *sema, Scope *builtins, Scope *globals, AstStmt
 
 // functions are collected first so they can be called before they appear.
 // ids follow the source, which is also the order lowering puts them in
-static bool declare_funcs(Sema *sema, Scope *builtins, Scope *globals, AstProgram *program) {
+static bool declare_funcs(Sema *sema, Scope *builtins, Scope *scopes, AstProgram *program) {
     uint32_t next_id = 0;
 
     for (size_t i = 0; i < program->count; i++) {
         AstStmt *stmt = program->stmts[i];
+        Scope *globals = &scopes[stmt->module];
+        sema->module = stmt->module;
 
         if (stmt->kind == AST_STMT_FUNC_DECL) {
             if (!is_template(stmt))
@@ -3379,10 +3521,18 @@ bool sema_check(Sema *sema, AstProgram *program) {
 
     sema->panic_overridden = false;
 
+    sema->module = 0;
     Scope builtins = {0};
-    Scope globals = {.parent = &builtins};
+    size_t module_count = program->module_count > 0 ? program->module_count : 1;
+    Scope *scopes = calloc(module_count, sizeof(Scope));
+    if (!scopes) {
+        set_error(sema, 0, 0, "out of memory");
+        return false;
+    }
+    for (size_t m = 0; m < module_count; m++)
+        scopes[m].parent = &builtins;
     Type panic_params[] = {TYPE_STR};
-    SemaGenerics generics = {.program = program, .globals = &globals};
+    SemaGenerics generics = {.program = program, .scopes = scopes, .scope_count = module_count};
     sema->generics = &generics;
 
     bool ok = add_builtin(sema, &builtins, "print", true, NULL, 0, TYPE_VOID) &&
@@ -3395,13 +3545,23 @@ bool sema_check(Sema *sema, AstProgram *program) {
               add_builtin(sema, &builtins, "min", false, NULL, 0, TYPE_UNKNOWN) &&
               add_builtin(sema, &builtins, "max", false, NULL, 0, TYPE_UNKNOWN) &&
               add_builtin(sema, &builtins, "to_string", false, NULL, 0, TYPE_STRING) &&
-              declare_structs(sema, &globals, program) &&
-              declare_funcs(sema, &builtins, &globals, program);
+              declare_structs(sema, scopes, program) &&
+              declare_funcs(sema, &builtins, scopes, program);
 
     // copies of generics land after the program, they are checked last
     size_t written = program->count;
-    for (size_t i = 0; ok && i < written; i++)
-        ok = check_stmt(sema, &globals, program->stmts[i], TYPE_UNKNOWN);
+    for (size_t i = 0; ok && i < written; i++) {
+        AstStmt *stmt = program->stmts[i];
+        sema->module = stmt->module;
+        // shortcut: an imported file only declares things, so nothing runs before main and globals never clash
+        bool declares = stmt->kind == AST_STMT_FUNC_DECL || stmt->kind == AST_STMT_STRUCT_DECL ||
+                        stmt->kind == AST_STMT_ENUM_DECL || stmt->kind == AST_STMT_IMPL || stmt->kind == AST_STMT_IMPORT;
+        if (stmt->module != 0 && !declares) {
+            set_error(sema, stmt->line, stmt->column, "an imported file can only declare functions, structs, enums and impls");
+            ok = false;
+        }
+        ok = ok && check_stmt(sema, &scopes[stmt->module], stmt, TYPE_UNKNOWN);
+    }
 
     // checking one copy can make more, so the count is read again every round
     for (size_t i = 0; ok && i < generics.count; i++) {
@@ -3409,6 +3569,7 @@ bool sema_check(Sema *sema, AstProgram *program) {
         if (instance->checked)
             continue;
         instance->checked = true;
+        sema->module = instance->decl->module;
         ok = check_func_body(sema, &instance->scope, instance->decl, &instance->symbol);
     }
 
@@ -3421,7 +3582,9 @@ bool sema_check(Sema *sema, AstProgram *program) {
     free(generics.instances);
     free(generics.impls);
     sema->generics = NULL;
-    scope_free(&globals);
+    for (size_t m = 0; m < module_count; m++)
+        scope_free(&scopes[m]);
+    free(scopes);
     scope_free(&builtins);
     return ok;
 }
