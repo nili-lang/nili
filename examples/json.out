@@ -1,0 +1,2 @@
+{"esc":"a\"b\\c\nd","name":"nili","nested":{"a":{},"b":[],"c":-2000.0},"tags":["fast","small",true,null],"version":1.5,"ü":"ğ"}
+exit 0

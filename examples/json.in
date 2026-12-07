@@ -1,0 +1,2 @@
+{"name": "nili", "tags": ["fast", "small", true, null],
+ "version": 1.5, "nested": {"b": [], "a": {}, "c": -2e3}, "esc": "a\"b\\c\nd", "ü": "ğ"}

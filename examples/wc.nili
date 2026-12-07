@@ -1,0 +1,94 @@
+// counts lines, words and bytes of each file named on the command line, like wc.
+// - is stdin, and so is no file at all
+
+struct Counts {
+    lines: int,
+    words: int,
+    bytes: int,
+}
+
+func is_space(c: char) -> bool {
+    return c == ' ' || c == '\n' || c == '\t' || c == '\r';
+}
+
+func count(text: &String) -> Counts {
+    mut counts = Counts { lines: 0, words: 0, bytes: len(text) };
+    mut in_word = false;
+    for c in text.chars() {
+        if c == '\n' {
+            counts.lines += 1;
+        }
+        if is_space(c) {
+            in_word = false;
+        } else if !in_word {
+            in_word = true;
+            counts.words += 1;
+        }
+    }
+    return counts;
+}
+
+func show(c: Counts, name: &String) {
+    print(c.lines, c.words, c.bytes, name);
+}
+
+// all of stdin, each line with its newline back
+func read_stdin() -> String {
+    mut text = String.new();
+    mut done = false;
+    while !done {
+        match read_line() {
+            Some(line) => {
+                text.push(line);
+                text.push_char('\n');
+            }
+            None => { done = true; }
+        }
+    }
+    return text;
+}
+
+func main() -> int {
+    if arg_count() == 1 {
+        text = read_stdin();
+        c = count(&text);
+        print(c.lines, c.words, c.bytes);
+        return 0;
+    }
+
+    mut total = Counts { lines: 0, words: 0, bytes: 0 };
+    mut failed = false;
+    for i in 1..arg_count() {
+        name = arg(i);
+        if name == "-" {
+            text = read_stdin();
+            c = count(&text);
+            show(c, &name);
+            total.lines += c.lines;
+            total.words += c.words;
+            total.bytes += c.bytes;
+            continue;
+        }
+        match read_file(name) {
+            Ok(text) => {
+                c = count(&text);
+                show(c, &name);
+                total.lines += c.lines;
+                total.words += c.words;
+                total.bytes += c.bytes;
+            }
+            Err(e) => {
+                print("wc:", e);
+                failed = true;
+            }
+        }
+    }
+    if arg_count() > 2 {
+        label = String.from("total");
+        show(total, &label);
+    }
+    if failed {
+        return 1;
+    }
+    return 0;
+}
