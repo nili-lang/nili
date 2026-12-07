@@ -617,6 +617,11 @@ static void test_extern(void) {
     expect_error("func f() { x = is_null(5); }", "expected a pointer, found int");
 }
 
+static void test_text(void) {
+    expect_ok("func f(s: str) { c: Vec[char] = s.chars(); b: Vec[u8] = s.bytes(); x = s.contains(\"a\"); t = s.clone(); }");
+    expect_error("func f(s: str) { s.push(\"a\"); }", "no method 'push' in str");
+}
+
 static void test_map(void) {
     expect_ok("func f() { mut m: Map[String, int] = Map.new(); m.insert(String.from(\"a\"), 1); m[\"a\"] += 1; "
               "b = m.contains(\"a\") && m.get(\"a\").is_some(); r = m.remove(\"a\"); k: Vec[String] = m.keys(); n = len(m); }");
@@ -698,6 +703,7 @@ int main(void) {
     test_map();
     test_sized();
     test_extern();
+    test_text();
     test_io();
     test_stdlib();
     test_error_position();

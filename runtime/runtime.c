@@ -459,6 +459,47 @@ char *nili_vec_push(const char *file, uint32_t line, uint32_t column, NiliVec *v
     return v->ptr + v->len++ * size;
 }
 
+// one unicode scalar from utf-8 at text, a broken sequence gives U+FFFD and moves one byte
+static uint32_t decode_char(const unsigned char *text, int64_t left, int64_t *used) {
+    unsigned char first = text[0];
+    int64_t count = first < 0x80 ? 1 : (first & 0xE0) == 0xC0 ? 2 : (first & 0xF0) == 0xE0 ? 3 : (first & 0xF8) == 0xF0 ? 4 : 0;
+    uint32_t c = count == 1 ? first : count == 2 ? first & 0x1F : count == 3 ? first & 0x0F : first & 0x07;
+    *used = 1;
+    if (count == 0 || count > left)
+        return 0xFFFD;
+    for (int64_t i = 1; i < count; i++) {
+        if ((text[i] & 0xC0) != 0x80)
+            return 0xFFFD;
+        c = (c << 6) | (text[i] & 0x3F);
+    }
+
+    // overlong forms, surrogates and values past the last scalar are not real chars
+    uint32_t smallest = count == 2 ? 0x80 : count == 3 ? 0x800 : count == 4 ? 0x10000 : 0;
+    if (c < smallest || c > 0x10FFFF || (c >= 0xD800 && c < 0xE000))
+        return 0xFFFD;
+    *used = count;
+    return c;
+}
+
+void nili_string_chars(const char *file, uint32_t line, uint32_t column, NiliVec *out, const char *ptr, int64_t len) {
+    *out = (NiliVec){0};
+    for (int64_t i = 0; i < len;) {
+        int64_t used;
+        uint32_t c = decode_char((const unsigned char *)ptr + i, len - i, &used);
+        memcpy(nili_vec_push(file, line, column, out, sizeof(uint32_t)), &c, sizeof(c));
+        i += used;
+    }
+}
+
+void nili_string_bytes(const char *file, uint32_t line, uint32_t column, NiliVec *out, const char *ptr, int64_t len) {
+    *out = (NiliVec){0};
+    if (len == 0)
+        return;
+    vec_reserve(file, line, column, out, 1, len);
+    memcpy(out->ptr, ptr, (size_t)len);
+    out->len = len;
+}
+
 // 1 and the last item in out, or 0 when the vec is empty
 int64_t nili_vec_pop(NiliVec *v, int64_t size, char *out) {
     if (v->len == 0)

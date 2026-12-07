@@ -1354,10 +1354,14 @@ static bool check_method_callee(Sema *sema, Scope *scope, AstExpr *call, Type ex
         *out = NULL;
         return check_map_method(sema, scope, call, owner);
     }
-    bool has_methods = kind == TYPE_KIND_STRUCT || kind == TYPE_KIND_ENUM || owner == TYPE_STRING;
-    Symbol *method = has_methods ? find_method_for(sema, scope, owner, name) : NULL;
+    // a str has the String methods that only read
+    bool is_text = !is_static && owner == TYPE_STR;
+    bool has_methods = kind == TYPE_KIND_STRUCT || kind == TYPE_KIND_ENUM || owner == TYPE_STRING || is_text;
+    Symbol *method = has_methods ? find_method_for(sema, scope, is_text ? TYPE_STRING : owner, name) : NULL;
     if (sema->had_error)
         return false;
+    if (method && is_text && (!method->has_self || method->self_mutable))
+        method = NULL;
     if (!method) {
         set_error(sema, name.line, name.column, "no method '%.*s' in %s", (int)name.length, name.start, type_name(owner));
         return false;
@@ -3543,7 +3547,9 @@ static bool add_string(Sema *sema, Scope *scope) {
     Type c[] = {TYPE_CHAR};
     Type range[] = {TYPE_INT, TYPE_INT};
     Type found = type_option(TYPE_INT);
-    if (found == TYPE_UNKNOWN) {
+    Type chars = type_vec(TYPE_CHAR);
+    Type bytes = type_vec(TYPE_U8);
+    if (found == TYPE_UNKNOWN || chars == TYPE_UNKNOWN || bytes == TYPE_UNKNOWN) {
         set_error(sema, 0, 0, "out of memory");
         return false;
     }
@@ -3556,7 +3562,9 @@ static bool add_string(Sema *sema, Scope *scope) {
            add_string_method(sema, scope, "contains", 1, text, 1, TYPE_BOOL) &&
            add_string_method(sema, scope, "find", 1, text, 1, found) &&
            add_string_method(sema, scope, "slice", 1, range, 2, TYPE_STRING) &&
-           add_string_method(sema, scope, "clone", 1, NULL, 0, TYPE_STRING);
+           add_string_method(sema, scope, "clone", 1, NULL, 0, TYPE_STRING) &&
+           add_string_method(sema, scope, "chars", 1, NULL, 0, chars) &&
+           add_string_method(sema, scope, "bytes", 1, NULL, 0, bytes);
 }
 
 // input, files and arguments, all in the c runtime

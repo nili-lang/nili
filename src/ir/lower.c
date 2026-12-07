@@ -317,6 +317,7 @@ static const char *string_function(Token name) {
         {"push", "nili_string_push"},         {"push_char", "nili_string_push_char"},
         {"contains", "nili_string_contains"}, {"find", "nili_string_find"},
         {"slice", "nili_string_slice"},       {"clone", "nili_string_clone"},
+        {"chars", "nili_string_chars"},       {"bytes", "nili_string_bytes"},
     };
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
         if (is_named(name, names[i][0]))
@@ -603,7 +604,8 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
 
     // a String method, a mut self gets the string's address and anything else its value to read
     bool is_runtime = !target && callee->kind == AST_EXPR_FIELD;
-    bool runtime_self = is_runtime && callee->as.field.base->type == TYPE_STRING;
+    Type self_type = is_runtime ? callee->as.field.base->type : TYPE_UNKNOWN;
+    bool runtime_self = self_type == TYPE_STRING || self_type == TYPE_STR;
     bool runtime_mut = false;
     if (is_runtime) {
         instr.is_builtin = true;

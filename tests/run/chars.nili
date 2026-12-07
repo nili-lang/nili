@@ -1,11 +1,30 @@
-func is_lower(c: char) -> bool {
-    return c >= 'a' && c <= 'z';
+func count_vowels(text: str) -> int {
+    cs = text.chars();
+    mut n = 0;
+    for i in 0..len(cs) {
+        c = cs[i];
+        if c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' {
+            n += 1;
+        }
+    }
+    return n;
 }
 
 func main() -> int {
-    print('a', 'ğ', '€', '😀', '\u{1F600}', '\'', '"');
-    print("mixed", 'x', 1, '\t', "end");
-    print(is_lower('q'), is_lower('Q'), 'a' < 'b', 'z' == 'z');
-    print("tab\tunicode \u{20AC} quote \' done");
+    s = "héllo wörld ✓";
+    cs = s.chars();
+    bs = s.bytes();
+    print(len(cs), len(bs), cs[1], cs[12], bs[0], u32(cs[12]));
+    print(s.contains("wör"), s.find("w").unwrap(), count_vowels("education"));
+    owned = String.from("abc");
+    oc = owned.chars();
+    print(len(oc), oc[2]);
+    mut back = String.new();
+    for i in 0..len(cs) {
+        back.push_char(cs[len(cs) - 1 - i]);
+    }
+    print(back);
+    empty = "".chars();
+    print(len(empty));
     return 0;
 }
