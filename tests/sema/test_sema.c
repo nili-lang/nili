@@ -669,8 +669,21 @@ static void test_error_position(void) {
     assert(sema.error_column == 7);
 }
 
+static void test_many_errors(void) {
+    Sema sema;
+    // every broken function is reported, the first error stays in the plain fields
+    assert(!check_source("func a() -> int { return true; }\nfunc b() { x = y; }\nfunc c() {}", &sema));
+    assert(sema.error_count == 2 && sema.error_line == 1);
+    assert(strcmp(sema.errors[1].message, "undefined name 'y'") == 0 && sema.errors[1].line == 2);
+
+    // a broken global stops there, everything after it would only miss it
+    assert(!check_source("x: int = true;\nfunc f() { y = x; }", &sema));
+    assert(sema.error_count == 1);
+}
+
 int main(void) {
     test_valid_programs();
+    test_many_errors();
     test_name_errors();
     test_declaration_errors();
     test_ikwid();

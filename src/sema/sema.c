@@ -52,14 +52,22 @@ static void set_error(Sema *sema, uint32_t line, uint32_t column, const char *fo
         return;
 
     sema->had_error = true;
-    sema->error_module = sema->module;
-    sema->error_line = line;
-    sema->error_column = column;
+    if (sema->error_count == SEMA_MAX_ERRORS)
+        return;
 
+    SemaError *error = &sema->errors[sema->error_count++];
+    *error = (SemaError){.line = line, .column = column, .module = sema->module};
     va_list args;
     va_start(args, format);
-    vsnprintf(sema->error_message, sizeof(sema->error_message), format, args);
+    vsnprintf(error->message, sizeof(error->message), format, args);
     va_end(args);
+
+    if (sema->error_count == 1) {
+        sema->error_module = error->module;
+        sema->error_line = line;
+        sema->error_column = column;
+        memcpy(sema->error_message, error->message, sizeof(sema->error_message));
+    }
 }
 
 static bool is_numeric(Type type) {
@@ -3601,6 +3609,7 @@ static bool add_io(Sema *sema, Scope *scope) {
 
 bool sema_check(Sema *sema, AstProgram *program) {
     sema->had_error = false;
+    sema->error_count = 0;
     sema->error_line = 0;
     sema->error_column = 0;
     sema->error_message[0] = '\0';
@@ -3638,9 +3647,12 @@ bool sema_check(Sema *sema, AstProgram *program) {
 
     // copies of generics land after the program, they are checked last
     size_t written = program->count;
+    bool all_ok = ok;
     for (size_t i = 0; ok && i < written; i++) {
         AstStmt *stmt = program->stmts[i];
         sema->module = stmt->module;
+        sema->loop_depth = 0;
+        sema->defer_depth = 0;
         // shortcut: an imported file only declares things, so nothing runs before main and globals never clash
         bool declares = stmt->kind == AST_STMT_FUNC_DECL || stmt->kind == AST_STMT_STRUCT_DECL ||
                         stmt->kind == AST_STMT_ENUM_DECL || stmt->kind == AST_STMT_IMPL || stmt->kind == AST_STMT_IMPORT;
@@ -3649,7 +3661,18 @@ bool sema_check(Sema *sema, AstProgram *program) {
             ok = false;
         }
         ok = ok && check_stmt(sema, &scopes[stmt->module], stmt, TYPE_UNKNOWN);
+
+        // functions do not lean on each other's bodies, so checking goes on with the next one.
+        // a broken global would only bring a flood of unknown names, so that stops it
+        bool independent = stmt->kind == AST_STMT_FUNC_DECL || stmt->kind == AST_STMT_IMPL;
+        if (!ok && independent && sema->error_count < SEMA_MAX_ERRORS) {
+            all_ok = false;
+            ok = true;
+            sema->had_error = false;
+        }
     }
+    ok = ok && all_ok;
+    sema->had_error = !ok;
 
     // checking one copy can make more, so the count is read again every round
     for (size_t i = 0; ok && i < generics.count; i++) {

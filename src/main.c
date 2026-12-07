@@ -209,6 +209,41 @@ static int emit(const IrModule *module, char mode, const char *out_path) {
     }
 }
 
+// colors only for a person at a terminal, and never when NO_COLOR is set
+static bool use_color(void) {
+    const char *no_color = getenv("NO_COLOR");
+    return isatty(STDERR_FILENO) && !(no_color && *no_color);
+}
+
+// path:line:col: error: message, then the line itself with a caret under the column
+static void report(const char *path, const char *source, uint32_t line, uint32_t column, const char *message) {
+    bool color = use_color();
+    fprintf(stderr, "%s%s:%u:%u:%s %serror:%s %s\n", color ? "\033[1m" : "", path, line, column, color ? "\033[0m" : "",
+            color ? "\033[1;31m" : "", color ? "\033[0m" : "", message);
+
+    const char *start = source;
+    for (uint32_t n = 1; start && n < line; n++) {
+        start = strchr(start, '\n');
+        start = start ? start + 1 : NULL;
+    }
+    if (!start || line == 0)
+        return;
+
+    size_t length = strcspn(start, "\r\n");
+    int width = snprintf(NULL, 0, "%u", line);
+    fprintf(stderr, " %u | %.*s\n %*s | ", line, (int)length, start, width, "");
+
+    // tabs stay tabs so the caret lines up, the rest of a utf-8 char takes no room
+    for (uint32_t i = 0; i + 1 < column && i < length; i++) {
+        unsigned char c = (unsigned char)start[i];
+        if (c == '\t')
+            fputc('\t', stderr);
+        else if ((c & 0xC0) != 0x80)
+            fputc(' ', stderr);
+    }
+    fprintf(stderr, "%s^%s\n", color ? "\033[1;31m" : "", color ? "\033[0m" : "");
+}
+
 // every file of a program, the main one first. sources stay alive because tokens point into them
 typedef struct {
     char **paths;
@@ -319,7 +354,7 @@ static bool load_file(Loader *loader, char *path, size_t *index) {
     AstProgram *program = parser_parse(&parser);
     loader->programs[at] = program;
     if (!program) {
-        fprintf(stderr, "%s:%u:%u: %s\n", path, parser.error_line, parser.error_column, parser.error_message);
+        report(path, loader->sources[at], parser.error_line, parser.error_column, parser.error_message);
         return false;
     }
 
@@ -433,8 +468,11 @@ static int run_frontend(const char *path, char mode, const char *out_path) {
     } else {
         Sema sema;
         if (!sema_check(&sema, program)) {
-            fprintf(stderr, "%s:%u:%u: %s\n", program->modules[sema.error_module].path, sema.error_line,
-                    sema.error_column, sema.error_message);
+            for (size_t i = 0; i < sema.error_count; i++) {
+                const SemaError *error = &sema.errors[i];
+                report(program->modules[error->module].path, loader.sources[error->module], error->line, error->column,
+                       error->message);
+            }
             status = 1;
         }
 

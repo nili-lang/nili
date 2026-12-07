@@ -7,12 +7,26 @@
 #include <nili/ast.h>
 
 typedef struct {
+    uint32_t line;
+    uint32_t column;
+    uint32_t module;
+    char message[128];
+} SemaError;
+
+// a broken function does not stop the others from being checked, up to this many errors
+enum { SEMA_MAX_ERRORS = 10 };
+
+typedef struct {
     bool had_error;
     uint32_t error_line;
     uint32_t error_column;
     // the file the error is in, an index into the program's modules
     uint32_t error_module;
     char error_message[128];
+
+    // every error so far, the first one is also in the fields above
+    SemaError errors[SEMA_MAX_ERRORS];
+    size_t error_count;
 
     // the file being checked, its imports decide what module.name means
     uint32_t module;
