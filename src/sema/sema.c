@@ -918,7 +918,7 @@ static bool check_binary(Sema *sema, Scope *scope, AstExpr *expr, Type expected)
                  // shortcut: arrays cannot be compared with == yet, loop over them instead
                  : is_equality ? (left != TYPE_VOID && left != TYPE_FUNC &&
                                   (type_kind(left) == TYPE_KIND_BASIC || type_kind(left) == TYPE_KIND_PTR))
-                 : is_numeric(left) || left == TYPE_CHAR;
+                 : is_numeric(left) || left == TYPE_CHAR || is_text;
 
     if (!allowed) {
         set_error(sema, expr->line, expr->column, "operator not supported for %s", type_name(left));
@@ -1420,9 +1420,14 @@ static bool check_method_callee(Sema *sema, Scope *scope, AstExpr *call, Type ex
     return true;
 }
 
-static bool check_text(Sema *sema, Scope *scope, AstExpr *arg, Type expected) {
-    if (!check_expr(sema, scope, arg, expected))
+// slot holds the argument, a reference to text is looked through
+static bool check_text(Sema *sema, Scope *scope, AstExpr **slot, Type expected) {
+    if (!check_expr(sema, scope, *slot, expected))
         return false;
+    const TypeInfo *ref = type_kind((*slot)->type) == TYPE_KIND_REF ? type_info((*slot)->type) : NULL;
+    if (ref && (ref->elem == TYPE_STR || ref->elem == TYPE_STRING) && !auto_deref(sema, slot))
+        return false;
+    AstExpr *arg = *slot;
 
     // a fresh String is dropped right after the call, lowering takes care of it
     if (arg->type == TYPE_STRING)
@@ -1672,9 +1677,9 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
             return false;
         }
 
-        AstExpr *arg = expr->as.call.args[0];
-        if (!check_text(sema, scope, arg, TYPE_UNKNOWN))
+        if (!check_text(sema, scope, &expr->as.call.args[0], TYPE_UNKNOWN))
             return false;
+        AstExpr *arg = expr->as.call.args[0];
         if (type_kind(arg->type) != TYPE_KIND_BASIC || arg->type == TYPE_VOID || arg->type == TYPE_FUNC) {
             set_error(sema, arg->line, arg->column, "cannot turn %s into a string", type_name(arg->type));
             return false;
@@ -1788,8 +1793,17 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
 
         // builtins never keep what they read, so a String given for text is lent, not moved
         bool reads_text = !symbol->decl && (symbol->is_variadic || expected_arg == TYPE_STR);
-        if (reads_text ? !check_text(sema, scope, arg, expected_arg) : !check_value(sema, scope, arg, expected_arg))
+        if (reads_text ? !check_text(sema, scope, &expr->as.call.args[i], expected_arg)
+                       : !check_value(sema, scope, arg, expected_arg))
             return false;
+        arg = expr->as.call.args[i];
+
+        // print shows what a reference points at
+        if (symbol->is_variadic && type_kind(arg->type) == TYPE_KIND_REF) {
+            if (!auto_deref(sema, &expr->as.call.args[i]))
+                return false;
+            arg = expr->as.call.args[i];
+        }
 
         if (arg->type == TYPE_VOID) {
             set_error(sema, arg->line, arg->column, "cannot pass void value");

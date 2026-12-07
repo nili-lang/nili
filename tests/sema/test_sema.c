@@ -554,7 +554,8 @@ static void test_strings(void) {
     expect_error("func f() { s = String.from(1); }", "expected str, found int");
     expect_error("func f() { s = String.new(); s.nope(); }", "no method 'nope' in String");
     expect_error("func f() { s = String.new(); t: str = s; }", "expected str, found String");
-    expect_error("func f() { s = String.new(); b = s < s; }", "operator not supported for String");
+    expect_error("func f() { b = true < false; }", "operator not supported for bool");
+    expect_ok("func f() { s = String.new(); b = s < s && \"a\" >= s; }");
 }
 
 static void test_generics(void) {

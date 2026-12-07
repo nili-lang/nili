@@ -299,12 +299,35 @@ static LLVMValueRef str_equal(Codegen *gen, LLVMValueRef a, LLVMValueRef b) {
     return LLVMBuildAnd(builder, same_len, same_bytes, "");
 }
 
+// below, at or above 0 like memcmp, by bytes, and a string that starts the other one comes first
+static LLVMValueRef str_order(Codegen *gen, LLVMValueRef a, LLVMValueRef b) {
+    LLVMBuilderRef builder = gen->builder;
+    LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
+    LLVMValueRef a_len = LLVMBuildExtractValue(builder, a, 1, "");
+    LLVMValueRef b_len = LLVMBuildExtractValue(builder, b, 1, "");
+    LLVMValueRef a_shorter = LLVMBuildICmp(builder, LLVMIntSLT, a_len, b_len, "");
+    LLVMValueRef shorter = LLVMBuildSelect(builder, a_shorter, a_len, b_len, "");
+
+    LLVMValueRef args[] = {LLVMBuildExtractValue(builder, a, 0, ""), LLVMBuildExtractValue(builder, b, 0, ""), shorter};
+    LLVMValueRef bytes = LLVMBuildCall2(builder, gen->memcmp_type, gen->memcmp_func, args, 3, "");
+    bytes = LLVMBuildSExt(builder, bytes, i64, "");
+
+    LLVMValueRef by_length = LLVMBuildSub(builder, a_len, b_len, "");
+    LLVMValueRef same = LLVMBuildICmp(builder, LLVMIntEQ, bytes, LLVMConstInt(i64, 0, false), "");
+    return LLVMBuildSelect(builder, same, by_length, bytes, "");
+}
+
 static LLVMValueRef compare(Codegen *gen, IrOp op, Type type, LLVMValueRef a, LLVMValueRef b) {
     LLVMBuilderRef builder = gen->builder;
 
-    if (type == TYPE_STR || type == TYPE_STRING) {
+    if ((type == TYPE_STR || type == TYPE_STRING) && (op == IR_EQ || op == IR_NE)) {
         LLVMValueRef equal = str_equal(gen, a, b);
         return op == IR_EQ ? equal : LLVMBuildNot(builder, equal, "");
+    }
+    if (type == TYPE_STR || type == TYPE_STRING) {
+        a = str_order(gen, a, b);
+        b = LLVMConstInt(LLVMInt64TypeInContext(gen->context), 0, false);
+        type = TYPE_INT;
     }
 
     if (type_is_float(type)) {
