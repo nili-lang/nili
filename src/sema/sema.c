@@ -28,6 +28,7 @@ typedef struct {
     Type owner;
     bool has_self;
     bool self_mutable;
+    bool self_ref;
     // the declaration of a user function or method
     AstStmt *decl;
     // a generic function, struct or enum, copies are made from this declaration
@@ -213,6 +214,14 @@ static bool slice_type(Sema *sema, uint32_t line, uint32_t column, Type elem, Ty
 static bool is_sequence(Type type) {
     TypeKind kind = type_kind(type);
     return kind == TYPE_KIND_ARRAY || kind == TYPE_KIND_SLICE;
+}
+
+// through a reference an owned value can only be lent, and the inside of a box is lent straight away
+static Type lent_type(Type type) {
+    if (!type_owned(type))
+        return type;
+    const TypeInfo *info = type_info(type);
+    return type_ref(info && info->kind == TYPE_KIND_BOX ? info->elem : type, false);
 }
 
 static bool array_length(Sema *sema, Token token, uint64_t *out) {
@@ -1399,10 +1408,11 @@ static bool check_method_callee(Sema *sema, Scope *scope, AstExpr *call, Type ex
     // a mut self method changes the receiver, so it has to be a mutable place. a plain self takes it
     if (method->self_mutable && !check_place(sema, scope, base, PLACE_METHOD))
         return false;
-    // runtime methods only read a plain self, so it stays where it is
-    if (!is_static && !method->self_mutable && !method->decl && !not_owned_temp(sema, base))
+    // runtime methods and &self only read the receiver, so it stays where it is
+    bool reads = !method->decl || method->self_ref;
+    if (!is_static && !method->self_mutable && reads && !not_owned_temp(sema, base))
         return false;
-    if (!is_static && !method->self_mutable && method->decl && !take(sema, scope, base))
+    if (!is_static && !method->self_mutable && !reads && !take(sema, scope, base))
         return false;
 
     callee->type = TYPE_FUNC;
@@ -1448,10 +1458,11 @@ typedef struct {
     const AstExpr *at;
 } Use;
 
-static Use use_of(Scope *scope, AstExpr *arg, bool receiver_mut) {
+// a receiver that is not moved is looked at for the whole call, like a & argument
+static Use use_of(Scope *scope, AstExpr *arg, bool is_receiver, bool receiver_mut) {
     Use use = {.at = arg};
     AstExpr *root = NULL;
-    if (receiver_mut) {
+    if (is_receiver && receiver_mut) {
         root = place_root(arg);
         use.kind = USE_MUT;
     } else if (arg->kind == AST_EXPR_REF) {
@@ -1460,6 +1471,9 @@ static Use use_of(Scope *scope, AstExpr *arg, bool receiver_mut) {
     } else if (arg->kind == AST_EXPR_IDENT && arg->as.ident.is_move) {
         root = arg;
         use.kind = USE_MOVE;
+    } else if (is_receiver) {
+        root = place_root(arg);
+        use.kind = USE_SHARED;
     }
     use.root = root ? lookup(scope, root->as.ident.name) : NULL;
     return use;
@@ -1477,9 +1491,9 @@ static bool check_borrows(Sema *sema, Scope *scope, AstExpr *expr, bool receiver
 
     size_t used = 0;
     if (callee->kind == AST_EXPR_FIELD && callee->type == TYPE_FUNC)
-        uses[used++] = use_of(scope, callee->as.field.base, receiver_mut);
+        uses[used++] = use_of(scope, callee->as.field.base, true, receiver_mut);
     for (size_t i = 0; i < count; i++)
-        uses[used++] = use_of(scope, expr->as.call.args[i], false);
+        uses[used++] = use_of(scope, expr->as.call.args[i], false, false);
 
     bool ok = true;
     for (size_t i = 0; ok && i < used; i++) {
@@ -2657,8 +2671,14 @@ static bool check_func_body(Sema *sema, Scope *scope, AstStmt *stmt, Symbol *fun
     Scope params = {.parent = scope};
     bool ok = true;
 
+    // &self is a reference like a & parameter, so reading it never moves the caller's value
+    Type self_type = stmt->as.func_decl.self_ref ? type_ref(func_sym->owner, false) : func_sym->owner;
+    if (stmt->as.func_decl.self_ref && self_type == TYPE_UNKNOWN) {
+        set_error(sema, stmt->line, stmt->column, "out of memory");
+        return false;
+    }
     if (stmt->as.func_decl.has_self)
-        ok = scope_add(sema, &params, stmt->as.func_decl.self_name, stmt->as.func_decl.self_mutable, func_sym->owner);
+        ok = scope_add(sema, &params, stmt->as.func_decl.self_name, stmt->as.func_decl.self_mutable, self_type);
 
     for (size_t i = 0; ok && i < stmt->as.func_decl.param_count; i++) {
         AstParam param = stmt->as.func_decl.params[i];
@@ -3032,7 +3052,8 @@ static bool check_for_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current
 }
 
 // one arm, its bindings live in a scope of their own around the body
-static bool check_arm(Sema *sema, Scope *scope, AstMatchArm *arm, Type type, bool *covered, Type current_return) {
+static bool check_arm(Sema *sema, Scope *scope, AstMatchArm *arm, Type type, bool by_ref, bool *covered,
+                      Type current_return) {
     const TypeInfo *info = type_info(type);
     Scope arm_scope = {.parent = scope};
     bool ok = true;
@@ -3070,7 +3091,14 @@ static bool check_arm(Sema *sema, Scope *scope, AstMatchArm *arm, Type type, boo
             Token binding = arm->bindings[b];
             if (binding.length == 1 && binding.start[0] == '_')
                 continue;
-            ok = scope_add(sema, &arm_scope, binding, false, info->field_types[info->variant_starts[arm->variant_index] + b]);
+            Type field = info->field_types[info->variant_starts[arm->variant_index] + b];
+            Type bound = by_ref ? lent_type(field) : field;
+            if (bound == TYPE_UNKNOWN) {
+                set_error(sema, binding.line, binding.column, "out of memory");
+                ok = false;
+                break;
+            }
+            ok = scope_add(sema, &arm_scope, binding, false, bound);
         }
     }
 
@@ -3085,13 +3113,21 @@ static bool check_match(Sema *sema, Scope *scope, AstStmt *stmt, Type current_re
     if (!check_expr(sema, scope, value, TYPE_UNKNOWN))
         return false;
 
-    if (type_kind(value->type) != TYPE_KIND_ENUM) {
-        set_error(sema, value->line, value->column, "cannot match on %s", type_name(value->type));
+    // through a & the arms only look, so nothing moves and owned parts are lent.
+    // shortcut: a &mut is refused, an arm could change the value its bindings look into
+    const TypeInfo *ref = type_kind(value->type) == TYPE_KIND_REF ? type_info(value->type) : NULL;
+    bool by_ref = ref && !ref->mutable && type_kind(ref->elem) == TYPE_KIND_ENUM;
+    Type type = by_ref ? ref->elem : value->type;
+    stmt->as.match.by_ref = by_ref;
+    if (type_kind(type) != TYPE_KIND_ENUM) {
+        set_error(sema, value->line, value->column, ref && ref->mutable ? "cannot match through %s yet, use a & reference"
+                                                                        : "cannot match on %s",
+                  type_name(value->type));
         return false;
     }
 
     // the arms take the values out, so an owned enum is moved into the match
-    if (!take(sema, scope, value) || !not_kept_ref(sema, value))
+    if (!by_ref && (!take(sema, scope, value) || !not_kept_ref(sema, value)))
         return false;
 
     Moves start;
@@ -3100,7 +3136,7 @@ static bool check_match(Sema *sema, Scope *scope, AstStmt *stmt, Type current_re
     bool *moved = calloc(start.count + 1, sizeof(bool));
     bool *kept = calloc(start.count + 1, sizeof(bool));
 
-    const TypeInfo *info = type_info(value->type);
+    const TypeInfo *info = type_info(type);
     bool *covered = calloc(info->variant_count + 1, sizeof(bool));
     if (!covered || !moved || !kept) {
         set_error(sema, stmt->line, stmt->column, "out of memory");
@@ -3123,7 +3159,7 @@ static bool check_match(Sema *sema, Scope *scope, AstStmt *stmt, Type current_re
 
         has_wildcard = arm->is_wildcard;
         swap_moves(&start, kept);
-        ok = check_arm(sema, scope, arm, value->type, covered, current_return);
+        ok = check_arm(sema, scope, arm, type, by_ref, covered, current_return);
 
         bool returns = ok && stmt_returns(sema, arm->body);
         for (size_t s = 0; ok && s < start.count; s++)
@@ -3538,6 +3574,7 @@ static bool declare_signature(Sema *sema, Scope *globals, AstStmt *stmt, Symbol 
         .owner = stmt->as.func_decl.owner,
         .has_self = stmt->as.func_decl.has_self,
         .self_mutable = stmt->as.func_decl.self_mutable,
+        .self_ref = stmt->as.func_decl.self_ref,
         .decl = stmt
     };
     return true;

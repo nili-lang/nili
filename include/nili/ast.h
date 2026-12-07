@@ -269,9 +269,10 @@ struct AstStmt {
             // func name[T, U](...), a template that sema copies once per set of types
             Token *type_params;
             size_t type_param_count;
-            // methods only: `self` takes a copy, `mut self` the caller's value
+            // methods only: `self` takes a copy, `mut self` the caller's value, `&self` only looks at it
             bool has_self;
             bool self_mutable;
+            bool self_ref;
             Token self_name;
             Token name;
             AstParam *params;
@@ -307,6 +308,8 @@ struct AstStmt {
             AstExpr *value;
             AstMatchArm *arms;
             size_t count;
+            // set by sema when value is a & reference, the arms then look inside without taking anything
+            bool by_ref;
         } match;
 
         struct {

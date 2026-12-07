@@ -660,7 +660,10 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     if (has_self) {
         const AstExpr *receiver = callee->as.field.base;
         bool by_address = runtime_self ? runtime_mut : target->as.func_decl.self_mutable;
-        ok = by_address ? lower_place(lowerer, receiver, &instr.args[0]) : lower_expr(lowerer, receiver, &instr.args[0]);
+        if (!runtime_self && target->as.func_decl.self_ref)
+            ok = lower_address(lowerer, receiver, &instr.args[0]);
+        else
+            ok = by_address ? lower_place(lowerer, receiver, &instr.args[0]) : lower_expr(lowerer, receiver, &instr.args[0]);
     }
 
     for (size_t i = 0; ok && i < expr->as.call.arg_count; i++)
@@ -1368,11 +1371,48 @@ static bool drop_field(Lowerer *lowerer, IrSlotRef slot, Type type, uint32_t fie
     return emit(lowerer, step) && emit_drop_at(lowerer, step.dst);
 }
 
+// the address of a field of the matched value, which is in slot or, by_ref, behind the reference in slot
+static bool match_field(Lowerer *lowerer, IrSlotRef slot, Type type, bool by_ref, uint32_t field, Type address,
+                        IrOperand *out) {
+    IrInstr step = {.op = IR_FIELD, .b = int_operand(TYPE_INT, field)};
+    if (address == TYPE_UNKNOWN)
+        return false;
+    if (by_ref) {
+        IrInstr load = {.op = IR_LOAD, .slot = slot, .dst = new_temp(lowerer, type)};
+        if (!emit(lowerer, load))
+            return false;
+        step.a = load.dst;
+    } else if (!emit_addr(lowerer, slot, type, &step.a)) {
+        return false;
+    }
+    step.dst = new_temp(lowerer, address);
+    *out = step.dst;
+    return emit(lowerer, step);
+}
+
+// a binding through a reference: a copy of a plain value, the inside of a box, or the address of anything else owned
+static bool lent_field(Lowerer *lowerer, IrSlotRef slot, Type type, uint32_t field, Type field_type, IrOperand *out) {
+    const TypeInfo *info = type_info(field_type);
+    bool is_box = info && info->kind == TYPE_KIND_BOX;
+    if (type_owned(field_type) && !is_box)
+        return match_field(lowerer, slot, type, true, field, type_ref(field_type, false), out);
+
+    Type read_type = is_box ? type_ref(info->elem, false) : field_type;
+    IrInstr read = {.op = IR_READ};
+    if (read_type == TYPE_UNKNOWN || !match_field(lowerer, slot, type, true, field, type_ptr(field_type), &read.a))
+        return false;
+    read.dst = new_temp(lowerer, read_type);
+    *out = read.dst;
+    return emit(lowerer, read);
+}
+
 // the value is copied into a hidden slot once, then a chain of tag tests picks the arm.
-// the last arm needs no test because sema made sure the match covers everything
+// the last arm needs no test because sema made sure the match covers everything.
+// by_ref keeps the reference instead and the arms look through it
 static bool lower_match(Lowerer *lowerer, const AstStmt *stmt) {
     const AstExpr *value = stmt->as.match.value;
-    const TypeInfo *info = type_info(value->type);
+    bool by_ref = stmt->as.match.by_ref;
+    const TypeInfo *info = type_info(by_ref ? type_info(value->type)->elem : value->type);
     size_t count = stmt->as.match.count;
     IrInstr store = {.op = IR_STORE};
     uint32_t end_block;
@@ -1400,11 +1440,13 @@ static bool lower_match(Lowerer *lowerer, const AstStmt *stmt) {
             break;
         }
 
-        IrOperand tag;
         uint32_t next_block = 0;
+        IrInstr read_tag = {.op = IR_READ};
         IrInstr test = {.op = IR_EQ, .b = int_operand(TYPE_INT, arm->variant_index)};
-        ok = read_field(lowerer, store.slot, value->type, 0, TYPE_INT, &tag) && new_block(lowerer, &next_block);
-        test.a = tag;
+        ok = match_field(lowerer, store.slot, value->type, by_ref, 0, type_ptr(TYPE_INT), &read_tag.a);
+        read_tag.dst = new_temp(lowerer, TYPE_INT);
+        ok = ok && emit(lowerer, read_tag) && new_block(lowerer, &next_block);
+        test.a = read_tag.dst;
         test.dst = new_temp(lowerer, TYPE_BOOL);
         ok = ok && emit(lowerer, test) &&
              emit(lowerer, (IrInstr){.op = IR_BR, .a = test.dst, .then_block = arm_blocks[i], .else_block = next_block});
@@ -1419,7 +1461,7 @@ static bool lower_match(Lowerer *lowerer, const AstStmt *stmt) {
 
         // the matched value was moved in, so bindings take its parts and the rest is dropped here
         IrOperand whole;
-        if (ok && arm->is_wildcard && type_owned(value->type))
+        if (ok && !by_ref && arm->is_wildcard && type_owned(value->type))
             ok = emit_addr(lowerer, store.slot, value->type, &whole) && emit_drop_at(lowerer, whole);
 
         uint32_t start = arm->is_wildcard ? 0 : info->variant_starts[arm->variant_index];
@@ -1429,8 +1471,16 @@ static bool lower_match(Lowerer *lowerer, const AstStmt *stmt) {
             uint32_t field = (uint32_t)(1 + start + b);
 
             if (name.length == 1 && name.start[0] == '_') {
-                if (type_owned(type))
+                if (!by_ref && type_owned(type))
                     ok = drop_field(lowerer, store.slot, value->type, field, type);
+                continue;
+            }
+
+            // a lent binding owns nothing, so it is never dropped
+            if (by_ref) {
+                IrInstr bind_store = {.op = IR_STORE};
+                ok = lent_field(lowerer, store.slot, value->type, field, type, &bind_store.a) &&
+                     declare_slot(lowerer, name, bind_store.a.type, &bind_store.slot) && emit(lowerer, bind_store);
                 continue;
             }
 
@@ -1611,7 +1661,9 @@ static bool declare_func(IrModule *module, const AstProgram *program, const AstS
     }
 
     if (has_self)
-        func.param_types[0] = stmt->as.func_decl.self_mutable ? type_ptr(owner) : owner;
+        func.param_types[0] = stmt->as.func_decl.self_mutable ? type_ptr(owner)
+                              : stmt->as.func_decl.self_ref   ? type_ref(owner, false)
+                                                              : owner;
     for (size_t i = 0; i < stmt->as.func_decl.param_count; i++)
         func.param_types[i + has_self] = stmt->as.func_decl.params[i].resolved_type;
 

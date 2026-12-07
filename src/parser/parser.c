@@ -793,13 +793,15 @@ static bool is_self(Token token) {
 // a method may start with `self` or `mut self`, stmt keeps which one
 static bool parse_self(Parser *parser, AstStmt *stmt) {
     bool is_mutable = check(parser, TOKEN_KW_MUT) && is_self(parser->next);
-    if (!is_mutable && !is_self(parser->current))
+    bool is_ref = check(parser, TOKEN_AMP) && is_self(parser->next);
+    if (!is_mutable && !is_ref && !is_self(parser->current))
         return true;
 
-    if (is_mutable)
+    if (is_mutable || is_ref)
         advance_token(parser);
     stmt->as.func_decl.has_self = true;
     stmt->as.func_decl.self_mutable = is_mutable;
+    stmt->as.func_decl.self_ref = is_ref;
     stmt->as.func_decl.self_name = parser->current;
     advance_token(parser);
 
