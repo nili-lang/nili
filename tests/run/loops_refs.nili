@@ -1,0 +1,88 @@
+enum Shape {
+    Circle(float),
+    Named(String, Box[Shape]),
+    Group(Vec[Shape]),
+}
+
+struct Bag {
+    items: Vec[String],
+}
+
+impl Bag {
+    func count(&self) -> int {
+        return len(self.items);
+    }
+
+    func longest(&self) -> int {
+        mut best = 0;
+        for i in 0..self.count() {
+            if len(self.items[i]) > best {
+                best = len(self.items[i]);
+            }
+        }
+        return best;
+    }
+}
+
+func describe(s: &Shape) -> int {
+    match s {
+        Shape.Circle(r) => {
+            print("circle", r);
+            return 1;
+        }
+        Shape.Named(name, inner) => {
+            print("named", name);
+            return 1 + describe(inner);
+        }
+        Shape.Group(items) => {
+            mut total = 0;
+            for i in 0..len(items) {
+                total += describe(&items[i]);
+            }
+            return total;
+        }
+    }
+}
+
+func numbers() -> Vec[int] {
+    return Vec.from([3, 1, 4, 1, 5]);
+}
+
+func main() -> int {
+    mut sum = 0;
+    for n in numbers() {
+        if n == 4 {
+            continue;
+        }
+        sum += n;
+    }
+    print(sum);
+
+    arr = [1, 2, 3];
+    len = 10;
+    for a in arr {
+        for b in arr[1..] {
+            if b > a {
+                break;
+            }
+            print(a, b, len);
+        }
+    }
+
+    word = String.from("añb");
+    for c in word {
+        print(c);
+    }
+    for c in "xy" {
+        print(c);
+    }
+
+    bag = Bag { items: Vec.from([String.from("one"), String.from("three")]) };
+    print(bag.count(), bag.longest(), bag.items[1]);
+
+    shape = Shape.Group(Vec.from([Shape.Circle(1.5), Shape.Named(String.from("ring"), box(Shape.Circle(2.0)))]));
+    print(describe(&shape));
+    abc = String.from("abc");
+    print(abc < "abd", "b" > "abc", "ab" < "abc", "" < "a", "a" <= "a", abc > "ab");
+    return 0;
+}

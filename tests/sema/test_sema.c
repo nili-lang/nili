@@ -618,6 +618,20 @@ static void test_extern(void) {
     expect_error("func f() { x = is_null(5); }", "expected a pointer, found int");
 }
 
+static void test_loops_and_refs(void) {
+    expect_ok("func f(v: &Vec[int], s: &String) { for x in v { y = x + 1; } for c in s { d = c; } for b in [true] { } }");
+    expect_error("func f() { for x in 5 { } }", "cannot loop over int, only over arrays, slices, Vec and strings");
+    expect_error("func f(v: Vec[String]) { for s in v { } }", "cannot move String out of here, it owns memory");
+    expect_ok("enum E { A(String), B(Box[E]) } func f(e: &E) -> int { match e { E.A(s) => { return len(s); } "
+              "E.B(inner) => { return f(inner); } } }");
+    expect_error("enum E { A(int) } func f(e: &mut E) { match e { E.A(n) => {} } }",
+                 "cannot match through &mut E yet, use a & reference");
+    expect_ok("struct S { v: Vec[int] } impl S { func n(&self) -> int { return len(self.v); } } "
+              "func f() { s = S { v: Vec.new() }; a = s.n(); b = s.n(); }");
+    expect_error("struct S { v: Vec[int] } impl S { func take(self) -> int { return 1; } } "
+                 "func f() { s = S { v: Vec.new() }; a = s.take(); b = s.take(); }", "use of moved value 's'");
+}
+
 static void test_text(void) {
     expect_ok("func f(s: str) { c: Vec[char] = s.chars(); b: Vec[u8] = s.bytes(); x = s.contains(\"a\"); t = s.clone(); }");
     expect_error("func f(s: str) { s.push(\"a\"); }", "no method 'push' in str");
@@ -718,6 +732,7 @@ int main(void) {
     test_sized();
     test_extern();
     test_text();
+    test_loops_and_refs();
     test_io();
     test_stdlib();
     test_error_position();
