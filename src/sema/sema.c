@@ -316,11 +316,12 @@ static bool resolve_type(Sema *sema, Scope *scope, const AstType *type, Type *ou
         case AST_TYPE_GENERIC:
             return resolve_generic(sema, scope, type, out);
 
-        case AST_TYPE_REF: {
+        case AST_TYPE_REF:
+        case AST_TYPE_PTR: {
             Type elem;
             if (!resolve_type(sema, scope, type->elem, &elem))
                 return false;
-            *out = type_ref(elem, type->is_mut);
+            *out = type->kind == AST_TYPE_PTR ? type_ptr(elem) : type_ref(elem, type->is_mut);
             if (*out == TYPE_UNKNOWN) {
                 set_error(sema, type->name.line, type->name.column, "out of memory");
                 return false;
@@ -638,9 +639,11 @@ static bool unify(Sema *sema, const AstType *pattern, Type actual, const Token *
 
         case AST_TYPE_ARRAY:
         case AST_TYPE_SLICE:
-        case AST_TYPE_REF: {
+        case AST_TYPE_REF:
+        case AST_TYPE_PTR: {
             TypeKind wanted = pattern->kind == AST_TYPE_ARRAY ? TYPE_KIND_ARRAY
                               : pattern->kind == AST_TYPE_SLICE ? TYPE_KIND_SLICE
+                              : pattern->kind == AST_TYPE_PTR   ? TYPE_KIND_PTR
                                                                 : TYPE_KIND_REF;
             return !info || info->kind != wanted || unify(sema, pattern->elem, info->elem, params, count, args, at);
         }
@@ -887,7 +890,8 @@ static bool check_binary(Sema *sema, Scope *scope, AstExpr *expr, Type expected)
     bool is_equality = op == TOKEN_EQUAL_EQUAL || op == TOKEN_BANG_EQUAL;
     bool allowed = is_arithmetic ? is_numeric(left)
                  // shortcut: arrays cannot be compared with == yet, loop over them instead
-                 : is_equality ? (left != TYPE_VOID && left != TYPE_FUNC && type_kind(left) == TYPE_KIND_BASIC)
+                 : is_equality ? (left != TYPE_VOID && left != TYPE_FUNC &&
+                                  (type_kind(left) == TYPE_KIND_BASIC || type_kind(left) == TYPE_KIND_PTR))
                  : is_numeric(left) || left == TYPE_CHAR;
 
     if (!allowed) {
@@ -1689,6 +1693,23 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
             set_error(sema, expr->line, expr->column, "out of memory");
             return false;
         }
+        return true;
+    }
+
+    // is_null(p) takes a pointer to anything
+    if (!symbol->decl && is_word(callee->as.ident.name, "is_null")) {
+        if (expr->as.call.arg_count != 1) {
+            set_error(sema, expr->line, expr->column, "expected 1 arguments, got %zu", expr->as.call.arg_count);
+            return false;
+        }
+        AstExpr *arg = expr->as.call.args[0];
+        if (!check_value(sema, scope, arg, TYPE_UNKNOWN))
+            return false;
+        if (type_kind(arg->type) != TYPE_KIND_PTR) {
+            set_error(sema, arg->line, arg->column, "expected a pointer, found %s", type_name(arg->type));
+            return false;
+        }
+        expr->type = TYPE_BOOL;
         return true;
     }
 
@@ -2965,7 +2986,7 @@ static bool check_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current_ret
             return true;
 
         case AST_STMT_FUNC_DECL:
-            if (is_template(stmt))
+            if (is_template(stmt) || stmt->as.func_decl.is_extern)
                 return true;
             return check_func_body(sema, scope, stmt, lookup(scope, stmt->as.func_decl.name));
 
@@ -3291,6 +3312,30 @@ static bool declare_signature(Sema *sema, Scope *globals, AstStmt *stmt, Symbol 
     return true;
 }
 
+// what c understands by value: numbers, bool, char and pointers. a str goes in as a nul ended copy
+static bool c_type(Type type, bool is_param) {
+    return type_is_integer(type) || type_is_float(type) || type == TYPE_BOOL || type == TYPE_CHAR ||
+           type_kind(type) == TYPE_KIND_PTR || (is_param && type == TYPE_STR);
+}
+
+static bool c_signature(Sema *sema, const AstStmt *stmt, const Symbol *symbol) {
+    Token name = stmt->as.func_decl.name;
+    for (size_t i = 0; i < symbol->param_count; i++) {
+        if (!c_type(symbol->param_types[i], true)) {
+            Token param = stmt->as.func_decl.params[i].name;
+            set_error(sema, param.line, param.column, "cannot pass %s to c, use numbers, bool, char, str or pointers",
+                      type_name(symbol->param_types[i]));
+            return false;
+        }
+    }
+    if (symbol->return_type != TYPE_VOID && !c_type(symbol->return_type, false)) {
+        set_error(sema, name.line, name.column, "cannot get %s back from c, use numbers, bool, char or pointers",
+                  type_name(symbol->return_type));
+        return false;
+    }
+    return true;
+}
+
 static bool declare_func(Sema *sema, Scope *builtins, Scope *globals, AstStmt *stmt) {
     Token name = stmt->as.func_decl.name;
     bool is_builtin = scope_find(builtins, name) != NULL;
@@ -3305,6 +3350,11 @@ static bool declare_func(Sema *sema, Scope *builtins, Scope *globals, AstStmt *s
 
     if (!stmt->as.func_decl.is_ikwid && is_builtin) {
         set_error(sema, name.line, name.column, "'%.*s' is a builtin, use ikwid func to override", (int)name.length, name.start);
+        return false;
+    }
+
+    if (stmt->as.func_decl.is_extern && is_template(stmt)) {
+        set_error(sema, name.line, name.column, "extern functions cannot be generic");
         return false;
     }
 
@@ -3324,6 +3374,10 @@ static bool declare_func(Sema *sema, Scope *builtins, Scope *globals, AstStmt *s
     if (!declare_signature(sema, globals, stmt, &symbol))
         return false;
     symbol.is_pub = stmt->as.func_decl.is_pub;
+    if (stmt->as.func_decl.is_extern && !c_signature(sema, stmt, &symbol)) {
+        free(symbol.param_types);
+        return false;
+    }
 
     if (!scope_add_symbol(sema, globals, symbol)) {
         free(symbol.param_types);
@@ -3519,7 +3573,9 @@ static bool add_io(Sema *sema, Scope *scope) {
 
     Type parsed_int = type_option(TYPE_INT);
     Type parsed_float = type_option(TYPE_FLOAT);
-    if (parsed_int == TYPE_UNKNOWN || parsed_float == TYPE_UNKNOWN) {
+    // a nul ended string from c
+    Type c_text = type_ptr(TYPE_U8);
+    if (parsed_int == TYPE_UNKNOWN || parsed_float == TYPE_UNKNOWN || c_text == TYPE_UNKNOWN) {
         set_error(sema, 0, 0, "out of memory");
         return false;
     }
@@ -3530,7 +3586,9 @@ static bool add_io(Sema *sema, Scope *scope) {
            add_builtin(sema, scope, "read_file", false, text, 1, contents) &&
            add_builtin(sema, scope, "write_file", false, text, 2, written) &&
            add_builtin(sema, scope, "arg_count", false, NULL, 0, TYPE_INT) &&
-           add_builtin(sema, scope, "arg", false, index, 1, TYPE_STRING);
+           add_builtin(sema, scope, "arg", false, index, 1, TYPE_STRING) &&
+           add_builtin(sema, scope, "from_c", false, &c_text, 1, TYPE_STRING) &&
+           add_builtin(sema, scope, "is_null", false, NULL, 0, TYPE_BOOL);
 }
 
 bool sema_check(Sema *sema, AstProgram *program) {

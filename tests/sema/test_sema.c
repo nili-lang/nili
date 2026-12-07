@@ -609,6 +609,14 @@ static void test_sized(void) {
     expect_error("func f(a: f32) { b: float = a; }", "expected float, found f32");
 }
 
+static void test_extern(void) {
+    expect_ok("extern func getenv(n: str) -> *u8; func f() { p = getenv(\"HOME\"); b = is_null(p) || p == p; s = from_c(p); }");
+    expect_error("struct P { x: int } extern func f(p: P);", "cannot pass P to c, use numbers, bool, char, str or pointers");
+    expect_error("extern func f() -> str;", "cannot get str back from c, use numbers, bool, char or pointers");
+    expect_error("extern func f[T](x: T);", "extern functions cannot be generic");
+    expect_error("func f() { x = is_null(5); }", "expected a pointer, found int");
+}
+
 static void test_map(void) {
     expect_ok("func f() { mut m: Map[String, int] = Map.new(); m.insert(String.from(\"a\"), 1); m[\"a\"] += 1; "
               "b = m.contains(\"a\") && m.get(\"a\").is_some(); r = m.remove(\"a\"); k: Vec[String] = m.keys(); n = len(m); }");
@@ -689,6 +697,7 @@ int main(void) {
     test_vec();
     test_map();
     test_sized();
+    test_extern();
     test_io();
     test_stdlib();
     test_error_position();

@@ -329,7 +329,7 @@ static const char *io_function(Token name) {
     static const char *const names[][2] = {
         {"read_line", "nili_read_line"}, {"read_file", "nili_read_file"}, {"write_file", "nili_write_file"},
         {"arg_count", "nili_arg_count"}, {"arg", "nili_arg"},
-        {"parse_int", "nili_parse_int"}, {"parse_float", "nili_parse_float"},
+        {"parse_int", "nili_parse_int"}, {"parse_float", "nili_parse_float"}, {"from_c", "nili_string_from_c"},
     };
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
         if (is_named(name, names[i][0]))
@@ -616,6 +616,16 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
             return lower_len(lowerer, expr->as.call.args[0], out);
         if (is_named(name, "abs") || is_named(name, "min") || is_named(name, "max"))
             return lower_math(lowerer, expr, out);
+
+        // a null pointer is the zero value of its type
+        if (is_named(name, "is_null")) {
+            IrInstr test = {.op = IR_EQ, .b = {.kind = IR_OPERAND_ZERO, .type = expr->as.call.args[0]->type}};
+            if (!lower_expr(lowerer, expr->as.call.args[0], &test.a))
+                return false;
+            test.dst = new_temp(lowerer, TYPE_BOOL);
+            *out = test.dst;
+            return emit(lowerer, test);
+        }
 
         if (is_named(name, "box")) {
             IrInstr box = {.op = IR_BOX, .line = callee->line, .column = callee->column};
@@ -1574,9 +1584,10 @@ static bool declare_func(IrModule *module, const AstProgram *program, const AstS
     IrFunction func = {.name = name, .line = name.line, .column = name.column};
     func.return_type = stmt->as.func_decl.resolved_return;
 
+    func.is_extern = stmt->as.func_decl.is_extern;
     Type owner = stmt->as.func_decl.owner;
     Token module_name = stmt->module > 0 ? program->modules[stmt->module].name : (Token){0};
-    if (owner != TYPE_UNKNOWN || stmt->module > 0) {
+    if (!func.is_extern && (owner != TYPE_UNKNOWN || stmt->module > 0)) {
         const char *owner_name = owner != TYPE_UNKNOWN ? type_name(owner) : "";
         size_t length = (owner != TYPE_UNKNOWN ? strlen(owner_name) : module_name.length) + 1 + name.length;
         if (!(func.owned_name = malloc(length + 1)))
@@ -1657,14 +1668,15 @@ static bool lower_program(Lowerer *lowerer, const AstProgram *program) {
         if (is_template(stmt))
             continue;
         if (stmt->kind == AST_STMT_FUNC_DECL) {
-            if (!lower_func(lowerer, stmt))
+            if (!stmt->as.func_decl.is_extern && !lower_func(lowerer, stmt))
                 return false;
         } else if (stmt->kind == AST_STMT_IMPL) {
             for (size_t m = 0; m < stmt->as.impl.count; m++) {
                 if (!lower_func(lowerer, stmt->as.impl.methods[m]))
                     return false;
             }
-        } else if (stmt->kind != AST_STMT_STRUCT_DECL && stmt->kind != AST_STMT_ENUM_DECL) {
+        } else if (stmt->kind != AST_STMT_STRUCT_DECL && stmt->kind != AST_STMT_ENUM_DECL &&
+                   stmt->kind != AST_STMT_IMPORT) {
             if (!enter_init(lowerer) || !lower_stmt(lowerer, stmt))
                 return false;
             lowerer->init_block = lowerer->block;

@@ -1357,10 +1357,19 @@ static bool emit_call(Codegen *gen, const IrInstr *instr) {
             return fail(gen, "out of memory");
     }
 
+    // c wants a nul at the end of a str, so it gets a copy that is freed once the call returns
+    bool is_extern = gen->ir->funcs[instr->func].is_extern;
+    LLVMTypeRef ptr = LLVMPointerTypeInContext(gen->context, 0);
     for (size_t i = 0; i < instr->arg_count; i++) {
         if (!operand(gen, instr->args[i], &args[i])) {
             free(args);
             return false;
+        }
+        if (is_extern && instr->args[i].type == TYPE_STR) {
+            LLVMValueRef parts[] = {gen->source_name, i32_const(gen, instr->line), i32_const(gen, instr->column),
+                                    LLVMBuildExtractValue(gen->builder, args[i], 0, ""),
+                                    LLVMBuildExtractValue(gen->builder, args[i], 1, "")};
+            args[i] = call_runtime(gen, "nili_c_text", ptr, parts, 5);
         }
     }
 
@@ -1372,6 +1381,10 @@ static bool emit_call(Codegen *gen, const IrInstr *instr) {
         (unsigned)instr->arg_count,
         ""
     );
+    for (size_t i = 0; is_extern && i < instr->arg_count; i++) {
+        if (instr->args[i].type == TYPE_STR)
+            LLVMBuildCall2(gen->builder, gen->free_type, gen->free_func, &args[i], 1, "");
+    }
     free(args);
 
     if (instr->dst.kind == IR_OPERAND_TEMP)
@@ -1564,6 +1577,21 @@ static bool emit_func(Codegen *gen, size_t index) {
     return ok;
 }
 
+// c callers widen small numbers and bools, and callees may count on it
+static void c_extensions(Codegen *gen, LLVMValueRef func, const IrFunction *ir) {
+    unsigned sign = LLVMGetEnumAttributeKindForName("signext", 7);
+    unsigned zero = LLVMGetEnumAttributeKindForName("zeroext", 7);
+    for (size_t p = 0; p <= ir->param_count; p++) {
+        // index 0 is the return value, params start at 1
+        Type type = p == 0 ? ir->return_type : ir->param_types[p - 1];
+        bool small = type == TYPE_BOOL || (type_is_integer(type) && type_bits(type) < 32);
+        if (small) {
+            unsigned kind = type_is_signed(type) ? sign : zero;
+            LLVMAddAttributeAtIndex(func, (LLVMAttributeIndex)p, LLVMCreateEnumAttribute(gen->context, kind, 0));
+        }
+    }
+}
+
 static bool declare_funcs(Codegen *gen) {
     const IrModule *ir = gen->ir;
 
@@ -1577,14 +1605,30 @@ static bool declare_funcs(Codegen *gen) {
             return fail(gen, "out of memory");
         }
 
-        for (size_t p = 0; p < func->param_count; p++)
-            params[p] = llvm_type(gen, func->param_types[p]);
+        for (size_t p = 0; p < func->param_count; p++) {
+            bool c_text = func->is_extern && func->param_types[p] == TYPE_STR;
+            params[p] = c_text ? LLVMPointerTypeInContext(gen->context, 0) : llvm_type(gen, func->param_types[p]);
+        }
 
         gen->func_types[i] = LLVMFunctionType(
             llvm_type(gen, func->return_type), params, (unsigned)func->param_count, false
         );
-        gen->funcs[i] = LLVMAddFunction(gen->module, name, gen->func_types[i]);
-        LLVMSetLinkage(gen->funcs[i], LLVMInternalLinkage);
+        if (func->is_extern) {
+            // two externs of the same c function share one declaration
+            char *c_name = strndup(func->name.start, func->name.length);
+            LLVMValueRef found = c_name ? LLVMGetNamedFunction(gen->module, c_name) : NULL;
+            gen->funcs[i] = found ? found : c_name ? LLVMAddFunction(gen->module, c_name, gen->func_types[i]) : NULL;
+            free(c_name);
+            if (!gen->funcs[i]) {
+                free(params);
+                free(name);
+                return fail(gen, "out of memory");
+            }
+            c_extensions(gen, gen->funcs[i], func);
+        } else {
+            gen->funcs[i] = LLVMAddFunction(gen->module, name, gen->func_types[i]);
+            LLVMSetLinkage(gen->funcs[i], LLVMInternalLinkage);
+        }
         free(params);
         free(name);
     }
@@ -1723,7 +1767,7 @@ static bool build(Codegen *gen) {
         return false;
 
     for (size_t i = 0; i < ir->func_count; i++) {
-        if (!emit_func(gen, i))
+        if (!ir->funcs[i].is_extern && !emit_func(gen, i))
             return false;
     }
 

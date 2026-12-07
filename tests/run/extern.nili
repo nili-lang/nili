@@ -1,0 +1,23 @@
+extern func strlen(s: str) -> u64;
+extern func getenv(name: str) -> *u8;
+extern func toupper(c: i32) -> i32;
+extern func sqrt(x: f64) -> f64;
+extern func atoi(s: str) -> i32;
+extern func malloc(size: u64) -> *u8;
+extern func free(p: *u8);
+extern func puts(s: str) -> i32;
+
+func main() -> int {
+    print(strlen("hello"), sqrt(2.0), atoi("-42"), char(u32(toupper(97))));
+    home = getenv("HOME");
+    home_text = from_c(home);
+    print(is_null(home), len(home_text) > 0);
+    missing = getenv("NILI_SURELY_NOT_SET");
+    empty = from_c(missing);
+    print(is_null(missing), empty == "");
+    p = malloc(16);
+    print(p == p, is_null(p));
+    free(p);
+    puts("from c");
+    return 0;
+}

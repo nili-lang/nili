@@ -98,6 +98,22 @@ void nili_string_from(const char *file, uint32_t line, uint32_t column, NiliStri
     nili_string_push(file, line, column, out, ptr, len);
 }
 
+// a nul ended string from c, a null pointer gives an empty one
+void nili_string_from_c(const char *file, uint32_t line, uint32_t column, NiliString *out, const char *text) {
+    nili_string_from(file, line, column, out, text ? text : "", text ? (int64_t)strlen(text) : 0);
+}
+
+// a nul ended copy of a str for a c function, freed after the call
+char *nili_c_text(const char *file, uint32_t line, uint32_t column, const char *ptr, int64_t len) {
+    char *text = malloc((size_t)len + 1);
+    if (!text)
+        out_of_memory(file, line, column);
+    if (len > 0)
+        memcpy(text, ptr, (size_t)len);
+    text[len] = '\0';
+    return text;
+}
+
 void nili_string_clone(const char *file, uint32_t line, uint32_t column, NiliString *out, const char *ptr,
                        int64_t len) {
     nili_string_from(file, line, column, out, ptr, len);

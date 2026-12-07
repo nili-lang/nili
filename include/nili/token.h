@@ -37,6 +37,7 @@ typedef enum {
     TOKEN_KW_DEFER,
     TOKEN_KW_IMPORT,
     TOKEN_KW_PUB,
+    TOKEN_KW_EXTERN,
 
     // Types
     TOKEN_TYPE_INT,

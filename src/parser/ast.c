@@ -541,6 +541,10 @@ static void print_type(FILE *out, const AstType *type) {
             fputs(type->is_mut ? "&mut " : "&", out);
             print_type(out, type->elem);
             break;
+        case AST_TYPE_PTR:
+            fputc('*', out);
+            print_type(out, type->elem);
+            break;
         case AST_TYPE_GENERIC:
             print_token(out, type->name);
             for (size_t i = 0; i < type->arg_count; i++) {

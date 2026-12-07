@@ -20,7 +20,9 @@ typedef enum {
     // Name[arg, ...] like Option[int]
     AST_TYPE_GENERIC,
     // &elem or &mut elem, only for parameters
-    AST_TYPE_REF
+    AST_TYPE_REF,
+    // *elem, a raw pointer for c functions
+    AST_TYPE_PTR
 } AstTypeKind;
 
 // a type as written in the source, sema turns it into a Type
@@ -262,6 +264,8 @@ struct AstStmt {
             bool is_ikwid;
             bool has_return_type;
             bool is_pub;
+            // extern func f(...); is a c function, it has no body
+            bool is_extern;
             // func name[T, U](...), a template that sema copies once per set of types
             Token *type_params;
             size_t type_param_count;

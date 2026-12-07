@@ -689,6 +689,14 @@ static void test_imports(void) {
     assert(body[1]->as.match.arms[0].has_module);
     ast_program_free(program);
 
+    lexer_init(&lexer, "extern func puts(s: str) -> i32; pub extern func getenv(n: str) -> *u8;");
+    parser_init(&parser, &lexer);
+    program = parser_parse(&parser);
+    assert(program != NULL && program->count == 2);
+    assert(program->stmts[0]->as.func_decl.is_extern && program->stmts[0]->as.func_decl.body == NULL);
+    assert(program->stmts[1]->as.func_decl.is_pub && program->stmts[1]->as.func_decl.return_type->kind == AST_TYPE_PTR);
+    ast_program_free(program);
+
     lexer_init(&lexer, "pub impl S {}");
     parser_init(&parser, &lexer);
     assert(parser_parse(&parser) == NULL);

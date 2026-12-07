@@ -83,22 +83,39 @@ static const char runtime_source[] =
 #include "runtime.inc"
     ;
 
+// the -l flags after build, cc gets them as they are
+static char **link_flags;
+static int link_flag_count;
+
 // runs cc so we dont have to know where crt files and libc live,
 // it also compiles the runtime next to the program
 static int link_object(const char *object_path, const char *runtime_path, const char *out_path) {
+    const char *fixed[] = {"cc", "-O2", object_path, runtime_path, "-o", out_path, "-lm"};
+    size_t fixed_count = sizeof(fixed) / sizeof(fixed[0]);
+    const char **argv = calloc(fixed_count + (size_t)link_flag_count + 1, sizeof(char *));
+    if (!argv) {
+        fprintf(stderr, "out of memory\n");
+        return 1;
+    }
+    memcpy(argv, fixed, sizeof(fixed));
+    for (int i = 0; i < link_flag_count; i++)
+        argv[fixed_count + (size_t)i] = link_flags[i];
+
     pid_t pid = fork();
 
     if (pid < 0) {
         perror("fork");
+        free(argv);
         return 1;
     }
 
     if (pid == 0) {
-        execlp("cc", "cc", "-O2", object_path, runtime_path, "-o", out_path, "-lm", (char *)NULL);
+        execvp("cc", (char *const *)argv);
         perror("cc");
         _exit(127);
     }
 
+    free(argv);
     int status;
     if (waitpid(pid, &status, 0) < 0) {
         perror("waitpid");
@@ -447,9 +464,16 @@ int main(int argc, char **argv) {
                       strcmp(argv[1], "-i") == 0 || strcmp(argv[1], "-l") == 0))
         return run_frontend(argv[2], argv[1][1], NULL);
 
-    if (argc == 5 && strcmp(argv[1], "build") == 0 && strcmp(argv[3], "-o") == 0)
+    // nili build file -o out -lfoo -lbar, only -l flags so cc never gets anything else from here
+    bool flags_ok = true;
+    for (int i = 5; i < argc; i++)
+        flags_ok = flags_ok && strncmp(argv[i], "-l", 2) == 0 && argv[i][2] != '\0';
+    if (argc >= 5 && flags_ok && strcmp(argv[1], "build") == 0 && strcmp(argv[3], "-o") == 0) {
+        link_flags = argv + 5;
+        link_flag_count = argc - 5;
         return run_frontend(argv[2], 'b', argv[4]);
+    }
 
-    fprintf(stderr, "usage: nili -t|-p|-c|-i|-l <file>\n       nili build <file> -o <out>\n");
+    fprintf(stderr, "usage: nili -t|-p|-c|-i|-l <file>\n       nili build <file> -o <out> [-lname...]\n");
     return 1;
 }

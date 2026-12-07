@@ -97,6 +97,21 @@ static bool parse_type_args(Parser *parser, AstType *type) {
 }
 
 static AstType *parse_type(Parser *parser) {
+    // *T is a raw pointer, it only means something to c
+    if (match(parser, TOKEN_STAR)) {
+        Token star = parser->previous;
+        AstType *elem = parse_type(parser);
+        AstType *type = elem ? calloc(1, sizeof(AstType)) : NULL;
+        if (!type) {
+            if (elem)
+                set_error(parser, star, "out of memory");
+            ast_type_free(elem);
+            return NULL;
+        }
+        *type = (AstType){.kind = AST_TYPE_PTR, .name = star, .elem = elem};
+        return type;
+    }
+
     if (!is_type_token(parser->current.type)) {
         set_error(parser, parser->current, "expected type name");
         return NULL;
@@ -945,6 +960,7 @@ static AstStmt *parse_func_decl(Parser *parser, bool is_ikwid, bool is_method, T
         return NULL;
 
     stmt->as.func_decl.is_ikwid = is_ikwid;
+    stmt->as.func_decl.is_extern = start_tok.type == TOKEN_KW_EXTERN;
     stmt->as.func_decl.name = parser->previous;
 
     bool ok = parse_type_params(parser, &stmt->as.func_decl.type_params, &stmt->as.func_decl.type_param_count) &&
@@ -956,8 +972,12 @@ static AstStmt *parse_func_decl(Parser *parser, bool is_ikwid, bool is_method, T
         ok = (stmt->as.func_decl.return_type = parse_type(parser)) != NULL;
     stmt->as.func_decl.has_return_type = stmt->as.func_decl.return_type != NULL;
 
-    ok = ok && consume(parser, TOKEN_LEFT_BRACE, "expected '{' before function body") &&
-         (stmt->as.func_decl.body = parse_block(parser)) != NULL;
+    // a c function ends at its signature
+    if (stmt->as.func_decl.is_extern)
+        ok = ok && consume(parser, TOKEN_SEMICOLON, "expected ';' after extern function");
+    else
+        ok = ok && consume(parser, TOKEN_LEFT_BRACE, "expected '{' before function body") &&
+             (stmt->as.func_decl.body = parse_block(parser)) != NULL;
 
     if (!ok) {
         ast_stmt_free(stmt);
@@ -1511,15 +1531,25 @@ static AstStmt *parse_import(Parser *parser, Token start_tok) {
     return stmt;
 }
 
-// imports and pub only make sense at the top of a file
+// extern func name(...) -> T;
+static AstStmt *parse_extern(Parser *parser) {
+    Token start_tok = parser->previous;
+    if (!consume(parser, TOKEN_KW_FUNC, "expected 'func' after 'extern'"))
+        return NULL;
+    return parse_func_decl(parser, false, false, start_tok);
+}
+
+// imports, externs and pub only make sense at the top of a file
 static AstStmt *parse_top_level(Parser *parser) {
     if (match(parser, TOKEN_KW_IMPORT))
         return parse_import(parser, parser->previous);
+    if (match(parser, TOKEN_KW_EXTERN))
+        return parse_extern(parser);
     if (!match(parser, TOKEN_KW_PUB))
         return parse_statement(parser);
 
     Token pub = parser->previous;
-    AstStmt *stmt = parse_statement(parser);
+    AstStmt *stmt = match(parser, TOKEN_KW_EXTERN) ? parse_extern(parser) : parse_statement(parser);
     if (!stmt)
         return NULL;
 

@@ -98,6 +98,7 @@ static const struct {
     {"defer", TOKEN_KW_DEFER},
     {"import", TOKEN_KW_IMPORT},
     {"pub", TOKEN_KW_PUB},
+    {"extern", TOKEN_KW_EXTERN},
     {"int", TOKEN_TYPE_INT},
     {"uint", TOKEN_TYPE_UINT},
     {"float", TOKEN_TYPE_FLOAT},
