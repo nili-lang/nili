@@ -188,6 +188,8 @@ typedef struct {
     AstType *type;
     // set by sema
     Type resolved_type;
+    // set by sema, a str the function stores or returns, so callers cannot lend a String
+    bool kept;
 } AstParam;
 
 typedef struct {

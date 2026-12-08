@@ -685,12 +685,15 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
 
     *out = instr.dst;
 
-    // builtins only read a String, so one made just for the call is let go after it
-    for (size_t i = 0; instr.is_builtin && instr.builtin != IR_BUILTIN_PANIC && i < expr->as.call.arg_count; i++) {
+    // builtins and str parameters only read a String, so one made just for the call is let go after it
+    bool reads = !instr.is_builtin || instr.builtin != IR_BUILTIN_PANIC;
+    for (size_t i = 0; reads && i < expr->as.call.arg_count; i++) {
         const AstExpr *arg = expr->as.call.args[i];
         IrInstr keep = {.op = IR_STORE, .a = instr.args[i + has_self]};
         IrOperand ptr;
         if (arg->kind != AST_EXPR_CALL || arg->type != TYPE_STRING)
+            continue;
+        if (target && target->as.func_decl.params[i].resolved_type != TYPE_STR)
             continue;
         if (!hidden_slot(lowerer, arg->type, &keep.slot) || !emit(lowerer, keep) ||
             !emit_addr(lowerer, keep.slot, arg->type, &ptr) || !emit_drop_at(lowerer, ptr))

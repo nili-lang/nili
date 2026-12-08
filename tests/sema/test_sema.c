@@ -637,6 +637,16 @@ static void test_text(void) {
     expect_error("func f(s: str) { s.push(\"a\"); }", "no method 'push' in str");
 }
 
+static void test_lend(void) {
+    expect_ok("func f(s: str) -> int { return len(s); } func g(s: str) -> int { return f(s); } "
+              "func h() { s = String.from(\"a\"); f(s); g(&s); f(s.clone()); print(s); }");
+    expect_ok("func f(s: str) -> int { if len(s) > 0 { return f(s); } return 0; } func h() { s = String.new(); f(s); }");
+    expect_error("struct W { t: str } func f(s: str) -> W { return W { t: s }; } func h() { s = String.new(); f(s); }",
+                 "'s' is kept by the function, pass a str or make it take String");
+    expect_error("func k(s: str) -> str { t = s; return t; } func f(s: str) -> str { return k(s); } "
+                 "func h() { s = String.new(); f(s); }", "'s' is kept by the function, pass a str or make it take String");
+}
+
 static void test_map(void) {
     expect_ok("func f() { mut m: Map[String, int] = Map.new(); m.insert(String.from(\"a\"), 1); m[\"a\"] += 1; "
               "b = m.contains(\"a\") && m.get(\"a\").is_some(); r = m.remove(\"a\"); k: Vec[String] = m.keys(); n = len(m); }");
@@ -732,6 +742,7 @@ int main(void) {
     test_sized();
     test_extern();
     test_text();
+    test_lend();
     test_loops_and_refs();
     test_io();
     test_stdlib();

@@ -37,6 +37,8 @@ typedef struct {
     Type return_type;
     Type *param_types;
     size_t param_count;
+    // a str parameter, set when the function keeps it
+    bool *kept;
 } Symbol;
 
 typedef struct Scope Scope;
@@ -373,6 +375,15 @@ typedef struct {
 
 typedef struct SemaGenerics SemaGenerics;
 
+// a String lent to a str parameter, or a str parameter handed on to another one (then by is set)
+typedef struct {
+    const AstParam *param;
+    bool *by;
+    uint32_t line;
+    uint32_t column;
+    uint32_t module;
+} Lend;
+
 struct SemaGenerics {
     AstProgram *program;
     // one scope of globals per file, a generic is copied into the scope of the file it is written in
@@ -387,6 +398,9 @@ struct SemaGenerics {
     // ids go on from the plain functions, copies are lowered after them
     uint32_t next_id;
     size_t type_count;
+    Lend *lends;
+    size_t lend_count;
+    size_t lend_capacity;
 };
 
 // import a.b in the file being checked makes b mean that module
@@ -1437,7 +1451,7 @@ static bool check_text(Sema *sema, Scope *scope, AstExpr **slot, Type expected) 
         set_error(sema, arg->line, arg->column, "expected %s, found %s", type_name(expected), type_name(arg->type));
         return false;
     }
-    return take(sema, scope, arg);
+    return arg->type == TYPE_STR || take(sema, scope, arg);
 }
 
 // the variable a place lives in, null for anything else
@@ -1583,6 +1597,62 @@ static bool check_generic_call(Sema *sema, Scope *scope, AstExpr *expr, Type exp
 }
 
 static bool check_cast(Sema *sema, Scope *scope, AstExpr *expr);
+
+// a String or a str parameter handed to a user function's str, settled once every body is checked
+static bool lend(Sema *sema, Scope *scope, const AstExpr *arg, const AstParam *param) {
+    bool *by = NULL;
+    if (arg->kind == AST_EXPR_IDENT && arg->type == TYPE_STR && !arg->as.ident.is_variant) {
+        Symbol *symbol = lookup_ident(sema, scope, arg);
+        if (!symbol || !(by = symbol->kept))
+            return true;
+    } else if (arg->type != TYPE_STRING) {
+        return true;
+    }
+
+    SemaGenerics *generics = sema->generics;
+    if (generics->lend_count == generics->lend_capacity) {
+        size_t new_cap = generics->lend_capacity == 0 ? 8 : generics->lend_capacity * 2;
+        Lend *grown = realloc(generics->lends, new_cap * sizeof(Lend));
+        if (!grown) {
+            set_error(sema, arg->line, arg->column, "out of memory");
+            return false;
+        }
+        generics->lends = grown;
+        generics->lend_capacity = new_cap;
+    }
+    generics->lends[generics->lend_count++] = (Lend){param, by, arg->line, arg->column, sema->module};
+    return true;
+}
+
+// a function that hands its str on to one that keeps it keeps it too, then every lent String is checked
+static bool check_lends(Sema *sema) {
+    SemaGenerics *generics = sema->generics;
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (size_t i = 0; i < generics->lend_count; i++) {
+            Lend *lend = &generics->lends[i];
+            if (lend->by && lend->param->kept && !*lend->by) {
+                *lend->by = true;
+                changed = true;
+            }
+        }
+    }
+
+    bool ok = true;
+    for (size_t i = 0; i < generics->lend_count; i++) {
+        const Lend *lend = &generics->lends[i];
+        if (lend->by || !lend->param->kept)
+            continue;
+        Token name = lend->param->name;
+        sema->module = lend->module;
+        sema->had_error = false;
+        set_error(sema, lend->line, lend->column, "'%.*s' is kept by the function, pass a str or make it take String",
+                  (int)name.length, name.start);
+        ok = false;
+    }
+    sema->had_error = !ok;
+    return ok;
+}
 
 static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
     // i32(x) and the other sized names convert like int(x), they are only names so the parser sees a call
@@ -1792,11 +1862,13 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
         Type expected_arg = symbol->is_variadic ? TYPE_UNKNOWN : symbol->param_types[i];
 
         // builtins never keep what they read, so a String given for text is lent, not moved
-        bool reads_text = !symbol->decl && (symbol->is_variadic || expected_arg == TYPE_STR);
+        bool reads_text = symbol->is_variadic || expected_arg == TYPE_STR;
         if (reads_text ? !check_text(sema, scope, &expr->as.call.args[i], expected_arg)
                        : !check_value(sema, scope, arg, expected_arg))
             return false;
         arg = expr->as.call.args[i];
+        if (symbol->decl && expected_arg == TYPE_STR && !lend(sema, scope, arg, &symbol->decl->as.func_decl.params[i]))
+            return false;
 
         // print shows what a reference points at
         if (symbol->is_variadic && type_kind(arg->type) == TYPE_KIND_REF) {
@@ -2277,6 +2349,12 @@ static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
 
 // a variable holding an owned value can only be used after it was moved by assigning it again
 static bool take(Sema *sema, Scope *scope, AstExpr *value) {
+    // a str parameter that goes anywhere is kept by the function
+    if (value->kind == AST_EXPR_IDENT && value->type == TYPE_STR && !value->as.ident.is_variant) {
+        Symbol *symbol = lookup_ident(sema, scope, value);
+        if (symbol && symbol->kept)
+            *symbol->kept = true;
+    }
     if (!type_owned(value->type))
         return true;
 
@@ -2695,8 +2773,10 @@ static bool check_func_body(Sema *sema, Scope *scope, AstStmt *stmt, Symbol *fun
         ok = scope_add(sema, &params, stmt->as.func_decl.self_name, stmt->as.func_decl.self_mutable, self_type);
 
     for (size_t i = 0; ok && i < stmt->as.func_decl.param_count; i++) {
-        AstParam param = stmt->as.func_decl.params[i];
-        ok = scope_add(sema, &params, param.name, false, func_sym->param_types[i]);
+        AstParam *param = &stmt->as.func_decl.params[i];
+        ok = scope_add(sema, &params, param->name, false, func_sym->param_types[i]);
+        if (ok && func_sym->param_types[i] == TYPE_STR)
+            params.symbols[params.count - 1].kept = &param->kept;
     }
 
     if (ok)
@@ -3953,6 +4033,8 @@ bool sema_check(Sema *sema, AstProgram *program) {
         sema->module = instance->decl->module;
         ok = check_func_body(sema, &instance->scope, instance->decl, &instance->symbol);
     }
+    ok = ok && check_lends(sema);
+    free(generics.lends);
 
     for (size_t i = 0; i < generics.count; i++) {
         scope_free(&generics.instances[i]->scope);

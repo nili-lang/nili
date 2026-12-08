@@ -1,0 +1,32 @@
+struct Word {
+    text: str
+}
+
+impl Word {
+    func starts(&self, prefix: str) -> bool {
+        return self.text.contains(prefix);
+    }
+}
+
+func shout(text: str) -> int {
+    print(text, len(text));
+    return len(text);
+}
+
+// hands its str on, so it lends too
+func twice(text: str) -> int {
+    return shout(text) + shout(text);
+}
+
+func keep(text: str) -> Word {
+    return Word { text: text };
+}
+
+func main() -> int {
+    owned = String.from("héllo");
+    print(shout(owned), twice(&owned), shout("lit"));
+    print(shout(owned.clone()), owned);
+    w = keep("static");
+    print(w.starts("sta"), w.starts(owned), w.text);
+    return 0;
+}

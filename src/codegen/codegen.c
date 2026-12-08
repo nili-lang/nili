@@ -1381,14 +1381,22 @@ static bool emit_call(Codegen *gen, const IrInstr *instr) {
     }
 
     // c wants a nul at the end of a str, so it gets a copy that is freed once the call returns
-    bool is_extern = gen->ir->funcs[instr->func].is_extern;
+    const IrFunction *callee = &gen->ir->funcs[instr->func];
+    bool is_extern = callee->is_extern;
     LLVMTypeRef ptr = LLVMPointerTypeInContext(gen->context, 0);
     for (size_t i = 0; i < instr->arg_count; i++) {
         if (!operand(gen, instr->args[i], &args[i])) {
             free(args);
             return false;
         }
-        if (is_extern && instr->args[i].type == TYPE_STR) {
+        // a String lent to a str passes its text, ptr and len come first in both
+        if (instr->args[i].type == TYPE_STRING && callee->param_types[i] == TYPE_STR) {
+            LLVMValueRef text = LLVMGetUndef(gen->str_type);
+            for (unsigned part = 0; part < 2; part++)
+                text = LLVMBuildInsertValue(gen->builder, text, LLVMBuildExtractValue(gen->builder, args[i], part, ""), part, "");
+            args[i] = text;
+        }
+        if (is_extern && callee->param_types[i] == TYPE_STR) {
             LLVMValueRef parts[] = {gen->source_name, i32_const(gen, instr->line), i32_const(gen, instr->column),
                                     LLVMBuildExtractValue(gen->builder, args[i], 0, ""),
                                     LLVMBuildExtractValue(gen->builder, args[i], 1, "")};
@@ -1405,7 +1413,7 @@ static bool emit_call(Codegen *gen, const IrInstr *instr) {
         ""
     );
     for (size_t i = 0; is_extern && i < instr->arg_count; i++) {
-        if (instr->args[i].type == TYPE_STR)
+        if (callee->param_types[i] == TYPE_STR)
             LLVMBuildCall2(gen->builder, gen->free_type, gen->free_func, &args[i], 1, "");
     }
     free(args);
