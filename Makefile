@@ -2,8 +2,12 @@
 CC = clang
 CFLAGS = -std=c11 -Wall -Wextra -Werror
 INCLUDES = -Iinclude
-LLVM_CFLAGS = $(shell llvm-config --cflags)
-LLVM_LIBS = $(shell llvm-config --ldflags --system-libs --libs core target native passes analysis)
+LLVM_CONFIG = llvm-config
+# make LLVM_LINK=--link-static gives a compiler that runs without libLLVM installed
+LLVM_LINK =
+LLVM_CFLAGS = $(shell $(LLVM_CONFIG) --cflags)
+LLVM_LIBS = $(shell $(LLVM_CONFIG) $(LLVM_LINK) --ldflags --system-libs --libs core target native passes analysis) \
+	$(if $(LLVM_LINK),-lstdc++)
 
 LEXER_SRC = \
 	src/lexer/token.c \

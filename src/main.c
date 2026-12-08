@@ -494,7 +494,15 @@ static int run_frontend(const char *path, char mode, const char *out_path) {
     return status;
 }
 
+// the release workflow checks this against the tag
+static const char version[] = "0.1.0";
+
 int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "--version") == 0) {
+        printf("nili %s\n", version);
+        return 0;
+    }
+
     if (argc == 3 && strcmp(argv[1], "-t") == 0)
         return tokenize(argv[2]);
 
@@ -512,6 +520,6 @@ int main(int argc, char **argv) {
         return run_frontend(argv[2], 'b', argv[4]);
     }
 
-    fprintf(stderr, "usage: nili -t|-p|-c|-i|-l <file>\n       nili build <file> -o <out> [-lname...]\n");
+    fprintf(stderr, "usage: nili -t|-p|-c|-i|-l <file>\n       nili build <file> -o <out> [-lname...]\n       nili --version\n");
     return 1;
 }

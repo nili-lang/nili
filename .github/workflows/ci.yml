@@ -1,0 +1,44 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  linux:
+    # the oldest supported ubuntu, so the release runs on older glibc too
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install llvm 23
+        run: |
+          wget -qO llvm.sh https://apt.llvm.org/llvm.sh
+          sudo bash llvm.sh 23
+          sudo apt-get install -y llvm-23-dev
+
+      - name: test
+        run: make test CC=clang-23 LLVM_CONFIG=llvm-config-23
+
+      - name: build the release compiler
+        run: |
+          rm -f build/nili
+          make CC=clang-23 LLVM_CONFIG=llvm-config-23 LLVM_LINK=--link-static
+          sh tests/run.sh build/nili
+          ./build/nili --version
+
+      - name: publish
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(./build/nili --version)" = "nili ${GITHUB_REF_NAME#v}"
+          name=nili-$GITHUB_REF_NAME-linux-x86_64
+          mkdir $name
+          cp build/nili $name/
+          tar czf $name.tar.gz $name
+          gh release create "$GITHUB_REF_NAME" $name.tar.gz --title "Nili $GITHUB_REF_NAME" --generate-notes
