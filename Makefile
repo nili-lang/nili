@@ -3,10 +3,13 @@ CC = clang
 CFLAGS = -std=c11 -Wall -Wextra -Werror
 INCLUDES = -Iinclude
 LLVM_CONFIG = llvm-config
-# make LLVM_LINK=--link-static gives a compiler that runs without libLLVM installed
+# make LLVM_LINK=--link-static gives a compiler that runs without libLLVM installed.
+# --as-needed drops system libs llvm lists but never uses, like z3
 LLVM_LINK =
 LLVM_CFLAGS = $(shell $(LLVM_CONFIG) --cflags)
-LLVM_LIBS = $(shell $(LLVM_CONFIG) $(LLVM_LINK) --ldflags --system-libs --libs core target native passes analysis) \
+STATIC_FLAGS = -Wl,--as-needed
+LLVM_LIBS = $(if $(LLVM_LINK),$(STATIC_FLAGS)) \
+	$(shell $(LLVM_CONFIG) $(LLVM_LINK) --ldflags --system-libs --libs core target native passes analysis) \
 	$(if $(LLVM_LINK),-lstdc++)
 
 LEXER_SRC = \

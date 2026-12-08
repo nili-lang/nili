@@ -30,6 +30,9 @@ jobs:
           make CC=clang-23 LLVM_CONFIG=llvm-config-23 LLVM_LINK=--link-static
           sh tests/run.sh build/nili
           ./build/nili --version
+          # only libraries every linux has, the release must run without llvm or z3 installed
+          ldd build/nili
+          ! ldd build/nili | grep -Ev 'linux-vdso|ld-linux|lib(c|m|stdc\+\+|gcc_s|z|zstd)\.so'
 
       - name: publish
         if: startsWith(github.ref, 'refs/tags/v')
