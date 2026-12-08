@@ -309,6 +309,7 @@ static bool lower_len(Lowerer *lowerer, const AstExpr *arg, IrOperand *out) {
 static bool lower_place(Lowerer *lowerer, const AstExpr *expr, IrOperand *out);
 static bool lower_address(Lowerer *lowerer, const AstExpr *expr, IrOperand *out);
 static bool lower_variant(Lowerer *lowerer, Type type, uint32_t variant, AstExpr *const *values, IrOperand *out);
+static bool lower_try(Lowerer *lowerer, const AstExpr *expr, IrOperand *out);
 
 // String's methods are c functions named after them
 static const char *string_function(Token name) {
@@ -691,7 +692,8 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
         const AstExpr *arg = expr->as.call.args[i];
         IrInstr keep = {.op = IR_STORE, .a = instr.args[i + has_self]};
         IrOperand ptr;
-        if (arg->kind != AST_EXPR_CALL || arg->type != TYPE_STRING)
+        bool fresh = arg->kind == AST_EXPR_CALL || (arg->kind == AST_EXPR_UNARY && arg->as.unary.op == TOKEN_QUESTION);
+        if (!fresh || arg->type != TYPE_STRING)
             continue;
         if (target && target->as.func_decl.params[i].resolved_type != TYPE_STR)
             continue;
@@ -993,6 +995,9 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
         }
 
         case AST_EXPR_UNARY: {
+            if (expr->as.unary.op == TOKEN_QUESTION)
+                return lower_try(lowerer, expr, out);
+
             // -literal becomes a constant, so the minimum int never goes through a negation
             if (expr->as.unary.op == TOKEN_MINUS && expr->as.unary.operand->kind == AST_EXPR_INT) {
                 *out = (IrOperand){.kind = IR_OPERAND_INT, .type = expr->type};
@@ -1407,6 +1412,54 @@ static bool lent_field(Lowerer *lowerer, IrSlotRef slot, Type type, uint32_t fie
     read.dst = new_temp(lowerer, read_type);
     *out = read.dst;
     return emit(lowerer, read);
+}
+
+// x? goes on with what is inside a Some or Ok, and returns a None or an Err with its error moved over
+static bool lower_try(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
+    const AstExpr *operand = expr->as.unary.operand;
+    const TypeInfo *info = type_info(operand->type);
+    bool is_option = info->generic == TYPE_GENERIC_OPTION;
+    // the variants are None, Some and Ok, Err
+    uint32_t good = is_option ? 1 : 0;
+    IrInstr store = {.op = IR_STORE};
+    IrOperand tag;
+    uint32_t fail_block;
+    uint32_t ok_block;
+
+    if (!lower_expr(lowerer, operand, &store.a) || !hidden_slot(lowerer, operand->type, &store.slot) ||
+        !emit(lowerer, store) || !read_field(lowerer, store.slot, operand->type, 0, TYPE_INT, &tag) ||
+        !new_block(lowerer, &fail_block) || !new_block(lowerer, &ok_block))
+        return false;
+
+    IrInstr test = {.op = IR_EQ, .a = tag, .b = int_operand(TYPE_INT, good), .dst = new_temp(lowerer, TYPE_BOOL)};
+    if (!emit(lowerer, test) ||
+        !emit(lowerer, (IrInstr){.op = IR_BR, .a = test.dst, .then_block = ok_block, .else_block = fail_block}))
+        return false;
+
+    lowerer->block = fail_block;
+    Type ret_type = current_func(lowerer)->return_type;
+    const TypeInfo *ret = type_info(ret_type);
+    IrInstr back = {.op = IR_STRUCT, .arg_count = ret->field_count + 1};
+    if (!(back.args = calloc(back.arg_count, sizeof(IrOperand))))
+        return false;
+    back.args[0] = int_operand(TYPE_INT, is_option ? 0 : 1);
+    for (size_t i = 0; i < ret->field_count; i++)
+        back.args[i + 1] = (IrOperand){.kind = IR_OPERAND_ZERO, .type = ret->field_types[i]};
+    if (!is_option && !read_field(lowerer, store.slot, operand->type, 1 + info->variant_starts[1], info->error,
+                                  &back.args[1 + ret->variant_starts[1]])) {
+        free(back.args);
+        return false;
+    }
+    back.dst = new_temp(lowerer, ret_type);
+    if (!emit(lowerer, back)) {
+        free(back.args);
+        return false;
+    }
+    if (!drop_from(lowerer, lowerer->func_mark) || !emit(lowerer, (IrInstr){.op = IR_RET, .a = back.dst}))
+        return false;
+
+    lowerer->block = ok_block;
+    return read_field(lowerer, store.slot, operand->type, 1 + info->variant_starts[good], info->elem, out);
 }
 
 // the value is copied into a hidden slot once, then a chain of tag tests picks the arm.

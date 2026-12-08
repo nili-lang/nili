@@ -31,6 +31,9 @@ typedef struct {
     // the file being checked, its imports decide what module.name means
     uint32_t module;
 
+    // what the function being checked returns, ? needs it
+    Type return_type;
+
     uint32_t loop_depth;
     // inside a defer the loops outside it do not count, and nothing may leave or move
     uint32_t defer_depth;

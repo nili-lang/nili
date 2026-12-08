@@ -76,6 +76,8 @@ typedef enum {
     TOKEN_AMP,
     TOKEN_PIPE_PIPE,
     TOKEN_BANG,
+    // x? hands a None or an Err straight back to the caller
+    TOKEN_QUESTION,
 
     // Punctuation
     TOKEN_LEFT_BRACE,

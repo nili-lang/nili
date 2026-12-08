@@ -578,6 +578,10 @@ Token lexer_next(Lexer *lexer) {
             return make_token(lexer, TOKEN_SEMICOLON,
                 lexer->source + start_pos, 1, line, column);
 
+        case '?':
+            return make_token(lexer, TOKEN_QUESTION,
+                lexer->source + start_pos, 1, line, column);
+
         case '.':
             if (match(lexer, '.')) {
                 if (match(lexer, '='))

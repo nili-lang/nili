@@ -809,7 +809,7 @@ static bool infer_from_values(Sema *sema, Scope *scope, AstExpr *const *values, 
 }
 
 static bool is_int_literal(const AstExpr *expr) {
-    if (expr->kind == AST_EXPR_UNARY)
+    if (expr->kind == AST_EXPR_UNARY && expr->as.unary.op == TOKEN_MINUS)
         return is_int_literal(expr->as.unary.operand);
     return expr->kind == AST_EXPR_INT;
 }
@@ -849,7 +849,8 @@ static bool take(Sema *sema, Scope *scope, AstExpr *value);
 
 // reading a part of a fresh owned value would leave the rest with nobody to free it
 static bool not_owned_temp(Sema *sema, const AstExpr *base) {
-    bool fresh = base->kind == AST_EXPR_CALL || base->kind == AST_EXPR_STRUCT || base->kind == AST_EXPR_ARRAY;
+    bool fresh = base->kind == AST_EXPR_CALL || base->kind == AST_EXPR_STRUCT || base->kind == AST_EXPR_ARRAY ||
+                 (base->kind == AST_EXPR_UNARY && base->as.unary.op == TOKEN_QUESTION);
     if (!fresh || !type_owned(base->type))
         return true;
 
@@ -857,8 +858,40 @@ static bool not_owned_temp(Sema *sema, const AstExpr *base) {
     return false;
 }
 
+// x? is the value inside a Some or Ok, a None or an Err is returned as it is
+static bool check_try(Sema *sema, Scope *scope, AstExpr *expr) {
+    AstExpr *operand = expr->as.unary.operand;
+    if (!check_expr(sema, scope, operand, TYPE_UNKNOWN))
+        return false;
+
+    const TypeInfo *info = type_info(operand->type);
+    TypeGeneric kind = info ? info->generic : TYPE_GENERIC_NONE;
+    if (kind != TYPE_GENERIC_OPTION && kind != TYPE_GENERIC_RESULT) {
+        set_error(sema, expr->line, expr->column, "? needs an Option or a Result, found %s", type_name(operand->type));
+        return false;
+    }
+    if (sema->defer_depth > 0) {
+        set_error(sema, expr->line, expr->column, "cannot use ? inside a defer");
+        return false;
+    }
+
+    const TypeInfo *ret = type_info(sema->return_type);
+    bool fits = ret && ret->generic == kind && (kind == TYPE_GENERIC_OPTION || ret->error == info->error);
+    if (!fits) {
+        set_error(sema, expr->line, expr->column, kind == TYPE_GENERIC_OPTION ? "? on an Option needs the function to return an Option"
+                  : "? on a Result needs the function to return a Result with error %s", type_name(info->error));
+        return false;
+    }
+
+    expr->type = info->elem;
+    return take(sema, scope, operand);
+}
+
 static bool check_unary(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
     AstExpr *operand = expr->as.unary.operand;
+
+    if (expr->as.unary.op == TOKEN_QUESTION)
+        return check_try(sema, scope, expr);
 
     if (expr->as.unary.op == TOKEN_BANG) {
         if (!check_value(sema, scope, operand, TYPE_BOOL))
@@ -2394,6 +2427,12 @@ static bool take(Sema *sema, Scope *scope, AstExpr *value) {
                 return true;
             break;
 
+        // x? already took x
+        case AST_EXPR_UNARY:
+            if (value->as.unary.op == TOKEN_QUESTION)
+                return true;
+            break;
+
         default:
             break;
 
@@ -2779,8 +2818,11 @@ static bool check_func_body(Sema *sema, Scope *scope, AstStmt *stmt, Symbol *fun
             params.symbols[params.count - 1].kept = &param->kept;
     }
 
+    Type outer_return = sema->return_type;
+    sema->return_type = return_type;
     if (ok)
         ok = check_stmt(sema, &params, stmt->as.func_decl.body, return_type);
+    sema->return_type = outer_return;
 
     if (ok && return_type != TYPE_VOID && !stmt_returns(sema, stmt->as.func_decl.body)) {
         Token name = stmt->as.func_decl.name;

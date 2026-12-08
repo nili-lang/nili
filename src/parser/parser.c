@@ -517,7 +517,7 @@ static AstExpr *parse_index(Parser *parser, AstExpr *base, Token bracket) {
     return expr;
 }
 
-// calls and indexing bind tightest and chain left to right, like f(x)[0](y)
+// calls, indexing and ? bind tightest and chain left to right, like f(x)[0]?(y)
 static AstExpr *parse_call(Parser *parser) {
     AstExpr *expr = parse_primary(parser);
 
@@ -544,6 +544,13 @@ static AstExpr *parse_call(Parser *parser) {
         } else if (match(parser, TOKEN_LEFT_BRACKET)) {
             if (!(outer = parse_index(parser, expr, token)))
                 return NULL;
+        } else if (match(parser, TOKEN_QUESTION)) {
+            if (!(outer = alloc_expr(parser, AST_EXPR_UNARY, token))) {
+                ast_expr_free(expr);
+                return NULL;
+            }
+            outer->as.unary.op = TOKEN_QUESTION;
+            outer->as.unary.operand = expr;
         } else if (match(parser, TOKEN_DOT)) {
             if (!consume(parser, TOKEN_IDENTIFIER, "expected field name after '.'") ||
                 !(outer = alloc_expr(parser, AST_EXPR_FIELD, token))) {

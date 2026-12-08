@@ -637,6 +637,16 @@ static void test_text(void) {
     expect_error("func f(s: str) { s.push(\"a\"); }", "no method 'push' in str");
 }
 
+static void test_try(void) {
+    expect_ok("func f() -> Option[int] { return Some(1); } func g() -> Option[bool] { x: int = f()?; return Some(x > 0); }");
+    expect_ok("func f() -> Result[String, int] { return Err(1); } func g() -> Result[int, int] { s = f()?; return Ok(len(s)); }");
+    expect_error("func f() -> int { x = 1?; return x; }", "? needs an Option or a Result, found int");
+    expect_error("func f() -> Option[int] { return None; } func g() -> int { return f()?; }",
+                 "? on an Option needs the function to return an Option");
+    expect_error("func f() -> Result[int, int] { return Ok(1); } func g() -> Result[int, bool] { return Ok(f()?); }",
+                 "? on a Result needs the function to return a Result with error int");
+}
+
 static void test_lend(void) {
     expect_ok("func f(s: str) -> int { return len(s); } func g(s: str) -> int { return f(s); } "
               "func h() { s = String.from(\"a\"); f(s); g(&s); f(s.clone()); print(s); }");
@@ -743,6 +753,7 @@ int main(void) {
     test_extern();
     test_text();
     test_lend();
+    test_try();
     test_loops_and_refs();
     test_io();
     test_stdlib();

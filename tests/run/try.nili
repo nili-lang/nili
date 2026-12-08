@@ -1,0 +1,65 @@
+func half(n: int) -> Option[int] {
+    if n % 2 == 1 {
+        return None;
+    }
+    return Some(n / 2);
+}
+
+func quarter(n: int) -> Option[int] {
+    h = half(n)?;
+    return Some(half(h)?);
+}
+
+func parse_digit(c: char) -> Result[int, String] {
+    if c < '0' || c > '9' {
+        return Err(String.from("not a digit"));
+    }
+    return Ok(int(u32(c) - u32('0')));
+}
+
+func parse(text: str) -> Result[int, String] {
+    mut n = 0;
+    kept = String.from("dropped on the way out");
+    for c in text {
+        n = n * 10 + parse_digit(c)?;
+    }
+    print(kept);
+    return Ok(n);
+}
+
+func main() -> int {
+    print(quarter(8).unwrap_or(-1), quarter(6).unwrap_or(-1), quarter(7).unwrap_or(-1));
+    match parse("123") {
+        Ok(n) => { print(n); }
+        Err(e) => { print(e); }
+    }
+    match parse("1x3") {
+        Ok(n) => { print(n); }
+        Err(e) => { print(e); }
+    }
+    return run();
+}
+
+func name(ok: bool) -> Result[String, String] {
+    if ok {
+        return Ok(String.from("nili"));
+    }
+    return Err(String.from("no name"));
+}
+
+func greet(ok: bool) -> Result[int, String] {
+    print(name(ok)?);
+    return Ok(0);
+}
+
+func run() -> int {
+    match greet(true) {
+        Ok(n) => { print(n); }
+        Err(e) => { print(e); }
+    }
+    match greet(false) {
+        Ok(n) => { print(n); }
+        Err(e) => { print(e); }
+    }
+    return 0;
+}

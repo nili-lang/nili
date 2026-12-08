@@ -65,6 +65,7 @@ const char *token_type_name(TokenType type) {
         [TOKEN_AMP] = "AMP",
         [TOKEN_PIPE_PIPE] = "PIPE_PIPE",
         [TOKEN_BANG] = "BANG",
+        [TOKEN_QUESTION] = "QUESTION",
 
         [TOKEN_LEFT_BRACE] = "LEFT_BRACE",
         [TOKEN_RIGHT_BRACE] = "RIGHT_BRACE",
