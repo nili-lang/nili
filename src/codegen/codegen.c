@@ -950,6 +950,12 @@ static bool emit_vec(Codegen *gen, const IrInstr *instr, LLVMValueRef a, LLVMVal
             return true;
         }
 
+        case IR_VEC_PTR: {
+            LLVMValueRef length;
+            vec_parts(gen, a, out, &length);
+            return true;
+        }
+
         default:
             return fail(gen, "not a vec op");
     }
@@ -1532,6 +1538,7 @@ static bool emit_instr(Codegen *gen, const IrFunction *func, const IrInstr *inst
         case IR_VEC_CONTAINS:
         case IR_VEC_FROM:
         case IR_VEC_CLONE:
+        case IR_VEC_PTR:
             if (!emit_vec(gen, instr, a, b, &result))
                 return false;
             break;

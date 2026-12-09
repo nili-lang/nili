@@ -510,7 +510,7 @@ static bool lower_vec(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
         IrOp op;
     } ops[] = {
         {"push", IR_VEC_PUSH},   {"pop", IR_VEC_POP},           {"insert", IR_VEC_INSERT}, {"remove", IR_VEC_REMOVE},
-        {"clear", IR_VEC_CLEAR}, {"contains", IR_VEC_CONTAINS}, {"clone", IR_VEC_CLONE},
+        {"clear", IR_VEC_CLEAR}, {"contains", IR_VEC_CONTAINS}, {"clone", IR_VEC_CLONE}, {"as_ptr", IR_VEC_PTR},
     };
     for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
         if (is_named(name, ops[i].name))
@@ -518,7 +518,7 @@ static bool lower_vec(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     }
 
     // the receiver comes first, then the arguments in order
-    bool changes = instr.op != IR_VEC_CONTAINS && instr.op != IR_VEC_CLONE;
+    bool changes = instr.op != IR_VEC_CONTAINS && instr.op != IR_VEC_CLONE && instr.op != IR_VEC_PTR;
     if (changes ? !lower_place(lowerer, base, &instr.a) : !lower_address(lowerer, base, &instr.a))
         return false;
     if (expr->as.call.arg_count > 0 && !lower_expr(lowerer, expr->as.call.args[0], &instr.b))

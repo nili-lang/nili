@@ -1189,7 +1189,7 @@ static bool check_vec_method(Sema *sema, Scope *scope, AstExpr *call, Type vec) 
         bool changes;
     } const methods[] = {
         {"push", 1, true},  {"pop", 0, true},       {"insert", 2, true}, {"remove", 1, true},
-        {"clear", 0, true}, {"contains", 1, false}, {"clone", 0, false},
+        {"clear", 0, true}, {"contains", 1, false}, {"clone", 0, false}, {"as_ptr", 0, false},
     };
 
     size_t found = sizeof(methods) / sizeof(methods[0]);
@@ -1232,6 +1232,9 @@ static bool check_vec_method(Sema *sema, Scope *scope, AstExpr *call, Type vec) 
             return false;
         }
         call->type = vec;
+    } else if (is_word(name, "as_ptr")) {
+        // for c: the items in place, null for an empty Vec, only good until the Vec changes
+        call->type = type_ptr(elem);
     }
 
     if (call->type == TYPE_UNKNOWN) {

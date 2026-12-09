@@ -637,6 +637,11 @@ static void test_text(void) {
     expect_error("func f(s: str) { s.push(\"a\"); }", "no method 'push' in str");
 }
 
+static void test_as_ptr(void) {
+    expect_ok("func f() { v: Vec[*u8] = Vec.new(); p: **u8 = v.as_ptr(); }");
+    expect_error("func f() { v: Vec[int] = Vec.new(); p: *u8 = v.as_ptr(); }", "expected *u8, found *int");
+}
+
 static void test_try(void) {
     expect_ok("func f() -> Option[int] { return Some(1); } func g() -> Option[bool] { x: int = f()?; return Some(x > 0); }");
     expect_ok("func f() -> Result[String, int] { return Err(1); } func g() -> Result[int, int] { s = f()?; return Ok(len(s)); }");
@@ -754,6 +759,7 @@ int main(void) {
     test_text();
     test_lend();
     test_try();
+    test_as_ptr();
     test_loops_and_refs();
     test_io();
     test_stdlib();

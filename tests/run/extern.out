@@ -1,6 +1,9 @@
+raw bytes
 5 1.4142135623730951 -42 A
 false true
 true true
 true false
 from c
+10
+true
 exit 0

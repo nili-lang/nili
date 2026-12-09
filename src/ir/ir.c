@@ -77,6 +77,7 @@ static const char *op_name(IrOp op) {
         case IR_VEC_CONTAINS: return "vec.contains";
         case IR_VEC_FROM: return "vec.from";
         case IR_VEC_CLONE: return "vec.clone";
+        case IR_VEC_PTR: return "vec.ptr";
         case IR_MAP_INSERT: return "map.insert";
         case IR_MAP_GET: return "map.get";
         case IR_MAP_CONTAINS: return "map.contains";
@@ -250,6 +251,7 @@ static void print_instr(FILE *out, const IrModule *module, const IrFunction *fun
         case IR_VEC_CONTAINS:
         case IR_VEC_FROM:
         case IR_VEC_CLONE:
+        case IR_VEC_PTR:
         case IR_MAP_INSERT:
         case IR_MAP_GET:
         case IR_MAP_CONTAINS:

@@ -6,6 +6,7 @@ extern func atoi(s: str) -> i32;
 extern func malloc(size: u64) -> *u8;
 extern func free(p: *u8);
 extern func puts(s: str) -> i32;
+extern func write(fd: i32, data: *u8, size: u64) -> i64;
 
 func main() -> int {
     print(strlen("hello"), sqrt(2.0), atoi("-42"), char(u32(toupper(97))));
@@ -19,5 +20,9 @@ func main() -> int {
     print(p == p, is_null(p));
     free(p);
     puts("from c");
+    bytes = "raw bytes\n".bytes();
+    print(write(1, bytes.as_ptr(), u64(len(bytes))));
+    none: Vec[u8] = Vec.new();
+    print(is_null(none.as_ptr()));
     return 0;
 }

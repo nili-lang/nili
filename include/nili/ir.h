@@ -80,6 +80,7 @@ typedef enum {
     IR_VEC_CONTAINS,
     IR_VEC_FROM,
     IR_VEC_CLONE,
+    IR_VEC_PTR,
     // Map: a is the map's address and b a key. at is the address of the key's value and panics without one
     IR_MAP_INSERT,
     IR_MAP_GET,
