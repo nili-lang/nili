@@ -1,0 +1,54 @@
+// can nili drive llvm through its c api? builds add(a, b) and a main that calls it, then prints the ir
+extern func LLVMContextCreate() -> *u8;
+extern func LLVMContextDispose(context: *u8);
+extern func LLVMModuleCreateWithNameInContext(name: str, context: *u8) -> *u8;
+extern func LLVMDisposeModule(module: *u8);
+extern func LLVMInt32TypeInContext(context: *u8) -> *u8;
+extern func LLVMFunctionType(ret: *u8, params: **u8, count: u32, vararg: i32) -> *u8;
+extern func LLVMAddFunction(module: *u8, name: str, type: *u8) -> *u8;
+extern func LLVMGetParam(function: *u8, index: u32) -> *u8;
+extern func LLVMAppendBasicBlockInContext(context: *u8, function: *u8, name: str) -> *u8;
+extern func LLVMCreateBuilderInContext(context: *u8) -> *u8;
+extern func LLVMDisposeBuilder(builder: *u8);
+extern func LLVMPositionBuilderAtEnd(builder: *u8, block: *u8);
+extern func LLVMBuildAdd(builder: *u8, a: *u8, b: *u8, name: str) -> *u8;
+extern func LLVMBuildRet(builder: *u8, value: *u8) -> *u8;
+extern func LLVMBuildCall2(builder: *u8, type: *u8, function: *u8, args: **u8, count: u32, name: str) -> *u8;
+extern func LLVMConstInt(type: *u8, value: u64, sign_extend: i32) -> *u8;
+extern func LLVMVerifyModule(module: *u8, action: i32, message: **u8) -> i32;
+extern func LLVMPrintModuleToString(module: *u8) -> *u8;
+extern func LLVMDisposeMessage(message: *u8);
+
+func main() -> int {
+    context = LLVMContextCreate();
+    module = LLVMModuleCreateWithNameInContext("probe", context);
+    builder = LLVMCreateBuilderInContext(context);
+    i32_type = LLVMInt32TypeInContext(context);
+
+    mut params: Vec[*u8] = Vec.new();
+    params.push(i32_type);
+    params.push(i32_type);
+    add_type = LLVMFunctionType(i32_type, params.as_ptr(), 2, 0);
+    add = LLVMAddFunction(module, "add", add_type);
+    LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(context, add, "entry"));
+    LLVMBuildRet(builder, LLVMBuildAdd(builder, LLVMGetParam(add, 0), LLVMGetParam(add, 1), "sum"));
+
+    none: Vec[*u8] = Vec.new();
+    main_func = LLVMAddFunction(module, "main", LLVMFunctionType(i32_type, none.as_ptr(), 0, 0));
+    LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(context, main_func, "entry"));
+    mut args: Vec[*u8] = Vec.new();
+    args.push(LLVMConstInt(i32_type, 40, 0));
+    args.push(LLVMConstInt(i32_type, 2, 0));
+    LLVMBuildRet(builder, LLVMBuildCall2(builder, add_type, add, args.as_ptr(), 2, "answer"));
+
+    // an empty Vec gives a null pointer, so llvm does not hand back a message
+    broken = LLVMVerifyModule(module, 2, none.as_ptr());
+    text = LLVMPrintModuleToString(module);
+    print(from_c(text));
+    print("broken:", broken);
+    LLVMDisposeMessage(text);
+    LLVMDisposeBuilder(builder);
+    LLVMDisposeModule(module);
+    LLVMContextDispose(context);
+    return 0;
+}
