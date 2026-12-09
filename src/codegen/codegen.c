@@ -330,6 +330,12 @@ static LLVMValueRef compare(Codegen *gen, IrOp op, Type type, LLVMValueRef a, LL
         type = TYPE_INT;
     }
 
+    // an enum whose variants hold nothing is only its tag
+    if (type_kind(type) == TYPE_KIND_ENUM) {
+        a = LLVMBuildExtractValue(builder, a, 0, "");
+        b = LLVMBuildExtractValue(builder, b, 0, "");
+    }
+
     if (type_is_float(type)) {
         // une so nan != nan is true like everywhere else
         LLVMRealPredicate predicate =

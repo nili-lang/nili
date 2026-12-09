@@ -964,7 +964,8 @@ static bool check_binary(Sema *sema, Scope *scope, AstExpr *expr, Type expected)
     bool allowed = is_arithmetic ? is_numeric(left)
                  // shortcut: arrays cannot be compared with == yet, loop over them instead
                  : is_equality ? (left != TYPE_VOID && left != TYPE_FUNC &&
-                                  (type_kind(left) == TYPE_KIND_BASIC || type_kind(left) == TYPE_KIND_PTR))
+                                  (type_kind(left) == TYPE_KIND_BASIC || type_kind(left) == TYPE_KIND_PTR ||
+                                   (type_kind(left) == TYPE_KIND_ENUM && type_info(left)->field_count == 0)))
                  : is_numeric(left) || left == TYPE_CHAR || is_text;
 
     if (!allowed) {

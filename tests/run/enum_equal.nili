@@ -1,0 +1,26 @@
+enum Light {
+    Red,
+    Yellow,
+    Green,
+}
+
+func next(light: Light) -> Light {
+    if light == Light.Red {
+        return Light.Green;
+    }
+    if light == Light.Green {
+        return Light.Yellow;
+    }
+    return Light.Red;
+}
+
+func main() -> int {
+    mut light = Light.Red;
+    mut changes = 0;
+    while changes == 0 || light != Light.Red {
+        light = next(light);
+        changes += 1;
+    }
+    print(changes, next(Light.Yellow) == Light.Red, Light.Green != Light.Green);
+    return 0;
+}
