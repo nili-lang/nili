@@ -1,0 +1,20 @@
+// the llvm c api, opaque llvm handles are *u8
+pub extern func LLVMContextCreate() -> *u8;
+pub extern func LLVMContextDispose(context: *u8);
+pub extern func LLVMModuleCreateWithNameInContext(name: str, context: *u8) -> *u8;
+pub extern func LLVMDisposeModule(module: *u8);
+pub extern func LLVMInt32TypeInContext(context: *u8) -> *u8;
+pub extern func LLVMFunctionType(ret: *u8, params: **u8, count: u32, vararg: i32) -> *u8;
+pub extern func LLVMAddFunction(module: *u8, name: str, type: *u8) -> *u8;
+pub extern func LLVMGetParam(function: *u8, index: u32) -> *u8;
+pub extern func LLVMAppendBasicBlockInContext(context: *u8, function: *u8, name: str) -> *u8;
+pub extern func LLVMCreateBuilderInContext(context: *u8) -> *u8;
+pub extern func LLVMDisposeBuilder(builder: *u8);
+pub extern func LLVMPositionBuilderAtEnd(builder: *u8, block: *u8);
+pub extern func LLVMBuildAdd(builder: *u8, a: *u8, b: *u8, name: str) -> *u8;
+pub extern func LLVMBuildRet(builder: *u8, value: *u8) -> *u8;
+pub extern func LLVMBuildCall2(builder: *u8, type: *u8, function: *u8, args: **u8, count: u32, name: str) -> *u8;
+pub extern func LLVMConstInt(type: *u8, value: u64, sign_extend: i32) -> *u8;
+pub extern func LLVMVerifyModule(module: *u8, action: i32, message: **u8) -> i32;
+pub extern func LLVMPrintModuleToString(module: *u8) -> *u8;
+pub extern func LLVMDisposeMessage(message: *u8);
