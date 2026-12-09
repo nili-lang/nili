@@ -594,7 +594,13 @@ Token lexer_next(Lexer *lexer) {
                 lexer->source + start_pos, 1, line, column);
     }
 
+    // a stray non ascii char is one bad token, not a broken piece of it
+    unsigned char lead = (unsigned char)c;
+    size_t size = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
+    for (size_t i = 1; i < size && ((unsigned char)peek(lexer) & 0xC0) == 0x80; i++)
+        advance(lexer);
+
     return error_token(
-        lexer, lexer->source + start_pos, 1, line, column
+        lexer, lexer->source + start_pos, lexer->position - start_pos, line, column
     );
 }
