@@ -7,7 +7,7 @@ trap 'rm -rf "$tmp"' EXIT
 failed=0
 
 for source in $(find tests examples src -name '*.nili' | sort); do
-    for mode in -t; do
+    for mode in -t -p; do
         "$c" $mode "$source" > "$tmp/want" 2>&1
         echo "exit $?" >> "$tmp/want"
         "$nili" $mode "$source" > "$tmp/got" 2>&1

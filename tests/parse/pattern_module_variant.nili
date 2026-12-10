@@ -1,0 +1,1 @@
+func f() { match x { m.E.1 => {} } }

@@ -1,0 +1,573 @@
+// the syntax tree. every node lives in a Vec of the Tree and points at others by their index, -1 is nothing.
+// tokens are indexes into toks, lists of children are runs in lists: a start and a count
+import lexer.token;
+
+pub enum Expr {
+    // int, float, string, char or bool, the token tells which
+    Literal(int),
+    Ident(int),
+    // op, operand. x? is a unary QUESTION
+    Unary(token.Kind, int),
+    Binary(token.Kind, int, int),
+    // callee, args start, count
+    Call(int, int, int),
+    // the type token, value
+    Cast(int, int),
+    // items start, count
+    Array(int, int),
+    // value, count token
+    Repeat(int, int),
+    Index(int, int),
+    // base, start, end
+    Slice(int, int, int),
+    // module token, name token, then name token and value pairs: start, count of pairs
+    Struct(int, int, int, int),
+    // base, name token
+    Field(int, int),
+    Deref(int),
+    // is mut, operand
+    Ref(bool, int),
+}
+
+pub enum Type {
+    // module token, name token
+    Name(int, int),
+    // module token, name token, args start, count
+    Generic(int, int, int, int),
+    // elem, length token
+    Array(int, int),
+    Slice(int),
+    // is mut, elem
+    Ref(bool, int),
+    Ptr(int),
+}
+
+pub enum SelfKind {
+    NoSelf,
+    Value,
+    Mut,
+    Ref,
+}
+
+pub struct Func {
+    is_pub: bool,
+    is_extern: bool,
+    is_ikwid: bool,
+    name: int,
+    type_params: int,
+    type_param_count: int,
+    self_kind: SelfKind,
+    // name token and type pairs
+    params: int,
+    param_count: int,
+    ret: int,
+    // an extern func has none
+    body: int,
+}
+
+pub struct Variant {
+    name: int,
+    types: int,
+    count: int,
+}
+
+// _ or module.Enum.Variant(a, b), the parts not written are -1
+pub struct Arm {
+    is_wildcard: bool,
+    module: int,
+    enum_name: int,
+    variant: int,
+    bindings: int,
+    binding_count: int,
+    body: int,
+}
+
+pub enum Stmt {
+    // is mut, name token, type, value
+    Var(bool, int, int, int),
+    // into funcs
+    Func(int),
+    // is pub, name token, type params start, count, then name token and type pairs: start, count of pairs
+    Struct(bool, int, int, int, int, int),
+    // name token, type params start, count, method stmts start, count
+    Impl(int, int, int, int, int),
+    // is pub, name token, type params start, count, variants start, count
+    Enum(bool, int, int, int, int, int),
+    // value, arms start, count
+    Match(int, int, int),
+    Defer(int),
+    // path tokens start, count
+    Import(int, int),
+    // condition, then, else
+    If(int, int, int),
+    While(int, int),
+    // var token, start, end, inclusive, body. without an end it goes over the items of start
+    For(int, int, int, bool, int),
+    Break,
+    Continue,
+    // op, target, value
+    Assign(token.Kind, int, int),
+    Return(int),
+    Expr(int),
+    // stmts start, count
+    Block(int, int),
+}
+
+pub struct Tree {
+    toks: Vec[token.Token],
+    exprs: Vec[Expr],
+    // the token each expr starts at, for messages
+    expr_at: Vec[int],
+    types: Vec[Type],
+    stmts: Vec[Stmt],
+    stmt_at: Vec[int],
+    funcs: Vec[Func],
+    variants: Vec[Variant],
+    arms: Vec[Arm],
+    lists: Vec[int],
+    // the statements at the top of the file
+    top: Vec[int],
+}
+
+pub func new_tree(toks: Vec[token.Token]) -> Tree {
+    return Tree {
+        toks: toks,
+        exprs: Vec.new(),
+        expr_at: Vec.new(),
+        types: Vec.new(),
+        stmts: Vec.new(),
+        stmt_at: Vec.new(),
+        funcs: Vec.new(),
+        variants: Vec.new(),
+        arms: Vec.new(),
+        lists: Vec.new(),
+        top: Vec.new(),
+    };
+}
+
+// writes the tree the way -p shows it, the same text src/parser/ast.c prints
+pub struct Printer {
+    out: String,
+}
+
+impl Printer {
+    func indent(mut self, depth: int) {
+        for i in 0..depth {
+            self.out.push("  ");
+        }
+    }
+
+    func tok(mut self, t: &Tree, at: int) {
+        self.out.push(t.toks[at].text);
+    }
+
+    func module(mut self, t: &Tree, module: int) {
+        if module >= 0 {
+            self.tok(t, module);
+            self.out.push(".");
+        }
+    }
+
+    func type_params(mut self, t: &Tree, start: int, count: int) {
+        for i in 0..count {
+            if i == 0 {
+                self.out.push("[");
+            } else {
+                self.out.push(", ");
+            }
+            self.tok(t, t.lists[start + i]);
+        }
+        if count > 0 {
+            self.out.push("]");
+        }
+    }
+
+    func type_node(mut self, t: &Tree, at: int) {
+        match t.types[at] {
+            Type.Name(module, name) => {
+                self.module(t, module);
+                self.tok(t, name);
+            }
+            Type.Generic(module, name, start, count) => {
+                self.module(t, module);
+                self.tok(t, name);
+                for i in 0..count {
+                    if i == 0 {
+                        self.out.push("[");
+                    } else {
+                        self.out.push(", ");
+                    }
+                    self.type_node(t, t.lists[start + i]);
+                }
+                self.out.push("]");
+            }
+            Type.Array(elem, length) => {
+                self.out.push("[");
+                self.type_node(t, elem);
+                self.out.push("; ");
+                self.tok(t, length);
+                self.out.push("]");
+            }
+            Type.Slice(elem) => {
+                self.out.push("[]");
+                self.type_node(t, elem);
+            }
+            Type.Ref(is_mut, elem) => {
+                if is_mut {
+                    self.out.push("&mut ");
+                } else {
+                    self.out.push("&");
+                }
+                self.type_node(t, elem);
+            }
+            Type.Ptr(elem) => {
+                self.out.push("*");
+                self.type_node(t, elem);
+            }
+        }
+    }
+
+    // a line of its own: the words, then the token's text
+    func line(mut self, depth: int, words: str) {
+        self.indent(depth);
+        self.out.push(words);
+    }
+
+    func expr(mut self, t: &Tree, at: int, depth: int) {
+        self.indent(depth);
+        match t.exprs[at] {
+            Expr.Literal(tok) => {
+                self.out.push("literal ");
+                self.tok(t, tok);
+                self.out.push("\n");
+            }
+            Expr.Ident(tok) => {
+                self.out.push("ident ");
+                self.tok(t, tok);
+                self.out.push("\n");
+            }
+            Expr.Unary(op, operand) => {
+                self.out.push("unary ");
+                self.out.push(token.kind_name(op));
+                self.out.push("\n");
+                self.expr(t, operand, depth + 1);
+            }
+            Expr.Binary(op, left, right) => {
+                self.out.push("binary ");
+                self.out.push(token.kind_name(op));
+                self.out.push("\n");
+                self.expr(t, left, depth + 1);
+                self.expr(t, right, depth + 1);
+            }
+            Expr.Cast(target, value) => {
+                self.out.push("cast ");
+                self.tok(t, target);
+                self.out.push("\n");
+                self.expr(t, value, depth + 1);
+            }
+            Expr.Repeat(value, count) => {
+                self.out.push("array repeat ");
+                self.tok(t, count);
+                self.out.push("\n");
+                self.expr(t, value, depth + 1);
+            }
+            Expr.Array(start, count) => {
+                self.out.push("array\n");
+                for i in 0..count {
+                    self.expr(t, t.lists[start + i], depth + 1);
+                }
+            }
+            Expr.Index(base, index) => {
+                self.out.push("index\n");
+                self.expr(t, base, depth + 1);
+                self.expr(t, index, depth + 1);
+            }
+            Expr.Slice(base, start, end) => {
+                self.out.push("slice");
+                if start < 0 {
+                    self.out.push(" from start");
+                }
+                if end < 0 {
+                    self.out.push(" to end");
+                }
+                self.out.push("\n");
+                self.expr(t, base, depth + 1);
+                if start >= 0 {
+                    self.expr(t, start, depth + 1);
+                }
+                if end >= 0 {
+                    self.expr(t, end, depth + 1);
+                }
+            }
+            Expr.Struct(module, name, start, count) => {
+                self.out.push("struct ");
+                self.module(t, module);
+                self.tok(t, name);
+                self.out.push("\n");
+                for i in 0..count {
+                    self.indent(depth + 1);
+                    self.tok(t, t.lists[start + 2 * i]);
+                    self.out.push(":\n");
+                    self.expr(t, t.lists[start + 2 * i + 1], depth + 2);
+                }
+            }
+            Expr.Deref(operand) => {
+                self.out.push("deref\n");
+                self.expr(t, operand, depth + 1);
+            }
+            Expr.Ref(is_mut, operand) => {
+                if is_mut {
+                    self.out.push("ref mut\n");
+                } else {
+                    self.out.push("ref\n");
+                }
+                self.expr(t, operand, depth + 1);
+            }
+            Expr.Field(base, name) => {
+                self.out.push("field ");
+                self.tok(t, name);
+                self.out.push("\n");
+                self.expr(t, base, depth + 1);
+            }
+            Expr.Call(callee, start, count) => {
+                self.out.push("call\n");
+                self.expr(t, callee, depth + 1);
+                for i in 0..count {
+                    self.expr(t, t.lists[start + i], depth + 1);
+                }
+            }
+        }
+    }
+
+    func func_decl(mut self, t: &Tree, at: int, depth: int) {
+        f = t.funcs[at];
+        if f.is_pub {
+            self.out.push("pub ");
+        }
+        if f.is_extern {
+            self.out.push("extern ");
+        }
+        if f.is_ikwid {
+            self.out.push("ikwid ");
+        }
+        self.out.push("func ");
+        self.tok(t, f.name);
+        self.type_params(t, f.type_params, f.type_param_count);
+        self.out.push("(");
+        has_self = f.self_kind != SelfKind.NoSelf;
+        if f.self_kind == SelfKind.Value {
+            self.out.push("self");
+        }
+        if f.self_kind == SelfKind.Mut {
+            self.out.push("mut self");
+        }
+        if f.self_kind == SelfKind.Ref {
+            self.out.push("&self");
+        }
+        for i in 0..f.param_count {
+            if i > 0 || has_self {
+                self.out.push(", ");
+            }
+            self.tok(t, t.lists[f.params + 2 * i]);
+            self.out.push(": ");
+            self.type_node(t, t.lists[f.params + 2 * i + 1]);
+        }
+        self.out.push(")");
+        if f.ret >= 0 {
+            self.out.push(" -> ");
+            self.type_node(t, f.ret);
+        }
+        self.out.push("\n");
+        if f.body >= 0 {
+            self.stmt(t, f.body, depth + 1);
+        }
+    }
+
+    func arm(mut self, t: &Tree, at: int, depth: int) {
+        a = t.arms[at];
+        self.indent(depth);
+        if a.is_wildcard {
+            self.out.push("_");
+        } else {
+            self.module(t, a.module);
+            if a.enum_name >= 0 {
+                self.tok(t, a.enum_name);
+                self.out.push(".");
+            }
+            self.tok(t, a.variant);
+            for b in 0..a.binding_count {
+                if b == 0 {
+                    self.out.push("(");
+                } else {
+                    self.out.push(", ");
+                }
+                self.tok(t, t.lists[a.bindings + b]);
+            }
+            if a.binding_count > 0 {
+                self.out.push(")");
+            }
+        }
+        self.out.push(" =>\n");
+        self.stmt(t, a.body, depth + 1);
+    }
+
+    func stmt(mut self, t: &Tree, at: int, depth: int) {
+        self.indent(depth);
+        match t.stmts[at] {
+            Stmt.Var(is_mut, name, type_at, value) => {
+                if is_mut {
+                    self.out.push("mut ");
+                } else {
+                    self.out.push("var ");
+                }
+                self.tok(t, name);
+                if type_at >= 0 {
+                    self.out.push(": ");
+                    self.type_node(t, type_at);
+                }
+                self.out.push("\n");
+                self.expr(t, value, depth + 1);
+            }
+            Stmt.Enum(is_pub, name, tp, tp_count, start, count) => {
+                if is_pub {
+                    self.out.push("pub ");
+                }
+                self.out.push("enum ");
+                self.tok(t, name);
+                self.type_params(t, tp, tp_count);
+                self.out.push("\n");
+                for i in start..start + count {
+                    v = t.variants[i];
+                    self.indent(depth + 1);
+                    self.tok(t, v.name);
+                    for k in 0..v.count {
+                        if k == 0 {
+                            self.out.push("(");
+                        } else {
+                            self.out.push(", ");
+                        }
+                        self.type_node(t, t.lists[v.types + k]);
+                    }
+                    if v.count > 0 {
+                        self.out.push(")");
+                    }
+                    self.out.push("\n");
+                }
+            }
+            Stmt.Match(value, start, count) => {
+                self.out.push("match\n");
+                self.expr(t, value, depth + 1);
+                for i in start..start + count {
+                    self.arm(t, i, depth + 1);
+                }
+            }
+            Stmt.Impl(name, tp, tp_count, start, count) => {
+                self.out.push("impl ");
+                self.tok(t, name);
+                self.type_params(t, tp, tp_count);
+                self.out.push("\n");
+                for i in 0..count {
+                    self.stmt(t, t.lists[start + i], depth + 1);
+                }
+            }
+            Stmt.Struct(is_pub, name, tp, tp_count, start, count) => {
+                if is_pub {
+                    self.out.push("pub ");
+                }
+                self.out.push("struct ");
+                self.tok(t, name);
+                self.type_params(t, tp, tp_count);
+                self.out.push("\n");
+                for i in 0..count {
+                    self.indent(depth + 1);
+                    self.tok(t, t.lists[start + 2 * i]);
+                    self.out.push(": ");
+                    self.type_node(t, t.lists[start + 2 * i + 1]);
+                    self.out.push("\n");
+                }
+            }
+            Stmt.Func(f) => {
+                self.func_decl(t, f, depth);
+            }
+            Stmt.If(condition, then_at, else_at) => {
+                self.out.push("if\n");
+                self.expr(t, condition, depth + 1);
+                self.stmt(t, then_at, depth + 1);
+                if else_at >= 0 {
+                    self.line(depth, "else\n");
+                    self.stmt(t, else_at, depth + 1);
+                }
+            }
+            Stmt.While(condition, body) => {
+                self.out.push("while\n");
+                self.expr(t, condition, depth + 1);
+                self.stmt(t, body, depth + 1);
+            }
+            Stmt.For(var, start, end, inclusive, body) => {
+                self.out.push("for ");
+                self.tok(t, var);
+                if end < 0 {
+                    self.out.push(" in\n");
+                } else if inclusive {
+                    self.out.push(" in ..=\n");
+                } else {
+                    self.out.push(" in ..\n");
+                }
+                self.expr(t, start, depth + 1);
+                if end >= 0 {
+                    self.expr(t, end, depth + 1);
+                }
+                self.stmt(t, body, depth + 1);
+            }
+            Stmt.Break => {
+                self.out.push("break\n");
+            }
+            Stmt.Continue => {
+                self.out.push("continue\n");
+            }
+            Stmt.Defer(body) => {
+                self.out.push("defer\n");
+                self.stmt(t, body, depth + 1);
+            }
+            Stmt.Import(start, count) => {
+                self.out.push("import ");
+                for i in 0..count {
+                    if i > 0 {
+                        self.out.push(".");
+                    }
+                    self.tok(t, t.lists[start + i]);
+                }
+                self.out.push("\n");
+            }
+            Stmt.Assign(op, target, value) => {
+                self.out.push("assign ");
+                self.out.push(token.kind_name(op));
+                self.out.push("\n");
+                self.expr(t, target, depth + 1);
+                self.expr(t, value, depth + 1);
+            }
+            Stmt.Return(value) => {
+                self.out.push("return\n");
+                if value >= 0 {
+                    self.expr(t, value, depth + 1);
+                }
+            }
+            Stmt.Expr(e) => {
+                self.out.push("expr\n");
+                self.expr(t, e, depth + 1);
+            }
+            Stmt.Block(start, count) => {
+                self.out.push("block\n");
+                for i in 0..count {
+                    self.stmt(t, t.lists[start + i], depth + 1);
+                }
+            }
+        }
+    }
+
+    func program(mut self, t: &Tree) {
+        for i in 0..len(t.top) {
+            self.stmt(t, t.top[i], 0);
+        }
+    }
+}

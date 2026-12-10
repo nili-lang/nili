@@ -1,0 +1,882 @@
+// reads tokens into a Tree, the same way src/parser/parser.c does, with the same messages
+import lexer.lexer;
+import lexer.token;
+import parser.ast;
+
+// where parsing stopped and why
+pub struct Fail {
+    at: int,
+    message: str,
+}
+
+pub struct Parser {
+    tree: ast.Tree,
+    // the current token
+    pos: int,
+    // in an if, while or for header `name {` starts the body, not a struct literal
+    no_struct: bool,
+    // the first bad token reached. it was seen before any later failure, so its message wins
+    bad: int,
+}
+
+// every token up to the end or the first bad one, the parser never gets past a bad token
+pub func tokens(source: str) -> Vec[token.Token] {
+    mut lex = lexer.new(source);
+    mut toks: Vec[token.Token] = Vec.new();
+    mut done = false;
+    while !done {
+        t = lex.next();
+        done = t.kind == token.Kind.Eof || t.kind == token.Kind.Error;
+        toks.push(t);
+    }
+    return toks;
+}
+
+pub func new(source: str) -> Parser {
+    mut p = Parser { tree: ast.new_tree(tokens(source)), pos: 0, no_struct: false, bad: -1 };
+    if p.cur() == token.Kind.Error {
+        p.bad = 0;
+    }
+    return p;
+}
+
+func is_type_token(kind: token.Kind) -> bool {
+    return kind == token.Kind.TypeInt || kind == token.Kind.TypeUint || kind == token.Kind.TypeFloat ||
+           kind == token.Kind.TypeStr || kind == token.Kind.TypeBool || kind == token.Kind.TypeChar ||
+           kind == token.Kind.Identifier || kind == token.Kind.LeftBracket;
+}
+
+func is_assign_op(kind: token.Kind) -> bool {
+    return kind == token.Kind.Equal || kind == token.Kind.PlusEqual || kind == token.Kind.MinusEqual ||
+           kind == token.Kind.StarEqual || kind == token.Kind.SlashEqual || kind == token.Kind.PercentEqual;
+}
+
+// the operators of a binary level, 1 binds tightest
+func binds_at(level: int, kind: token.Kind) -> bool {
+    if level == 1 {
+        return kind == token.Kind.Star || kind == token.Kind.Slash || kind == token.Kind.Percent;
+    }
+    if level == 2 {
+        return kind == token.Kind.Plus || kind == token.Kind.Minus;
+    }
+    if level == 3 {
+        return kind == token.Kind.Less || kind == token.Kind.LessEqual || kind == token.Kind.Greater ||
+               kind == token.Kind.GreaterEqual;
+    }
+    if level == 4 {
+        return kind == token.Kind.EqualEqual || kind == token.Kind.BangEqual;
+    }
+    if level == 5 {
+        return kind == token.Kind.AndAnd;
+    }
+    return kind == token.Kind.PipePipe;
+}
+
+impl Parser {
+    func kind_at(&self, at: int) -> token.Kind {
+        return self.tree.toks[at].kind;
+    }
+
+    func cur(&self) -> token.Kind {
+        return self.kind_at(self.pos);
+    }
+
+    // the token after the current one, the last token repeats at the end
+    func next_kind(&self) -> token.Kind {
+        if self.pos + 1 >= len(self.tree.toks) {
+            return self.kind_at(len(self.tree.toks) - 1);
+        }
+        return self.kind_at(self.pos + 1);
+    }
+
+    func is_self_at(&self, at: int) -> bool {
+        return at < len(self.tree.toks) && self.kind_at(at) == token.Kind.Identifier && self.tree.toks[at].text == "self";
+    }
+
+    func advance(mut self) {
+        if self.pos + 1 < len(self.tree.toks) {
+            self.pos += 1;
+        }
+        if self.cur() == token.Kind.Error && self.bad < 0 {
+            self.bad = self.pos;
+        }
+    }
+
+    func check(&self, kind: token.Kind) -> bool {
+        return self.cur() == kind;
+    }
+
+    func eat(mut self, kind: token.Kind) -> bool {
+        if !self.check(kind) {
+            return false;
+        }
+        self.advance();
+        return true;
+    }
+
+    func fail(&self, message: str) -> Fail {
+        return Fail { at: self.pos, message: message };
+    }
+
+    // the token it took
+    func expect(mut self, kind: token.Kind, message: str) -> Result[int, Fail] {
+        if !self.check(kind) {
+            return Err(self.fail(message));
+        }
+        self.advance();
+        return Ok(self.pos - 1);
+    }
+
+    func add_expr(mut self, e: ast.Expr, at: int) -> int {
+        self.tree.exprs.push(e);
+        self.tree.expr_at.push(at);
+        return len(self.tree.exprs) - 1;
+    }
+
+    func add_stmt(mut self, s: ast.Stmt, at: int) -> int {
+        self.tree.stmts.push(s);
+        self.tree.stmt_at.push(at);
+        return len(self.tree.stmts) - 1;
+    }
+
+    func add_type(mut self, t: ast.Type) -> int {
+        self.tree.types.push(t);
+        return len(self.tree.types) - 1;
+    }
+
+    // children are collected first since their own children land in lists while they are read
+    func list(mut self, items: Vec[int]) -> int {
+        start = len(self.tree.lists);
+        for item in items {
+            self.tree.lists.push(item);
+        }
+        return start;
+    }
+
+    // the [arg, ...] of a generic type, after the opening bracket
+    func parse_type(mut self) -> Result[int, Fail] {
+        // *T is a raw pointer, it only means something to c
+        if self.eat(token.Kind.Star) {
+            elem = self.parse_type()?;
+            return Ok(self.add_type(ast.Type.Ptr(elem)));
+        }
+        if !is_type_token(self.cur()) {
+            return Err(self.fail("expected type name"));
+        }
+
+        first = self.pos;
+        self.advance();
+        mut module = -1;
+        mut name = first;
+        if self.kind_at(first) == token.Kind.Identifier && self.eat(token.Kind.Dot) {
+            name = self.expect(token.Kind.Identifier, "expected type name after '.'")?;
+            module = first;
+        }
+
+        if self.kind_at(name) == token.Kind.Identifier && self.eat(token.Kind.LeftBracket) {
+            mut args: Vec[int] = Vec.new();
+            args.push(self.parse_type()?);
+            while self.eat(token.Kind.Comma) {
+                args.push(self.parse_type()?);
+            }
+            self.expect(token.Kind.RightBracket, "expected ']' after type arguments")?;
+            count = len(args);
+            return Ok(self.add_type(ast.Type.Generic(module, name, self.list(args), count)));
+        }
+
+        if self.kind_at(name) != token.Kind.LeftBracket {
+            return Ok(self.add_type(ast.Type.Name(module, name)));
+        }
+
+        // []elem
+        if self.eat(token.Kind.RightBracket) {
+            elem = self.parse_type()?;
+            return Ok(self.add_type(ast.Type.Slice(elem)));
+        }
+
+        // [elem; length]
+        elem = self.parse_type()?;
+        self.expect(token.Kind.Semicolon, "expected ';' after array element type")?;
+        length = self.expect(token.Kind.Integer, "expected array length")?;
+        self.expect(token.Kind.RightBracket, "expected ']' after array length")?;
+        return Ok(self.add_type(ast.Type.Array(elem, length)));
+    }
+
+    // brackets end any ambiguity with a body, so struct literals are fine again inside them
+    func nested(mut self) -> Result[int, Fail] {
+        saved = self.no_struct;
+        self.no_struct = false;
+        result = self.expression();
+        self.no_struct = saved;
+        return result;
+    }
+
+    // an if, while or for header, where `name {` starts the body and not a struct literal
+    func header(mut self) -> Result[int, Fail] {
+        saved = self.no_struct;
+        self.no_struct = true;
+        result = self.expression();
+        self.no_struct = saved;
+        return result;
+    }
+
+    // the name is already read and the current token is the '{'
+    func struct_literal(mut self, module: int, name: int) -> Result[int, Fail] {
+        self.advance();
+        mut fields: Vec[int] = Vec.new();
+        while !self.check(token.Kind.RightBrace) {
+            field = self.expect(token.Kind.Identifier, "expected field name")?;
+            self.expect(token.Kind.Colon, "expected ':' after field name")?;
+            fields.push(field);
+            fields.push(self.nested()?);
+            if !self.eat(token.Kind.Comma) {
+                break;
+            }
+        }
+        self.expect(token.Kind.RightBrace, "expected '}' after struct fields")?;
+        count = len(fields) / 2;
+        return Ok(self.add_expr(ast.Expr.Struct(module, name, self.list(fields), count), name));
+    }
+
+    // `a, b, c` up to and including the closing token, first is an item already read or -1
+    func expr_list(mut self, first: int, closing: token.Kind, message: str) -> Result[Vec[int], Fail] {
+        mut items: Vec[int] = Vec.new();
+        if first >= 0 || !self.check(closing) {
+            if first >= 0 {
+                items.push(first);
+            } else {
+                items.push(self.nested()?);
+            }
+            while self.eat(token.Kind.Comma) {
+                items.push(self.nested()?);
+            }
+        }
+        self.expect(closing, message)?;
+        return Ok(items);
+    }
+
+    func array(mut self, bracket: int) -> Result[int, Fail] {
+        if self.eat(token.Kind.RightBracket) {
+            return Ok(self.add_expr(ast.Expr.Array(len(self.tree.lists), 0), bracket));
+        }
+
+        first = self.nested()?;
+        // [value; count]
+        if self.eat(token.Kind.Semicolon) {
+            count = self.expect(token.Kind.Integer, "expected repeat count")?;
+            self.expect(token.Kind.RightBracket, "expected ']' after repeat count")?;
+            return Ok(self.add_expr(ast.Expr.Repeat(first, count), bracket));
+        }
+
+        items = self.expr_list(first, token.Kind.RightBracket, "expected ']' after array items")?;
+        count = len(items);
+        return Ok(self.add_expr(ast.Expr.Array(self.list(items), count), bracket));
+    }
+
+    func primary(mut self) -> Result[int, Fail] {
+        at = self.pos;
+        kind = self.cur();
+        if kind == token.Kind.Integer || kind == token.Kind.Float || kind == token.Kind.String ||
+           kind == token.Kind.Char || kind == token.Kind.KwTrue || kind == token.Kind.KwFalse {
+            self.advance();
+            return Ok(self.add_expr(ast.Expr.Literal(at), at));
+        }
+
+        if kind == token.Kind.Identifier && self.next_kind() == token.Kind.LeftBrace && !self.no_struct {
+            self.advance();
+            return self.struct_literal(-1, at);
+        }
+
+        if self.eat(token.Kind.Identifier) {
+            return Ok(self.add_expr(ast.Expr.Ident(at), at));
+        }
+
+        // a type name used like a call converts its argument, e.g. float(n)
+        if kind == token.Kind.TypeInt || kind == token.Kind.TypeUint || kind == token.Kind.TypeFloat ||
+           kind == token.Kind.TypeChar || kind == token.Kind.TypeBool || kind == token.Kind.TypeStr {
+            self.advance();
+            self.expect(token.Kind.LeftParen, "expected '(' after type name in expression")?;
+            value = self.expression()?;
+            self.expect(token.Kind.RightParen, "expected ')' after conversion")?;
+            return Ok(self.add_expr(ast.Expr.Cast(at, value), at));
+        }
+
+        if self.eat(token.Kind.LeftBracket) {
+            return self.array(at);
+        }
+
+        if self.eat(token.Kind.LeftParen) {
+            inner = self.nested()?;
+            self.expect(token.Kind.RightParen, "expected ')' after expression")?;
+            return Ok(inner);
+        }
+
+        return Err(self.fail("expected expression"));
+    }
+
+    // base[index] or base[start..end] with optional ends
+    func index(mut self, base: int, bracket: int) -> Result[int, Fail] {
+        mut start = -1;
+        mut end = -1;
+        mut is_slice = false;
+        if !self.check(token.Kind.DotDot) {
+            start = self.nested()?;
+        }
+        if self.eat(token.Kind.DotDot) {
+            is_slice = true;
+            if !self.check(token.Kind.RightBracket) {
+                end = self.nested()?;
+            }
+        }
+        if is_slice {
+            self.expect(token.Kind.RightBracket, "expected ']' after slice range")?;
+            return Ok(self.add_expr(ast.Expr.Slice(base, start, end), bracket));
+        }
+        self.expect(token.Kind.RightBracket, "expected ']' after index")?;
+        return Ok(self.add_expr(ast.Expr.Index(base, start), bracket));
+    }
+
+    // the identifier token of a plain name, -1 for anything else
+    func ident_token(&self, e: int) -> int {
+        match self.tree.exprs[e] {
+            ast.Expr.Ident(tok) => {
+                return tok;
+            }
+            _ => {
+                return -1;
+            }
+        }
+    }
+
+    // calls, indexing and ? bind tightest and chain left to right, like f(x)[0]?(y)
+    func call(mut self) -> Result[int, Fail] {
+        mut e = self.primary()?;
+        while true {
+            at = self.pos;
+            if self.eat(token.Kind.LeftParen) {
+                args = self.expr_list(-1, token.Kind.RightParen, "expected ')' after arguments")?;
+                count = len(args);
+                e = self.add_expr(ast.Expr.Call(e, self.list(args), count), at);
+            } else if self.eat(token.Kind.LeftBracket) {
+                e = self.index(e, at)?;
+            } else if self.eat(token.Kind.Question) {
+                e = self.add_expr(ast.Expr.Unary(token.Kind.Question, e), at);
+            } else if self.eat(token.Kind.Dot) {
+                name = self.expect(token.Kind.Identifier, "expected field name after '.'")?;
+                // module.Name { ... } is a struct literal from an imported file
+                module = self.ident_token(e);
+                if module >= 0 && self.check(token.Kind.LeftBrace) && !self.no_struct {
+                    e = self.struct_literal(module, name)?;
+                } else {
+                    e = self.add_expr(ast.Expr.Field(e, name), at);
+                }
+            } else {
+                return Ok(e);
+            }
+        }
+        return Ok(e);
+    }
+
+    func unary(mut self) -> Result[int, Fail] {
+        at = self.pos;
+        if self.eat(token.Kind.Star) {
+            operand = self.unary()?;
+            return Ok(self.add_expr(ast.Expr.Deref(operand), at));
+        }
+        if self.eat(token.Kind.Amp) {
+            is_mut = self.eat(token.Kind.KwMut);
+            operand = self.unary()?;
+            return Ok(self.add_expr(ast.Expr.Ref(is_mut, operand), at));
+        }
+        op = self.cur();
+        if self.eat(token.Kind.Minus) || self.eat(token.Kind.Bang) {
+            operand = self.unary()?;
+            return Ok(self.add_expr(ast.Expr.Unary(op, operand), at));
+        }
+        return self.call();
+    }
+
+    // level 6 is ||, then &&, equality, comparison, terms and factors, 0 is a unary
+    func binary(mut self, level: int) -> Result[int, Fail] {
+        if level == 0 {
+            return self.unary();
+        }
+        mut left = self.binary(level - 1)?;
+        while binds_at(level, self.cur()) {
+            at = self.pos;
+            op = self.cur();
+            self.advance();
+            right = self.binary(level - 1)?;
+            left = self.add_expr(ast.Expr.Binary(op, left, right), at);
+        }
+        return Ok(left);
+    }
+
+    func expression(mut self) -> Result[int, Fail] {
+        return self.binary(6);
+    }
+
+    // after the '{'
+    func block(mut self) -> Result[int, Fail] {
+        open = self.pos - 1;
+        mut stmts: Vec[int] = Vec.new();
+        while !self.check(token.Kind.RightBrace) && !self.check(token.Kind.Eof) {
+            stmts.push(self.statement()?);
+        }
+        self.expect(token.Kind.RightBrace, "expected '}' after block")?;
+        count = len(stmts);
+        return Ok(self.add_stmt(ast.Stmt.Block(self.list(stmts), count), open));
+    }
+
+    func var_decl(mut self, is_mut: bool, start: int) -> Result[int, Fail] {
+        name = self.expect(token.Kind.Identifier, "expected variable name")?;
+        mut type_at = -1;
+        if self.eat(token.Kind.Colon) {
+            type_at = self.parse_type()?;
+        }
+        self.expect(token.Kind.Equal, "expected '=' in variable declaration")?;
+        value = self.expression()?;
+        self.expect(token.Kind.Semicolon, "expected ';' after variable declaration")?;
+        return Ok(self.add_stmt(ast.Stmt.Var(is_mut, name, type_at, value), start));
+    }
+
+    // a method may start with `self`, `mut self` or `&self`
+    func self_param(mut self) -> Result[ast.SelfKind, Fail] {
+        is_mut = self.check(token.Kind.KwMut) && self.is_self_at(self.pos + 1);
+        is_ref = self.check(token.Kind.Amp) && self.is_self_at(self.pos + 1);
+        if !is_mut && !is_ref && !self.is_self_at(self.pos) {
+            return Ok(ast.SelfKind.NoSelf);
+        }
+        if is_mut || is_ref {
+            self.advance();
+        }
+        self.advance();
+        if !self.check(token.Kind.RightParen) {
+            self.expect(token.Kind.Comma, "expected ',' or ')' after self")?;
+        }
+        if is_mut {
+            return Ok(ast.SelfKind.Mut);
+        }
+        if is_ref {
+            return Ok(ast.SelfKind.Ref);
+        }
+        return Ok(ast.SelfKind.Value);
+    }
+
+    // references only appear here, so they can never outlive the call that made them
+    func param_type(mut self) -> Result[int, Fail] {
+        if !self.eat(token.Kind.Amp) {
+            return self.parse_type();
+        }
+        is_mut = self.eat(token.Kind.KwMut);
+        elem = self.parse_type()?;
+        return Ok(self.add_type(ast.Type.Ref(is_mut, elem)));
+    }
+
+    // name and type pairs up to and including the closing paren
+    func params(mut self) -> Result[Vec[int], Fail] {
+        mut items: Vec[int] = Vec.new();
+        if !self.check(token.Kind.RightParen) {
+            items.push(self.expect(token.Kind.Identifier, "expected parameter name")?);
+            self.expect(token.Kind.Colon, "expected ':' after parameter name")?;
+            items.push(self.param_type()?);
+            while self.eat(token.Kind.Comma) {
+                items.push(self.expect(token.Kind.Identifier, "expected parameter name")?);
+                self.expect(token.Kind.Colon, "expected ':' after parameter name")?;
+                items.push(self.param_type()?);
+            }
+        }
+        self.expect(token.Kind.RightParen, "expected ')' after parameters")?;
+        return Ok(items);
+    }
+
+    // the [T, U] after a generic declaration's name, nothing when there is no bracket
+    func type_params(mut self) -> Result[Vec[int], Fail] {
+        mut names: Vec[int] = Vec.new();
+        if !self.eat(token.Kind.LeftBracket) {
+            return Ok(names);
+        }
+        names.push(self.expect(token.Kind.Identifier, "expected type parameter name")?);
+        while self.eat(token.Kind.Comma) {
+            names.push(self.expect(token.Kind.Identifier, "expected type parameter name")?);
+        }
+        self.expect(token.Kind.RightBracket, "expected ']' after type parameters")?;
+        return Ok(names);
+    }
+
+    // struct Name { field: type, ... }
+    func struct_decl(mut self, start: int) -> Result[int, Fail] {
+        name = self.expect(token.Kind.Identifier, "expected struct name")?;
+        tps = self.type_params()?;
+        self.expect(token.Kind.LeftBrace, "expected '{' after struct name")?;
+        mut fields: Vec[int] = Vec.new();
+        while !self.check(token.Kind.RightBrace) {
+            fields.push(self.expect(token.Kind.Identifier, "expected field name")?);
+            self.expect(token.Kind.Colon, "expected ':' after field name")?;
+            fields.push(self.parse_type()?);
+            if !self.eat(token.Kind.Comma) {
+                break;
+            }
+        }
+        self.expect(token.Kind.RightBrace, "expected '}' after struct fields")?;
+        tp_count = len(tps);
+        tp = self.list(tps);
+        count = len(fields) / 2;
+        return Ok(self.add_stmt(ast.Stmt.Struct(false, name, tp, tp_count, self.list(fields), count), start));
+    }
+
+    func func_decl(mut self, is_ikwid: bool, is_method: bool, start: int) -> Result[int, Fail] {
+        name = self.expect(token.Kind.Identifier, "expected function name")?;
+        is_extern = self.kind_at(start) == token.Kind.KwExtern;
+        tps = self.type_params()?;
+        self.expect(token.Kind.LeftParen, "expected '(' after function name")?;
+        mut self_kind = ast.SelfKind.NoSelf;
+        if is_method {
+            self_kind = self.self_param()?;
+        }
+        params = self.params()?;
+        mut ret = -1;
+        if self.eat(token.Kind.Arrow) {
+            ret = self.parse_type()?;
+        }
+
+        // a c function ends at its signature
+        mut body = -1;
+        if is_extern {
+            self.expect(token.Kind.Semicolon, "expected ';' after extern function")?;
+        } else {
+            self.expect(token.Kind.LeftBrace, "expected '{' before function body")?;
+            body = self.block()?;
+        }
+
+        tp_count = len(tps);
+        tp = self.list(tps);
+        param_count = len(params) / 2;
+        f = ast.Func {
+            is_pub: false,
+            is_extern: is_extern,
+            is_ikwid: is_ikwid,
+            name: name,
+            type_params: tp,
+            type_param_count: tp_count,
+            self_kind: self_kind,
+            params: self.list(params),
+            param_count: param_count,
+            ret: ret,
+            body: body,
+        };
+        self.tree.funcs.push(f);
+        return Ok(self.add_stmt(ast.Stmt.Func(len(self.tree.funcs) - 1), start));
+    }
+
+    // enum Name { A, B(int, str), ... }
+    func enum_decl(mut self, start: int) -> Result[int, Fail] {
+        name = self.expect(token.Kind.Identifier, "expected enum name")?;
+        tps = self.type_params()?;
+        self.expect(token.Kind.LeftBrace, "expected '{' after enum name")?;
+        mut variants: Vec[ast.Variant] = Vec.new();
+        while !self.check(token.Kind.RightBrace) {
+            variant = self.expect(token.Kind.Identifier, "expected variant name")?;
+            mut types: Vec[int] = Vec.new();
+            if self.eat(token.Kind.LeftParen) {
+                types.push(self.parse_type()?);
+                while self.eat(token.Kind.Comma) {
+                    types.push(self.parse_type()?);
+                }
+                self.expect(token.Kind.RightParen, "expected ')' after variant types")?;
+            }
+            count = len(types);
+            variants.push(ast.Variant { name: variant, types: self.list(types), count: count });
+            if !self.eat(token.Kind.Comma) {
+                break;
+            }
+        }
+        self.expect(token.Kind.RightBrace, "expected '}' after enum variants")?;
+
+        first = len(self.tree.variants);
+        count = len(variants);
+        for v in variants {
+            self.tree.variants.push(v);
+        }
+        tp_count = len(tps);
+        tp = self.list(tps);
+        return Ok(self.add_stmt(ast.Stmt.Enum(false, name, tp, tp_count, first, count), start));
+    }
+
+    // `_` or Enum.Variant with optional (name, ...) bindings, the body is filled in later
+    func pattern(mut self) -> Result[ast.Arm, Fail] {
+        first = self.expect(token.Kind.Identifier, "expected pattern")?;
+        mut arm = ast.Arm {
+            is_wildcard: false, module: -1, enum_name: -1, variant: first, bindings: 0, binding_count: 0, body: -1,
+        };
+        if self.tree.toks[first].text == "_" {
+            arm.is_wildcard = true;
+            return Ok(arm);
+        }
+
+        if self.eat(token.Kind.Dot) {
+            arm.enum_name = first;
+            arm.variant = self.expect(token.Kind.Identifier, "expected variant name")?;
+        }
+        // module.Enum.Variant
+        if arm.enum_name >= 0 && self.eat(token.Kind.Dot) {
+            arm.module = arm.enum_name;
+            arm.enum_name = arm.variant;
+            arm.variant = self.expect(token.Kind.Identifier, "expected variant name")?;
+        }
+
+        if !self.eat(token.Kind.LeftParen) {
+            return Ok(arm);
+        }
+        mut names: Vec[int] = Vec.new();
+        names.push(self.expect(token.Kind.Identifier, "expected a name to bind")?);
+        while self.eat(token.Kind.Comma) {
+            names.push(self.expect(token.Kind.Identifier, "expected a name to bind")?);
+        }
+        self.expect(token.Kind.RightParen, "expected ')' after bindings")?;
+        arm.binding_count = len(names);
+        arm.bindings = self.list(names);
+        return Ok(arm);
+    }
+
+    // match value { pattern => { ... } ... }
+    func match_stmt(mut self, start: int) -> Result[int, Fail] {
+        value = self.header()?;
+        self.expect(token.Kind.LeftBrace, "expected '{' after match value")?;
+        mut arms: Vec[ast.Arm] = Vec.new();
+        while !self.check(token.Kind.RightBrace) {
+            mut arm = self.pattern()?;
+            self.expect(token.Kind.FatArrow, "expected '=>' after pattern")?;
+            self.expect(token.Kind.LeftBrace, "expected '{' after '=>'")?;
+            arm.body = self.block()?;
+            arms.push(arm);
+            self.eat(token.Kind.Comma);
+        }
+        self.expect(token.Kind.RightBrace, "expected '}' after match arms")?;
+
+        first = len(self.tree.arms);
+        count = len(arms);
+        for arm in arms {
+            self.tree.arms.push(arm);
+        }
+        return Ok(self.add_stmt(ast.Stmt.Match(value, first, count), start));
+    }
+
+    // impl Name { func ... }
+    func impl_block(mut self, start: int) -> Result[int, Fail] {
+        name = self.expect(token.Kind.Identifier, "expected type name after 'impl'")?;
+        tps = self.type_params()?;
+        self.expect(token.Kind.LeftBrace, "expected '{' after impl name")?;
+        mut methods: Vec[int] = Vec.new();
+        while !self.check(token.Kind.RightBrace) {
+            keyword = self.expect(token.Kind.KwFunc, "expected 'func' in impl block")?;
+            methods.push(self.func_decl(false, true, keyword)?);
+        }
+        self.expect(token.Kind.RightBrace, "expected '}' after impl block")?;
+        tp_count = len(tps);
+        tp = self.list(tps);
+        count = len(methods);
+        return Ok(self.add_stmt(ast.Stmt.Impl(name, tp, tp_count, self.list(methods), count), start));
+    }
+
+    func if_stmt(mut self, start: int) -> Result[int, Fail] {
+        condition = self.header()?;
+        self.expect(token.Kind.LeftBrace, "expected '{' after if condition")?;
+        then_at = self.block()?;
+        mut else_at = -1;
+        if self.eat(token.Kind.KwElse) {
+            if self.eat(token.Kind.KwIf) {
+                else_at = self.if_stmt(self.pos - 1)?;
+            } else {
+                self.expect(token.Kind.LeftBrace, "expected '{' or 'if' after 'else'")?;
+                else_at = self.block()?;
+            }
+        }
+        return Ok(self.add_stmt(ast.Stmt.If(condition, then_at, else_at), start));
+    }
+
+    func while_stmt(mut self, start: int) -> Result[int, Fail] {
+        condition = self.header()?;
+        self.expect(token.Kind.LeftBrace, "expected '{' after while condition")?;
+        body = self.block()?;
+        return Ok(self.add_stmt(ast.Stmt.While(condition, body), start));
+    }
+
+    func for_stmt(mut self, start: int) -> Result[int, Fail] {
+        var = self.expect(token.Kind.Identifier, "expected loop variable after 'for'")?;
+        self.expect(token.Kind.KwIn, "expected 'in' after loop variable")?;
+        from = self.header()?;
+
+        // without a range it goes over the items of from
+        inclusive = self.check(token.Kind.DotDotEqual);
+        mut end = -1;
+        if self.eat(token.Kind.DotDot) || self.eat(token.Kind.DotDotEqual) {
+            end = self.header()?;
+        }
+        self.expect(token.Kind.LeftBrace, "expected '{' after for header")?;
+        body = self.block()?;
+        return Ok(self.add_stmt(ast.Stmt.For(var, from, end, inclusive, body), start));
+    }
+
+    func return_stmt(mut self, start: int) -> Result[int, Fail] {
+        mut value = -1;
+        if !self.check(token.Kind.Semicolon) {
+            value = self.expression()?;
+        }
+        self.expect(token.Kind.Semicolon, "expected ';' after return")?;
+        return Ok(self.add_stmt(ast.Stmt.Return(value), start));
+    }
+
+    func expr_stmt(mut self) -> Result[int, Fail] {
+        start = self.pos;
+        e = self.expression()?;
+        op = self.cur();
+        if is_assign_op(op) {
+            self.advance();
+            value = self.expression()?;
+            self.expect(token.Kind.Semicolon, "expected ';' after assignment")?;
+            return Ok(self.add_stmt(ast.Stmt.Assign(op, e, value), start));
+        }
+        self.expect(token.Kind.Semicolon, "expected ';' after expression")?;
+        return Ok(self.add_stmt(ast.Stmt.Expr(e), start));
+    }
+
+    func statement(mut self) -> Result[int, Fail] {
+        start = self.pos;
+        if self.eat(token.Kind.KwIkwid) {
+            self.expect(token.Kind.KwFunc, "expected 'func' after 'ikwid'")?;
+            return self.func_decl(true, false, start);
+        }
+        if self.eat(token.Kind.KwFunc) {
+            return self.func_decl(false, false, start);
+        }
+        if self.eat(token.Kind.KwStruct) {
+            return self.struct_decl(start);
+        }
+        if self.eat(token.Kind.KwImpl) {
+            return self.impl_block(start);
+        }
+        if self.eat(token.Kind.KwEnum) {
+            return self.enum_decl(start);
+        }
+        if self.eat(token.Kind.KwMatch) {
+            return self.match_stmt(start);
+        }
+        if self.eat(token.Kind.KwMut) {
+            return self.var_decl(true, start);
+        }
+        if self.eat(token.Kind.KwIf) {
+            return self.if_stmt(start);
+        }
+        if self.eat(token.Kind.KwWhile) {
+            return self.while_stmt(start);
+        }
+        if self.eat(token.Kind.KwFor) {
+            return self.for_stmt(start);
+        }
+        if self.eat(token.Kind.KwDefer) {
+            body = self.statement()?;
+            return Ok(self.add_stmt(ast.Stmt.Defer(body), start));
+        }
+        if self.eat(token.Kind.KwBreak) {
+            self.expect(token.Kind.Semicolon, "expected ';' after break")?;
+            return Ok(self.add_stmt(ast.Stmt.Break, start));
+        }
+        if self.eat(token.Kind.KwContinue) {
+            self.expect(token.Kind.Semicolon, "expected ';' after continue")?;
+            return Ok(self.add_stmt(ast.Stmt.Continue, start));
+        }
+        if self.eat(token.Kind.KwReturn) {
+            return self.return_stmt(start);
+        }
+        if self.eat(token.Kind.LeftBrace) {
+            return self.block();
+        }
+
+        // ident followed by '=' or ':' starts a variable binding
+        next = self.next_kind();
+        if self.check(token.Kind.Identifier) && (next == token.Kind.Equal || next == token.Kind.Colon) {
+            return self.var_decl(false, start);
+        }
+        return self.expr_stmt();
+    }
+
+    // import a.b.c;
+    func import_stmt(mut self, start: int) -> Result[int, Fail] {
+        mut path: Vec[int] = Vec.new();
+        path.push(self.expect(token.Kind.Identifier, "expected module name")?);
+        while self.eat(token.Kind.Dot) {
+            path.push(self.expect(token.Kind.Identifier, "expected module name")?);
+        }
+        self.expect(token.Kind.Semicolon, "expected ';' after import")?;
+        count = len(path);
+        return Ok(self.add_stmt(ast.Stmt.Import(self.list(path), count), start));
+    }
+
+    // extern func name(...) -> T;
+    func extern_func(mut self) -> Result[int, Fail] {
+        start = self.pos - 1;
+        self.expect(token.Kind.KwFunc, "expected 'func' after 'extern'")?;
+        return self.func_decl(false, false, start);
+    }
+
+    // imports, externs and pub only make sense at the top of a file
+    func top_level(mut self) -> Result[int, Fail] {
+        start = self.pos;
+        if self.eat(token.Kind.KwImport) {
+            return self.import_stmt(start);
+        }
+        if self.eat(token.Kind.KwExtern) {
+            return self.extern_func();
+        }
+        if !self.eat(token.Kind.KwPub) {
+            return self.statement();
+        }
+
+        mut s = -1;
+        if self.eat(token.Kind.KwExtern) {
+            s = self.extern_func()?;
+        } else {
+            s = self.statement()?;
+        }
+        match self.tree.stmts[s] {
+            ast.Stmt.Func(f) => {
+                self.tree.funcs[f].is_pub = true;
+            }
+            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count) => {
+                self.tree.stmts[s] = ast.Stmt.Struct(true, name, tp, tp_count, fields, count);
+            }
+            ast.Stmt.Enum(is_pub, name, tp, tp_count, variants, count) => {
+                self.tree.stmts[s] = ast.Stmt.Enum(true, name, tp, tp_count, variants, count);
+            }
+            // shortcut: variables stay inside their file, share them through a function until globals can cross files
+            _ => {
+                return Err(Fail { at: start, message: "only functions, structs and enums can be pub" });
+            }
+        }
+        return Ok(s);
+    }
+
+    func program(mut self) -> Result[int, Fail] {
+        while !self.check(token.Kind.Eof) {
+            s = self.top_level()?;
+            self.tree.top.push(s);
+        }
+        return Ok(len(self.tree.top));
+    }
+
+    // the whole file, or why it is not a program
+    func parse(mut self) -> Result[int, Fail] {
+        match self.program() {
+            Ok(count) => {
+                return Ok(count);
+            }
+            Err(f) => {
+                if self.bad >= 0 {
+                    return Err(Fail { at: self.bad, message: "invalid token" });
+                }
+                return Err(f);
+            }
+        }
+    }
+}

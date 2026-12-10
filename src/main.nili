@@ -1,6 +1,102 @@
 // the compiler written in nili, it grows one stage at a time next to the c one
 import lexer.lexer;
 import lexer.token;
+import parser.ast;
+import parser.parser;
+
+extern func write(fd: i32, data: *u8, size: u64) -> i64;
+extern func isatty(fd: i32) -> i32;
+extern func getenv(name: str) -> *u8;
+
+// text as it is, print would add a newline
+func put(fd: int, text: str) {
+    bytes = text.bytes();
+    if len(bytes) > 0 {
+        write(i32(fd), bytes.as_ptr(), u64(len(bytes)));
+    }
+}
+
+func use_color() -> bool {
+    no_color = from_c(getenv("NO_COLOR"));
+    return isatty(2) != 0 && no_color == "";
+}
+
+// path:line:col: error: message, then the line itself with a caret under the column, like src/main.c
+func report(path: str, source: str, line: int, column: int, message: str) {
+    color = use_color();
+    mut bold = "";
+    mut red = "";
+    mut reset = "";
+    if color {
+        bold = "\u{1b}[1m";
+        red = "\u{1b}[1;31m";
+        reset = "\u{1b}[0m";
+    }
+    mut out = String.from(bold);
+    out.push(path);
+    out.push(":");
+    out.push(to_string(line));
+    out.push(":");
+    out.push(to_string(column));
+    out.push(":");
+    out.push(reset);
+    out.push(" ");
+    out.push(red);
+    out.push("error:");
+    out.push(reset);
+    out.push(" ");
+    out.push(message);
+    out.push("\n");
+
+    bytes = source.bytes();
+    mut start = 0;
+    mut found = line > 0;
+    for n in 1..line {
+        while start < len(bytes) && bytes[start] != u8('\n') {
+            start += 1;
+        }
+        if start >= len(bytes) {
+            found = false;
+        }
+        start += 1;
+    }
+    if !found || start > len(bytes) {
+        put(2, out);
+        return;
+    }
+
+    mut end = start;
+    while end < len(bytes) && bytes[end] != u8('\n') && bytes[end] != u8('\r') {
+        end += 1;
+    }
+    number = to_string(line);
+    out.push(" ");
+    out.push(number);
+    out.push(" | ");
+    out.push(source.slice(start, end));
+    out.push("\n ");
+    for i in 0..len(number) {
+        out.push(" ");
+    }
+    out.push(" | ");
+
+    // tabs stay tabs so the caret lines up, the rest of a utf-8 char takes no room
+    mut i = 0;
+    while i + 1 < column && start + i < end {
+        b = bytes[start + i];
+        if b == u8('\t') {
+            out.push("\t");
+        } else if b < 0x80 || b >= 0xC0 {
+            out.push(" ");
+        }
+        i += 1;
+    }
+    out.push(red);
+    out.push("^");
+    out.push(reset);
+    out.push("\n");
+    put(2, out);
+}
 
 // -t prints every token like the c compiler: line:column, the kind padded to 16, the text
 func tokenize(source: str) -> int {
@@ -29,13 +125,136 @@ func tokenize(source: str) -> int {
     return 0;
 }
 
+// the directory imports are found from, the one the main file is in
+func dir_of(path: str) -> String {
+    bytes = path.bytes();
+    mut slash = -1;
+    for i in 0..len(bytes) {
+        if bytes[i] == u8('/') {
+            slash = i;
+        }
+    }
+    if slash < 0 {
+        return String.from(".");
+    }
+    return path.slice(0, slash);
+}
+
+// every file of a program, the main one first
+struct Loader {
+    root: String,
+    paths: Vec[String],
+    sources: Vec[String],
+    parsers: Vec[parser.Parser],
+    // 1 while its imports load, 2 when done, a 1 seen again is an import cycle
+    states: Vec[int],
+    // the order the files go into the program, each after the files it imports
+    order: Vec[int],
+}
+
+impl Loader {
+    // import a.b names root/a/b.nili, whichever file the import is in
+    func import_path(&self, file: int, start: int, count: int) -> String {
+        mut path = self.root.clone();
+        for i in start..start + count {
+            path.push("/");
+            path.push(self.parsers[file].tree.toks[self.parsers[file].tree.lists[i]].text);
+        }
+        path.push(".nili");
+        return path;
+    }
+
+    // loads a file and everything it imports, -1 when that failed and the reason is printed
+    func load(mut self, path: str) -> int {
+        for i in 0..len(self.paths) {
+            if self.paths[i] == path {
+                if self.states[i] == 1 {
+                    mut message = String.from(path);
+                    message.push(": import cycle\n");
+                    put(2, message);
+                    return -1;
+                }
+                return i;
+            }
+        }
+
+        at = len(self.paths);
+        self.paths.push(String.from(path));
+        self.states.push(1);
+        match read_file(path) {
+            Ok(source) => {
+                self.sources.push(source);
+            }
+            Err(e) => {
+                put(2, e);
+                put(2, "\n");
+                return -1;
+            }
+        }
+
+        self.parsers.push(parser.new(self.sources[at]));
+        match self.parsers[at].parse() {
+            Ok(count) => {}
+            Err(f) => {
+                t = f.at;
+                report(path, self.sources[at], self.parsers[at].tree.toks[t].line, self.parsers[at].tree.toks[t].column,
+                       f.message);
+                return -1;
+            }
+        }
+
+        mut imports: Vec[String] = Vec.new();
+        for i in 0..len(self.parsers[at].tree.top) {
+            match self.parsers[at].tree.stmts[self.parsers[at].tree.top[i]] {
+                ast.Stmt.Import(start, count) => {
+                    imports.push(self.import_path(at, start, count));
+                }
+                _ => {}
+            }
+        }
+        for i in 0..len(imports) {
+            if self.load(imports[i]) < 0 {
+                return -1;
+            }
+        }
+
+        self.states[at] = 2;
+        self.order.push(at);
+        return at;
+    }
+}
+
+// -p prints the tree of the file and of everything it imports
+func print_tree(path: str) -> int {
+    mut loader = Loader {
+        root: dir_of(path),
+        paths: Vec.new(),
+        sources: Vec.new(),
+        parsers: Vec.new(),
+        states: Vec.new(),
+        order: Vec.new(),
+    };
+    if loader.load(path) < 0 {
+        return 1;
+    }
+    mut printer = ast.Printer { out: String.new() };
+    for i in 0..len(loader.order) {
+        printer.program(&loader.parsers[loader.order[i]].tree);
+    }
+    put(1, printer.out);
+    return 0;
+}
+
 func main() -> int {
     mode = arg(1);
-    if arg_count() != 3 || mode != "-t" {
-        print("usage: nili -t <file>");
+    if arg_count() != 3 || (mode != "-t" && mode != "-p") {
+        print("usage: nili -t|-p <file>");
         return 1;
     }
     path = arg(2);
+    if mode == "-p" {
+        return print_tree(path);
+    }
     match read_file(path) {
         Ok(source) => {
             return tokenize(source);
