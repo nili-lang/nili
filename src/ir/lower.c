@@ -310,6 +310,7 @@ static bool lower_place(Lowerer *lowerer, const AstExpr *expr, IrOperand *out);
 static bool lower_address(Lowerer *lowerer, const AstExpr *expr, IrOperand *out);
 static bool lower_variant(Lowerer *lowerer, Type type, uint32_t variant, AstExpr *const *values, IrOperand *out);
 static bool lower_try(Lowerer *lowerer, const AstExpr *expr, IrOperand *out);
+static bool lower_field_move(Lowerer *lowerer, const AstExpr *expr, IrOperand *out);
 
 // String's methods are c functions named after them
 static const char *string_function(Token name) {
@@ -1072,6 +1073,8 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
         case AST_EXPR_FIELD:
             if (expr->as.field.is_variant)
                 return lower_variant(lowerer, expr->type, expr->as.field.index, NULL, out);
+            if (expr->as.field.is_move)
+                return lower_field_move(lowerer, expr, out);
             // fall through, reading a field works like reading an element
         case AST_EXPR_INDEX: {
             IrInstr read = {.op = IR_READ};
@@ -1412,6 +1415,39 @@ static bool lent_field(Lowerer *lowerer, IrSlotRef slot, Type type, uint32_t fie
     read.dst = new_temp(lowerer, read_type);
     *out = read.dst;
     return emit(lowerer, read);
+}
+
+// moving a field out takes the whole variable: its other owned fields go now and the variable is not dropped later
+static bool lower_field_move(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
+    IrInstr read = {.op = IR_READ};
+    if (!lower_place(lowerer, expr, &read.a))
+        return false;
+    read.dst = new_temp(lowerer, expr->type);
+    *out = read.dst;
+    if (!emit(lowerer, read))
+        return false;
+
+    const AstExpr *part = expr;
+    for (; part->kind == AST_EXPR_FIELD; part = part->as.field.base) {
+        const AstExpr *base = part->as.field.base;
+        const TypeInfo *info = type_info(base->type);
+        for (uint32_t k = 0; k < info->field_count; k++) {
+            if (k == part->as.field.index || !type_owned(info->field_types[k]))
+                continue;
+            IrInstr step = {.op = IR_FIELD, .b = int_operand(TYPE_INT, k)};
+            Type ptr = type_ptr(info->field_types[k]);
+            if (ptr == TYPE_UNKNOWN || !lower_place(lowerer, base, &step.a))
+                return false;
+            step.dst = new_temp(lowerer, ptr);
+            if (!emit(lowerer, step) || !emit_drop_at(lowerer, step.dst))
+                return false;
+        }
+    }
+
+    Binding binding = find_binding(lowerer, part->as.ident.name);
+    if (!binding.owned)
+        return true;
+    return emit(lowerer, (IrInstr){.op = IR_STORE, .slot = binding.flag, .a = bool_operand(false)});
 }
 
 // x? goes on with what is inside a Some or Ok, and returns a None or an Err with its error moved over

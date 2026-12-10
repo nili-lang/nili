@@ -39,6 +39,8 @@ typedef struct {
     size_t param_count;
     // a str parameter, set when the function keeps it
     bool *kept;
+    // mut self: the caller's value, it can be changed but not moved away
+    bool lent;
 } Symbol;
 
 typedef struct Scope Scope;
@@ -1524,8 +1526,9 @@ static Use use_of(Scope *scope, AstExpr *arg, bool is_receiver, bool receiver_mu
     } else if (arg->kind == AST_EXPR_REF) {
         root = place_root(arg->as.ref.operand);
         use.kind = arg->as.ref.is_mut ? USE_MUT : USE_SHARED;
-    } else if (arg->kind == AST_EXPR_IDENT && arg->as.ident.is_move) {
-        root = arg;
+    } else if ((arg->kind == AST_EXPR_IDENT && arg->as.ident.is_move) ||
+               (arg->kind == AST_EXPR_FIELD && arg->as.field.is_move)) {
+        root = place_root(arg);
         use.kind = USE_MOVE;
     } else if (is_receiver) {
         root = place_root(arg);
@@ -2385,6 +2388,32 @@ static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
 }
 
 // a variable holding an owned value can only be used after it was moved by assigning it again
+// the variable named by ident is moved away, or the reason it cannot be
+static bool move_variable(Sema *sema, Scope *scope, AstExpr *ident) {
+    Symbol *symbol = lookup_ident(sema, scope, ident);
+    Token name = ident->as.ident.name;
+    if (symbol->is_global) {
+        set_error(sema, name.line, name.column, "cannot move out of global '%.*s'", (int)name.length, name.start);
+        return false;
+    }
+    if (symbol->lent) {
+        set_error(sema, name.line, name.column, "cannot move out of '%.*s', it belongs to the caller",
+                  (int)name.length, name.start);
+        return false;
+    }
+    if (sema->defer_depth > 0) {
+        set_error(sema, name.line, name.column, "cannot move '%.*s' inside a defer", (int)name.length, name.start);
+        return false;
+    }
+    if (symbol->deferred) {
+        set_error(sema, name.line, name.column, "cannot move '%.*s', a defer still uses it", (int)name.length,
+                  name.start);
+        return false;
+    }
+    symbol->moved = true;
+    return true;
+}
+
 static bool take(Sema *sema, Scope *scope, AstExpr *value) {
     // a str parameter that goes anywhere is kept by the function
     if (value->kind == AST_EXPR_IDENT && value->type == TYPE_STR && !value->as.ident.is_variant) {
@@ -2396,29 +2425,11 @@ static bool take(Sema *sema, Scope *scope, AstExpr *value) {
         return true;
 
     switch (value->kind) {
-        case AST_EXPR_IDENT: {
+        case AST_EXPR_IDENT:
             if (value->as.ident.is_variant)
                 return true;
-
-            Symbol *symbol = lookup_ident(sema, scope, value);
-            Token name = value->as.ident.name;
-            if (symbol->is_global) {
-                set_error(sema, name.line, name.column, "cannot move out of global '%.*s'", (int)name.length, name.start);
-                return false;
-            }
-            if (sema->defer_depth > 0) {
-                set_error(sema, name.line, name.column, "cannot move '%.*s' inside a defer", (int)name.length, name.start);
-                return false;
-            }
-            if (symbol->deferred) {
-                set_error(sema, name.line, name.column, "cannot move '%.*s', a defer still uses it", (int)name.length,
-                          name.start);
-                return false;
-            }
-            symbol->moved = true;
             value->as.ident.is_move = true;
-            return true;
-        }
+            return move_variable(sema, scope, value);
 
         // these make a fresh value that nobody else owns
         case AST_EXPR_CALL:
@@ -2426,10 +2437,19 @@ static bool take(Sema *sema, Scope *scope, AstExpr *value) {
         case AST_EXPR_ARRAY:
             return true;
 
-        case AST_EXPR_FIELD:
+        // a field of a variable takes the whole variable, the other fields are dropped right there
+        case AST_EXPR_FIELD: {
             if (value->as.field.is_variant)
                 return true;
-            break;
+            AstExpr *root = value;
+            while (root->kind == AST_EXPR_FIELD && !root->as.field.is_variant &&
+                   type_kind(root->as.field.base->type) == TYPE_KIND_STRUCT)
+                root = root->as.field.base;
+            if (root == value || root->kind != AST_EXPR_IDENT || root->as.ident.is_variant)
+                break;
+            value->as.field.is_move = true;
+            return move_variable(sema, scope, root);
+        }
 
         // x? already took x
         case AST_EXPR_UNARY:
@@ -2814,6 +2834,8 @@ static bool check_func_body(Sema *sema, Scope *scope, AstStmt *stmt, Symbol *fun
     }
     if (stmt->as.func_decl.has_self)
         ok = scope_add(sema, &params, stmt->as.func_decl.self_name, stmt->as.func_decl.self_mutable, self_type);
+    if (ok && stmt->as.func_decl.has_self)
+        params.symbols[0].lent = stmt->as.func_decl.self_mutable;
 
     for (size_t i = 0; ok && i < stmt->as.func_decl.param_count; i++) {
         AstParam *param = &stmt->as.func_decl.params[i];

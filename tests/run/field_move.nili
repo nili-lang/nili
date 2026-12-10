@@ -1,0 +1,51 @@
+struct Inner {
+    label: String,
+    keep: String,
+}
+
+struct Outer {
+    inner: Inner,
+    note: String,
+    count: int,
+}
+
+struct Holder {
+    items: Vec[String],
+    name: String,
+}
+
+impl Holder {
+    // a by value self is the method's own, so its fields can be taken
+    func into_items(self) -> Vec[String] {
+        return self.items;
+    }
+}
+
+func make(text: str) -> Outer {
+    return Outer {
+        inner: Inner { label: String.from(text), keep: String.from("dropped") },
+        note: String.from("also dropped"),
+        count: 3,
+    };
+}
+
+func main() -> int {
+    o = make("taken");
+    label = o.inner.label;
+    print(label);
+
+    mut items: Vec[String] = Vec.new();
+    items.push(String.from("a"));
+    items.push(String.from("b"));
+    h = Holder { items: items, name: String.from("h") };
+    got = h.into_items();
+    print(len(got));
+
+    // taken in one branch only, the drop flag covers the other
+    p = make("maybe");
+    if len(label) > 3 {
+        n = p.note;
+        print(n);
+    }
+    return 0;
+}

@@ -479,7 +479,7 @@ static void test_ownership(void) {
     expect_error("func f(c: bool) { b = box(1); if c { d = b; } else { e = b; } g = *b; }", "use of moved value 'b'");
     expect_error("func f() { b = box(1); for i in 0..2 { c = b; } }", "'b' is moved inside a loop");
     expect_error("func f() { b = box(1); while true { c = b; } }", "'b' is moved inside a loop");
-    expect_error("struct P { b: Box[int] } p = P { b: box(1) }; c = p.b;", "cannot move Box[int] out of here, it owns memory");
+    expect_error("struct P { b: Box[int] } p = P { b: box(1) }; c = p.b;", "cannot move out of global 'p'");
     expect_error("bs = [box(1)]; c = bs[0];", "cannot move Box[int] out of here, it owns memory");
     expect_error("b = box(box(1)); c = *b;", "cannot move Box[int] out of here, it owns memory");
     expect_error("g = box(1); func f() { c = g; }", "cannot move out of global 'g'");
@@ -637,6 +637,19 @@ static void test_text(void) {
     expect_error("func f(s: str) { s.push(\"a\"); }", "no method 'push' in str");
 }
 
+static void test_field_move(void) {
+    const char *types = "struct I { s: String } struct O { i: I, t: String } ";
+    char source[512];
+    snprintf(source, sizeof(source), "%sfunc f(o: O) -> String { return o.i.s; }", types);
+    expect_ok(source);
+    snprintf(source, sizeof(source), "%sfunc f(o: O) -> String { s = o.t; return o.i.s; }", types);
+    expect_error(source, "use of moved value 'o'");
+    snprintf(source, sizeof(source), "%simpl O { func f(mut self) -> String { return self.t; } }", types);
+    expect_error(source, "cannot move out of 'self', it belongs to the caller");
+    snprintf(source, sizeof(source), "%sfunc f(v: Vec[O]) -> String { return v[0].t; }", types);
+    expect_error(source, "cannot move String out of here, it owns memory");
+}
+
 static void test_enum_equal(void) {
     expect_ok("enum K { A, B } func f(k: K) -> bool { return k == K.A || k != K.B; }");
     expect_error("enum S { A(int), B } func f(s: S) -> bool { return s == S.B; }", "operator not supported for S");
@@ -766,6 +779,7 @@ int main(void) {
     test_try();
     test_as_ptr();
     test_enum_equal();
+    test_field_move();
     test_loops_and_refs();
     test_io();
     test_stdlib();

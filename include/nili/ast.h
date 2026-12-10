@@ -179,6 +179,8 @@ struct AstExpr {
             // set by sema, the field index, or the variant for a variant without values like Shape.Empty
             uint32_t index;
             bool is_variant;
+            // set by sema when the field is moved out, which takes the whole variable
+            bool is_move;
         } field;
     } as;
 };
