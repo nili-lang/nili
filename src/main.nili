@@ -1,0 +1,48 @@
+// the compiler written in nili, it grows one stage at a time next to the c one
+import lexer.lexer;
+import lexer.token;
+
+// -t prints every token like the c compiler: line:column, the kind padded to 16, the text
+func tokenize(source: str) -> int {
+    mut lex = lexer.new(source);
+    while true {
+        t = lex.next();
+        mut out = to_string(t.line);
+        out.push(":");
+        out.push(to_string(t.column));
+        out.push(" ");
+        name = token.kind_name(t.kind);
+        out.push(name);
+        for i in len(name)..16 {
+            out.push(" ");
+        }
+        out.push(" ");
+        out.push(t.text);
+        print(out);
+        if t.kind == token.Kind.Error {
+            return 1;
+        }
+        if t.kind == token.Kind.Eof {
+            return 0;
+        }
+    }
+    return 0;
+}
+
+func main() -> int {
+    mode = arg(1);
+    if arg_count() != 3 || mode != "-t" {
+        print("usage: nili -t <file>");
+        return 1;
+    }
+    path = arg(2);
+    match read_file(path) {
+        Ok(source) => {
+            return tokenize(source);
+        }
+        Err(e) => {
+            print(e);
+            return 1;
+        }
+    }
+}

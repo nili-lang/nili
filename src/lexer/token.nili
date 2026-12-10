@@ -1,0 +1,158 @@
+// the kinds of tokens, in the same order as include/nili/token.h
+pub enum Kind {
+    Error,
+    Eof,
+    Identifier,
+    Integer,
+    Float,
+    String,
+    Char,
+    KwFunc,
+    KwIkwid,
+    KwMut,
+    KwIf,
+    KwElse,
+    KwReturn,
+    KwTrue,
+    KwFalse,
+    KwWhile,
+    KwBreak,
+    KwContinue,
+    KwFor,
+    KwIn,
+    KwStruct,
+    KwImpl,
+    KwEnum,
+    KwMatch,
+    KwDefer,
+    KwImport,
+    KwPub,
+    KwExtern,
+    TypeInt,
+    TypeUint,
+    TypeFloat,
+    TypeStr,
+    TypeBool,
+    TypeChar,
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    Equal,
+    EqualEqual,
+    BangEqual,
+    Less,
+    Greater,
+    LessEqual,
+    GreaterEqual,
+    PlusEqual,
+    MinusEqual,
+    StarEqual,
+    SlashEqual,
+    PercentEqual,
+    AndAnd,
+    Amp,
+    PipePipe,
+    Bang,
+    Question,
+    LeftBrace,
+    RightBrace,
+    LeftParen,
+    RightParen,
+    LeftBracket,
+    RightBracket,
+    Comma,
+    Colon,
+    Semicolon,
+    Arrow,
+    FatArrow,
+    Dot,
+    DotDot,
+    DotDotEqual,
+}
+
+pub struct Token {
+    kind: Kind,
+    // the bytes of the source it was read from
+    text: String,
+    line: int,
+    // in bytes from the start of the line, like the c lexer
+    column: int,
+}
+
+// the name -t prints
+pub func kind_name(kind: Kind) -> str {
+    match kind {
+        Kind.Error => { return "ERROR"; }
+        Kind.Eof => { return "EOF"; }
+        Kind.Identifier => { return "IDENTIFIER"; }
+        Kind.Integer => { return "INTEGER"; }
+        Kind.Float => { return "FLOAT"; }
+        Kind.String => { return "STRING"; }
+        Kind.Char => { return "CHAR"; }
+        Kind.KwFunc => { return "KW_FUNC"; }
+        Kind.KwIkwid => { return "KW_IKWID"; }
+        Kind.KwMut => { return "KW_MUT"; }
+        Kind.KwIf => { return "KW_IF"; }
+        Kind.KwElse => { return "KW_ELSE"; }
+        Kind.KwReturn => { return "KW_RETURN"; }
+        Kind.KwTrue => { return "KW_TRUE"; }
+        Kind.KwFalse => { return "KW_FALSE"; }
+        Kind.KwWhile => { return "KW_WHILE"; }
+        Kind.KwBreak => { return "KW_BREAK"; }
+        Kind.KwContinue => { return "KW_CONTINUE"; }
+        Kind.KwFor => { return "KW_FOR"; }
+        Kind.KwIn => { return "KW_IN"; }
+        Kind.KwStruct => { return "KW_STRUCT"; }
+        Kind.KwImpl => { return "KW_IMPL"; }
+        Kind.KwEnum => { return "KW_ENUM"; }
+        Kind.KwMatch => { return "KW_MATCH"; }
+        Kind.KwDefer => { return "KW_DEFER"; }
+        Kind.KwImport => { return "KW_IMPORT"; }
+        Kind.KwPub => { return "KW_PUB"; }
+        Kind.KwExtern => { return "KW_EXTERN"; }
+        Kind.TypeInt => { return "TYPE_INT"; }
+        Kind.TypeUint => { return "TYPE_UINT"; }
+        Kind.TypeFloat => { return "TYPE_FLOAT"; }
+        Kind.TypeStr => { return "TYPE_STR"; }
+        Kind.TypeBool => { return "TYPE_BOOL"; }
+        Kind.TypeChar => { return "TYPE_CHAR"; }
+        Kind.Plus => { return "PLUS"; }
+        Kind.Minus => { return "MINUS"; }
+        Kind.Star => { return "STAR"; }
+        Kind.Slash => { return "SLASH"; }
+        Kind.Percent => { return "PERCENT"; }
+        Kind.Equal => { return "EQUAL"; }
+        Kind.EqualEqual => { return "EQUAL_EQUAL"; }
+        Kind.BangEqual => { return "BANG_EQUAL"; }
+        Kind.Less => { return "LESS"; }
+        Kind.Greater => { return "GREATER"; }
+        Kind.LessEqual => { return "LESS_EQUAL"; }
+        Kind.GreaterEqual => { return "GREATER_EQUAL"; }
+        Kind.PlusEqual => { return "PLUS_EQUAL"; }
+        Kind.MinusEqual => { return "MINUS_EQUAL"; }
+        Kind.StarEqual => { return "STAR_EQUAL"; }
+        Kind.SlashEqual => { return "SLASH_EQUAL"; }
+        Kind.PercentEqual => { return "PERCENT_EQUAL"; }
+        Kind.AndAnd => { return "AND_AND"; }
+        Kind.Amp => { return "AMP"; }
+        Kind.PipePipe => { return "PIPE_PIPE"; }
+        Kind.Bang => { return "BANG"; }
+        Kind.Question => { return "QUESTION"; }
+        Kind.LeftBrace => { return "LEFT_BRACE"; }
+        Kind.RightBrace => { return "RIGHT_BRACE"; }
+        Kind.LeftParen => { return "LEFT_PAREN"; }
+        Kind.RightParen => { return "RIGHT_PAREN"; }
+        Kind.LeftBracket => { return "LEFT_BRACKET"; }
+        Kind.RightBracket => { return "RIGHT_BRACKET"; }
+        Kind.Comma => { return "COMMA"; }
+        Kind.Colon => { return "COLON"; }
+        Kind.Semicolon => { return "SEMICOLON"; }
+        Kind.Arrow => { return "ARROW"; }
+        Kind.FatArrow => { return "FAT_ARROW"; }
+        Kind.Dot => { return "DOT"; }
+        Kind.DotDot => { return "DOT_DOT"; }
+        Kind.DotDotEqual => { return "DOT_DOT_EQUAL"; }
+    }
+}

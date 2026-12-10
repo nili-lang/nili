@@ -1,0 +1,382 @@
+// turns source text into tokens, the same ones src/lexer/lexer.c makes
+import lexer.token;
+
+pub struct Lexer {
+    cs: Vec[char],
+    pos: int,
+    line: int,
+    // counted in bytes like the c lexer, so a char moves it by its utf-8 width
+    column: int,
+}
+
+pub func new(source: str) -> Lexer {
+    return Lexer { cs: source.chars(), pos: 0, line: 1, column: 1 };
+}
+
+func width(c: char) -> int {
+    n = u32(c);
+    if n < 0x80 {
+        return 1;
+    }
+    if n < 0x800 {
+        return 2;
+    }
+    if n < 0x10000 {
+        return 3;
+    }
+    return 4;
+}
+
+func is_digit(c: char) -> bool {
+    return c >= '0' && c <= '9';
+}
+
+func is_alpha(c: char) -> bool {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+func is_word_char(c: char) -> bool {
+    return is_alpha(c) || is_digit(c) || c == '_';
+}
+
+// 99 for anything that is not a digit in any base
+func digit_value(c: char) -> int {
+    if is_digit(c) {
+        return int(u32(c) - u32('0'));
+    }
+    if c >= 'a' && c <= 'f' {
+        return int(u32(c) - u32('a')) + 10;
+    }
+    if c >= 'A' && c <= 'F' {
+        return int(u32(c) - u32('A')) + 10;
+    }
+    return 99;
+}
+
+func keyword(text: str) -> token.Kind {
+    if text == "func" { return token.Kind.KwFunc; }
+    if text == "ikwid" { return token.Kind.KwIkwid; }
+    if text == "mut" { return token.Kind.KwMut; }
+    if text == "if" { return token.Kind.KwIf; }
+    if text == "else" { return token.Kind.KwElse; }
+    if text == "return" { return token.Kind.KwReturn; }
+    if text == "true" { return token.Kind.KwTrue; }
+    if text == "false" { return token.Kind.KwFalse; }
+    if text == "while" { return token.Kind.KwWhile; }
+    if text == "break" { return token.Kind.KwBreak; }
+    if text == "continue" { return token.Kind.KwContinue; }
+    if text == "for" { return token.Kind.KwFor; }
+    if text == "in" { return token.Kind.KwIn; }
+    if text == "struct" { return token.Kind.KwStruct; }
+    if text == "impl" { return token.Kind.KwImpl; }
+    if text == "enum" { return token.Kind.KwEnum; }
+    if text == "match" { return token.Kind.KwMatch; }
+    if text == "defer" { return token.Kind.KwDefer; }
+    if text == "import" { return token.Kind.KwImport; }
+    if text == "pub" { return token.Kind.KwPub; }
+    if text == "extern" { return token.Kind.KwExtern; }
+    if text == "int" { return token.Kind.TypeInt; }
+    if text == "uint" { return token.Kind.TypeUint; }
+    if text == "float" { return token.Kind.TypeFloat; }
+    if text == "str" { return token.Kind.TypeStr; }
+    if text == "bool" { return token.Kind.TypeBool; }
+    if text == "char" { return token.Kind.TypeChar; }
+    return token.Kind.Identifier;
+}
+
+impl Lexer {
+    // '\0' past the end, like the nul at the end of a c string
+    func peek_at(&self, ahead: int) -> char {
+        i = self.pos + ahead;
+        if i >= len(self.cs) {
+            return '\0';
+        }
+        return self.cs[i];
+    }
+
+    func peek(&self) -> char {
+        return self.peek_at(0);
+    }
+
+    func advance(mut self) {
+        c = self.cs[self.pos];
+        self.pos += 1;
+        if c == '\n' {
+            self.line += 1;
+            self.column = 1;
+        } else {
+            self.column += width(c);
+        }
+    }
+
+    func eat(mut self, expected: char) -> bool {
+        if self.peek() != expected {
+            return false;
+        }
+        self.advance();
+        return true;
+    }
+
+    func text(&self, start: int, end: int) -> String {
+        mut text = String.new();
+        for i in start..end {
+            text.push_char(self.cs[i]);
+        }
+        return text;
+    }
+
+    func make(&self, kind: token.Kind, start: int, line: int, column: int) -> token.Token {
+        return token.Token { kind: kind, text: self.text(start, self.pos), line: line, column: column };
+    }
+
+    // how many chars from..to holds once escapes are read, -1 when an escape is bad
+    func literal_chars(&self, from: int, to: int) -> int {
+        mut count = 0;
+        mut i = from;
+        while i < to {
+            if self.cs[i] != '\\' {
+                i += 1;
+            } else {
+                used = self.escape(i, to);
+                if used == 0 {
+                    return -1;
+                }
+                i += used;
+            }
+            count += 1;
+        }
+        return count;
+    }
+
+    // the chars the escape at i takes, 0 when it is bad
+    func escape(&self, i: int, to: int) -> int {
+        if to - i < 2 {
+            return 0;
+        }
+        c = self.cs[i + 1];
+        if c == 'n' || c == 't' || c == 'r' || c == '0' || c == '\'' || c == '"' || c == '\\' {
+            return 2;
+        }
+        // \u{1f600} takes one to six hex digits
+        if c != 'u' || to - i < 4 || self.cs[i + 2] != '{' {
+            return 0;
+        }
+        mut value = 0;
+        mut j = i + 3;
+        while j < to && self.cs[j] != '}' {
+            digit = digit_value(self.cs[j]);
+            if digit > 15 || j - (i + 3) >= 6 {
+                return 0;
+            }
+            value = value * 16 + digit;
+            j += 1;
+        }
+        scalar = value <= 0x10FFFF && (value < 0xD800 || value > 0xDFFF);
+        if j >= to || j == i + 3 || !scalar {
+            return 0;
+        }
+        return j + 1 - i;
+    }
+
+    // digits of the base with single underscores between them, false if there were none
+    func digits(mut self, base: int) -> bool {
+        if digit_value(self.peek()) >= base {
+            return false;
+        }
+        while digit_value(self.peek()) < base || (self.peek() == '_' && digit_value(self.peek_at(1)) < base) {
+            self.advance();
+        }
+        return true;
+    }
+
+    func number(mut self) -> token.Token {
+        start = self.pos;
+        line = self.line;
+        column = self.column;
+        mut kind = token.Kind.Integer;
+        mut ok = true;
+
+        prefix = self.peek_at(1);
+        if self.peek() == '0' && (prefix == 'x' || prefix == 'b' || prefix == 'o') {
+            self.advance();
+            self.advance();
+            mut base = 8;
+            if prefix == 'x' {
+                base = 16;
+            }
+            if prefix == 'b' {
+                base = 2;
+            }
+            ok = self.digits(base);
+        } else {
+            self.digits(10);
+            if self.peek() == '.' && is_digit(self.peek_at(1)) {
+                self.advance();
+                self.digits(10);
+                kind = token.Kind.Float;
+            }
+            if self.peek() == 'e' || self.peek() == 'E' {
+                self.advance();
+                if self.peek() == '+' || self.peek() == '-' {
+                    self.advance();
+                }
+                ok = self.digits(10);
+                kind = token.Kind.Float;
+            }
+        }
+
+        // things like 12abc or 1__0 are one bad token, not a number and a name
+        while is_word_char(self.peek()) {
+            self.advance();
+            ok = false;
+        }
+        if !ok {
+            kind = token.Kind.Error;
+        }
+        return self.make(kind, start, line, column);
+    }
+
+    func char_literal(mut self) -> token.Token {
+        start = self.pos;
+        line = self.line;
+        column = self.column;
+        self.advance();
+        while self.peek() != '\'' && self.peek() != '\n' && self.peek() != '\0' {
+            if self.peek() == '\\' && self.peek_at(1) != '\0' {
+                self.advance();
+            }
+            self.advance();
+        }
+        closed = self.eat('\'');
+        if !closed || self.literal_chars(start + 1, self.pos - 1) != 1 {
+            return self.make(token.Kind.Error, start, line, column);
+        }
+        return self.make(token.Kind.Char, start, line, column);
+    }
+
+    func string_literal(mut self) -> token.Token {
+        start = self.pos;
+        line = self.line;
+        column = self.column;
+        self.advance();
+        while self.peek() != '"' && self.peek() != '\0' {
+            if self.peek() == '\\' {
+                self.advance();
+                if self.peek() == '\0' {
+                    break;
+                }
+            }
+            self.advance();
+        }
+        if self.peek() == '\0' {
+            return self.make(token.Kind.Error, start, line, column);
+        }
+        self.advance();
+        if self.literal_chars(start + 1, self.pos - 1) < 0 {
+            return self.make(token.Kind.Error, start, line, column);
+        }
+        return self.make(token.Kind.String, start, line, column);
+    }
+
+    // the one char token, or the two char one when the next char is second
+    func either(mut self, second: char, long: token.Kind, short: token.Kind) -> token.Kind {
+        if self.eat(second) {
+            return long;
+        }
+        return short;
+    }
+
+    func next(mut self) -> token.Token {
+        while self.peek() == ' ' || self.peek() == '\t' || self.peek() == '\r' || self.peek() == '\n' {
+            self.advance();
+        }
+
+        start = self.pos;
+        line = self.line;
+        column = self.column;
+        c = self.peek();
+        if c == '\0' {
+            return self.make(token.Kind.Eof, start, line, column);
+        }
+        if is_alpha(c) || c == '_' {
+            while is_word_char(self.peek()) {
+                self.advance();
+            }
+            word = self.text(start, self.pos);
+            return self.make(keyword(word), start, line, column);
+        }
+        if is_digit(c) {
+            return self.number();
+        }
+        if c == '"' {
+            return self.string_literal();
+        }
+        if c == '\'' {
+            return self.char_literal();
+        }
+
+        self.advance();
+        mut kind = token.Kind.Error;
+        if c == '+' {
+            kind = self.either('=', token.Kind.PlusEqual, token.Kind.Plus);
+        } else if c == '-' {
+            kind = self.either('=', token.Kind.MinusEqual, token.Kind.Minus);
+            if kind == token.Kind.Minus && self.eat('>') {
+                kind = token.Kind.Arrow;
+            }
+        } else if c == '*' {
+            kind = self.either('=', token.Kind.StarEqual, token.Kind.Star);
+        } else if c == '/' {
+            if self.eat('/') {
+                while self.peek() != '\n' && self.peek() != '\0' {
+                    self.advance();
+                }
+                return self.next();
+            }
+            kind = self.either('=', token.Kind.SlashEqual, token.Kind.Slash);
+        } else if c == '%' {
+            kind = self.either('=', token.Kind.PercentEqual, token.Kind.Percent);
+        } else if c == '=' {
+            kind = self.either('=', token.Kind.EqualEqual, token.Kind.Equal);
+            if kind == token.Kind.Equal && self.eat('>') {
+                kind = token.Kind.FatArrow;
+            }
+        } else if c == '!' {
+            kind = self.either('=', token.Kind.BangEqual, token.Kind.Bang);
+        } else if c == '&' {
+            kind = self.either('&', token.Kind.AndAnd, token.Kind.Amp);
+        } else if c == '|' {
+            kind = self.either('|', token.Kind.PipePipe, token.Kind.Error);
+        } else if c == '<' {
+            kind = self.either('=', token.Kind.LessEqual, token.Kind.Less);
+        } else if c == '>' {
+            kind = self.either('=', token.Kind.GreaterEqual, token.Kind.Greater);
+        } else if c == '{' {
+            kind = token.Kind.LeftBrace;
+        } else if c == '}' {
+            kind = token.Kind.RightBrace;
+        } else if c == '(' {
+            kind = token.Kind.LeftParen;
+        } else if c == ')' {
+            kind = token.Kind.RightParen;
+        } else if c == '[' {
+            kind = token.Kind.LeftBracket;
+        } else if c == ']' {
+            kind = token.Kind.RightBracket;
+        } else if c == ',' {
+            kind = token.Kind.Comma;
+        } else if c == ':' {
+            kind = token.Kind.Colon;
+        } else if c == ';' {
+            kind = token.Kind.Semicolon;
+        } else if c == '?' {
+            kind = token.Kind.Question;
+        } else if c == '.' {
+            kind = token.Kind.Dot;
+            if self.eat('.') {
+                kind = self.either('=', token.Kind.DotDotEqual, token.Kind.DotDot);
+            }
+        }
+        return self.make(kind, start, line, column);
+    }
+}

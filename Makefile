@@ -42,6 +42,9 @@ CODEGEN_SRC = \
 RUNTIME_INC = build/runtime.inc
 
 TARGET = build/nili
+# the compiler written in nili, built by the c one
+STAGE1 = build/nili-stage1
+STAGE1_SRC = $(shell find src -name '*.nili')
 TEST_LEXER = build/test_lexer
 TEST_PARSER = build/test_parser
 TEST_SEMA = build/test_sema
@@ -58,12 +61,16 @@ $(RUNTIME_INC): runtime/runtime.c
 	mkdir -p build
 	awk '{ gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); print "\"" $$0 "\\n\"" }' runtime/runtime.c > $(RUNTIME_INC)
 
-test: $(TARGET) $(TEST_LEXER) $(TEST_PARSER) $(TEST_SEMA) $(TEST_IR)
+$(STAGE1): $(TARGET) $(STAGE1_SRC)
+	./$(TARGET) build src/main.nili -o $(STAGE1)
+
+test: $(TARGET) $(STAGE1) $(TEST_LEXER) $(TEST_PARSER) $(TEST_SEMA) $(TEST_IR)
 	./$(TEST_LEXER)
 	./$(TEST_PARSER)
 	./$(TEST_SEMA)
 	./$(TEST_IR)
 	sh tests/run.sh $(TARGET)
+	sh tests/stage1.sh $(TARGET) $(STAGE1)
 
 $(TEST_LEXER): tests/lexer/test_lexer.c $(LEXER_SRC)
 	mkdir -p build
@@ -82,6 +89,6 @@ $(TEST_IR): tests/ir/test_ir.c $(LEXER_SRC) $(PARSER_SRC) $(SEMA_SRC) $(IR_SRC)
 	$(CC) $(CFLAGS) $(INCLUDES) tests/ir/test_ir.c $(LEXER_SRC) $(PARSER_SRC) $(SEMA_SRC) $(IR_SRC) -o $(TEST_IR)
 
 clean:
-	rm -f $(TARGET) $(RUNTIME_INC) $(TEST_LEXER) $(TEST_PARSER) $(TEST_SEMA) $(TEST_IR)
+	rm -f $(TARGET) $(STAGE1) $(RUNTIME_INC) $(TEST_LEXER) $(TEST_PARSER) $(TEST_SEMA) $(TEST_IR)
 
 .PHONY: all test clean
