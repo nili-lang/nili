@@ -1,6 +1,7 @@
 // mkstemps is not posix, glibc hides it without this
 #define _DEFAULT_SOURCE
 
+#include <errno.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,8 +18,9 @@
 static char *read_file(const char *path) {
     FILE *file = fopen(path, "rb");
 
+    // the same words the runtime uses, so both compilers and nili programs say it alike
     if (!file) {
-        perror(path);
+        fprintf(stderr, "cannot open %s: %s\n", path, strerror(errno));
         return NULL;
     }
 
