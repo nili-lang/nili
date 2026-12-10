@@ -521,7 +521,16 @@ static void print_type_params(FILE *out, const Token *params, size_t count) {
         fputs("]", out);
 }
 
+// module. in front of a name from an imported file
+static void print_module(FILE *out, bool has_module, Token module) {
+    if (has_module) {
+        print_token(out, module);
+        fputc('.', out);
+    }
+}
+
 static void print_type(FILE *out, const AstType *type) {
+    print_module(out, type->has_module, type->module);
     switch (type->kind) {
         case AST_TYPE_NAME:
             print_token(out, type->name);
@@ -623,6 +632,7 @@ static void print_expr(FILE *out, const AstExpr *expr, int depth) {
 
         case AST_EXPR_STRUCT:
             fputs("struct ", out);
+            print_module(out, expr->as.struct_lit.has_module, expr->as.struct_lit.module);
             print_token(out, expr->as.struct_lit.name);
             fputc('\n', out);
             for (size_t i = 0; i < expr->as.struct_lit.count; i++) {
@@ -675,7 +685,7 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
             break;
 
         case AST_STMT_ENUM_DECL:
-            fputs("enum ", out);
+            fputs(stmt->as.enum_decl.is_pub ? "pub enum " : "enum ", out);
             print_token(out, stmt->as.enum_decl.name);
             print_type_params(out, stmt->as.enum_decl.type_params, stmt->as.enum_decl.type_param_count);
             fputc('\n', out);
@@ -700,6 +710,7 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
                 if (arm->is_wildcard) {
                     fputs("_", out);
                 } else {
+                    print_module(out, arm->has_module, arm->module);
                     if (arm->has_enum_name) {
                         print_token(out, arm->enum_name);
                         fputc('.', out);
@@ -727,7 +738,7 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
             break;
 
         case AST_STMT_STRUCT_DECL:
-            fputs("struct ", out);
+            fputs(stmt->as.struct_decl.is_pub ? "pub struct " : "struct ", out);
             print_token(out, stmt->as.struct_decl.name);
             print_type_params(out, stmt->as.struct_decl.type_params, stmt->as.struct_decl.type_param_count);
             fputc('\n', out);
@@ -741,6 +752,10 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
             break;
 
         case AST_STMT_FUNC_DECL:
+            if (stmt->as.func_decl.is_pub)
+                fputs("pub ", out);
+            if (stmt->as.func_decl.is_extern)
+                fputs("extern ", out);
             if (stmt->as.func_decl.is_ikwid)
                 fputs("ikwid ", out);
             fputs("func ", out);
@@ -748,7 +763,7 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
             print_type_params(out, stmt->as.func_decl.type_params, stmt->as.func_decl.type_param_count);
             fputc('(', out);
             if (stmt->as.func_decl.has_self)
-                fputs(stmt->as.func_decl.self_mutable ? "mut self" : "self", out);
+                fputs(stmt->as.func_decl.self_ref ? "&self" : stmt->as.func_decl.self_mutable ? "mut self" : "self", out);
             for (size_t i = 0; i < stmt->as.func_decl.param_count; i++) {
                 if (i > 0 || stmt->as.func_decl.has_self)
                     fputs(", ", out);
@@ -762,7 +777,9 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
                 print_type(out, stmt->as.func_decl.return_type);
             }
             fputc('\n', out);
-            print_stmt(out, stmt->as.func_decl.body, depth + 1);
+            // an extern func has no body
+            if (stmt->as.func_decl.body)
+                print_stmt(out, stmt->as.func_decl.body, depth + 1);
             break;
 
         case AST_STMT_IF:
