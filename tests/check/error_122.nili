@@ -1,1 +1,1 @@
-func f() { while true { x = 1; } print(x); }
+func f() -> int { return "a"; }

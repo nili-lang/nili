@@ -1,1 +1,1 @@
-ok = 1 & true;
+func f() { while true { x = 1; } print(x); }

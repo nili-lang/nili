@@ -86,11 +86,13 @@ pub struct Arm {
 
 pub enum Stmt {
     // is pub, is mut, name token, type, value
-    Var(bool, bool, int, int, int),
+    // is pub, is mut, name, type, value, align number token or -1
+    Var(bool, bool, int, int, int, int),
     // into funcs
     Func(int),
     // is pub, name token, type params start, count, then name token and type pairs: start, count of pairs
-    Struct(bool, int, int, int, int, int),
+    // is pub, name, type params start, count, fields start, count, packed
+    Struct(bool, int, int, int, int, int, bool),
     // name token, type params start, count, method stmts start, count
     Impl(int, int, int, int, int),
     // is pub, name token, type params start, count, variants start, count
@@ -443,7 +445,7 @@ impl Printer {
     func stmt(mut self, t: &Tree, at: int, depth: int) {
         self.indent(depth);
         match t.stmts[at] {
-            Stmt.Var(is_pub, is_mut, name, type_at, value) => {
+            Stmt.Var(is_pub, is_mut, name, type_at, value, align_tok) => {
                 if is_pub {
                     self.out.push("pub ");
                 }
@@ -456,6 +458,10 @@ impl Printer {
                 if type_at >= 0 {
                     self.out.push(": ");
                     self.type_node(t, type_at);
+                }
+                if align_tok >= 0 {
+                    self.out.push(" align ");
+                    self.tok(t, align_tok);
                 }
                 self.out.push("\n");
                 self.expr(t, value, depth + 1);
@@ -502,13 +508,16 @@ impl Printer {
                     self.stmt(t, t.lists[start + i], depth + 1);
                 }
             }
-            Stmt.Struct(is_pub, name, tp, tp_count, start, count) => {
+            Stmt.Struct(is_pub, name, tp, tp_count, start, count, is_packed) => {
                 if is_pub {
                     self.out.push("pub ");
                 }
                 self.out.push("struct ");
                 self.tok(t, name);
                 self.type_params(t, tp, tp_count);
+                if is_packed {
+                    self.out.push(" packed");
+                }
                 self.out.push("\n");
                 for i in 0..count {
                     self.indent(depth + 1);

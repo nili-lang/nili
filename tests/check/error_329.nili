@@ -1,1 +1,1 @@
-func f() { s = String.new(); t: str = s; }
+func f() -> int { defer { return 1; } return 0; }

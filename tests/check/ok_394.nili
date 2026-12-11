@@ -1,1 +1,1 @@
-func f(s: str) -> int { return len(s); } func g(s: str) -> int { return f(s); } func h() { s = String.from("a"); f(s); g(&s); f(s.clone()); print(s); }
+struct S { v: Vec[int] } impl S { func n(&self) -> int { return len(self.v); } } func f() { s = S { v: Vec.new() }; a = s.n(); b = s.n(); }

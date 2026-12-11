@@ -1,1 +1,1 @@
-func f(p: *u32) { p.write(1); }
+struct P { x: u8 } struct A packed { p: P }

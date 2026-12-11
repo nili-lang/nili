@@ -1,1 +1,1 @@
-func f() { if true { continue; } }
+func f() { return 1; }

@@ -1,1 +1,1 @@
-func f() -> Option[int] { return Some(1); } func g() -> Option[bool] { x: int = f()?; return Some(x > 0); }
+func f(v: &Vec[int], s: &String) { for x in v { y = x + 1; } for c in s { d = c; } for b in [true] { } }

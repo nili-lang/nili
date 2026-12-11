@@ -1,1 +1,1 @@
-func f() { mut m: Map[String, int] = Map.new(); m.insert(String.from("a"), 1); m["a"] += 1; b = m.contains("a") && m.get("a").is_some(); r = m.remove("a"); k: Vec[String] = m.keys(); n = len(m); }
+enum K { A, B } func f(k: K) -> bool { return k == K.A || k != K.B; }

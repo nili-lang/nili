@@ -1,1 +1,1 @@
-func f() { b = box(1); while true { c = b; } }
+func f() { } a = Some(f());

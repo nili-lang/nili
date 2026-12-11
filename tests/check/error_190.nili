@@ -1,1 +1,1 @@
-func f() { if true { x = 1; } print(x); }
+func f() { for i in 0.0..1.0 { } }

@@ -358,7 +358,10 @@ void ir_module_print(FILE *out, const IrModule *module) {
     for (size_t i = 0; i < module->global_count; i++) {
         fputs("global @", out);
         print_slot_name(out, module->globals[i]);
-        fprintf(out, ": %s\n", type_name(module->globals[i].type));
+        fprintf(out, ": %s", type_name(module->globals[i].type));
+        if (module->globals[i].align > 0)
+            fprintf(out, " align %u", module->globals[i].align);
+        fputc('\n', out);
     }
 
     for (size_t i = 0; i < module->func_count; i++) {

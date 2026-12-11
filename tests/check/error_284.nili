@@ -1,1 +1,1 @@
-b = box(1); c = b == b;
+func f(c: bool) { b = box(1); if c { d = b; } else { e = b; } g = *b; }

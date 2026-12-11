@@ -63,6 +63,8 @@ pub struct Info {
     variant_names: Vec[String],
     variant_starts: Vec[int],
     variant_sizes: Vec[int],
+    // a packed struct has no padding, its fields can sit on any byte
+    is_packed: bool,
 }
 
 pub struct Types {
@@ -90,6 +92,7 @@ func info_of(kind: Kind, name: String) -> Info {
         variant_names: Vec.new(),
         variant_starts: Vec.new(),
         variant_sizes: Vec.new(),
+        is_packed: false,
     };
 }
 

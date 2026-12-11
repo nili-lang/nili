@@ -1,1 +1,1 @@
-p = ptr_from(0xb8000);
+t: u8 align(3) = 0;

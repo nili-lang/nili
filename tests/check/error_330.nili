@@ -1,1 +1,1 @@
-func f() { b = true < false; }
+func f() { for i in 0..2 { defer { break; } } }

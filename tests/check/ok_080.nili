@@ -1,1 +1,1 @@
-func f() -> uint { return 1; }
+extern func abs2(x: i32) -> i32; ikwid func f() -> i32 { return abs2(1); } func g() { x = f(); }

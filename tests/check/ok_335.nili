@@ -1,1 +1,1 @@
-func none[T]() -> Option[T] { return None; } func f() { x: Option[int] = none(); }
+func f() -> Option[int] { s = String.new(); return s.find("a"); }

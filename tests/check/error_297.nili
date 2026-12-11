@@ -1,1 +1,1 @@
-func f(n: &int) { m = n; }
+b = box(1); c = b == b;

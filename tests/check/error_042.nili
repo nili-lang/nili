@@ -1,1 +1,1 @@
-func f(p: *u8) { p.poke(); }
+struct A packed { t: [u8; 4] } func f() { a = A { t: [0; 4] }; s = a.t[0..2]; }

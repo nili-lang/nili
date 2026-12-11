@@ -963,7 +963,7 @@ impl Sema {
             ast.Stmt.Func(f) => {
                 return self.tree.funcs[f].type_params;
             }
-            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count) => {
+            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count, is_packed) => {
                 return tp;
             }
             ast.Stmt.Enum(is_pub, name, tp, tp_count, variants, count) => {
@@ -980,7 +980,7 @@ impl Sema {
             ast.Stmt.Func(f) => {
                 return self.tree.funcs[f].type_param_count;
             }
-            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count) => {
+            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count, is_packed) => {
                 return tp_count;
             }
             ast.Stmt.Enum(is_pub, name, tp, tp_count, variants, count) => {
@@ -1006,7 +1006,7 @@ impl Sema {
 
     func type_decl_name(&self, s: int) -> int {
         match self.tree.stmts[s] {
-            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count) => {
+            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count, is_packed) => {
                 return name;
             }
             ast.Stmt.Enum(is_pub, name, tp, tp_count, variants, count) => {
@@ -1018,9 +1018,81 @@ impl Sema {
         }
     }
 
+    func check_align(mut self, align_tok: int) -> bool {
+        mut ok = false;
+        match int_value(self.tree.toks[align_tok].text) {
+            Some(v) => {
+                ok = v > 0 && (v & (v - 1)) == 0 && v <= 1073741824;
+            }
+            None => {}
+        }
+        if !ok {
+            return self.fail_tok(align_tok, String.from("align needs a power of two up to 1073741824"));
+        }
+        return true;
+    }
+
+    func struct_packed(&self, s: int) -> bool {
+        match self.tree.stmts[s] {
+            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count, is_packed) => {
+                return is_packed;
+            }
+            _ => {
+                return false;
+            }
+        }
+    }
+
+    // what a packed struct can hold: nothing in it may need its own alignment or point back at it
+    func packable(&self, t: int) -> bool {
+        k = self.kind(t);
+        if k == type.Kind.Array {
+            return self.packable(self.elem(t));
+        }
+        if k == type.Kind.Ptr {
+            return true;
+        }
+        if k == type.Kind.Struct {
+            return self.types.infos[self.at(t)].is_packed;
+        }
+        return k == type.Kind.Basic && (is_numeric(t) || t == type.BOOL || t == type.CHAR);
+    }
+
+    // the packed struct a place reaches into, -1 for none. its fields may sit on any byte so nothing may point at them
+    func packed_owner(&self, e: int) -> int {
+        mut step = e;
+        while step >= 0 {
+            mut next = -1;
+            match self.tree.exprs[step] {
+                ast.Expr.Field(b, n) => {
+                    bt = self.ty(b);
+                    if self.kind(bt) == type.Kind.Struct && self.types.infos[self.at(bt)].is_packed {
+                        return bt;
+                    }
+                    next = b;
+                }
+                ast.Expr.Index(b, i) => {
+                    next = b;
+                }
+                _ => {}
+            }
+            step = next;
+        }
+        return -1;
+    }
+
+    func not_in_packed(mut self, place: int, what: str) -> bool {
+        packed = self.packed_owner(place);
+        if packed < 0 {
+            return true;
+        }
+        self.fail_expr(place, f2("cannot ", what, " inside packed struct ", self.tname(packed), ", its fields may sit on any byte"));
+        return self.help(String.from("copy the value out into a variable first"));
+    }
+
     func is_struct_decl(&self, s: int) -> bool {
         match self.tree.stmts[s] {
-            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count) => {
+            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count, is_packed) => {
                 return true;
             }
             _ => {
@@ -1445,8 +1517,8 @@ impl Sema {
         at = self.tree.stmt_at[s];
         mut copy = self.tree.stmts[s];
         match self.tree.stmts[s] {
-            ast.Stmt.Var(is_pub, is_mut, name, t, value) => {
-                copy = ast.Stmt.Var(is_pub, is_mut, name, t, self.clone_expr(value));
+            ast.Stmt.Var(is_pub, is_mut, name, t, value, align_tok) => {
+                copy = ast.Stmt.Var(is_pub, is_mut, name, t, self.clone_expr(value), align_tok);
             }
             ast.Stmt.Func(f) => {
                 mut params: Vec[int] = Vec.new();
@@ -3101,7 +3173,8 @@ impl Sema {
     }
 
     func check_slice(mut self, scope: int, e: int, base: int, start: int, end: int) -> bool {
-        if !self.check_expr(scope, base, type.UNKNOWN) || !self.not_owned_temp(base) || !self.auto_deref(base) {
+        if !self.check_expr(scope, base, type.UNKNOWN) || !self.not_owned_temp(base) || !self.auto_deref(base) ||
+           !self.not_in_packed(base, "slice") {
             return false;
         }
         t = self.ty(base);
@@ -3159,7 +3232,7 @@ impl Sema {
         mut fields = 0;
         mut field_count = 0;
         match self.tree.stmts[origin] {
-            ast.Stmt.Struct(is_pub, name, tp, tp_count, s, c) => {
+            ast.Stmt.Struct(is_pub, name, tp, tp_count, s, c, is_packed) => {
                 fields = s;
                 field_count = c;
             }
@@ -3311,6 +3384,10 @@ impl Sema {
         if index < 0 {
             self.fail_tok(name, f2("no field '", self.text(name), "' in ", self.tname(t), ""));
             return self.suggest_field(t, name);
+        }
+        if through && self.types.infos[self.at(t)].is_packed {
+            self.fail_tok(name, f1("fields of packed struct ", self.tname(t), " cannot be reached through a pointer"));
+            return self.help(String.from("read or write the whole struct, its fields may sit on any byte"));
         }
         if through && base_checked {
             self.fail_tok(name, String.from("a field behind a pointer only changes through write"));
@@ -3606,6 +3683,9 @@ impl Sema {
         t = self.ty(operand);
         if t == type.FUNC || self.kind(t) == type.Kind.Ref {
             return self.fail_expr(operand, f1("cannot borrow ", self.tname(t), ""));
+        }
+        if !self.not_in_packed(operand, "borrow") {
+            return false;
         }
 
         // the callee could replace a global's box, so nothing inside one can be borrowed
@@ -4064,7 +4144,7 @@ impl Sema {
         at = self.tree.expr_at[value];
         line = self.tok_line(at);
         column = self.tok_column(at);
-        decl = self.add_stmt(ast.Stmt.Var(false, false, self.add_tok(token.Kind.Identifier, name, line, column), -1, value),
+        decl = self.add_stmt(ast.Stmt.Var(false, false, self.add_tok(token.Kind.Identifier, name, line, column), -1, value, -1),
                              self.tree.stmt_at[s], self.stmt_module[s]);
         parts.push(decl);
         ident = self.made_ident(name, line, column);
@@ -4092,7 +4172,7 @@ impl Sema {
             items = self.name_value(block, s, "for.items", items, &mut parts, current);
             ok = items >= 0;
         }
-        ok = ok && self.check_expr(block, items, type.UNKNOWN);
+        ok = ok && self.check_expr(block, items, type.UNKNOWN) && self.not_in_packed(items, "loop over an array");
 
         mut t = type.UNKNOWN;
         if ok {
@@ -4127,7 +4207,7 @@ impl Sema {
             end = self.add_expr(ast.Expr.Call(len_ident, self.add_list(&one), 1), self.tree.expr_at[len_ident]);
             index = self.made_ident("for.index", line, column);
             item = self.add_expr(ast.Expr.Index(again, index), self.tree.expr_at[index]);
-            decl = self.add_stmt(ast.Stmt.Var(false, false, var, -1, item), self.tree.stmt_at[s], self.stmt_module[s]);
+            decl = self.add_stmt(ast.Stmt.Var(false, false, var, -1, item, -1), self.tree.stmt_at[s], self.stmt_module[s]);
             mut inner: Vec[int] = Vec.new();
             inner.push(decl);
             inner.push(body);
@@ -4327,7 +4407,7 @@ impl Sema {
                 ast.Stmt.Func(f) => {
                     return self.fail_tok(self.tree.funcs[f].name, String.from("functions can only be declared at top level"));
                 }
-                ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, n) => {
+                ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, n, is_packed) => {
                     return self.fail_tok(name, String.from("structs can only be declared at top level"));
                 }
                 ast.Stmt.Enum(is_pub, name, tp, tp_count, variants, n) => {
@@ -4348,7 +4428,10 @@ impl Sema {
 
     func check_stmt(mut self, scope: int, s: int, current: int) -> bool {
         match self.tree.stmts[s] {
-            ast.Stmt.Var(is_pub, is_mut, name, type_at, value) => {
+            ast.Stmt.Var(is_pub, is_mut, name, type_at, value, align_tok) => {
+                if align_tok >= 0 && !self.check_align(align_tok) {
+                    return false;
+                }
                 return self.check_var_decl(scope, s, is_pub, is_mut, name, type_at, value);
             }
             ast.Stmt.Import(start, count) => {
@@ -4375,7 +4458,7 @@ impl Sema {
                 return true;
             }
             // declare_structs already did all the work
-            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count) => {
+            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count, is_packed) => {
                 return true;
             }
             ast.Stmt.Enum(is_pub, name, tp, tp_count, variants, count) => {
@@ -4547,7 +4630,7 @@ impl Sema {
         mut start = 0;
         mut count = 0;
         match self.tree.stmts[s] {
-            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, n) => {
+            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, n, is_packed) => {
                 start = fields;
                 count = n;
             }
@@ -4560,6 +4643,10 @@ impl Sema {
             ft = self.resolve_type(scope, self.list(start + 2 * i + 1));
             if ft == FAIL {
                 return false;
+            }
+            if self.struct_packed(s) && !self.packable(ft) {
+                return self.fail_tok(name, f1("a packed struct holds numbers, bool, char, pointers, arrays of them and packed structs, not ",
+                                              self.tname(ft), ""));
             }
             for j in 0..i {
                 if self.same(self.list(start + 2 * j), name) {
@@ -4626,7 +4713,7 @@ impl Sema {
 
     func type_decl_pub(&self, s: int) -> bool {
         match self.tree.stmts[s] {
-            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count) => {
+            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count, is_packed) => {
                 return is_pub;
             }
             ast.Stmt.Enum(is_pub, name, tp, tp_count, variants, count) => {
@@ -4650,6 +4737,9 @@ impl Sema {
                 mut sym = symbol(name, type.UNKNOWN);
                 sym.is_type = true;
                 sym.is_pub = self.type_decl_pub(s);
+                if self.is_template(s) && self.struct_packed(s) {
+                    return self.fail_tok(name, String.from("a packed struct cannot be generic"));
+                }
                 if self.is_template(s) {
                     if !self.distinct_type_params(self.tp_start(s), self.tp_count(s)) {
                         return false;
@@ -4665,6 +4755,9 @@ impl Sema {
                 }
                 if self.scope_add_symbol(globals, sym) < 0 {
                     return false;
+                }
+                if self.struct_packed(s) {
+                    self.types.infos[self.at(sym.ty)].is_packed = true;
                 }
                 struct_count += 1;
             }
@@ -4976,10 +5069,10 @@ impl Sema {
                     ast.Stmt.Impl(name, tp, tp_count, start, count) => {
                         independent = true;
                     }
-                    ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count) => {}
+                    ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count, is_packed) => {}
                     ast.Stmt.Enum(is_pub, name, tp, tp_count, variants, count) => {}
                     ast.Stmt.Import(start, count) => {}
-                    ast.Stmt.Var(is_pub, is_mut, name, type_at, value) => {}
+                    ast.Stmt.Var(is_pub, is_mut, name, type_at, value, align_tok) => {}
                     _ => {
                         declares = false;
                     }

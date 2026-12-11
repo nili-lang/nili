@@ -1,1 +1,1 @@
-p: *u16 = ptr_from(0xb8000); q = p.offset(80); n = uint(q) - uint(p);
+struct A packed { x: u8, y: u64 } struct B packed { a: A, t: [u16; 3], p: *u8, c: char, b: bool } n = size_of(B);

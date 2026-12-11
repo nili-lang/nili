@@ -1,1 +1,1 @@
-x = bool(1);
+x: char = "a";

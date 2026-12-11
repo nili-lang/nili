@@ -1,1 +1,1 @@
-struct P[T] { x: T } impl P { func f(self) {} }
+func f() { s = String.new(); s.nope(); }

@@ -1,1 +1,1 @@
-a: u8 = 1; b: u32 = 2; c = a << b;
+func f() { if true { continue; } }

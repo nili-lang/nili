@@ -1,0 +1,1 @@
+ikwid func f(p: *u8) { p.write(1, 2); }

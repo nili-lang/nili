@@ -1,1 +1,1 @@
-extern func k() -> int { }
+p = ptr_from(0xb8000);

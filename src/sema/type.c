@@ -354,6 +354,10 @@ bool type_set_variants(Type type, const Token *names, const uint32_t *sizes, siz
     return true;
 }
 
+void type_set_packed(Type type) {
+    compounds[type - TYPE_FIRST_COMPOUND]->is_packed = true;
+}
+
 bool type_set_fields(Type type, const Token *names, const Type *types, size_t count) {
     TypeInfo *info = compounds[type - TYPE_FIRST_COMPOUND];
     if (count == 0)

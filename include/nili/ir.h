@@ -165,6 +165,8 @@ typedef struct {
     // counts earlier slots with the same name so shadowed ones print apart
     uint32_t version;
     Type type;
+    // align(n) from the declaration, 0 for the type's own
+    uint32_t align;
 } IrSlot;
 
 typedef struct {

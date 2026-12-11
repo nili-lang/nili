@@ -1,1 +1,1 @@
-struct P { x: int, x: int }
+func f(xs: []int) { } f([1, 2]);

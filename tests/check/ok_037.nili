@@ -1,1 +1,1 @@
-func f(p: *u32) -> u32 { ikwid { p.write(p.read() | 1); return p.offset(1).read(); } }
+struct A packed { x: u8, y: u64 } func f() { mut a = A { x: 1, y: 2 }; a.y += 1; y = a.y; }

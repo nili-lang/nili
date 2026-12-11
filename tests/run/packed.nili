@@ -1,0 +1,21 @@
+// packed structs have no padding and align(n) puts a variable on a boundary
+struct Gdtr packed { limit: u16, base: u64 }
+struct Entry packed { low: u16, flags: u8, table: [u8; 3], inner: Gdtr }
+
+mut table: [u64; 4] align(4096) = [0; 4];
+
+func main() {
+    mut g = Gdtr { limit: 7, base: 0 };
+    g.base = 1234567890123;
+    g.limit += 1;
+    print(size_of(Gdtr), align_of(Gdtr), g.limit, g.base);
+
+    mut e = Entry { low: 1, flags: 2, table: [3, 4, 5], inner: g };
+    e.table[1] = 9;
+    e.inner.base += 1;
+    print(size_of(Entry), e.table[1], e.inner.base, e.inner.limit);
+
+    stack: [u8; 64] align(64) = [0; 64];
+    table[0] = 1;
+    print(table[0], stack[0]);
+}

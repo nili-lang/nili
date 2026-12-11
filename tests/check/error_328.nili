@@ -1,1 +1,1 @@
-func f() { s = String.new(); s.nope(); }
+defer print(1);

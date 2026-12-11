@@ -1,1 +1,1 @@
-func f() { b = box([1]); s = b[..]; }
+func add[T](a: T, b: T) -> T { return a + b; } func f() { add(true, false); }

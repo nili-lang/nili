@@ -1,1 +1,1 @@
-func take_u(u: uint) { } func main() { take_u(1); }
+extern func abs2(x: i32) -> i32; func f() { ikwid { x = abs2(1); } }

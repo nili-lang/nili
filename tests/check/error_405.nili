@@ -1,1 +1,1 @@
-func f() { mut m: Map[String, int] = Map.new(); m.insert("a", 1); }
+func f() -> Option[int] { return None; } func g() -> int { return f()?; }

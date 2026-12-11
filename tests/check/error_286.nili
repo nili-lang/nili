@@ -1,1 +1,1 @@
-func f() { o = Some(box(1)); match o { Some(b) => { } None => { } } match o { _ => { } } }
+func f() { b = box(1); while true { c = b; } }

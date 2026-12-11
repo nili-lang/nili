@@ -1,1 +1,1 @@
-func f(mut_m: Map[String, int]) { b = mut_m.contains(1); }
+func f() -> int { x = 1?; return x; }

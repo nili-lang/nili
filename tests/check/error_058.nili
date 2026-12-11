@@ -1,1 +1,1 @@
-extern func k() -> String { return String.new(); }
+func f(p: *u8) { q = p.offset(1.5); }

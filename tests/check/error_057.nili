@@ -1,1 +1,1 @@
-extern func k(s: str) { }
+ikwid func f(p: *u8) { p.write(300); }

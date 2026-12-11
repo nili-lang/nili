@@ -1,1 +1,1 @@
-func f(p: *u32) { q = p.x; }
+func f(p: *u8) { p.poke(); }

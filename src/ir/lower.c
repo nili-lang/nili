@@ -145,7 +145,7 @@ static bool declare_slot(Lowerer *lowerer, Token name, Type type, IrSlotRef *out
     if (!grow((void **)slots, capacity, *count, sizeof(IrSlot)))
         return false;
 
-    (*slots)[*count] = (IrSlot){name, slot_version(*slots, *count, name), type};
+    (*slots)[*count] = (IrSlot){name, slot_version(*slots, *count, name), type, 0};
     *out = (IrSlotRef){lowerer->scope_depth == 0, (uint32_t)(*count)++};
     return bind(lowerer, name, *out);
 }
@@ -158,7 +158,7 @@ static bool hidden_slot(Lowerer *lowerer, Type type, IrSlotRef *out) {
     if (!grow((void **)&func->slots, &func->slot_capacity, func->slot_count, sizeof(IrSlot)))
         return false;
 
-    func->slots[func->slot_count] = (IrSlot){name, slot_version(func->slots, func->slot_count, name), type};
+    func->slots[func->slot_count] = (IrSlot){name, slot_version(func->slots, func->slot_count, name), type, 0};
     *out = (IrSlotRef){false, (uint32_t)func->slot_count++};
     return true;
 }
@@ -1210,8 +1210,14 @@ static bool lower_var_decl(Lowerer *lowerer, const AstStmt *stmt) {
 
     // the value is lowered first so `mut x = x + 1` reads the outer x
     Type type = stmt->as.var_decl.resolved_type;
-    return declare_slot(lowerer, stmt->as.var_decl.name, type, &instr.slot) && emit(lowerer, instr) &&
-           own(lowerer, type);
+    if (!declare_slot(lowerer, stmt->as.var_decl.name, type, &instr.slot))
+        return false;
+    uint64_t align = 0;
+    if (stmt->as.var_decl.align.length > 0)
+        lexer_int_value(stmt->as.var_decl.align, &align);
+    IrSlot *slots = instr.slot.is_global ? lowerer->module->globals : current_func(lowerer)->slots;
+    slots[instr.slot.index].align = (uint32_t)align;
+    return emit(lowerer, instr) && own(lowerer, type);
 }
 
 static IrOp compound_op(TokenType op) {

@@ -1,1 +1,1 @@
-func f(a: f32) { b: float = a; }
+func f() { v = Vec.from([String.new()]); w = v.clone(); }

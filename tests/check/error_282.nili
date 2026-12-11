@@ -1,1 +1,1 @@
-x: Box[int, int] = box(1);
+func f() { b = box(1); c = b; d = b; }

@@ -1,1 +1,1 @@
-func f() { for x in 5 { } }
+func g(a: &mut Vec[int], b: &int) {} func f() { mut v = Vec.from([1]); g(&mut v, &v[0]); }

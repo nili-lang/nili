@@ -1,1 +1,1 @@
-func f() { p = arg(1); r = read_file(p); w: Result[int, String] = write_file(p, "x"); }
+func f(s: str) -> int { if len(s) > 0 { return f(s); } return 0; } func h() { s = String.new(); f(s); }

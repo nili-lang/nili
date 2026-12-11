@@ -1,1 +1,1 @@
-x: char = "a";
+ok = 1 & true;

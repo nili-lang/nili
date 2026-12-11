@@ -70,6 +70,9 @@ typedef struct {
     // maps
     Type key;
 
+    // a packed struct has no padding, its fields can sit on any byte
+    bool is_packed;
+
     // structs, and enums without the names. the names point into the source
     Token *field_names;
     Type *field_types;
@@ -116,6 +119,7 @@ bool type_owned(Type type);
 // the fields come later because they may name structs declared further down
 Type type_struct(Token name);
 bool type_set_fields(Type type, const Token *names, const Type *types, size_t count);
+void type_set_packed(Type type);
 
 // the same goes for enums. sizes holds how many values each variant has, types all of them in order
 Type type_enum(Token name);

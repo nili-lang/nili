@@ -1,1 +1,1 @@
-mut a = [1, 2]; a = [3, 4];
+func f() -> int { mut x = 0; x += 1; while false { } for i in 0..1 { break; } return x; }

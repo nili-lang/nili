@@ -1,1 +1,1 @@
-func f() { break; }
+return 1;

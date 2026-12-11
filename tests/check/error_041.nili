@@ -1,1 +1,1 @@
-ikwid func f(p: *String) -> String { return p.read(); }
+struct A packed { x: u8, y: u64 } func f() { a = A { x: 1, y: 2 }; r = &a.y; }

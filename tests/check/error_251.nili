@@ -1,1 +1,1 @@
-a = Ok(1);
+struct P { x: int } P = 1;

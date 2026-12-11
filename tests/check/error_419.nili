@@ -1,1 +1,1 @@
-func f(o: Option[int]) { a = o.unwrap_or("x"); }
+func f(m: Map[String, String]) { s = m["a"]; }

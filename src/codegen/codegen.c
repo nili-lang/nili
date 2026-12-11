@@ -53,6 +53,8 @@ typedef struct {
     LLVMValueRef func;
     LLVMValueRef *slots;
     LLVMValueRef *temps;
+    // addresses inside a packed struct, what goes through them may sit on any byte
+    bool *unaligned;
     LLVMBasicBlockRef *blocks;
 
     char *error;
@@ -92,7 +94,7 @@ static LLVMTypeRef struct_type(Codegen *gen, const TypeInfo *info) {
             fields[0] = LLVMInt64TypeInContext(gen->context);
         for (size_t i = 0; fields && i < info->field_count; i++)
             fields[i + skip] = llvm_type(gen, info->field_types[i]);
-        LLVMStructSetBody(type, fields, (unsigned)info->field_count + skip, false);
+        LLVMStructSetBody(type, fields, (unsigned)info->field_count + skip, info->is_packed);
         free(fields);
     }
 
@@ -1450,6 +1452,17 @@ static bool emit_call(Codegen *gen, const IrInstr *instr) {
     return true;
 }
 
+// align(n) only ever raises a variable above what its type needs
+static void raise_align(Codegen *gen, LLVMValueRef value, Type type, uint32_t align) {
+    LLVMTargetDataRef layout = LLVMGetModuleDataLayout(gen->module);
+    if (align > LLVMABIAlignmentOfType(layout, llvm_type(gen, type)))
+        LLVMSetAlignment(value, align);
+}
+
+static bool is_unaligned(Codegen *gen, IrOperand op) {
+    return op.kind == IR_OPERAND_TEMP && gen->unaligned[op.as.index];
+}
+
 static bool emit_instr(Codegen *gen, const IrFunction *func, const IrInstr *instr) {
     LLVMBuilderRef builder = gen->builder;
     LLVMValueRef a;
@@ -1514,10 +1527,13 @@ static bool emit_instr(Codegen *gen, const IrFunction *func, const IrInstr *inst
 
         case IR_INDEX:
             result = emit_index(gen, instr, a, b);
+            gen->unaligned[instr->dst.as.index] = is_unaligned(gen, instr->a);
             break;
 
         case IR_READ:
             result = LLVMBuildLoad2(builder, llvm_type(gen, instr->dst.type), a, "");
+            if (is_unaligned(gen, instr->a))
+                LLVMSetAlignment(result, 1);
             break;
 
         // volatile so a device register is read and written each time the code says so
@@ -1549,13 +1565,17 @@ static bool emit_instr(Codegen *gen, const IrFunction *func, const IrInstr *inst
             result = LLVMBuildPtrToInt(builder, gen->funcs[instr->func], LLVMInt64TypeInContext(gen->context), "");
             break;
 
-        case IR_WRITE:
-            LLVMBuildStore(builder, b, a);
+        case IR_WRITE: {
+            LLVMValueRef store = LLVMBuildStore(builder, b, a);
+            if (is_unaligned(gen, instr->a))
+                LLVMSetAlignment(store, 1);
             break;
+        }
 
         case IR_FIELD:
             result = LLVMBuildStructGEP2(builder, llvm_type(gen, type_info(instr->a.type)->elem), a,
                                          (unsigned)instr->b.as.int_value, "");
+            gen->unaligned[instr->dst.as.index] = is_unaligned(gen, instr->a) || type_info(type_info(instr->a.type)->elem)->is_packed;
             break;
 
         case IR_ARRAY:
@@ -1652,8 +1672,9 @@ static bool emit_func(Codegen *gen, size_t index) {
 
     gen->slots = calloc(func->slot_count + 1, sizeof(LLVMValueRef));
     gen->temps = calloc(func->temp_count + 1, sizeof(LLVMValueRef));
+    gen->unaligned = calloc(func->temp_count + 1, sizeof(bool));
     gen->blocks = calloc(func->block_count + 1, sizeof(LLVMBasicBlockRef));
-    bool ok = gen->slots && gen->temps && gen->blocks;
+    bool ok = gen->slots && gen->temps && gen->unaligned && gen->blocks;
     if (!ok)
         fail(gen, "out of memory");
 
@@ -1663,8 +1684,10 @@ static bool emit_func(Codegen *gen, size_t index) {
     // every slot is an alloca in the entry block so mem2reg can turn them into registers
     if (ok) {
         LLVMPositionBuilderAtEnd(gen->builder, gen->blocks[0]);
-        for (size_t s = 0; s < func->slot_count; s++)
+        for (size_t s = 0; s < func->slot_count; s++) {
             gen->slots[s] = LLVMBuildAlloca(gen->builder, llvm_type(gen, func->slots[s].type), "");
+            raise_align(gen, gen->slots[s], func->slots[s].type, func->slots[s].align);
+        }
     }
 
     for (size_t b = 0; ok && b < func->block_count; b++) {
@@ -1675,6 +1698,7 @@ static bool emit_func(Codegen *gen, size_t index) {
 
     free(gen->slots);
     free(gen->temps);
+    free(gen->unaligned);
     free(gen->blocks);
     return ok;
 }
@@ -1744,6 +1768,7 @@ static bool declare_funcs(Codegen *gen) {
         gen->globals[i] = LLVMAddGlobal(gen->module, type, name);
         LLVMSetInitializer(gen->globals[i], LLVMConstNull(type));
         LLVMSetLinkage(gen->globals[i], LLVMInternalLinkage);
+        raise_align(gen, gen->globals[i], ir->globals[i].type, ir->globals[i].align);
         free(name);
     }
 

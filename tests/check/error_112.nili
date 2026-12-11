@@ -1,1 +1,1 @@
-if true { a = 1; } print(a);
+func f(a: int) { b: str = a; }

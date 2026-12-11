@@ -1,1 +1,1 @@
-func add[T](a: T, b: T) -> T { return a + b; } func f() { add(true, false); }
+func none[T]() -> Option[T] { return None; } func f() { x = none(); }

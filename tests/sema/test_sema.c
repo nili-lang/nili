@@ -113,6 +113,33 @@ static void test_size_of(void) {
     expect_error("n: int = size_of(int);", "expected int, found uint");
 }
 
+static void test_packed(void) {
+    expect_ok("struct A packed { x: u8, y: u64 } struct B packed { a: A, t: [u16; 3], p: *u8, c: char, b: bool } n = size_of(B);");
+    expect_ok("struct A packed { x: u8, y: u64 } func f() { mut a = A { x: 1, y: 2 }; a.y += 1; y = a.y; }");
+    expect_error("struct A[T] packed { x: T }", "a packed struct cannot be generic");
+    expect_error("struct A packed { s: String }",
+                 "a packed struct holds numbers, bool, char, pointers, arrays of them and packed structs, not String");
+    expect_error("struct P { x: u8 } struct A packed { p: P }",
+                 "a packed struct holds numbers, bool, char, pointers, arrays of them and packed structs, not P");
+    expect_help("struct A packed { x: u8, y: u64 } func f() { a = A { x: 1, y: 2 }; r = &a.y; }",
+                "cannot borrow inside packed struct A, its fields may sit on any byte",
+                "copy the value out into a variable first");
+    expect_error("struct A packed { t: [u8; 4] } func f() { a = A { t: [0; 4] }; s = a.t[0..2]; }",
+                 "cannot slice inside packed struct A, its fields may sit on any byte");
+    expect_error("struct A packed { t: [u8; 4] } func f() { a = A { t: [0; 4] }; for x in a.t { } }",
+                 "cannot loop over an array inside packed struct A, its fields may sit on any byte");
+    expect_help("struct A packed { x: u8, y: u64 } func f(p: *A) { q = p.y; }",
+                "fields of packed struct A cannot be reached through a pointer",
+                "read or write the whole struct, its fields may sit on any byte");
+}
+
+static void test_align(void) {
+    expect_ok("mut t: [u64; 512] align(4096) = [0; 512]; func f() { s: [u8; 16] align(16) = [0; 16]; }");
+    expect_error("t: u8 align(3) = 0;", "align needs a power of two up to 1073741824");
+    expect_error("t: u8 align(0) = 0;", "align needs a power of two up to 1073741824");
+    expect_error("t: u8 align(2147483648) = 0;", "align needs a power of two up to 1073741824");
+}
+
 static void test_pointers(void) {
     expect_ok("p: *u16 = ptr_from(0xb8000); q = p.offset(80); n = uint(q) - uint(p);");
     expect_ok("func f(p: *u32) -> u32 { ikwid { p.write(p.read() | 1); return p.offset(1).read(); } }");
@@ -853,6 +880,8 @@ int main(void) {
     test_wrapping();
     test_size_of();
     test_pointers();
+    test_packed();
+    test_align();
     test_export();
     test_ikwid();
     test_help();

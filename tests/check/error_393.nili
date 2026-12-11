@@ -1,1 +1,1 @@
-func f() -> Result[int, int] { return Ok(1); } func g() -> Result[int, bool] { return Ok(f()?); }
+enum E { A(int) } func f(e: &mut E) { match e { E.A(n) => {} } }

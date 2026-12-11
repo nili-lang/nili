@@ -1,1 +1,1 @@
-func f(s: str) -> *u8 { return s.as_ptr(); }
+func id[T](x: T) -> T { return x; } a = uint(id);

@@ -279,6 +279,8 @@ struct AstStmt {
             bool is_assignment;
             Token name;
             AstType *type;
+            // name: T align(4096) = value, the number token, length 0 without one
+            Token align;
             AstExpr *value;
             // set by sema, the declared type or the one taken from the value
             Type resolved_type;
@@ -343,6 +345,8 @@ struct AstStmt {
             size_t type_param_count;
             AstField *fields;
             size_t count;
+            // struct Name packed { }, no padding between the fields
+            bool is_packed;
         } struct_decl;
 
         struct {

@@ -1,1 +1,1 @@
-func f() -> int { x = 1?; return x; }
+func f(v: Vec[String]) { for s in v { } }

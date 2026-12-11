@@ -787,15 +787,34 @@ static AstStmt *parse_block(Parser *parser) {
     return block;
 }
 
+static bool is_word_token(Token token, const char *word) {
+    return token.type == TOKEN_IDENTIFIER && token.length == strlen(word) && memcmp(token.start, word, token.length) == 0;
+}
+
+// align(4096) after a variable's type, for page tables and stacks the cpu wants on a boundary
+static bool parse_align(Parser *parser, Token *out) {
+    if (!is_word_token(parser->current, "align"))
+        return true;
+    advance_token(parser);
+    if (!consume(parser, TOKEN_LEFT_PAREN, "expected '(' after align") ||
+        !consume(parser, TOKEN_INTEGER, "expected a number in align(...)"))
+        return false;
+    *out = parser->previous;
+    return consume(parser, TOKEN_RIGHT_PAREN, "expected ')' after the alignment");
+}
+
 static AstStmt *parse_var_decl(Parser *parser, bool is_mutable, Token start_tok) {
     if (!consume(parser, TOKEN_IDENTIFIER, "expected variable name"))
         return NULL;
 
     Token name = parser->previous;
     AstType *type = NULL;
+    Token align = {0};
 
-    if (match(parser, TOKEN_COLON) && !(type = parse_type(parser)))
+    if (match(parser, TOKEN_COLON) && (!(type = parse_type(parser)) || !parse_align(parser, &align))) {
+        ast_type_free(type);
         return NULL;
+    }
 
     AstExpr *value = NULL;
     if (consume(parser, TOKEN_EQUAL, "expected '=' in variable declaration"))
@@ -818,6 +837,7 @@ static AstStmt *parse_var_decl(Parser *parser, bool is_mutable, Token start_tok)
     stmt->as.var_decl.has_type = type != NULL;
     stmt->as.var_decl.name = name;
     stmt->as.var_decl.type = type;
+    stmt->as.var_decl.align = align;
     stmt->as.var_decl.value = value;
     return stmt;
 }
@@ -954,8 +974,13 @@ static AstStmt *parse_struct_decl(Parser *parser, Token start_tok) {
     Token name = parser->previous;
     Token *type_params;
     size_t type_param_count;
-    if (!parse_type_params(parser, &type_params, &type_param_count) ||
-        !consume(parser, TOKEN_LEFT_BRACE, "expected '{' after struct name")) {
+    if (!parse_type_params(parser, &type_params, &type_param_count))
+        return NULL;
+    // struct Gdtr packed { }, for layouts the hardware fixes
+    bool is_packed = is_word_token(parser->current, "packed");
+    if (is_packed)
+        advance_token(parser);
+    if (!consume(parser, TOKEN_LEFT_BRACE, "expected '{' after struct name")) {
         free(type_params);
         return NULL;
     }
@@ -994,6 +1019,7 @@ static AstStmt *parse_struct_decl(Parser *parser, Token start_tok) {
     stmt->as.struct_decl.type_param_count = type_param_count;
     stmt->as.struct_decl.fields = fields;
     stmt->as.struct_decl.count = count;
+    stmt->as.struct_decl.is_packed = is_packed;
     return stmt;
 
 fail:

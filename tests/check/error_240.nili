@@ -1,1 +1,1 @@
-func f() { struct P { x: int } }
+struct P { x: int } p = P { x: 1, x: 2 };

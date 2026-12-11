@@ -1,1 +1,1 @@
-struct P { x: int } extern func f(p: P);
+func f(x: &int) { v = Vec.from([x]); }

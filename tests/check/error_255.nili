@@ -1,1 +1,1 @@
-a: Option[int] = Some(1); b: Option[uint] = a;
+struct P { x: int } print(P { x: 1 });

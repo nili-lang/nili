@@ -1,1 +1,1 @@
-ikwid func f(p: *u8) { p.write(300); }
+struct A packed { x: u8, y: u64 } func f(p: *A) { q = p.y; }

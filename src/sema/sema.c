@@ -936,6 +936,7 @@ typedef enum {
 static bool check_place(Sema *sema, Scope *scope, AstExpr *target, PlaceUse use);
 static bool check_inner_place(Sema *sema, Scope *scope, AstExpr *base, PlaceUse use);
 static bool check_ref(Sema *sema, Scope *scope, AstExpr *expr);
+static bool not_in_packed(Sema *sema, const AstExpr *place, const char *what);
 static bool not_kept_ref(Sema *sema, const AstExpr *value);
 static bool auto_deref(Sema *sema, AstExpr **base);
 static bool take(Sema *sema, Scope *scope, AstExpr *value);
@@ -2275,6 +2276,8 @@ static bool check_slice(Sema *sema, Scope *scope, AstExpr *expr) {
     if (!auto_deref(sema, &expr->as.slice.base))
         return false;
     base = expr->as.slice.base;
+    if (!not_in_packed(sema, base, "slice"))
+        return false;
 
     if (!is_sequence(base->type)) {
         set_error(sema, expr->line, expr->column, "cannot slice %s", type_name(base->type));
@@ -2470,6 +2473,12 @@ static bool check_field(Sema *sema, Scope *scope, AstExpr *expr, bool base_check
     if (!find_field(info, name, &expr->as.field.index)) {
         set_error(sema, name.line, name.column, "no field '%.*s' in %s", (int)name.length, name.start, info->name);
         suggest_field(sema, info, name);
+        return false;
+    }
+    if (through && info->is_packed) {
+        set_error(sema, name.line, name.column, "fields of packed struct %s cannot be reached through a pointer",
+                  info->name);
+        set_help(sema, "read or write the whole struct, its fields may sit on any byte");
         return false;
     }
     if (through && base_checked) {
@@ -2741,6 +2750,28 @@ static bool not_kept_ref(Sema *sema, const AstExpr *value) {
     return false;
 }
 
+// the packed struct a place reaches into, its fields may sit on any byte so nothing may point at them
+static const TypeInfo *packed_owner(const AstExpr *expr) {
+    while (expr->kind == AST_EXPR_FIELD || expr->kind == AST_EXPR_INDEX) {
+        const AstExpr *base = expr->kind == AST_EXPR_FIELD ? expr->as.field.base : expr->as.index.base;
+        const TypeInfo *info = type_info(base->type);
+        if (expr->kind == AST_EXPR_FIELD && info && info->kind == TYPE_KIND_STRUCT && info->is_packed)
+            return info;
+        expr = base;
+    }
+    return NULL;
+}
+
+static bool not_in_packed(Sema *sema, const AstExpr *place, const char *what) {
+    const TypeInfo *packed = packed_owner(place);
+    if (!packed)
+        return true;
+    set_error(sema, place->line, place->column, "cannot %s inside packed struct %s, its fields may sit on any byte",
+              what, packed->name);
+    set_help(sema, "copy the value out into a variable first");
+    return false;
+}
+
 static bool check_ref(Sema *sema, Scope *scope, AstExpr *expr) {
     AstExpr *operand = expr->as.ref.operand;
     AstExprKind kind = operand->kind;
@@ -2758,6 +2789,8 @@ static bool check_ref(Sema *sema, Scope *scope, AstExpr *expr) {
         set_error(sema, operand->line, operand->column, "cannot borrow %s", type_name(operand->type));
         return false;
     }
+    if (!not_in_packed(sema, operand, "borrow"))
+        return false;
 
     // the callee could replace a global's box, so nothing inside one can be borrowed
     AstExpr *root = place_root(operand);
@@ -2904,6 +2937,14 @@ static bool check_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current_ret
 static bool is_template(const AstStmt *stmt);
 
 static bool check_var_decl(Sema *sema, Scope *scope, AstStmt *stmt) {
+    Token align = stmt->as.var_decl.align;
+    uint64_t bytes;
+    if (align.length > 0 && (!lexer_int_value(align, &bytes) || bytes == 0 || (bytes & (bytes - 1)) != 0 ||
+                             bytes > ((uint64_t)1 << 30))) {
+        set_error(sema, align.line, align.column, "align needs a power of two up to 1073741824");
+        return false;
+    }
+
     Token name = stmt->as.var_decl.name;
     AstExpr *value = stmt->as.var_decl.value;
 
@@ -3403,7 +3444,7 @@ static bool check_for_each(Sema *sema, Scope *scope, AstStmt *stmt, Type current
         items = NULL;
         ok = name_value(sema, &block, stmt, "for.items", value, parts, &count, &items, current_return);
     }
-    ok = ok && check_expr(sema, &block, items, TYPE_UNKNOWN);
+    ok = ok && check_expr(sema, &block, items, TYPE_UNKNOWN) && not_in_packed(sema, items, "loop over an array");
 
     Type type = ok ? items->type : TYPE_UNKNOWN;
     if (type_kind(type) == TYPE_KIND_REF)
@@ -3813,6 +3854,16 @@ static bool holds_itself(Type type, size_t depth) {
     return false;
 }
 
+// what a packed struct can hold: nothing in it may need its own alignment or point back at it
+static bool packable(Type type) {
+    const TypeInfo *info = type_info(type);
+    if (info && info->kind == TYPE_KIND_ARRAY)
+        return packable(info->elem);
+    if (info)
+        return info->kind == TYPE_KIND_PTR || (info->kind == TYPE_KIND_STRUCT && info->is_packed);
+    return is_numeric(type) || type == TYPE_BOOL || type == TYPE_CHAR;
+}
+
 static bool declare_struct_fields(Sema *sema, Scope *globals, const AstStmt *stmt, Type type) {
     size_t count = stmt->as.struct_decl.count;
     Token *names = malloc((count + 1) * sizeof(Token));
@@ -3824,6 +3875,12 @@ static bool declare_struct_fields(Sema *sema, Scope *globals, const AstStmt *stm
     for (size_t i = 0; ok && i < count; i++) {
         names[i] = stmt->as.struct_decl.fields[i].name;
         ok = resolve_type(sema, globals, stmt->as.struct_decl.fields[i].type, &types[i]);
+        if (ok && stmt->as.struct_decl.is_packed && !packable(types[i])) {
+            set_error(sema, names[i].line, names[i].column,
+                      "a packed struct holds numbers, bool, char, pointers, arrays of them and packed structs, not %s",
+                      type_name(types[i]));
+            ok = false;
+        }
 
         for (size_t j = 0; ok && j < i; j++) {
             if (same_name(names[j], names[i])) {
@@ -3927,6 +3984,11 @@ static bool declare_structs(Sema *sema, Scope *scopes, AstProgram *program) {
         bool is_pub = stmt->kind == AST_STMT_STRUCT_DECL ? stmt->as.struct_decl.is_pub : stmt->as.enum_decl.is_pub;
         sema->module = stmt->module;
         Token name = type_decl_name(stmt);
+        bool is_packed = stmt->kind == AST_STMT_STRUCT_DECL && stmt->as.struct_decl.is_packed;
+        if (is_template(stmt) && is_packed) {
+            set_error(sema, name.line, name.column, "a packed struct cannot be generic");
+            return false;
+        }
         if (is_template(stmt)) {
             size_t count;
             const Token *params = type_params_of(stmt, &count);
@@ -3949,6 +4011,8 @@ static bool declare_structs(Sema *sema, Scope *scopes, AstProgram *program) {
         }
         if (!scope_add_symbol(sema, globals, symbol))
             return false;
+        if (is_packed)
+            type_set_packed(type);
         struct_count++;
     }
 

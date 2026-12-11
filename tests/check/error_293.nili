@@ -1,1 +1,1 @@
-func f(n: &mut int) { } x = 1; f(&mut x);
+func f() { mut b = box(1); c = b; *b = 2; }

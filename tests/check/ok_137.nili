@@ -1,1 +1,1 @@
-mut u: uint = 1; u += 2; mut f = 1.5; f *= 2.0;
+func f(x: int) -> bool { return x > 0 && x < 10 || x == 42; }

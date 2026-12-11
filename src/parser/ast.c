@@ -706,6 +706,10 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
                 fputs(": ", out);
                 print_type(out, stmt->as.var_decl.type);
             }
+            if (stmt->as.var_decl.align.length > 0) {
+                fputs(" align ", out);
+                print_token(out, stmt->as.var_decl.align);
+            }
             fputc('\n', out);
             print_expr(out, stmt->as.var_decl.value, depth + 1);
             break;
@@ -767,6 +771,8 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
             fputs(stmt->as.struct_decl.is_pub ? "pub struct " : "struct ", out);
             print_token(out, stmt->as.struct_decl.name);
             print_type_params(out, stmt->as.struct_decl.type_params, stmt->as.struct_decl.type_param_count);
+            if (stmt->as.struct_decl.is_packed)
+                fputs(" packed", out);
             fputc('\n', out);
             for (size_t i = 0; i < stmt->as.struct_decl.count; i++) {
                 print_indent(out, depth + 1);

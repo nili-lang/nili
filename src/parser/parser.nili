@@ -441,13 +441,21 @@ impl Parser {
     func var_decl(mut self, is_mut: bool, start: int) -> Result[int, Fail] {
         name = self.expect(token.Kind.Identifier, "expected variable name")?;
         mut type_at = -1;
+        mut align_tok = -1;
         if self.eat(token.Kind.Colon) {
             type_at = self.parse_type()?;
+            // align(4096) after a variable's type, for page tables and stacks the cpu wants on a boundary
+            if self.check(token.Kind.Identifier) && self.tree.toks[self.pos].text == "align" {
+                self.advance();
+                self.expect(token.Kind.LeftParen, "expected '(' after align")?;
+                align_tok = self.expect(token.Kind.Integer, "expected a number in align(...)")?;
+                self.expect(token.Kind.RightParen, "expected ')' after the alignment")?;
+            }
         }
         self.expect(token.Kind.Equal, "expected '=' in variable declaration")?;
         value = self.expression()?;
         self.expect(token.Kind.Semicolon, "expected ';' after variable declaration")?;
-        return Ok(self.add_stmt(ast.Stmt.Var(false, is_mut, name, type_at, value), start));
+        return Ok(self.add_stmt(ast.Stmt.Var(false, is_mut, name, type_at, value, align_tok), start));
     }
 
     // a method may start with `self`, `mut self` or `&self`
@@ -518,6 +526,11 @@ impl Parser {
     func struct_decl(mut self, start: int) -> Result[int, Fail] {
         name = self.expect(token.Kind.Identifier, "expected struct name")?;
         tps = self.type_params()?;
+        // struct Gdtr packed { }, for layouts the hardware fixes
+        is_packed = self.check(token.Kind.Identifier) && self.tree.toks[self.pos].text == "packed";
+        if is_packed {
+            self.advance();
+        }
         self.expect(token.Kind.LeftBrace, "expected '{' after struct name")?;
         mut fields: Vec[int] = Vec.new();
         while !self.check(token.Kind.RightBrace) {
@@ -532,7 +545,7 @@ impl Parser {
         tp_count = len(tps);
         tp = self.list(tps);
         count = len(fields) / 2;
-        return Ok(self.add_stmt(ast.Stmt.Struct(false, name, tp, tp_count, self.list(fields), count), start));
+        return Ok(self.add_stmt(ast.Stmt.Struct(false, name, tp, tp_count, self.list(fields), count, is_packed), start));
     }
 
     func func_decl(mut self, is_ikwid: bool, is_method: bool, start: int) -> Result[int, Fail] {
@@ -859,14 +872,14 @@ impl Parser {
             ast.Stmt.Func(f) => {
                 self.tree.funcs[f].is_pub = true;
             }
-            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count) => {
-                self.tree.stmts[s] = ast.Stmt.Struct(true, name, tp, tp_count, fields, count);
+            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count, is_packed) => {
+                self.tree.stmts[s] = ast.Stmt.Struct(true, name, tp, tp_count, fields, count, is_packed);
             }
             ast.Stmt.Enum(is_pub, name, tp, tp_count, variants, count) => {
                 self.tree.stmts[s] = ast.Stmt.Enum(true, name, tp, tp_count, variants, count);
             }
-            ast.Stmt.Var(is_pub, is_mut, name, type_at, value) => {
-                self.tree.stmts[s] = ast.Stmt.Var(true, is_mut, name, type_at, value);
+            ast.Stmt.Var(is_pub, is_mut, name, type_at, value, align_tok) => {
+                self.tree.stmts[s] = ast.Stmt.Var(true, is_mut, name, type_at, value, align_tok);
             }
             _ => {
                 return Err(Fail { at: start, message: "only functions, structs, enums and variables can be pub" });

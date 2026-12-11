@@ -1,1 +1,0 @@
-func handler() { } extern func stub(); a = uint(handler); b = uint(stub);

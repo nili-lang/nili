@@ -1,1 +1,1 @@
-func f() { b = box(1); for i in 0..2 { c = b; } }
+a = Some(1); match a { Ok(x) => { } _ => { } }

@@ -1,1 +1,1 @@
-a = max(1);
+func f() { r = read_file(1); }

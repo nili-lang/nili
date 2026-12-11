@@ -1,1 +1,1 @@
-func f(r: Result[int, int]) { b = r.is_some(); }
+func f(mut_m: Map[String, int]) { b = mut_m.contains(1); }
