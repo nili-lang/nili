@@ -3230,7 +3230,7 @@ impl Sema {
         }
         if self.symbols[sym].moved {
             self.fail_tok(name, f1("use of moved value '", self.text(name), "'"));
-            return self.help(f1("it was moved away before, pass &", self.text(name), " to lend it instead or give it a new value first"));
+            return self.help(String.from("it was moved away before, give it a new value first or lend it with & where it moved"));
         }
         if self.defer_depth > 0 {
             self.symbols[sym].deferred = true;
@@ -3677,7 +3677,7 @@ impl Sema {
         if sym >= 0 && self.symbols[sym].moved {
             name = self.ident_tok(base);
             self.fail_tok(name, f1("use of moved value '", self.text(name), "'"));
-            return self.help(f1("it was moved away before, pass &", self.text(name), " to lend it instead or give it a new value first"));
+            return self.help(String.from("it was moved away before, give it a new value first or lend it with & where it moved"));
         }
         return true;
     }

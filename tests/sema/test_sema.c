@@ -62,7 +62,7 @@ static void test_help(void) {
     expect_help("struct P { name: int } func f(p: P) -> int { return p.nmae; }", "no field 'nmae' in P",
                 "did you mean 'name'?");
     expect_help("func f() { s = String.new(); t = s; u = s; }", "use of moved value 's'",
-                "it was moved away before, pass &s to lend it instead or give it a new value first");
+                "it was moved away before, give it a new value first or lend it with & where it moved");
     expect_help("func f() -> int { }", "missing return in function 'f'",
                 "every path has to end in a return, a loop never counts as one");
     expect_help("enum E { A, B } func f(e: E) { match e { E.A => { } } }", "match is missing variant 'B'",

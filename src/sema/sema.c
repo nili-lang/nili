@@ -2473,8 +2473,7 @@ static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
 
             if (symbol->moved) {
                 set_error(sema, name.line, name.column, "use of moved value '%.*s'", (int)name.length, name.start);
-                set_help(sema, "it was moved away before, pass &%.*s to lend it instead or give it a new value first",
-                         (int)name.length, name.start);
+                set_help(sema, "it was moved away before, give it a new value first or lend it with & where it moved");
                 return false;
             }
 
@@ -2881,8 +2880,7 @@ static bool check_inner_place(Sema *sema, Scope *scope, AstExpr *base, PlaceUse 
     if (symbol && symbol->moved) {
         Token name = base->as.ident.name;
         set_error(sema, name.line, name.column, "use of moved value '%.*s'", (int)name.length, name.start);
-        set_help(sema, "it was moved away before, pass &%.*s to lend it instead or give it a new value first",
-                 (int)name.length, name.start);
+        set_help(sema, "it was moved away before, give it a new value first or lend it with & where it moved");
         return false;
     }
     return true;
