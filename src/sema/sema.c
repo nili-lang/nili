@@ -41,6 +41,8 @@ typedef struct {
     bool *kept;
     // mut self: the caller's value, it can be changed but not moved away
     bool lent;
+    // parameters, loop variables and match bindings never change, the help for them says so
+    bool is_param;
 } Symbol;
 
 typedef struct Scope Scope;
@@ -53,6 +55,7 @@ struct Scope {
 };
 
 static void set_error(Sema *sema, uint32_t line, uint32_t column, const char *format, ...) {
+    sema->recorded = false;
     if (sema->had_error)
         return;
 
@@ -60,6 +63,7 @@ static void set_error(Sema *sema, uint32_t line, uint32_t column, const char *fo
     if (sema->error_count == SEMA_MAX_ERRORS)
         return;
 
+    sema->recorded = true;
     SemaError *error = &sema->errors[sema->error_count++];
     *error = (SemaError){.line = line, .column = column, .module = sema->module};
     va_list args;
@@ -73,6 +77,68 @@ static void set_error(Sema *sema, uint32_t line, uint32_t column, const char *fo
         sema->error_column = column;
         memcpy(sema->error_message, error->message, sizeof(sema->error_message));
     }
+}
+
+static bool is_self_name(Token name) {
+    return name.length == 4 && memcmp(name.start, "self", 4) == 0;
+}
+
+// how to fix the error set_error just made, nothing when that error was not kept
+static void set_help(Sema *sema, const char *format, ...) {
+    if (!sema->recorded)
+        return;
+    SemaError *error = &sema->errors[sema->error_count - 1];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(error->help, sizeof(error->help), format, args);
+    va_end(args);
+}
+
+// edits that turn a into b, names longer than 63 bytes are never close to anything
+static size_t distance(const char *a, size_t a_length, const char *b, size_t b_length) {
+    if (a_length > 63 || b_length > 63)
+        return 64;
+    size_t row[64];
+    for (size_t j = 0; j <= b_length; j++)
+        row[j] = j;
+    for (size_t i = 1; i <= a_length; i++) {
+        size_t diagonal = row[0];
+        row[0] = i;
+        for (size_t j = 1; j <= b_length; j++) {
+            size_t above = row[j];
+            size_t best = diagonal + (a[i - 1] != b[j - 1]);
+            if (above + 1 < best)
+                best = above + 1;
+            if (row[j - 1] + 1 < best)
+                best = row[j - 1] + 1;
+            row[j] = best;
+            diagonal = above;
+        }
+    }
+    return row[b_length];
+}
+
+// the closest of the candidates so far, it has to be within two edits and shorter than starting over
+typedef struct {
+    const char *best;
+    size_t length;
+    size_t distance;
+} Suggestion;
+
+static void consider(Suggestion *suggestion, Token name, const char *candidate, size_t length) {
+    if (memchr(candidate, '.', length))
+        return;
+    size_t d = distance(name.start, name.length, candidate, length);
+    if (d <= 2 && d < name.length && d < suggestion->distance) {
+        suggestion->best = candidate;
+        suggestion->length = length;
+        suggestion->distance = d;
+    }
+}
+
+static void suggest(Sema *sema, const Suggestion *suggestion) {
+    if (suggestion->best)
+        set_help(sema, "did you mean '%.*s'?", (int)suggestion->length, suggestion->best);
 }
 
 static bool is_numeric(Type type) {
@@ -112,6 +178,30 @@ static Symbol *lookup(Scope *scope, Token name) {
     }
 
     return NULL;
+}
+
+// the visible name closest to one that is not there, methods and names the compiler made left out
+static void suggest_name(Sema *sema, Scope *scope, Token name) {
+    Suggestion suggestion = {.distance = 3};
+    for (; scope; scope = scope->parent) {
+        for (size_t i = 0; i < scope->count; i++) {
+            const Symbol *symbol = &scope->symbols[i];
+            if (symbol->owner == TYPE_UNKNOWN)
+                consider(&suggestion, name, symbol->name.start, symbol->name.length);
+        }
+    }
+    suggest(sema, &suggestion);
+}
+
+// a variable that cannot change, and what to do instead
+static void immutable_help(Sema *sema, const Symbol *symbol) {
+    Token name = symbol->name;
+    if (symbol->is_param)
+        set_help(sema, "it cannot change, copy it into a mut variable first");
+    else if (is_self_name(name))
+        set_help(sema, "the method has to take mut self to change it");
+    else
+        set_help(sema, "declare it as `mut %.*s = ...` to change it", (int)name.length, name.start);
 }
 
 static Symbol *scope_push(Sema *sema, Scope *scope, Symbol symbol) {
@@ -858,6 +948,7 @@ static bool not_owned_temp(Sema *sema, const AstExpr *base) {
         return true;
 
     set_error(sema, base->line, base->column, "store this %s in a variable first, it owns memory", type_name(base->type));
+    set_help(sema, "give it a name first, like `value = ...;`, and use the name");
     return false;
 }
 
@@ -866,6 +957,7 @@ static bool unchecked(Sema *sema, const AstExpr *at, const char *what) {
     if (sema->ikwid_depth > 0)
         return true;
     set_error(sema, at->line, at->column, "%s needs ikwid { } or an ikwid func", what);
+    set_help(sema, "nili cannot check this, wrap it in ikwid { } once you know it is safe");
     return false;
 }
 
@@ -1579,6 +1671,12 @@ static bool check_borrows(Sema *sema, Scope *scope, AstExpr *expr, bool receiver
                                       ? "cannot borrow '%.*s' as mutable more than once in a call"
                                       : "cannot borrow '%.*s' as mutable while it is also borrowed";
             set_error(sema, b.at->line, b.at->column, message, (int)name.length, name.start);
+            if (a.kind == USE_MOVE || b.kind == USE_MOVE)
+                set_help(sema, "the call would still look at '%.*s' after it moved, lend it with & instead", (int)name.length,
+                         name.start);
+            else
+                set_help(sema, "one call can change '%.*s' or look at it, not both, copy what it reads into a variable first",
+                         (int)name.length, name.start);
             ok = false;
         }
     }
@@ -1699,6 +1797,7 @@ static bool check_lends(Sema *sema) {
         sema->had_error = false;
         set_error(sema, lend->line, lend->column, "'%.*s' is kept by the function, pass a str or make it take String",
                   (int)name.length, name.start);
+        set_help(sema, "the function keeps the str after it returns, a lent String would be freed under it");
         ok = false;
     }
     sema->had_error = !ok;
@@ -2104,6 +2203,14 @@ static bool check_slice(Sema *sema, Scope *scope, AstExpr *expr) {
     return slice_type(sema, expr->line, expr->column, type_info(base->type)->elem, &expr->type);
 }
 
+// the field of info closest to name
+static void suggest_field(Sema *sema, const TypeInfo *info, Token name) {
+    Suggestion suggestion = {.distance = 3};
+    for (size_t i = 0; i < info->field_count; i++)
+        consider(&suggestion, name, info->field_names[i].start, info->field_names[i].length);
+    suggest(sema, &suggestion);
+}
+
 static bool find_field(const TypeInfo *info, Token name, uint32_t *out) {
     for (size_t i = 0; i < info->field_count; i++) {
         if (same_name(info->field_names[i], name)) {
@@ -2179,6 +2286,7 @@ static bool check_struct_literal(Sema *sema, Scope *scope, AstExpr *expr, Type e
 
         if (!find_field(info, field, &init->index)) {
             set_error(sema, field.line, field.column, "no field '%.*s' in %s", (int)field.length, field.start, info->name);
+            suggest_field(sema, info, field);
             return false;
         }
 
@@ -2259,6 +2367,7 @@ static bool check_field(Sema *sema, Scope *scope, AstExpr *expr, bool base_check
     const TypeInfo *info = type_info(base->type);
     if (!find_field(info, name, &expr->as.field.index)) {
         set_error(sema, name.line, name.column, "no field '%.*s' in %s", (int)name.length, name.start, info->name);
+        suggest_field(sema, info, name);
         return false;
     }
 
@@ -2348,6 +2457,7 @@ static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
 
             if (!symbol) {
                 set_error(sema, name.line, name.column, "undefined name '%.*s'", (int)name.length, name.start);
+                suggest_name(sema, scope, name);
                 return false;
             }
 
@@ -2363,6 +2473,8 @@ static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
 
             if (symbol->moved) {
                 set_error(sema, name.line, name.column, "use of moved value '%.*s'", (int)name.length, name.start);
+                set_help(sema, "it was moved away before, pass &%.*s to lend it instead or give it a new value first",
+                         (int)name.length, name.start);
                 return false;
             }
 
@@ -2416,11 +2528,13 @@ static bool move_variable(Sema *sema, Scope *scope, AstExpr *ident) {
     Token name = ident->as.ident.name;
     if (symbol->is_global) {
         set_error(sema, name.line, name.column, "cannot move out of global '%.*s'", (int)name.length, name.start);
+        set_help(sema, "a global lives as long as the program, lend it with &%.*s instead", (int)name.length, name.start);
         return false;
     }
     if (symbol->lent) {
         set_error(sema, name.line, name.column, "cannot move out of '%.*s', it belongs to the caller",
                   (int)name.length, name.start);
+        set_help(sema, "mut self only lends the value, a method that takes self can move it");
         return false;
     }
     if (sema->defer_depth > 0) {
@@ -2486,6 +2600,7 @@ static bool take(Sema *sema, Scope *scope, AstExpr *value) {
 
     // shortcut: moving out of a field, element or box would leave a hole behind, so it is not allowed yet
     set_error(sema, value->line, value->column, "cannot move %s out of here, it owns memory", type_name(value->type));
+    set_help(sema, "only a whole variable can be moved, take this part out with remove or pop instead");
     return false;
 }
 
@@ -2508,6 +2623,7 @@ static bool not_kept_ref(Sema *sema, const AstExpr *value) {
         return true;
     set_error(sema, value->line, value->column, "references can only be passed to functions, cannot keep %s",
               type_name(value->type));
+    set_help(sema, "a reference only lives for the call it is passed to, keep the value itself or where to find it");
     return false;
 }
 
@@ -2697,6 +2813,7 @@ static bool check_var_decl(Sema *sema, Scope *scope, AstStmt *stmt) {
 
         if (existing && !existing->is_mutable) {
             set_error(sema, name.line, name.column, "cannot assign to immutable '%.*s'", (int)name.length, name.start);
+            immutable_help(sema, existing);
             return false;
         }
 
@@ -2764,6 +2881,8 @@ static bool check_inner_place(Sema *sema, Scope *scope, AstExpr *base, PlaceUse 
     if (symbol && symbol->moved) {
         Token name = base->as.ident.name;
         set_error(sema, name.line, name.column, "use of moved value '%.*s'", (int)name.length, name.start);
+        set_help(sema, "it was moved away before, pass &%.*s to lend it instead or give it a new value first",
+                 (int)name.length, name.start);
         return false;
     }
     return true;
@@ -2802,6 +2921,7 @@ static bool check_place(Sema *sema, Scope *scope, AstExpr *target, PlaceUse use)
 
     if (!symbol) {
         set_error(sema, name.line, name.column, "undefined name '%.*s'", (int)name.length, name.start);
+        suggest_name(sema, scope, name);
         return false;
     }
 
@@ -2821,6 +2941,7 @@ static bool check_place(Sema *sema, Scope *scope, AstExpr *target, PlaceUse use)
                   : use == PLACE_BORROW ? "cannot borrow immutable '%.*s' as mutable"
                                         : "cannot assign to immutable '%.*s'",
                   (int)name.length, name.start);
+        immutable_help(sema, symbol);
         return false;
     }
 
@@ -2867,6 +2988,8 @@ static bool check_func_body(Sema *sema, Scope *scope, AstStmt *stmt, Symbol *fun
     for (size_t i = 0; ok && i < stmt->as.func_decl.param_count; i++) {
         AstParam *param = &stmt->as.func_decl.params[i];
         ok = scope_add(sema, &params, param->name, false, func_sym->param_types[i]);
+        if (ok)
+            params.symbols[params.count - 1].is_param = true;
         if (ok && func_sym->param_types[i] == TYPE_STR)
             params.symbols[params.count - 1].kept = &param->kept;
     }
@@ -2883,6 +3006,7 @@ static bool check_func_body(Sema *sema, Scope *scope, AstStmt *stmt, Symbol *fun
     if (ok && return_type != TYPE_VOID && !stmt_returns(sema, stmt->as.func_decl.body)) {
         Token name = stmt->as.func_decl.name;
         set_error(sema, name.line, name.column, "missing return in function '%.*s'", (int)name.length, name.start);
+        set_help(sema, "every path has to end in a return, a loop never counts as one");
         ok = false;
     }
 
@@ -2987,6 +3111,7 @@ static bool check_loop_body(Sema *sema, Scope *scope, AstStmt *body, Type curren
         if (symbol->moved && !start.moved[i]) {
             set_error(sema, body->line, body->column, "'%.*s' is moved inside a loop", (int)symbol->name.length,
                       symbol->name.start);
+            set_help(sema, "the next round would find it gone, move it after the loop or give it a new value in the loop");
             ok = false;
         }
     }
@@ -3236,6 +3361,8 @@ static bool check_for_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current
 
     Scope loop_scope = {.parent = scope};
     bool ok = scope_add(sema, &loop_scope, stmt->as.for_stmt.var, false, type);
+    if (ok)
+        loop_scope.symbols[0].is_param = true;
 
     ok = ok && check_loop_body(sema, &loop_scope, stmt->as.for_stmt.body, current_return);
 
@@ -3291,6 +3418,8 @@ static bool check_arm(Sema *sema, Scope *scope, AstMatchArm *arm, Type type, boo
                 break;
             }
             ok = scope_add(sema, &arm_scope, binding, false, bound);
+            if (ok)
+                arm_scope.symbols[arm_scope.count - 1].is_param = true;
         }
     }
 
@@ -3368,6 +3497,7 @@ static bool check_match(Sema *sema, Scope *scope, AstStmt *stmt, Type current_re
         if (!covered[v]) {
             Token name = info->variant_names[v];
             set_error(sema, stmt->line, stmt->column, "match is missing variant '%.*s'", (int)name.length, name.start);
+            set_help(sema, "add an arm for %.*s, or a _ arm for the rest", (int)name.length, name.start);
             ok = false;
         }
     }

@@ -39,6 +39,40 @@ static void expect_error(const char *source, const char *message) {
     }
 }
 
+// the first error and the help that goes with it
+static void expect_help(const char *source, const char *message, const char *help) {
+    Sema sema;
+    expect_error(source, message);
+    check_source(source, &sema);
+    if (strcmp(sema.errors[0].help, help) != 0) {
+        fprintf(stderr, "expected help '%s', got '%s'\n", help, sema.errors[0].help);
+        assert(0);
+    }
+}
+
+// every error that comes with a way to fix it
+static void test_help(void) {
+    expect_help("func f() { count = 1; print(cuont); }", "undefined name 'cuont'", "did you mean 'count'?");
+    expect_help("func f() { print(zzzz); }", "undefined name 'zzzz'", "");
+    expect_help("func f() { x = 1; x = 2; }", "cannot assign to immutable 'x'", "declare it as `mut x = ...` to change it");
+    expect_help("func f(a: int) { a = 1; }", "cannot assign to immutable 'a'",
+                "it cannot change, copy it into a mut variable first");
+    expect_help("struct P { x: int } impl P { func set(self) { self.x = 1; } }", "cannot assign to immutable 'self'",
+                "the method has to take mut self to change it");
+    expect_help("struct P { name: int } func f(p: P) -> int { return p.nmae; }", "no field 'nmae' in P",
+                "did you mean 'name'?");
+    expect_help("func f() { s = String.new(); t = s; u = s; }", "use of moved value 's'",
+                "it was moved away before, pass &s to lend it instead or give it a new value first");
+    expect_help("func f() -> int { }", "missing return in function 'f'",
+                "every path has to end in a return, a loop never counts as one");
+    expect_help("enum E { A, B } func f(e: E) { match e { E.A => { } } }", "match is missing variant 'B'",
+                "add an arm for B, or a _ arm for the rest");
+    expect_help("func f(p: *u8) { s = from_c(p); }", "from_c needs ikwid { } or an ikwid func",
+                "nili cannot check this, wrap it in ikwid { } once you know it is safe");
+    expect_help("func f() { s = String.from(\"a\"); for i in 0..2 { t = s; } }", "'s' is moved inside a loop",
+                "the next round would find it gone, move it after the loop or give it a new value in the loop");
+}
+
 static void test_valid_programs(void) {
     expect_ok("name = \"Tuna\"; mut age = 18; age = 19; func main() { print(name); }");
     expect_ok("func main() { greet(); } func greet() { }");
@@ -756,6 +790,7 @@ int main(void) {
     test_name_errors();
     test_declaration_errors();
     test_ikwid();
+    test_help();
     test_valid_types();
     test_type_errors();
     test_expr_types();

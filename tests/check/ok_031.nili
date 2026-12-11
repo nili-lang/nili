@@ -1,1 +1,1 @@
-u: uint = 3; ok = 1 < u; same = u == 2;
+extern func abs2(x: i32) -> i32; func f() { ikwid { x = abs2(1); } }

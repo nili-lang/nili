@@ -1,1 +1,1 @@
-func f() -> Option[int] { return Some(1); } func g() -> Option[bool] { x: int = f()?; return Some(x > 0); }
+struct S { v: Vec[int] } impl S { func n(&self) -> int { return len(self.v); } } func f() { s = S { v: Vec.new() }; a = s.n(); b = s.n(); }

@@ -1,1 +1,1 @@
-func f() { } b = box(f());
+bs = [box(1)]; c = bs[0];

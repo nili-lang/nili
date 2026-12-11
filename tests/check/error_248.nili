@@ -1,1 +1,1 @@
-func f(n: &int) { } func g(n: &int) { f(&n); }
+func f(n: &int) { *n = 2; }

@@ -1,1 +1,1 @@
-func f(p: *u8) { s = from_c(p); }
+mut x = 1; mut x = 2;

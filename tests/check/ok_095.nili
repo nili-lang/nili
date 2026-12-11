@@ -1,1 +1,1 @@
-c = 'a'; d: char = '😀'; e = c < d; f = c == 'a';
+func f(n: int) { mut total = 0; total += n; }

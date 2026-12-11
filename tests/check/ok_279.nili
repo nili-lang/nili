@@ -1,0 +1,1 @@
+func f() -> Option[int] { s = String.new(); return s.find("a"); }

@@ -1,1 +1,1 @@
-func f() -> int { }
+func f() { } x = f() == f();

@@ -1,1 +1,1 @@
-extern func f[T](x: T);
+func f() { a: u8 = 256; }

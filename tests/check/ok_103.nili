@@ -1,1 +1,1 @@
-f = int(true); g = uint('a'); h = float('z'); i = int(int(3));
+c = 'a'; d: char = '😀'; e = c < d; f = c == 'a';

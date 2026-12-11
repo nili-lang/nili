@@ -1,1 +1,0 @@
-func f() -> int { ikwid { return 1; } }

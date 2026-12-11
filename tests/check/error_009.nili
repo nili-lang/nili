@@ -1,1 +1,1 @@
-func f() { return z; }
+enum E { A, B } func f(e: E) { match e { E.A => { } } }

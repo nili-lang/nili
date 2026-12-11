@@ -1,0 +1,1 @@
+struct P { name: int } func f(p: P) -> int { return p.nmae; }

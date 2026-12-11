@@ -1,1 +1,1 @@
-g = 1; func f(a: &int) { } func h() { f(&g); }
+struct P { a: int, b: int } func f(a: &mut int, b: int) { } func g() { mut p = P { a: 1, b: 2 }; f(&mut p.a, p.a); }

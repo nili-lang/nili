@@ -1,1 +1,1 @@
-func f() -> int { return "a"; }
+x = print("hi");

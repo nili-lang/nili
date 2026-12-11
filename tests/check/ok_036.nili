@@ -1,1 +1,1 @@
-func f() -> uint { return 1; }
+func f() -> int { ikwid { return 1; } }

@@ -1,1 +1,1 @@
-func f() { if true { continue; } }
+if true { a = 1; } print(a);

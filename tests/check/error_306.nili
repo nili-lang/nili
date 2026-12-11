@@ -1,1 +1,1 @@
-func f() { v = Vec.from([String.new()]); w = v.clone(); }
+func add[T](a: T, b: T) -> T { return a + b; } func f() { add(true, false); }

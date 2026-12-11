@@ -28,6 +28,8 @@ pub struct Error {
     // the file it is in
     module: int,
     message: String,
+    // how to fix it, empty when there is nothing to add
+    help: String,
 }
 
 struct Symbol {
@@ -65,6 +67,8 @@ struct Symbol {
     kept: int,
     // mut self: the caller's value, it can be changed but not moved away
     lent: bool,
+    // parameters, loop variables and match bindings never change, the help for them says so
+    is_param: bool,
 }
 
 func symbol(name: int, ty: int) -> Symbol {
@@ -93,6 +97,7 @@ func symbol(name: int, ty: int) -> Symbol {
         param_count: 0,
         kept: -1,
         lent: false,
+        is_param: false,
     };
 }
 
@@ -166,6 +171,8 @@ pub struct Sema {
     types: type.Types,
     errors: Vec[Error],
     had_error: bool,
+    // the last error made a new entry in errors, so a help can go with it
+    recorded: bool,
     // the file being checked, its imports decide what module.name means
     module: int,
     // what the function being checked returns, ? needs it
@@ -207,6 +214,7 @@ pub func new(tree: ast.Tree) -> Sema {
         types: type.new_types(),
         errors: Vec.new(),
         had_error: false,
+        recorded: false,
         module: 0,
         return_type: type.UNKNOWN,
         loop_depth: 0,
@@ -293,6 +301,41 @@ func int_value(text: str) -> Option[uint] {
         i += 1;
     }
     return Some(value);
+}
+
+// edits that turn a into b, names longer than 63 bytes are never close to anything
+func distance(a: str, b: str) -> int {
+    aa = String.from(a);
+    bb = String.from(b);
+    x = aa.bytes();
+    y = bb.bytes();
+    if len(x) > 63 || len(y) > 63 {
+        return 64;
+    }
+    mut row: Vec[int] = Vec.new();
+    for j in 0..len(y) + 1 {
+        row.push(j);
+    }
+    for i in 1..len(x) + 1 {
+        mut diagonal = row[0];
+        row[0] = i;
+        for j in 1..len(y) + 1 {
+            above = row[j];
+            mut best = diagonal;
+            if x[i - 1] != y[j - 1] {
+                best += 1;
+            }
+            if above + 1 < best {
+                best = above + 1;
+            }
+            if row[j - 1] + 1 < best {
+                best = row[j - 1] + 1;
+            }
+            row[j] = best;
+            diagonal = above;
+        }
+    }
+    return row[len(y)];
 }
 
 func is_numeric(t: int) -> bool {
@@ -420,6 +463,7 @@ impl Sema {
     // ---- errors
 
     func fail_at(mut self, line: int, column: int, message: String) -> bool {
+        self.recorded = false;
         if self.had_error {
             return false;
         }
@@ -427,8 +471,78 @@ impl Sema {
         if len(self.errors) == MAX_ERRORS {
             return false;
         }
-        self.errors.push(Error { line: line, column: column, module: self.module, message: message });
+        self.recorded = true;
+        self.errors.push(Error { line: line, column: column, module: self.module, message: message, help: String.new() });
         return false;
+    }
+
+    // how to fix the error just made, nothing when that error was not kept. false, like the fail it follows
+    func help(mut self, text: String) -> bool {
+        if self.recorded {
+            self.errors[len(self.errors) - 1].help = text;
+        }
+        return false;
+    }
+
+    // the closest candidate to name within two edits and shorter than starting over, best is -1 when none is
+    func consider(&self, name: int, candidate: str, best: &mut Vec[int], at: int) {
+        whole = String.from(candidate);
+        if whole.contains(".") {
+            return;
+        }
+        d = distance(self.tree.toks[name].text, candidate);
+        if d <= 2 && d < len(self.tree.toks[name].text) && d < best[1] {
+            best[0] = at;
+            best[1] = d;
+        }
+    }
+
+    // the visible name closest to one that is not there, methods and names the compiler made left out
+    func suggest_name(mut self, scope: int, name: int) -> bool {
+        mut best: Vec[int] = Vec.new();
+        best.push(-1);
+        best.push(3);
+        mut s = scope;
+        while s >= 0 {
+            for i in 0..len(self.scopes[s].syms) {
+                id = self.scopes[s].syms[i];
+                if self.symbols[id].owner == type.UNKNOWN {
+                    self.consider(name, self.tree.toks[self.symbols[id].name].text, &mut best, self.symbols[id].name);
+                }
+            }
+            s = self.scopes[s].parent;
+        }
+        if best[0] < 0 {
+            return false;
+        }
+        return self.help(f1("did you mean '", self.text(best[0]), "'?"));
+    }
+
+    // the field of t closest to name
+    func suggest_field(mut self, t: int, name: int) -> bool {
+        mut best: Vec[int] = Vec.new();
+        best.push(-1);
+        best.push(3);
+        a = self.at(t);
+        for i in 0..len(self.types.infos[a].field_names) {
+            self.consider(name, self.types.infos[a].field_names[i], &mut best, i);
+        }
+        if best[0] < 0 {
+            return false;
+        }
+        return self.help(f1("did you mean '", self.types.infos[a].field_names[best[0]], "'?"));
+    }
+
+    // a variable that cannot change, and what to do instead
+    func immutable_help(mut self, sym: int) -> bool {
+        name = self.symbols[sym].name;
+        if self.symbols[sym].is_param {
+            return self.help(String.from("it cannot change, copy it into a mut variable first"));
+        }
+        if self.is_word(name, "self") {
+            return self.help(String.from("the method has to take mut self to change it"));
+        }
+        return self.help(f1("declare it as `mut ", self.text(name), " = ...` to change it"));
     }
 
     func fail_tok(mut self, t: int, message: String) -> bool {
@@ -1481,7 +1595,8 @@ impl Sema {
         if !self.is_fresh(base) || !self.types.owned(self.ty(base)) {
             return true;
         }
-        return self.fail_expr(base, f1("store this ", self.tname(self.ty(base)), " in a variable first, it owns memory"));
+        self.fail_expr(base, f1("store this ", self.tname(self.ty(base)), " in a variable first, it owns memory"));
+        return self.help(String.from("give it a name first, like `value = ...;`, and use the name"));
     }
 
     // b.x on a box or reference to a struct means (*b).x, so a deref goes in between.
@@ -1508,7 +1623,8 @@ impl Sema {
         if self.ikwid_depth > 0 {
             return true;
         }
-        return self.fail_expr(at, f1("", what, " needs ikwid { } or an ikwid func"));
+        self.fail_expr(at, f1("", what, " needs ikwid { } or an ikwid func"));
+        return self.help(String.from("nili cannot check this, wrap it in ikwid { } once you know it is safe"));
     }
 
     // x? is the value inside a Some or Ok, a None or an Err is returned as it is
@@ -2377,12 +2493,17 @@ impl Sema {
                 if a.root >= 0 && a.root == b.root && !(a.kind == USE_SHARED && b.kind == USE_SHARED) {
                     name = self.text(self.symbols[a.root].name);
                     if a.kind == USE_MOVE || b.kind == USE_MOVE {
-                        return self.fail_expr(b.at, f1("cannot move '", name, "' while it is borrowed"));
+                        self.fail_expr(b.at, f1("cannot move '", name, "' while it is borrowed"));
+                        return self.help(f1("the call would still look at '", name, "' after it moved, lend it with & instead"));
                     }
                     if a.kind == USE_MUT && b.kind == USE_MUT {
-                        return self.fail_expr(b.at, f1("cannot borrow '", name, "' as mutable more than once in a call"));
+                        self.fail_expr(b.at, f1("cannot borrow '", name, "' as mutable more than once in a call"));
+                        return self.help(f1("one call can change '", name,
+                                            "' or look at it, not both, copy what it reads into a variable first"));
                     }
-                    return self.fail_expr(b.at, f1("cannot borrow '", name, "' as mutable while it is also borrowed"));
+                    self.fail_expr(b.at, f1("cannot borrow '", name, "' as mutable while it is also borrowed"));
+                    return self.help(f1("one call can change '", name,
+                                        "' or look at it, not both, copy what it reads into a variable first"));
                 }
             }
         }
@@ -2503,6 +2624,7 @@ impl Sema {
                 self.had_error = false;
                 self.fail_at(self.lends[i].line, self.lends[i].column,
                              f1("'", self.text(name), "' is kept by the function, pass a str or make it take String"));
+                self.help(String.from("the function keeps the str after it returns, a lent String would be freed under it"));
                 ok = false;
             }
         }
@@ -2979,7 +3101,8 @@ impl Sema {
             value = self.list(start + 2 * i + 1);
             index = self.find_field(t, field);
             if index < 0 {
-                return self.fail_tok(field, f2("no field '", self.text(field), "' in ", self.tname(t), ""));
+                self.fail_tok(field, f2("no field '", self.text(field), "' in ", self.tname(t), ""));
+                return self.suggest_field(t, field);
             }
             for j in 0..i {
                 if indexes[j] == index {
@@ -3060,7 +3183,8 @@ impl Sema {
         }
         index = self.find_field(t, name);
         if index < 0 {
-            return self.fail_tok(name, f2("no field '", self.text(name), "' in ", self.tname(t), ""));
+            self.fail_tok(name, f2("no field '", self.text(name), "' in ", self.tname(t), ""));
+            return self.suggest_field(t, name);
         }
         self.notes[e].ty = self.types.field_type(t, index);
         return true;
@@ -3095,7 +3219,8 @@ impl Sema {
             return true;
         }
         if sym < 0 {
-            return self.fail_tok(name, f1("undefined name '", self.text(name), "'"));
+            self.fail_tok(name, f1("undefined name '", self.text(name), "'"));
+            return self.suggest_name(scope, name);
         }
         if self.symbols[sym].ty == type.FUNC {
             return self.fail_tok(name, f1("function '", self.text(name), "' is not a value"));
@@ -3104,7 +3229,8 @@ impl Sema {
             return self.fail_tok(name, f1("'", self.text(name), "' is a type, not a value"));
         }
         if self.symbols[sym].moved {
-            return self.fail_tok(name, f1("use of moved value '", self.text(name), "'"));
+            self.fail_tok(name, f1("use of moved value '", self.text(name), "'"));
+            return self.help(f1("it was moved away before, pass &", self.text(name), " to lend it instead or give it a new value first"));
         }
         if self.defer_depth > 0 {
             self.symbols[sym].deferred = true;
@@ -3201,10 +3327,12 @@ impl Sema {
         sym = self.lookup_ident(scope, ident);
         name = self.ident_tok(ident);
         if self.symbols[sym].is_global {
-            return self.fail_tok(name, f1("cannot move out of global '", self.text(name), "'"));
+            self.fail_tok(name, f1("cannot move out of global '", self.text(name), "'"));
+            return self.help(f1("a global lives as long as the program, lend it with &", self.text(name), " instead"));
         }
         if self.symbols[sym].lent {
-            return self.fail_tok(name, f1("cannot move out of '", self.text(name), "', it belongs to the caller"));
+            self.fail_tok(name, f1("cannot move out of '", self.text(name), "', it belongs to the caller"));
+            return self.help(String.from("mut self only lends the value, a method that takes self can move it"));
         }
         if self.defer_depth > 0 {
             return self.fail_tok(name, f1("cannot move '", self.text(name), "' inside a defer"));
@@ -3274,7 +3402,8 @@ impl Sema {
             _ => {}
         }
         // shortcut: moving out of a field, element or box would leave a hole behind, so it is not allowed yet
-        return self.fail_expr(value, f1("cannot move ", self.tname(self.ty(value)), " out of here, it owns memory"));
+        self.fail_expr(value, f1("cannot move ", self.tname(self.ty(value)), " out of here, it owns memory"));
+        return self.help(String.from("only a whole variable can be moved, take this part out with remove or pop instead"));
     }
 
     // arrays and options can be built around a reference, structs never hold one
@@ -3300,8 +3429,9 @@ impl Sema {
         if !self.holds_ref(self.ty(value)) {
             return true;
         }
-        return self.fail_expr(value, f1("references can only be passed to functions, cannot keep ",
+        self.fail_expr(value, f1("references can only be passed to functions, cannot keep ",
                                         self.tname(self.ty(value)), ""));
+        return self.help(String.from("a reference only lives for the call it is passed to, keep the value itself or where to find it"));
     }
 
     func check_ref(mut self, scope: int, e: int, is_mut: bool, operand: int) -> bool {
@@ -3477,7 +3607,8 @@ impl Sema {
                 return self.fail_tok(name, f1("cannot assign to type '", self.text(name), "'"));
             }
             if existing >= 0 && !self.symbols[existing].is_mutable {
-                return self.fail_tok(name, f1("cannot assign to immutable '", self.text(name), "'"));
+                self.fail_tok(name, f1("cannot assign to immutable '", self.text(name), "'"));
+                return self.immutable_help(existing);
             }
             if existing >= 0 {
                 if !self.check_value(scope, value, self.symbols[existing].ty) {
@@ -3545,7 +3676,8 @@ impl Sema {
         }
         if sym >= 0 && self.symbols[sym].moved {
             name = self.ident_tok(base);
-            return self.fail_tok(name, f1("use of moved value '", self.text(name), "'"));
+            self.fail_tok(name, f1("use of moved value '", self.text(name), "'"));
+            return self.help(f1("it was moved away before, pass &", self.text(name), " to lend it instead or give it a new value first"));
         }
         return true;
     }
@@ -3571,7 +3703,8 @@ impl Sema {
             ast.Expr.Ident(name) => {
                 sym = self.lookup(scope, name);
                 if sym < 0 {
-                    return self.fail_tok(name, f1("undefined name '", self.text(name), "'"));
+                    self.fail_tok(name, f1("undefined name '", self.text(name), "'"));
+                    return self.suggest_name(scope, name);
                 }
                 if self.symbols[sym].ty == type.FUNC {
                     return self.fail_tok(name, f1("cannot assign to function '", self.text(name), "'"));
@@ -3581,12 +3714,13 @@ impl Sema {
                 }
                 if !self.symbols[sym].is_mutable {
                     if use == PLACE_METHOD {
-                        return self.fail_tok(name, f1("cannot call a mut method on immutable '", self.text(name), "'"));
+                        self.fail_tok(name, f1("cannot call a mut method on immutable '", self.text(name), "'"));
+                    } else if use == PLACE_BORROW {
+                        self.fail_tok(name, f1("cannot borrow immutable '", self.text(name), "' as mutable"));
+                    } else {
+                        self.fail_tok(name, f1("cannot assign to immutable '", self.text(name), "'"));
                     }
-                    if use == PLACE_BORROW {
-                        return self.fail_tok(name, f1("cannot borrow immutable '", self.text(name), "' as mutable"));
-                    }
-                    return self.fail_tok(name, f1("cannot assign to immutable '", self.text(name), "'"));
+                    return self.immutable_help(sym);
                 }
                 self.notes[target].ty = self.symbols[sym].ty;
                 return true;
@@ -3643,6 +3777,7 @@ impl Sema {
         for i in 0..self.tree.funcs[f].param_count {
             slot = self.tree.funcs[f].params + 2 * i;
             mut p = symbol(self.list(slot), self.pool[self.symbols[sym].params + i]);
+            p.is_param = true;
             if p.ty == type.STR {
                 p.kept = slot;
             }
@@ -3664,7 +3799,8 @@ impl Sema {
 
         if ok && return_type != type.VOID && !self.stmt_returns(self.tree.funcs[f].body) {
             name = self.tree.funcs[f].name;
-            return self.fail_tok(name, f1("missing return in function '", self.text(name), "'"));
+            self.fail_tok(name, f1("missing return in function '", self.text(name), "'"));
+            return self.help(String.from("every path has to end in a return, a loop never counts as one"));
         }
         return ok;
     }
@@ -3749,7 +3885,8 @@ impl Sema {
         for i in 0..len(start.syms) {
             id = start.syms[i];
             if self.symbols[id].moved && !start.moved[i] {
-                return self.fail_stmt(body, f1("'", self.text(self.symbols[id].name), "' is moved inside a loop"));
+                self.fail_stmt(body, f1("'", self.text(self.symbols[id].name), "' is moved inside a loop"));
+                return self.help(String.from("the next round would find it gone, move it after the loop or give it a new value in the loop"));
             }
         }
         return true;
@@ -3885,6 +4022,7 @@ impl Sema {
         }
         loop_scope = self.new_scope(scope);
         mut sym = symbol(var, t);
+        sym.is_param = true;
         if self.scope_add_symbol(loop_scope, sym) < 0 {
             return false;
         }
@@ -3931,7 +4069,9 @@ impl Sema {
                     if by_ref {
                         bound = self.lent_type(field);
                     }
-                    if self.scope_add_symbol(arm_scope, symbol(binding, bound)) < 0 {
+                    mut bound_sym = symbol(binding, bound);
+                    bound_sym.is_param = true;
+                    if self.scope_add_symbol(arm_scope, bound_sym) < 0 {
                         return false;
                     }
                 }
@@ -4002,8 +4142,9 @@ impl Sema {
         if !has_wildcard {
             for v in 0..variant_count {
                 if !covered[v] {
-                    return self.fail_stmt(s, f1("match is missing variant '",
-                                                self.types.infos[self.at(t)].variant_names[v], "'"));
+                    self.fail_stmt(s, f1("match is missing variant '", self.types.infos[self.at(t)].variant_names[v], "'"));
+                    return self.help(f1("add an arm for ", self.types.infos[self.at(t)].variant_names[v],
+                                        ", or a _ arm for the rest"));
                 }
             }
         }

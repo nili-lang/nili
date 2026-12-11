@@ -23,7 +23,8 @@ ikwid func use_color() -> bool {
 }
 
 // path:line:col: error: message, then the line itself with a caret under the column, like src/main.c
-func report(path: str, source: str, line: int, column: int, message: str) {
+// help is how to fix it, empty when there is nothing to add
+func report(path: str, source: str, line: int, column: int, message: str, help: str) {
     color = use_color();
     mut bold = "";
     mut red = "";
@@ -96,6 +97,21 @@ func report(path: str, source: str, line: int, column: int, message: str) {
     out.push("^");
     out.push(reset);
     out.push("\n");
+    if help != "" {
+        out.push(" ");
+        for k in 0..len(number) {
+            out.push(" ");
+        }
+        out.push(" = ");
+        if color {
+            out.push("\u{1b}[1;36m");
+        }
+        out.push("help:");
+        out.push(reset);
+        out.push(" ");
+        out.push(help);
+        out.push("\n");
+    }
     put(2, out);
 }
 
@@ -194,7 +210,7 @@ impl Loader {
             Err(f) => {
                 t = f.at;
                 report(path, self.parser.tree.files[at].source, self.parser.tree.toks[t].line,
-                       self.parser.tree.toks[t].column, f.message);
+                       self.parser.tree.toks[t].column, f.message, "");
                 return -1;
             }
         }
@@ -261,7 +277,7 @@ func check(path: str) -> int {
             for i in 0..len(s.errors) {
                 m = s.errors[i].module;
                 report(s.tree.files[m].path, s.tree.files[m].source, s.errors[i].line, s.errors[i].column,
-                       s.errors[i].message);
+                       s.errors[i].message, s.errors[i].help);
             }
             return 1;
         }

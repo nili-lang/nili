@@ -1,1 +1,1 @@
-func f() { for x in 5 { } }
+func f(a: u16) { b = -a; }

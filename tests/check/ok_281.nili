@@ -1,1 +1,1 @@
-func id[T](x: T) -> T { return x; } func f() { a: uint = id(1); b = id("x"); c = id(String.new()); }
+func f() { print(String.from("x")); }

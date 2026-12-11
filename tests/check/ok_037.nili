@@ -1,1 +1,1 @@
-func bigger(a: int, b: int) -> int { if a > b { return a; } else { return b; } }
+a: int = 1; b: float = 2.5; c: str = "hi"; d: bool = true;

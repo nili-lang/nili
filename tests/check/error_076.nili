@@ -1,1 +1,1 @@
-func f() { break; }
+func f() { } if f() { }

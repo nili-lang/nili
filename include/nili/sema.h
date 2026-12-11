@@ -11,6 +11,8 @@ typedef struct {
     uint32_t column;
     uint32_t module;
     char message[128];
+    // how to fix it, empty when there is nothing to add
+    char help[160];
 } SemaError;
 
 // a broken function does not stop the others from being checked, up to this many errors
@@ -18,6 +20,8 @@ enum { SEMA_MAX_ERRORS = 10 };
 
 typedef struct {
     bool had_error;
+    // the last set_error made a new entry in errors, so a help can go with it
+    bool recorded;
     uint32_t error_line;
     uint32_t error_column;
     // the file the error is in, an index into the program's modules

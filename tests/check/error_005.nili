@@ -1,0 +1,1 @@
+struct P { x: int } impl P { func set(self) { self.x = 1; } }

@@ -1,1 +1,1 @@
-func f() { s = String.from("a"); t = s; print(s); }
+defer print(1);

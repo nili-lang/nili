@@ -1,1 +1,1 @@
-func f(v: Vec[String]) { for s in v { } }
+func f(a: f32) { b: float = a; }

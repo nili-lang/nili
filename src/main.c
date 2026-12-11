@@ -218,7 +218,9 @@ static bool use_color(void) {
 }
 
 // path:line:col: error: message, then the line itself with a caret under the column
-static void report(const char *path, const char *source, uint32_t line, uint32_t column, const char *message) {
+// help is how to fix it, null or empty when there is nothing to add
+static void report(const char *path, const char *source, uint32_t line, uint32_t column, const char *message,
+                   const char *help) {
     bool color = use_color();
     fprintf(stderr, "%s%s:%u:%u:%s %serror:%s %s\n", color ? "\033[1m" : "", path, line, column, color ? "\033[0m" : "",
             color ? "\033[1;31m" : "", color ? "\033[0m" : "", message);
@@ -244,6 +246,8 @@ static void report(const char *path, const char *source, uint32_t line, uint32_t
             fputc(' ', stderr);
     }
     fprintf(stderr, "%s^%s\n", color ? "\033[1;31m" : "", color ? "\033[0m" : "");
+    if (help && help[0])
+        fprintf(stderr, " %*s = %shelp:%s %s\n", width, "", color ? "\033[1;36m" : "", color ? "\033[0m" : "", help);
 }
 
 // every file of a program, the main one first. sources stay alive because tokens point into them
@@ -356,7 +360,8 @@ static bool load_file(Loader *loader, char *path, size_t *index) {
     AstProgram *program = parser_parse(&parser);
     loader->programs[at] = program;
     if (!program) {
-        report(path, loader->sources[at], parser.error_line, parser.error_column, parser.error_message);
+        report(path, loader->sources[at], parser.error_line, parser.error_column, parser.error_message,
+               NULL);
         return false;
     }
 
@@ -473,7 +478,7 @@ static int run_frontend(const char *path, char mode, const char *out_path) {
             for (size_t i = 0; i < sema.error_count; i++) {
                 const SemaError *error = &sema.errors[i];
                 report(program->modules[error->module].path, loader.sources[error->module], error->line, error->column,
-                       error->message);
+                       error->message, error->help);
             }
             status = 1;
         }

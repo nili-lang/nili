@@ -1,1 +1,1 @@
-func f() { v = Vec.from([1]); v.push(2); }
+func f[T](x: T) { f(box(x)); } func g() { f(1); }

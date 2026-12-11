@@ -1,1 +1,1 @@
-print(y);
+func f() { s = String.new(); t = s; u = s; }
