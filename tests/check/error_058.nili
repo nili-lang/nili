@@ -1,1 +1,1 @@
-func f(p: *u8) { q = p.offset(1.5); }
+ikwid func f() { asm("", "r,r", 1); }

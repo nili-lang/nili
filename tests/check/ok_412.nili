@@ -1,1 +1,1 @@
-func f(m: &mut Map[int, Vec[int]]) { m[1].push(2); m.clear(); }
+ikwid func f() { v: Vec[*u8] = Vec.new(); p: **u8 = v.as_ptr(); }

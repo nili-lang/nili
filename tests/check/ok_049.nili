@@ -1,1 +1,1 @@
-p: *u16 = ptr_from(0xb8000); q = p.offset(80); n = uint(q) - uint(p);
+ikwid func f(a: u64) -> u64 { asm("hlt", ""); asm("", "~{memory}"); x: u64 = asm("incq $0", "=r,0", a); return x; }

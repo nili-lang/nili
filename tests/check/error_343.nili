@@ -1,1 +1,1 @@
-func f() { b = true < false; }
+func f() { b = box(1); defer { c = b; } }

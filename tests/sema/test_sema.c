@@ -140,6 +140,24 @@ static void test_align(void) {
     expect_error("t: u8 align(2147483648) = 0;", "align needs a power of two up to 1073741824");
 }
 
+static void test_asm(void) {
+    expect_ok("ikwid func f(a: u64) -> u64 { asm(\"hlt\", \"\"); asm(\"\", \"~{memory}\"); x: u64 = asm(\"incq $0\", \"=r,0\", a); return x; }");
+    expect_ok("ikwid func out(port: u16, value: u8) { asm(\"outb $1, $0\", \"{dx},{al}\", port, value); }");
+    expect_ok("ikwid func f(p: *u8) -> bool { b: bool = asm(\"\", \"=r,r\", p); return b; }");
+    expect_help("func f() { asm(\"hlt\", \"\"); }", "asm needs ikwid { } or an ikwid func",
+                "nili cannot check this, wrap it in ikwid { } once you know it is safe");
+    expect_error("ikwid func f() { asm(\"hlt\"); }", "asm takes a template and constraints, like `asm(\"hlt\", \"\")`");
+    expect_error("ikwid func f(s: str) { asm(s, \"\"); }", "the asm template has to be a string literal");
+    expect_error("ikwid func f() { asm(\"hlt\", 1); }", "the asm constraints has to be a string literal");
+    expect_help("ikwid func f() { asm(\"\", \"=r\"); }", "asm with an \"=\" constraint needs a result",
+                "give it a type, like `value: u64 = asm(...);`");
+    expect_error("ikwid func f() { x: u64 = asm(\"\", \"r\", 1); }", "asm with a result needs one \"=\" constraint");
+    expect_error("ikwid func f() { asm(\"\", \"r,r\", 1); }", "asm constraints take 2 values, got 1");
+    expect_help("ikwid func f(a: u64) { asm(\"\", \"+r\", a); }", "asm constraints with '+' or '*' are not supported",
+                "take the result with \"=r\" and pass the value in with a tied input like \"0\"");
+    expect_error("ikwid func f(s: String) { asm(\"\", \"r\", s); }", "asm takes numbers, bool, char and pointers, not String");
+}
+
 static void test_pointers(void) {
     expect_ok("p: *u16 = ptr_from(0xb8000); q = p.offset(80); n = uint(q) - uint(p);");
     expect_ok("func f(p: *u32) -> u32 { ikwid { p.write(p.read() | 1); return p.offset(1).read(); } }");
@@ -882,6 +900,7 @@ int main(void) {
     test_pointers();
     test_packed();
     test_align();
+    test_asm();
     test_export();
     test_ikwid();
     test_help();

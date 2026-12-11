@@ -1,1 +1,1 @@
-func f(r: Result[int, int]) { b = r.is_some(); }
+func f() { mut m: Map[String, int] = Map.new(); m.insert("a", 1); }

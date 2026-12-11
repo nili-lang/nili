@@ -1,1 +1,1 @@
-func f(c: bool) { b = box(1); if c { d = b; } else { e = b; } g = *b; }
+a = Some(1); match a { Ok(x) => { } _ => { } }

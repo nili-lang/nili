@@ -1,1 +1,1 @@
-struct P { x: u32 } func f(p: *P) { mut q = p; q.x = 1; }
+ikwid func f(p: *String) -> String { return p.read(); }

@@ -1,1 +1,2 @@
-x: [int; 2] = [1.0, 2.0];
+ikwid func panic(msg: str) { }
+func f() -> int { panic("a"); }

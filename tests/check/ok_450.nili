@@ -1,0 +1,1 @@
+func f() -> String { s = String.new(); t = to_string(s); return to_string(1.5); }

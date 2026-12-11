@@ -1,1 +1,1 @@
-struct Node { kids: []Node, id: int } leaves: [Node; 0] = []; n = Node { kids: leaves[..], id: 1 };
+x = [1, 2, 3]; s: []int = x[..]; t = s[1..]; n: int = len(t) + t[0];

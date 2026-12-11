@@ -170,16 +170,15 @@ static bool write_file(const char *path, const char *text) {
     return ok;
 }
 
-static int build(const IrModule *module, const char *out_path) {
+static int build(const IrModule *module, const char *out_path, CodegenError *error) {
     char *object_path = temp_file(".o");
     char *runtime_path = temp_file(".c");
-    char error[256];
     int status = 1;
 
     if (!object_path || !runtime_path) {
         // nothing to do, temp_file already said what went wrong
-    } else if (!codegen_object(module, object_path, false, error, sizeof(error))) {
-        fprintf(stderr, "error: %s\n", error);
+    } else if (!codegen_object(module, object_path, false, error)) {
+        // the caller reports it
     } else if (write_file(runtime_path, runtime_source)) {
         status = link_object(object_path, runtime_path, out_path);
     }
@@ -193,27 +192,21 @@ static int build(const IrModule *module, const char *out_path) {
     return status;
 }
 
-static int emit(const IrModule *module, char mode, const char *out_path) {
-    char error[256];
-
+// a codegen error is left in error with message[0] set
+static int emit(const IrModule *module, char mode, const char *out_path, CodegenError *error) {
+    *error = (CodegenError){0};
     switch (mode) {
         case 'i':
             ir_module_print(stdout, module);
             return 0;
 
         case 'l':
-            if (!codegen_print(stdout, module, error, sizeof(error))) {
-                fprintf(stderr, "error: %s\n", error);
-                return 1;
-            }
-            return 0;
+            return codegen_print(stdout, module, error) ? 0 : 1;
 
         default:
-            if (freestanding && !codegen_object(module, out_path, true, error, sizeof(error))) {
-                fprintf(stderr, "error: %s\n", error);
-                return 1;
-            }
-            return freestanding ? 0 : build(module, out_path);
+            if (freestanding)
+                return codegen_object(module, out_path, true, error) ? 0 : 1;
+            return build(module, out_path, error);
     }
 }
 
@@ -493,7 +486,13 @@ static int run_frontend(const char *path, char mode, const char *out_path) {
         if (module) {
             // shortcut: panics name the main file even inside an imported one, until instructions carry their file
             module->source_name = path;
-            status = emit(module, mode, out_path);
+            CodegenError error;
+            status = emit(module, mode, out_path, &error);
+            if (error.message[0] && error.line > 0)
+                report(program->modules[error.file].path, loader.sources[error.file], error.line, error.column,
+                       error.message, NULL);
+            else if (error.message[0])
+                fprintf(stderr, "error: %s\n", error.message);
             ir_module_free(module);
         } else if (status == 0 && mode != 'c') {
             fprintf(stderr, "%s: out of memory\n", path);

@@ -1,1 +1,1 @@
-u: uint = 18446744073709551615; i: int = 9223372036854775807;
+func f(s: str) -> u8 { ikwid { return s.as_ptr().read(); } }

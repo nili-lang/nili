@@ -1,1 +1,1 @@
-extern func k() -> String { return String.new(); }
+p = ptr_from(0xb8000);

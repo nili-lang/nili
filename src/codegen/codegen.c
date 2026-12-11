@@ -57,18 +57,25 @@ typedef struct {
     bool *unaligned;
     LLVMBasicBlockRef *blocks;
 
-    char *error;
-    size_t error_size;
+    CodegenError *error;
     // no libc, no runtime and no c main: an object for a kernel to link
     bool freestanding;
+    // set when llvm reported an error through on_diagnostic
+    bool llvm_failed;
 } Codegen;
 
 static bool fail(Codegen *gen, const char *format, ...) {
     va_list args;
     va_start(args, format);
-    vsnprintf(gen->error, gen->error_size, format, args);
+    vsnprintf(gen->error->message, sizeof(gen->error->message), format, args);
     va_end(args);
     return false;
+}
+
+static void place_error(Codegen *gen, const IrInstr *instr) {
+    gen->error->file = instr->file;
+    gen->error->line = instr->line;
+    gen->error->column = instr->column;
 }
 
 static void emit_check(Codegen *gen, const IrInstr *instr, LLVMValueRef failed, const char *message);
@@ -1385,6 +1392,125 @@ static bool emit_runtime(Codegen *gen, const IrInstr *instr) {
     return ok;
 }
 
+// at&t syntax like gcc, side effects so it is never dropped or moved. NULL when it failed
+static LLVMValueRef build_asm(Codegen *gen, LLVMBuilderRef builder, const IrInstr *instr, LLVMValueRef *args) {
+    char *code = NULL;
+    char *constraints = NULL;
+    size_t code_length = 0;
+    size_t constraints_length = 0;
+    LLVMTypeRef *params = calloc(instr->arg_count + 1, sizeof(LLVMTypeRef));
+    LLVMValueRef call = NULL;
+    if (!params)
+        fail(gen, "out of memory");
+
+    if (params && decode_string(gen, instr->a.as.str, &code, &code_length) &&
+        decode_string(gen, instr->b.as.str, &constraints, &constraints_length)) {
+        for (size_t i = 0; i < instr->arg_count; i++)
+            params[i] = LLVMTypeOf(args[i]);
+        bool has_result = instr->dst.kind == IR_OPERAND_TEMP;
+        LLVMTypeRef result = has_result ? llvm_type(gen, instr->dst.type) : LLVMVoidTypeInContext(gen->context);
+        LLVMTypeRef type = LLVMFunctionType(result, params, (unsigned)instr->arg_count, false);
+        LLVMValueRef asm_value = LLVMGetInlineAsm(type, code, code_length, constraints, constraints_length, true, false,
+                                                  LLVMInlineAsmDialectATT, false);
+        call = LLVMBuildCall2(builder, type, asm_value, args, (unsigned)instr->arg_count, "");
+    }
+
+    free(code);
+    free(constraints);
+    free(params);
+    return call;
+}
+
+static bool emit_asm(Codegen *gen, const IrInstr *instr) {
+    LLVMValueRef *args = calloc(instr->arg_count + 1, sizeof(LLVMValueRef));
+    bool ok = args != NULL;
+    if (!ok)
+        fail(gen, "out of memory");
+    for (size_t i = 0; ok && i < instr->arg_count; i++)
+        ok = operand(gen, instr->args[i], &args[i]);
+
+    LLVMValueRef call = ok ? build_asm(gen, gen->builder, instr, args) : NULL;
+    if (call && instr->dst.kind == IR_OPERAND_TEMP)
+        gen->temps[instr->dst.as.index] = call;
+    free(args);
+    return call != NULL;
+}
+
+// llvm reports bad assembly here instead of failing the call that met it
+static void on_diagnostic(LLVMDiagnosticInfoRef info, void *data) {
+    Codegen *gen = data;
+    if (LLVMGetDiagInfoSeverity(info) != LLVMDSError || gen->llvm_failed)
+        return;
+    gen->llvm_failed = true;
+    char *text = LLVMGetDiagInfoDescription(info);
+    // "<inline asm>:1:2: message" and then the line, only the message means anything to the user
+    const char *message = text;
+    for (int colons = 0; strncmp(text, "<inline asm>:", 13) == 0 && colons < 3 && *message; message++)
+        colons += *message == ':';
+    message += strspn(message, " ");
+    fail(gen, "%.*s", (int)strcspn(message, "\n"), message);
+    LLVMDisposeMessage(text);
+}
+
+// each asm is assembled alone first, so an error points at the asm that has it
+static bool check_asm_alone(Codegen *gen, LLVMTargetMachineRef machine, const char *triple, const IrInstr *instr) {
+    LLVMModuleRef module = LLVMModuleCreateWithNameInContext("asm", gen->context);
+    LLVMBuilderRef builder = LLVMCreateBuilderInContext(gen->context);
+    LLVMTypeRef *params = calloc(instr->arg_count + 1, sizeof(LLVMTypeRef));
+    LLVMValueRef *args = calloc(instr->arg_count + 1, sizeof(LLVMValueRef));
+    bool ok = params && args;
+    if (!ok)
+        fail(gen, "out of memory");
+
+    if (ok) {
+        LLVMSetTarget(module, triple);
+        LLVMTargetDataRef layout = LLVMCreateTargetDataLayout(machine);
+        LLVMSetModuleDataLayout(module, layout);
+        LLVMDisposeTargetData(layout);
+        for (size_t i = 0; i < instr->arg_count; i++)
+            params[i] = llvm_type(gen, instr->args[i].type);
+        LLVMTypeRef type = LLVMFunctionType(LLVMVoidTypeInContext(gen->context), params, (unsigned)instr->arg_count, false);
+        LLVMValueRef func = LLVMAddFunction(module, "asm", type);
+        LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(gen->context, func, ""));
+        for (size_t i = 0; i < instr->arg_count; i++)
+            args[i] = LLVMGetParam(func, (unsigned)i);
+        ok = build_asm(gen, builder, instr, args) != NULL;
+        LLVMBuildRetVoid(builder);
+    }
+
+    char *message = NULL;
+    LLVMMemoryBufferRef object = NULL;
+    if (ok && LLVMTargetMachineEmitToMemoryBuffer(machine, module, LLVMObjectFile, &message, &object) && !gen->llvm_failed)
+        fail(gen, "%s", message);
+    if (object)
+        LLVMDisposeMemoryBuffer(object);
+    LLVMDisposeMessage(message);
+    if (ok && gen->llvm_failed) {
+        place_error(gen, instr);
+        ok = false;
+    }
+
+    free(params);
+    free(args);
+    LLVMDisposeBuilder(builder);
+    LLVMDisposeModule(module);
+    return ok;
+}
+
+static bool check_all_asm(Codegen *gen, LLVMTargetMachineRef machine, const char *triple) {
+    for (size_t f = 0; f < gen->ir->func_count; f++) {
+        const IrFunction *func = &gen->ir->funcs[f];
+        for (size_t b = 0; b < func->block_count; b++) {
+            for (size_t i = 0; i < func->blocks[b].count; i++) {
+                const IrInstr *instr = &func->blocks[b].instrs[i];
+                if (instr->op == IR_ASM && !check_asm_alone(gen, machine, triple, instr))
+                    return false;
+            }
+        }
+    }
+    return true;
+}
+
 static bool emit_call(Codegen *gen, const IrInstr *instr) {
     if (instr->is_builtin && instr->builtin == IR_BUILTIN_PANIC) {
         LLVMValueRef message;
@@ -1560,6 +1686,9 @@ static bool emit_instr(Codegen *gen, const IrFunction *func, const IrInstr *inst
         case IR_ALIGN_OF:
             result = LLVMAlignOf(llvm_type(gen, instr->a.type));
             break;
+
+        case IR_ASM:
+            return emit_asm(gen, instr);
 
         case IR_FUNC_ADDR:
             result = LLVMBuildPtrToInt(builder, gen->funcs[instr->func], LLVMInt64TypeInContext(gen->context), "");
@@ -1984,8 +2113,9 @@ static bool build(Codegen *gen) {
     return true;
 }
 
-static bool codegen_init(Codegen *gen, const IrModule *ir, bool freestanding, char *error, size_t error_size) {
-    *gen = (Codegen){.ir = ir, .error = error, .error_size = error_size, .freestanding = freestanding};
+static bool codegen_init(Codegen *gen, const IrModule *ir, bool freestanding, CodegenError *error) {
+    *error = (CodegenError){0};
+    *gen = (Codegen){.ir = ir, .error = error, .freestanding = freestanding};
     gen->context = LLVMContextCreate();
     gen->module = LLVMModuleCreateWithNameInContext("nili", gen->context);
     gen->builder = LLVMCreateBuilderInContext(gen->context);
@@ -2003,9 +2133,9 @@ static void codegen_dispose(Codegen *gen) {
     LLVMContextDispose(gen->context);
 }
 
-bool codegen_print(FILE *out, const IrModule *module, char *error, size_t error_size) {
+bool codegen_print(FILE *out, const IrModule *module, CodegenError *error) {
     Codegen gen;
-    bool ok = codegen_init(&gen, module, false, error, error_size);
+    bool ok = codegen_init(&gen, module, false, error);
 
     if (ok) {
         char *text = LLVMPrintModuleToString(gen.module);
@@ -2017,9 +2147,9 @@ bool codegen_print(FILE *out, const IrModule *module, char *error, size_t error_
     return ok;
 }
 
-bool codegen_object(const IrModule *module, const char *path, bool freestanding, char *error, size_t error_size) {
+bool codegen_object(const IrModule *module, const char *path, bool freestanding, CodegenError *error) {
     Codegen gen;
-    bool ok = codegen_init(&gen, module, freestanding, error, error_size);
+    bool ok = codegen_init(&gen, module, freestanding, error);
     if (!ok) {
         codegen_dispose(&gen);
         return false;
@@ -2027,6 +2157,8 @@ bool codegen_object(const IrModule *module, const char *path, bool freestanding,
 
     LLVMInitializeNativeTarget();
     LLVMInitializeNativeAsmPrinter();
+    // asm("...") is assembled by the target's parser
+    LLVMInitializeNativeAsmParser();
 
     char *triple = LLVMGetDefaultTargetTriple();
     char *message = NULL;
@@ -2062,9 +2194,11 @@ bool codegen_object(const IrModule *module, const char *path, bool freestanding,
         LLVMTargetDataRef layout = LLVMCreateTargetDataLayout(machine);
         LLVMSetModuleDataLayout(gen.module, layout);
         LLVMDisposeTargetData(layout);
+        LLVMContextSetDiagnosticHandler(gen.context, on_diagnostic, &gen);
+        ok = check_all_asm(&gen, machine, triple);
 
         LLVMPassBuilderOptionsRef options = LLVMCreatePassBuilderOptions();
-        LLVMErrorRef pass_error = LLVMRunPasses(gen.module, "default<O2>", machine, options);
+        LLVMErrorRef pass_error = !ok ? NULL : LLVMRunPasses(gen.module, "default<O2>", machine, options);
         LLVMDisposePassBuilderOptions(options);
         if (pass_error) {
             char *pass_message = LLVMGetErrorMessage(pass_error);
@@ -2080,8 +2214,10 @@ bool codegen_object(const IrModule *module, const char *path, bool freestanding,
                             "so globals need values like numbers and arrays of them, and no other top level code");
 
         // llvm wants a mutable path here
-        if (ok && LLVMTargetMachineEmitToFile(machine, gen.module, (char *)path, LLVMObjectFile, &message))
+        if (ok && LLVMTargetMachineEmitToFile(machine, gen.module, (char *)path, LLVMObjectFile, &message) &&
+            !gen.llvm_failed)
             ok = fail(&gen, "cannot write %s: %s", path, message);
+        ok = ok && !gen.llvm_failed;
     }
 
     LLVMDisposeMessage(message);

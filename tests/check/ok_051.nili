@@ -1,1 +1,1 @@
-func handler() { } extern func stub(); a = uint(handler); b = uint(stub);
+ikwid func f(p: *u8) -> bool { b: bool = asm("", "=r,r", p); return b; }

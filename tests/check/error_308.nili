@@ -1,1 +1,1 @@
-func f() { r = &1; }
+func f() { } b = box(f());

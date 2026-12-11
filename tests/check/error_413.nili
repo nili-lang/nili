@@ -1,1 +1,1 @@
-func f(m: Map[float, int]) {}
+ikwid func f() { v: Vec[int] = Vec.new(); p: *u8 = v.as_ptr(); }

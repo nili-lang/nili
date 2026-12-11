@@ -39,6 +39,8 @@ expect 'ikwid func panic(m: str) { } extern func f() -> int { s = String.from("a
     'needs nili_string_from from the runtime'
 expect 'ikwid func panic(m: str) { } x = 1; print(x);' 'needs printf from the runtime'
 expect 'ikwid func panic(m: str) { } mut b = box(1);' 'nothing that runs code before it starts'
+expect 'ikwid func panic(m: str) { }
+extern func f() { ikwid { asm("cli\nbogus", ""); } }' 'bad.nili:2:27: error: invalid instruction mnemonic '"'bogus'"
 
 [ $failed -eq 0 ] && echo "freestanding tests passed"
 exit $failed

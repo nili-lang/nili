@@ -1,1 +1,1 @@
-struct P { x: int } func f(p: &P) { p.x = 2; }
+func f() { mut b = box(1); c = b; *b = 2; }

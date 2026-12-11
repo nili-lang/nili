@@ -1,1 +1,0 @@
-func f(o: Option[int], r: Result[int, String]) -> int { return o.unwrap_or(1) + r.unwrap() + abs(-1); }

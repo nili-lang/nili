@@ -1,1 +1,1 @@
-func f(a: i32, b: int) { c = a + b; }
+func f() { v = Vec.from([String.new()]); s = v[0]; }

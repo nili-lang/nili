@@ -1,1 +1,1 @@
-p = ptr_from(0xb8000);
+ikwid func f(a: u64) { asm("", "+r", a); }

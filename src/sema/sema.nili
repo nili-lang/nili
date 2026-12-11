@@ -1699,6 +1699,93 @@ impl Sema {
         return true;
     }
 
+    // what asm can pass through a register
+    func register_sized(&self, t: int) -> bool {
+        return is_numeric(t) || t == type.BOOL || t == type.CHAR || self.kind(t) == type.Kind.Ptr;
+    }
+
+    // asm("template", "constraints", values...), the constraints say "=r" for the result, "r" per value and "~{memory}"
+    func check_asm(mut self, scope: int, e: int, args: &Vec[int], expected: int) -> bool {
+        count = len(args);
+        if !self.unchecked(e, "asm") {
+            return false;
+        }
+        if count < 2 {
+            return self.fail_expr(e, String.from("asm takes a template and constraints, like `asm(\"hlt\", \"\")`"));
+        }
+        for i in 0..2 {
+            mut is_text = false;
+            match self.tree.exprs[args[i]] {
+                ast.Expr.Literal(t) => {
+                    is_text = self.tree.toks[t].kind == token.Kind.String;
+                }
+                _ => {}
+            }
+            if !is_text {
+                mut what = "constraints";
+                if i == 0 {
+                    what = "template";
+                }
+                return self.fail_expr(args[i], f1("the asm ", what, " has to be a string literal"));
+            }
+            self.notes[args[i]].ty = type.STR;
+        }
+
+        mut result = type.VOID;
+        if self.register_sized(expected) {
+            result = expected;
+        }
+        mut cs: Vec[char] = Vec.new();
+        match self.tree.exprs[args[1]] {
+            ast.Expr.Literal(t) => {
+                cs = self.tree.toks[t].text.chars();
+            }
+            _ => {}
+        }
+        mut outputs = 0;
+        mut inputs = 0;
+        mut start = true;
+        for i in 1..len(cs) - 1 {
+            c = cs[i];
+            if start && (c == '+' || c == '*' || (c == '=' && i + 2 < len(cs) && cs[i + 1] == '*')) {
+                self.fail_expr(e, String.from("asm constraints with '+' or '*' are not supported"));
+                return self.help(String.from("take the result with \"=r\" and pass the value in with a tied input like \"0\""));
+            }
+            if start && c == '=' {
+                outputs += 1;
+            } else if start && c != '~' && c != ',' {
+                inputs += 1;
+            }
+            start = c == ',';
+        }
+        mut want = 0;
+        if result != type.VOID {
+            want = 1;
+        }
+        if outputs != want {
+            if result != type.VOID {
+                return self.fail_expr(e, String.from("asm with a result needs one \"=\" constraint"));
+            }
+            self.fail_expr(e, String.from("asm with an \"=\" constraint needs a result"));
+            return self.help(String.from("give it a type, like `value: u64 = asm(...);`"));
+        }
+        if inputs != count - 2 {
+            return self.fail_expr(e, f2("asm constraints take ", to_string(inputs), " values, got ", to_string(count - 2), ""));
+        }
+
+        for i in 2..count {
+            arg = args[i];
+            if !self.check_value(scope, arg, type.UNKNOWN) {
+                return false;
+            }
+            if !self.register_sized(self.ty(arg)) {
+                return self.fail_expr(arg, f1("asm takes numbers, bool, char and pointers, not ", self.tname(self.ty(arg)), ""));
+            }
+        }
+        self.notes[e].ty = result;
+        return true;
+    }
+
     // extern calls and raw memory are only for code that says it knows what it is doing
     func unchecked(mut self, at: int, what: str) -> bool {
         if self.ikwid_depth > 0 {
@@ -2979,6 +3066,10 @@ impl Sema {
             }
             self.notes[e].ty = expected;
             return true;
+        }
+
+        if s.decl < 0 && callee_name >= 0 && self.is_word(callee_name, "asm") {
+            return self.check_asm(scope, e, &args, expected);
         }
 
         // is_null(p) takes a pointer to anything
@@ -4592,6 +4683,7 @@ impl Sema {
         self.add_builtin("from_c", false, &c_text, type.STRING);
         self.add_builtin("is_null", false, &none, type.BOOL);
         self.add_builtin("ptr_from", false, &none, type.UNKNOWN);
+        self.add_builtin("asm", false, &none, type.UNKNOWN);
     }
 
     // true when a value of t is or holds target, a struct that holds itself would be infinitely big.

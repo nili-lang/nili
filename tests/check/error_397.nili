@@ -1,1 +1,1 @@
-func f(s: str) { s.push("a"); }
+struct P { x: int } extern func f(p: P);

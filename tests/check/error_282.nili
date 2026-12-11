@@ -1,1 +1,1 @@
-func f() { b = box(1); c = b; d = b; }
+a: Maybe[int] = None;

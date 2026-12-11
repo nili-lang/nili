@@ -1,1 +1,1 @@
-a = Some();
+func f() { struct P { x: int } }

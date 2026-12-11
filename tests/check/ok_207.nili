@@ -1,1 +1,1 @@
-mut g = [[0; 3]; 2]; g[1][2] = 5; g[0][0] += 1; u: uint = 1; g[u][u] *= 2;
+func f() -> int { panic("always"); }

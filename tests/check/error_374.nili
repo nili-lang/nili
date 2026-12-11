@@ -1,1 +1,1 @@
-func f() { v = Vec.from([[1]]); s = v[0][..]; }
+func add[T](a: T, b: T) -> T { return a + b; } func f() { add(true, false); }

@@ -1,1 +1,1 @@
-extern func k() -> int { }
+p: *u8 = ptr_from(-1);

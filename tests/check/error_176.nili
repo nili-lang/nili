@@ -1,1 +1,1 @@
-x: int = float(1);
+mut c = 'a'; c += 'b';

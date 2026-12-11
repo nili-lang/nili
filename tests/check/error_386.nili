@@ -1,1 +1,1 @@
-extern func f() -> str;
+func f() { v = Vec.from([[1]]); s = v[0][..]; }

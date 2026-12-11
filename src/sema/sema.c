@@ -1860,6 +1860,72 @@ static bool check_lends(Sema *sema) {
     return ok;
 }
 
+// what asm can pass through a register
+static bool register_sized(Type type) {
+    return is_numeric(type) || type == TYPE_BOOL || type == TYPE_CHAR || type_kind(type) == TYPE_KIND_PTR;
+}
+
+// asm("template", "constraints", values...), the constraints say "=r" for the result, "r" per value and "~{memory}"
+static bool check_asm(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
+    size_t count = expr->as.call.arg_count;
+    if (!unchecked(sema, expr, "asm"))
+        return false;
+    if (count < 2) {
+        set_error(sema, expr->line, expr->column, "asm takes a template and constraints, like `asm(\"hlt\", \"\")`");
+        return false;
+    }
+    for (size_t i = 0; i < 2; i++) {
+        AstExpr *text = expr->as.call.args[i];
+        if (text->kind != AST_EXPR_STRING) {
+            set_error(sema, text->line, text->column, "the asm %s has to be a string literal", i == 0 ? "template" : "constraints");
+            return false;
+        }
+        text->type = TYPE_STR;
+    }
+
+    Type result = register_sized(expected) ? expected : TYPE_VOID;
+    Token constraints = expr->as.call.args[1]->as.literal.token;
+    size_t outputs = 0;
+    size_t inputs = 0;
+    bool start = true;
+    for (size_t i = 1; i + 1 < constraints.length; i++) {
+        char c = constraints.start[i];
+        if (start && (c == '+' || c == '*' || (c == '=' && i + 2 < constraints.length && constraints.start[i + 1] == '*'))) {
+            set_error(sema, expr->line, expr->column, "asm constraints with '+' or '*' are not supported");
+            set_help(sema, "take the result with \"=r\" and pass the value in with a tied input like \"0\"");
+            return false;
+        }
+        if (start && c == '=')
+            outputs++;
+        else if (start && c != '~' && c != ',')
+            inputs++;
+        start = c == ',';
+    }
+    if (outputs != (result != TYPE_VOID)) {
+        set_error(sema, expr->line, expr->column, result != TYPE_VOID ? "asm with a result needs one \"=\" constraint"
+                                                                         : "asm with an \"=\" constraint needs a result");
+        if (result == TYPE_VOID)
+            set_help(sema, "give it a type, like `value: u64 = asm(...);`");
+        return false;
+    }
+    if (inputs != count - 2) {
+        set_error(sema, expr->line, expr->column, "asm constraints take %zu values, got %zu", inputs, count - 2);
+        return false;
+    }
+
+    for (size_t i = 2; i < count; i++) {
+        AstExpr *arg = expr->as.call.args[i];
+        if (!check_value(sema, scope, arg, TYPE_UNKNOWN))
+            return false;
+        if (!register_sized(arg->type)) {
+            set_error(sema, arg->line, arg->column, "asm takes numbers, bool, char and pointers, not %s", type_name(arg->type));
+            return false;
+        }
+    }
+    expr->type = result;
+    return true;
+}
+
 static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
     // i32(x) and the other sized names convert like int(x), they are only names so the parser sees a call
     AstExpr *callee_name = expr->as.call.callee;
@@ -2048,6 +2114,9 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
         expr->type = expected;
         return true;
     }
+
+    if (!symbol->decl && is_word(callee->as.ident.name, "asm"))
+        return check_asm(sema, scope, expr, expected);
 
     // is_null(p) takes a pointer to anything
     if (!symbol->decl && is_word(callee->as.ident.name, "is_null")) {
@@ -4374,7 +4443,8 @@ static bool add_io(Sema *sema, Scope *scope) {
            add_builtin(sema, scope, "arg", false, index, 1, TYPE_STRING) &&
            add_builtin(sema, scope, "from_c", false, &c_text, 1, TYPE_STRING) &&
            add_builtin(sema, scope, "is_null", false, NULL, 0, TYPE_BOOL) &&
-           add_builtin(sema, scope, "ptr_from", false, NULL, 0, TYPE_UNKNOWN);
+           add_builtin(sema, scope, "ptr_from", false, NULL, 0, TYPE_UNKNOWN) &&
+           add_builtin(sema, scope, "asm", false, NULL, 0, TYPE_UNKNOWN);
 }
 
 bool sema_check(Sema *sema, AstProgram *program) {

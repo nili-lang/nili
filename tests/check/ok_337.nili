@@ -1,1 +1,1 @@
-func f() { print(String.from("x")); }
+g = 1; func f(a: &int) { } func h() { f(&g); }

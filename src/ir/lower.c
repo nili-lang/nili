@@ -98,6 +98,7 @@ static bool emit(Lowerer *lowerer, IrInstr instr) {
     if (!grow((void **)&block->instrs, &block->capacity, block->count, sizeof(IrInstr)))
         return false;
 
+    instr.file = lowerer->file;
     block->instrs[block->count++] = instr;
     return true;
 }
@@ -671,6 +672,25 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
             wrap.dst = new_temp(lowerer, expr->type);
             *out = wrap.dst;
             return emit(lowerer, wrap);
+        }
+
+        if (is_named(name, "asm")) {
+            size_t count = expr->as.call.arg_count - 2;
+            IrInstr code = {.op = IR_ASM, .arg_count = count, .line = callee->line, .column = callee->column};
+            if (!lower_expr(lowerer, expr->as.call.args[0], &code.a) || !lower_expr(lowerer, expr->as.call.args[1], &code.b) ||
+                (count > 0 && !(code.args = calloc(count, sizeof(IrOperand)))))
+                return false;
+            bool ok = true;
+            for (size_t i = 0; ok && i < count; i++)
+                ok = lower_expr(lowerer, expr->as.call.args[i + 2], &code.args[i]);
+            if (ok && expr->type != TYPE_VOID)
+                code.dst = new_temp(lowerer, expr->type);
+            *out = code.dst;
+            if (!ok || !emit(lowerer, code)) {
+                free(code.args);
+                return false;
+            }
+            return true;
         }
 
         // an address becomes a pointer the same way a number changes its type

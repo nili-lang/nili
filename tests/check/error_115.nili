@@ -1,1 +1,1 @@
-func f() { } print(f());
+u: uint = 1; x = -u;

@@ -1,2 +1,1 @@
-ikwid func panic(msg: str) { }
-func f() -> int { panic("a"); }
+func f() { for i in 0..3 { } print(i); }

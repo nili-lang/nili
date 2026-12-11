@@ -1,1 +1,1 @@
-func f(s: str) -> int { if len(s) > 0 { return f(s); } return 0; } func h() { s = String.new(); f(s); }
+func f(s: str) { c: Vec[char] = s.chars(); b: Vec[u8] = s.bytes(); x = s.contains("a"); t = s.clone(); }

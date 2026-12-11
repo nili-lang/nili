@@ -1,1 +1,1 @@
-func f(m: Map[int, int]) { m.insert(1, 2); }
+func f() -> int { x = 1?; return x; }

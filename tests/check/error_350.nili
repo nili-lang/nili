@@ -1,1 +1,1 @@
-func p[T](a: T, b: T) {} func f() { p(1, true); }
+func f() { b = String.from("x") == "x"; }

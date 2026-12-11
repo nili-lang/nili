@@ -1,1 +1,1 @@
-p: *u8 = ptr_from(-1);
+ikwid func f(s: String) { asm("", "r", s); }

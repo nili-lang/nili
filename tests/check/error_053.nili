@@ -1,1 +1,1 @@
-func f(p: *u32) { p.write(1); }
+ikwid func f() { asm("hlt"); }

@@ -1,0 +1,1 @@
+struct Node { kids: []Node, id: int } leaves: [Node; 0] = []; n = Node { kids: leaves[..], id: 1 };

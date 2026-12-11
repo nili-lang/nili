@@ -1,1 +1,1 @@
-func f() { x = 1; r = &x; }
+b = box(1); c = b == b;

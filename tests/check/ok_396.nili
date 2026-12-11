@@ -1,1 +1,1 @@
-func f(s: str) { c: Vec[char] = s.chars(); b: Vec[u8] = s.bytes(); x = s.contains("a"); t = s.clone(); }
+extern func getenv(n: str) -> *u8; ikwid func f() { p = getenv("HOME"); b = is_null(p) || p == p; s = from_c(p); }

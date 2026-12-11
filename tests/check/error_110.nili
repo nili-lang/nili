@@ -1,1 +1,1 @@
-func f() { } x = f;
+x: float = 1;

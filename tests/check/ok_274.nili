@@ -1,1 +1,1 @@
-func f() { mut b = box(1); *b = 2; *b += 1; n: int = *b; c: Box[int] = b; }
+a: Option[int] = Some(1); b: Option[int] = a; c: Option[uint] = Some(1);

@@ -1,1 +1,1 @@
-extern func k(s: str) { }
+func f(p: *u8) { q = p.offset(1.5); }

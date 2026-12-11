@@ -1,1 +1,1 @@
-x: [uint; 2] = [1, 2]; y: [[uint; 2]; 2] = [x, [0; 2]]; e: [str; 0] = [];
+func f(n: int) -> int { if n > 0 { return n; } panic("no"); }

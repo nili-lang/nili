@@ -1,1 +1,1 @@
-g = box(1); func f(a: &int) { } func h() { f(&*g); }
+func f(n: &int) { } func g(n: &int) { f(&n); }

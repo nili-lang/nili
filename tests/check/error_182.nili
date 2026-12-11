@@ -1,1 +1,1 @@
-x = 0xFFFF_FFFF_FFFF_FFFF;
+x = int("5");

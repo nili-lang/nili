@@ -100,6 +100,8 @@ typedef enum {
     // the size or alignment of a's type in bytes, a is only there for its type
     IR_SIZE_OF,
     IR_ALIGN_OF,
+    // inline assembly, a is the template and b the constraints, the values go in args
+    IR_ASM,
     // Map: a is the map's address and b a key. at is the address of the key's value and panics without one
     IR_MAP_INSERT,
     IR_MAP_GET,
@@ -149,9 +151,10 @@ typedef struct {
     IrOperand *args;
     size_t arg_count;
 
-    // source position for instructions that can panic
+    // source position for instructions that can panic, file is the module it came from
     uint32_t line;
     uint32_t column;
+    uint32_t file;
 } IrInstr;
 
 typedef struct {

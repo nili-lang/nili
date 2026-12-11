@@ -1,1 +1,1 @@
-extern func f[T](x: T);
+func f() { b = box([1]); s = b[..]; }

@@ -1,1 +1,1 @@
-func f() { v: Vec[int] = Vec.new(); p = v.as_ptr(); }
+extern func k(s: str) { }

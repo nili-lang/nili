@@ -1,0 +1,15 @@
+// inline assembly in at&t syntax, values go through registers
+ikwid func add(a: u64, b: u64) -> u64 {
+    sum: u64 = asm("addq $2, $0", "=r,0,r", a, b);
+    return sum;
+}
+
+func main() {
+    ikwid {
+        asm("nop", "");
+        asm("", "~{memory}");
+        x: u32 = asm("movl $$41, $0\nincl $0", "=r");
+        flag: bool = asm("movb $$1, $0", "=r");
+        print(x, add(40, 2), flag);
+    }
+}

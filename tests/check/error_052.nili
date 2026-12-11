@@ -1,1 +1,1 @@
-func f(p: *u32) -> u32 { return p.read(); }
+func f() { asm("hlt", ""); }

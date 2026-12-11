@@ -1,1 +1,1 @@
-func f() -> Foo { }
+mut x = 1; x = true;

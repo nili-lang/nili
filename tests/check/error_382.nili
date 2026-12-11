@@ -1,1 +1,1 @@
-func f(a: u16) { b = -a; }
+func f() { v = Vec.from([String.new()]); w = v.clone(); }

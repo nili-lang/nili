@@ -1,1 +1,1 @@
-func f(p: *u8) { p.poke(); }
+ikwid func f() { asm("hlt", 1); }

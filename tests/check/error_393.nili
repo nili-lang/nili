@@ -1,1 +1,1 @@
-enum E { A(int) } func f(e: &mut E) { match e { E.A(n) => {} } }
+func f(a: i32, b: int) { c = a + b; }

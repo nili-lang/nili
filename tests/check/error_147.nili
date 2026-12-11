@@ -1,1 +1,1 @@
-mut f = 1.5; f |= 1.0;
+func f() { while true { x = 1; } print(x); }

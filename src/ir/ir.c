@@ -92,6 +92,7 @@ static const char *op_name(IrOp op) {
         case IR_FUNC_ADDR: return "func_addr";
         case IR_SIZE_OF: return "size_of";
         case IR_ALIGN_OF: return "align_of";
+        case IR_ASM: return "asm";
         case IR_MAP_INSERT: return "map.insert";
         case IR_MAP_GET: return "map.get";
         case IR_MAP_CONTAINS: return "map.contains";
@@ -291,6 +292,17 @@ static void print_instr(FILE *out, const IrModule *module, const IrFunction *fun
             }
             break;
         }
+
+        case IR_ASM:
+            fputc(' ', out);
+            print_operand(out, instr->a);
+            fputs(", ", out);
+            print_operand(out, instr->b);
+            for (size_t i = 0; i < instr->arg_count; i++) {
+                fputs(", ", out);
+                print_operand(out, instr->args[i]);
+            }
+            break;
 
         case IR_ARRAY:
         case IR_STRUCT:

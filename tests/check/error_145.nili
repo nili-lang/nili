@@ -1,1 +1,1 @@
-x = true | false;
+func f() { if true { continue; } }
