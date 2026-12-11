@@ -1,0 +1,1 @@
+func f(c: bool) { b = box(1); if c { d = b; return; } e = b; }

@@ -1,0 +1,1 @@
+name = "Tuna"; mut age = 18; age = 19; func main() { print(name); }

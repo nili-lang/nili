@@ -1,0 +1,1 @@
+func f(a: int, b: float) -> bool { x: int = a; y = b + 1.0; return x < 2; }

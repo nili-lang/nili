@@ -1,0 +1,1 @@
+func f() { p = arg(1); r = read_file(p); w: Result[int, String] = write_file(p, "x"); }

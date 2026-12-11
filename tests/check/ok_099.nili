@@ -1,0 +1,1 @@
+x = char(97); u: uint = 0x20AC; y = char(u);

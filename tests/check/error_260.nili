@@ -1,0 +1,1 @@
+func f() { b = box(1); defer print(*b); c = b; }

@@ -1,0 +1,1 @@
+f = int(true); g = uint('a'); h = float('z'); i = int(int(3));

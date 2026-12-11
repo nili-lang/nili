@@ -1,0 +1,5 @@
+import lib.consts;
+func main() -> int {
+    print(consts.name);
+    return 0;
+}

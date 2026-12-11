@@ -1,0 +1,1 @@
+func sum(xs: []float) -> float { return xs[0]; } y = sum([1.0, 2.0][..1]);

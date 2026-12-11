@@ -1,0 +1,1 @@
+func f(x: &int) { v = Vec.from([x]); }

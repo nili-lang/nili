@@ -1,0 +1,1 @@
+enum K { A, B } func f(k: K) -> bool { return k == K.A || k != K.B; }

@@ -1,0 +1,1 @@
+func f(xs: [float; 2]) -> [float; 2] { return xs; } y = f([1.0, 2.0])[1]; n = len(f([0.0; 2]));

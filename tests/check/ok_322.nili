@@ -1,0 +1,1 @@
+struct S { v: Vec[int] } impl S { func n(&self) -> int { return len(self.v); } } func f() { s = S { v: Vec.new() }; a = s.n(); b = s.n(); }

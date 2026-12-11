@@ -1,0 +1,1 @@
+enum E[T] { A, B(T) } func f() { a: E[int] = E.A; b = E.B(true); }

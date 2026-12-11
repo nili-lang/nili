@@ -1,0 +1,1 @@
+x: float = max(1.0, 2.5); y = min(3, 4); z: Option[float] = parse_float("1");

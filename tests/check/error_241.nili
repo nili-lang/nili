@@ -1,0 +1,1 @@
+func f(b: &Box[int]) { } func g() { b = box(1); c = b; f(&b); }

@@ -1,0 +1,1 @@
+struct N { next: Option[Box[N]] } n = N { next: Some(box(N { next: None })) };
