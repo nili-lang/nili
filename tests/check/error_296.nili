@@ -1,1 +1,1 @@
-func f(b: &Box[int]) { c = *b; }
+func f() { x = 1; r = &x; }

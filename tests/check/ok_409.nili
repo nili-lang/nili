@@ -1,1 +1,1 @@
-func f(o: Option[Box[int]]) -> bool { a = o.is_some(); b = o.is_none(); c = o.unwrap(); return a; }
+func f() -> Option[String] { n: int = arg_count(); return read_line(); }

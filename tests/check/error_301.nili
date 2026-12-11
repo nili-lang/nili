@@ -1,1 +1,1 @@
-func f(a: &mut int, b: &int) { } func g() { mut x = 1; f(&mut x, &x); }
+func f(b: &Box[int]) { c = *b; }

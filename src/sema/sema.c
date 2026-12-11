@@ -2458,19 +2458,31 @@ static bool check_field(Sema *sema, Scope *scope, AstExpr *expr, bool base_check
         return false;
     base = expr->as.field.base;
 
-    if (type_kind(base->type) != TYPE_KIND_STRUCT) {
+    // p.x on a pointer to a struct points at that field, reading and writing still go through read and write
+    bool through = type_kind(base->type) == TYPE_KIND_PTR && type_kind(type_info(base->type)->elem) == TYPE_KIND_STRUCT;
+    Type owner = through ? type_info(base->type)->elem : base->type;
+    if (type_kind(owner) != TYPE_KIND_STRUCT) {
         set_error(sema, name.line, name.column, "%s has no fields", type_name(base->type));
         return false;
     }
 
-    const TypeInfo *info = type_info(base->type);
+    const TypeInfo *info = type_info(owner);
     if (!find_field(info, name, &expr->as.field.index)) {
         set_error(sema, name.line, name.column, "no field '%.*s' in %s", (int)name.length, name.start, info->name);
         suggest_field(sema, info, name);
         return false;
     }
+    if (through && base_checked) {
+        set_error(sema, name.line, name.column, "a field behind a pointer only changes through write");
+        set_help(sema, "write it like `p.%.*s.write(value);`", (int)name.length, name.start);
+        return false;
+    }
 
     expr->type = info->field_types[expr->as.field.index];
+    if (through && (expr->type = type_ptr(expr->type)) == TYPE_UNKNOWN) {
+        set_error(sema, expr->line, expr->column, "out of memory");
+        return false;
+    }
     return true;
 }
 

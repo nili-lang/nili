@@ -1,1 +1,0 @@
-func f() -> Option[int] { return Some(1); } func g() -> Option[bool] { x: int = f()?; return Some(x > 0); }

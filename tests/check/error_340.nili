@@ -1,1 +1,1 @@
-func main[T]() {}
+struct P[T] { p: P[T] } func f(p: Option[P[int]]) {}

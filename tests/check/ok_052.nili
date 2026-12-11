@@ -1,0 +1,1 @@
+struct P { x: u32 } ikwid func f(p: *P) { p.x.write(p.x.read() + 1); }

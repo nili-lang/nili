@@ -1,1 +1,1 @@
-func f() { if true { x = 1; } print(x); }
+func f() { panic(1); }

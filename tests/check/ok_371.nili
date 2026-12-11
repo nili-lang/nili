@@ -1,1 +1,1 @@
-func f(v: &Vec[int], s: &String) { for x in v { y = x + 1; } for c in s { d = c; } for b in [true] { } }
+extern func getenv(n: str) -> *u8; ikwid func f() { p = getenv("HOME"); b = is_null(p) || p == p; s = from_c(p); }

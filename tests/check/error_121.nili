@@ -1,1 +1,1 @@
-x = true || "a";
+func f() -> int { while true { return 1; } }

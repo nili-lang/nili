@@ -1,1 +1,1 @@
-func f() { } b = box(f());
+func f() -> Box[int] { return box(1); } n = *f();

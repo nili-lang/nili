@@ -1,1 +1,1 @@
-func f(a: int, b: float) -> bool { x: int = a; y = b + 1.0; return x < 2; }
+a: int = 1; b: float = 2.5; c: str = "hi"; d: bool = true;

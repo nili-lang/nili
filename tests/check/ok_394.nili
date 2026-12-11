@@ -1,1 +1,1 @@
-func f(m: &mut Map[int, Vec[int]]) { m[1].push(2); m.clear(); }
+func f(s: str) -> int { return len(s); } func g(s: str) -> int { return f(s); } func h() { s = String.from("a"); f(s); g(&s); f(s.clone()); print(s); }

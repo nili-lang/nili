@@ -1,1 +1,1 @@
-x = true < false;
+mut x = 1; x = true;

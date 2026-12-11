@@ -1,1 +1,1 @@
-x: Box[int, int] = box(1);
+g = box(1); func f() { c = g; }

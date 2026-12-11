@@ -1,1 +1,1 @@
-extern func k() -> int { }
+struct P { x: u32 } func f(p: *P) -> *u32 { return p.y; }

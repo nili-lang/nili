@@ -1,1 +1,1 @@
-extern func f() -> str;
+func f(a: i32, b: int) { c = a + b; }

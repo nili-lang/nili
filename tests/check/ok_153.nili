@@ -1,1 +1,1 @@
-x = char(97); u: uint = 0x20AC; y = char(u);
+a = 5; b = float(a) / 2.0; c = int(b); d = uint(-1); e = int(d);

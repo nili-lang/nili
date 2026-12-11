@@ -1,1 +1,1 @@
-func f() { m = Map.new(); }
+struct W { t: str } func f(s: str) -> W { return W { t: s }; } func h() { s = String.new(); f(s); }

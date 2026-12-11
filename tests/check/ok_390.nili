@@ -1,1 +1,1 @@
-func f(s: str) -> int { if len(s) > 0 { return f(s); } return 0; } func h() { s = String.new(); f(s); }
+func f() -> Result[String, int] { return Err(1); } func g() -> Result[int, int] { s = f()?; return Ok(len(s)); }

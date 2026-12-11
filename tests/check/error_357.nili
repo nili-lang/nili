@@ -1,1 +1,1 @@
-func f() { b = box([1]); s = b[..]; }
+func f() { v = Vec.from([String.new()]); w = v.clone(); }

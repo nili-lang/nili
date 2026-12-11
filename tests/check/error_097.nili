@@ -1,1 +1,1 @@
-func f() { } print(f());
+func f() { } x = f;

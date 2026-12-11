@@ -1,1 +1,1 @@
-func f() { panic(1); }
+func f() { for i in 0.."a" { } }

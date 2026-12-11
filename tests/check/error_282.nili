@@ -1,0 +1,1 @@
+x: Box[int, int] = box(1);

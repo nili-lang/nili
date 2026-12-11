@@ -1,1 +1,1 @@
-func f() { mut b = box(1); c = b; *b = 2; }
+bs = [box(1)]; c = bs[0];

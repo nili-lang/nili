@@ -1,1 +1,1 @@
-a = abs(true);
+func f(o: Option[int]) { b = o.is_ok(); }

@@ -1151,6 +1151,13 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
                 return lower_variant(lowerer, expr->type, expr->as.field.index, NULL, out);
             if (expr->as.field.is_move)
                 return lower_field_move(lowerer, expr, out);
+            // a field behind a raw pointer is only an address
+            if (type_kind(expr->as.field.base->type) == TYPE_KIND_PTR) {
+                IrInstr field = {.op = IR_FIELD, .b = int_operand(TYPE_INT, expr->as.field.index),
+                                 .dst = new_temp(lowerer, expr->type)};
+                *out = field.dst;
+                return lower_expr(lowerer, expr->as.field.base, &field.a) && emit(lowerer, field);
+            }
             // fall through, reading a field works like reading an element
         case AST_EXPR_INDEX: {
             IrInstr read = {.op = IR_READ};

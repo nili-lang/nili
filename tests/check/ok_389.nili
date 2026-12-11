@@ -1,1 +1,1 @@
-func f(s: str) -> int { return len(s); } func g(s: str) -> int { return f(s); } func h() { s = String.from("a"); f(s); g(&s); f(s.clone()); print(s); }
+func f() -> Option[int] { return Some(1); } func g() -> Option[bool] { x: int = f()?; return Some(x > 0); }

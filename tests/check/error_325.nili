@@ -1,1 +1,1 @@
-func f() { b = true < false; }
+func f() { b = String.from("x") == "x"; }

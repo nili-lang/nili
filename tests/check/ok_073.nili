@@ -1,1 +1,1 @@
-func add(a: int, b: int) -> int { return a + b; } x: int = add(1, 2);
+u: uint = 18446744073709551615; i: int = 9223372036854775807;

@@ -1,1 +1,1 @@
-func f() -> Result[int, int] { return Ok(1); } func g() -> Result[int, bool] { return Ok(f()?); }
+ikwid func f() { v: Vec[int] = Vec.new(); p: *u8 = v.as_ptr(); }

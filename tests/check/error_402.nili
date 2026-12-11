@@ -1,1 +1,1 @@
-func f(m: Map[int, int]) { m.nope(); }
+func f(m: Map[int, String]) { x = m.get(1); }

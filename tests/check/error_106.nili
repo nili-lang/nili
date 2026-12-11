@@ -1,1 +1,1 @@
-func f() { } if f() { }
+return 1;

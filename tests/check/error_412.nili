@@ -1,1 +1,1 @@
-func f(r: Result[int, int]) { b = r.is_some(); }
+func f() { a = arg("x"); }

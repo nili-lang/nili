@@ -1,1 +1,1 @@
-struct P { x: Nope }
+x = 1; y = x.z;

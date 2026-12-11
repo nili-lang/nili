@@ -1,1 +1,1 @@
-a = Some(1); match a { Some(x) => { } }
+a: Option[int] = Some(true);

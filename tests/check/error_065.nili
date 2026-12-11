@@ -1,0 +1,1 @@
+extern func abs2(x: i32) -> i32; func f() { x = abs2(1); }

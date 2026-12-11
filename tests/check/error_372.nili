@@ -1,1 +1,1 @@
-func f() { for x in 5 { } }
+struct P { x: int } extern func f(p: P);

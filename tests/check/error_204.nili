@@ -1,1 +1,1 @@
-y = len();
+func f() -> [int; 1] { return [1]; } f()[0] = 2;

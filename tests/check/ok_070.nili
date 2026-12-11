@@ -1,1 +1,1 @@
-u: uint = 3; ok = 1 < u; same = u == 2;
+func f(p: *u8) -> bool { return is_null(p); }

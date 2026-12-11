@@ -1,1 +1,1 @@
-extern func k() -> String { return String.new(); }
+struct P { x: u32 } func f(p: *P) { mut q = p; q.x = 1; }

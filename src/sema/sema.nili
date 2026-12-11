@@ -3297,16 +3297,29 @@ impl Sema {
         if !self.not_owned_temp(base) || !self.auto_deref(base) {
             return false;
         }
-        t = self.ty(base);
+        // p.x on a pointer to a struct points at that field, reading and writing still go through read and write
+        bt = self.ty(base);
+        through = self.kind(bt) == type.Kind.Ptr && self.kind(self.elem(bt)) == type.Kind.Struct;
+        mut t = bt;
+        if through {
+            t = self.elem(bt);
+        }
         if self.kind(t) != type.Kind.Struct {
-            return self.fail_tok(name, f1("", self.tname(t), " has no fields"));
+            return self.fail_tok(name, f1("", self.tname(bt), " has no fields"));
         }
         index = self.find_field(t, name);
         if index < 0 {
             self.fail_tok(name, f2("no field '", self.text(name), "' in ", self.tname(t), ""));
             return self.suggest_field(t, name);
         }
+        if through && base_checked {
+            self.fail_tok(name, String.from("a field behind a pointer only changes through write"));
+            return self.help(f1("write it like `p.", self.text(name), ".write(value);`"));
+        }
         self.notes[e].ty = self.types.field_type(t, index);
+        if through {
+            self.notes[e].ty = self.types.ptr(self.types.field_type(t, index));
+        }
         return true;
     }
 

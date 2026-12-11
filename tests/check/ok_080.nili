@@ -1,0 +1,1 @@
+func f() -> uint { return 1; }

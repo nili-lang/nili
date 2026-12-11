@@ -130,6 +130,12 @@ static void test_pointers(void) {
     expect_error("func f(p: *u8) { n = u32(p); }", "cannot convert *u8 to u32");
     expect_error("func id[T](x: T) -> T { return x; } a = uint(id);", "generic function 'id' has no address");
     expect_error("a = uint(print);", "function 'print' is not a value");
+    expect_ok("struct P { x: u32 } func f(p: *P) -> *u32 { return p.x; }");
+    expect_ok("struct P { x: u32 } ikwid func f(p: *P) { p.x.write(p.x.read() + 1); }");
+    expect_help("struct P { x: u32 } func f(p: *P) { mut q = p; q.x = 1; }", "a field behind a pointer only changes through write",
+                "write it like `p.x.write(value);`");
+    expect_error("struct P { x: u32 } func f(p: *P) -> *u32 { return p.y; }", "no field 'y' in P");
+    expect_error("func f(p: *u32) { q = p.x; }", "*u32 has no fields");
 }
 
 static void test_export(void) {
