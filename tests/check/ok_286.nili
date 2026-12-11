@@ -1,0 +1,1 @@
+func f(s: &String) -> bool { return *s == "x" && s.contains("x"); }

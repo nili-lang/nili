@@ -1,1 +1,1 @@
-func main[T]() {}
+func p[T](a: T, b: T) {} func f() { p(1, true); }

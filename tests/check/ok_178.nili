@@ -1,1 +1,1 @@
-struct P { x: int, y: uint } p = P { y: 1, x: -1 }; a: int = p.x; b: uint = p.y;
+func sum(xs: []float) -> float { return xs[0]; } y = sum([1.0, 2.0][..1]);

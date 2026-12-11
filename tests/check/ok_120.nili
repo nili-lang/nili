@@ -1,0 +1,1 @@
+func half(n: int) -> float { return float(n) / 2.0; }

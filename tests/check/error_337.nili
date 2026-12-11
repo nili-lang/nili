@@ -1,1 +1,1 @@
-enum E { A(int) } func f(e: &mut E) { match e { E.A(n) => {} } }
+struct P { x: int } extern func f(p: P);

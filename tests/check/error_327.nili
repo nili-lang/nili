@@ -1,1 +1,1 @@
-func f(a: f32) { b: float = a; }
+func f() { b = box([1]); s = b[..]; }

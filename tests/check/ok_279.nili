@@ -1,1 +1,1 @@
-func f() -> Option[int] { s = String.new(); return s.find("a"); }
+func f() { mut b = box(1); defer print(*b); b = box(2); }

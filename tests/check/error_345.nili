@@ -1,1 +1,1 @@
-ikwid func f() { v: Vec[int] = Vec.new(); p: *u8 = v.as_ptr(); }
+enum E { A(int) } func f(e: &mut E) { match e { E.A(n) => {} } }

@@ -1,0 +1,20 @@
+// bit operators bind tighter than comparisons
+func main() -> int {
+    flags: u32 = 0b1010;
+    print(flags & 0b0010, flags | 1, flags ^ 0xF, !flags);
+    print(flags & 0b0010 == 2, 1 + 2 << 3);
+    page: u64 = 0x12345;
+    print(page >> 12, page << 4, page & !0xFFF);
+    n = -16;
+    print(n >> 2, !0, !true);
+    mut m: u8 = 0;
+    m |= 0x80;
+    m >>= 3;
+    m ^= 1;
+    m <<= 1;
+    m &= 0xFE;
+    print(m);
+    shift = 64;
+    print(1 << shift);
+    return 0;
+}

@@ -1,1 +1,1 @@
-func f() { a = arg("x"); }
+func f(mut_m: Map[String, int]) { b = mut_m.contains(1); }

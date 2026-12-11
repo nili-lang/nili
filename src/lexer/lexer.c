@@ -517,18 +517,33 @@ Token lexer_next(Lexer *lexer) {
                 lexer->source + start_pos, 1, line, column);
 
         case '&':
-            if (match(lexer, '&'))
-                return make_token(lexer, TOKEN_AND_AND,
-                    lexer->source + start_pos, 2, line, column);
-            return make_token(lexer, TOKEN_AMP, lexer->source + start_pos, 1, line, column);
+            return make_token(lexer,
+                match(lexer, '&') ? TOKEN_AND_AND : match(lexer, '=') ? TOKEN_AMP_EQUAL : TOKEN_AMP,
+                lexer->source + start_pos,
+                lexer->position - start_pos,
+                line, column);
 
         case '|':
-            if (match(lexer, '|'))
-                return make_token(lexer, TOKEN_PIPE_PIPE,
-                    lexer->source + start_pos, 2, line, column);
-            break;
+            return make_token(lexer,
+                match(lexer, '|') ? TOKEN_PIPE_PIPE : match(lexer, '=') ? TOKEN_PIPE_EQUAL : TOKEN_PIPE,
+                lexer->source + start_pos,
+                lexer->position - start_pos,
+                line, column);
+
+        case '^':
+            return make_token(lexer,
+                match(lexer, '=') ? TOKEN_CARET_EQUAL : TOKEN_CARET,
+                lexer->source + start_pos,
+                lexer->position - start_pos,
+                line, column);
 
         case '<':
+            if (match(lexer, '<'))
+                return make_token(lexer,
+                    match(lexer, '=') ? TOKEN_LESS_LESS_EQUAL : TOKEN_LESS_LESS,
+                    lexer->source + start_pos,
+                    lexer->position - start_pos,
+                    line, column);
             return make_token(lexer,
                 match(lexer, '=') ? TOKEN_LESS_EQUAL : TOKEN_LESS,
                 lexer->source + start_pos,
@@ -536,6 +551,12 @@ Token lexer_next(Lexer *lexer) {
                 line, column);
 
         case '>':
+            if (match(lexer, '>'))
+                return make_token(lexer,
+                    match(lexer, '=') ? TOKEN_GREATER_GREATER_EQUAL : TOKEN_GREATER_GREATER,
+                    lexer->source + start_pos,
+                    lexer->position - start_pos,
+                    line, column);
             return make_token(lexer,
                 match(lexer, '=') ? TOKEN_GREATER_EQUAL : TOKEN_GREATER,
                 lexer->source + start_pos,

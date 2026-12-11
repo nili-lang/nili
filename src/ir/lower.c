@@ -282,6 +282,11 @@ static IrOp binary_op(TokenType op) {
         case TOKEN_STAR: return IR_MUL;
         case TOKEN_SLASH: return IR_DIV;
         case TOKEN_PERCENT: return IR_REM;
+        case TOKEN_AMP: return IR_AND;
+        case TOKEN_PIPE: return IR_OR;
+        case TOKEN_CARET: return IR_XOR;
+        case TOKEN_LESS_LESS: return IR_SHL;
+        case TOKEN_GREATER_GREATER: return IR_SHR;
         case TOKEN_EQUAL_EQUAL: return IR_EQ;
         case TOKEN_BANG_EQUAL: return IR_NE;
         case TOKEN_LESS: return IR_LT;
@@ -1150,6 +1155,11 @@ static IrOp compound_op(TokenType op) {
         case TOKEN_MINUS_EQUAL: return IR_SUB;
         case TOKEN_STAR_EQUAL: return IR_MUL;
         case TOKEN_SLASH_EQUAL: return IR_DIV;
+        case TOKEN_AMP_EQUAL: return IR_AND;
+        case TOKEN_PIPE_EQUAL: return IR_OR;
+        case TOKEN_CARET_EQUAL: return IR_XOR;
+        case TOKEN_LESS_LESS_EQUAL: return IR_SHL;
+        case TOKEN_GREATER_GREATER_EQUAL: return IR_SHR;
         default: return IR_REM;
     }
 }

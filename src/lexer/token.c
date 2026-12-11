@@ -46,6 +46,10 @@ const char *token_type_name(TokenType type) {
         [TOKEN_STAR] = "STAR",
         [TOKEN_SLASH] = "SLASH",
         [TOKEN_PERCENT] = "PERCENT",
+        [TOKEN_PIPE] = "PIPE",
+        [TOKEN_CARET] = "CARET",
+        [TOKEN_LESS_LESS] = "LESS_LESS",
+        [TOKEN_GREATER_GREATER] = "GREATER_GREATER",
 
         [TOKEN_EQUAL] = "EQUAL",
         [TOKEN_EQUAL_EQUAL] = "EQUAL_EQUAL",
@@ -60,6 +64,11 @@ const char *token_type_name(TokenType type) {
         [TOKEN_STAR_EQUAL] = "STAR_EQUAL",
         [TOKEN_SLASH_EQUAL] = "SLASH_EQUAL",
         [TOKEN_PERCENT_EQUAL] = "PERCENT_EQUAL",
+        [TOKEN_AMP_EQUAL] = "AMP_EQUAL",
+        [TOKEN_PIPE_EQUAL] = "PIPE_EQUAL",
+        [TOKEN_CARET_EQUAL] = "CARET_EQUAL",
+        [TOKEN_LESS_LESS_EQUAL] = "LESS_LESS_EQUAL",
+        [TOKEN_GREATER_GREATER_EQUAL] = "GREATER_GREATER_EQUAL",
 
         [TOKEN_AND_AND] = "AND_AND",
         [TOKEN_AMP] = "AMP",

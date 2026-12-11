@@ -400,7 +400,18 @@ static LLVMValueRef arithmetic(Codegen *gen, const IrInstr *instr, IrOp op, Type
     if (op == IR_DIV || op == IR_REM)
         check_division(gen, instr, type, a, b);
 
+    // llvm makes shifting by the width or more poison, and a negative count is just as wrong
+    if (op == IR_SHL || op == IR_SHR) {
+        LLVMValueRef width = LLVMConstInt(LLVMTypeOf(b), type_bits(type), false);
+        emit_check(gen, instr, LLVMBuildICmp(builder, LLVMIntUGE, b, width, ""), "shift by the width of the type or more");
+    }
+
     switch (op) {
+        case IR_AND: return LLVMBuildAnd(builder, a, b, "");
+        case IR_OR: return LLVMBuildOr(builder, a, b, "");
+        case IR_XOR: return LLVMBuildXor(builder, a, b, "");
+        case IR_SHL: return LLVMBuildShl(builder, a, b, "");
+        case IR_SHR: return is_signed ? LLVMBuildAShr(builder, a, b, "") : LLVMBuildLShr(builder, a, b, "");
         case IR_ADD: return checked(gen, instr, is_signed ? "llvm.sadd.with.overflow" : "llvm.uadd.with.overflow", a, b);
         case IR_SUB: return checked(gen, instr, is_signed ? "llvm.ssub.with.overflow" : "llvm.usub.with.overflow", a, b);
         case IR_MUL: return checked(gen, instr, is_signed ? "llvm.smul.with.overflow" : "llvm.umul.with.overflow", a, b);
@@ -1473,6 +1484,11 @@ static bool emit_instr(Codegen *gen, const IrFunction *func, const IrInstr *inst
         case IR_MUL:
         case IR_DIV:
         case IR_REM:
+        case IR_AND:
+        case IR_OR:
+        case IR_XOR:
+        case IR_SHL:
+        case IR_SHR:
             result = arithmetic(gen, instr, instr->op, instr->a.type, a, b);
             break;
 

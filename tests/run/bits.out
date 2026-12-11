@@ -1,0 +1,8 @@
+2 11 5 4294967285
+true 24
+18 1193040 73728
+-4 -1 false
+34
+exit 101
+stderr:
+panic at tests/run/bits.nili:18:13: shift by the width of the type or more

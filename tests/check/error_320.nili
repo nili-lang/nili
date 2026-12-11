@@ -1,1 +1,1 @@
-func f() { v = Vec.from(1); }
+func f(v: &Vec[int]) { v.push(2); }

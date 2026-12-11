@@ -1,1 +1,1 @@
-x: int = -0x8000_0000_0000_0000;
+x = char(97); u: uint = 0x20AC; y = char(u);

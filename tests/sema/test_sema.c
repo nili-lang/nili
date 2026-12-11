@@ -229,8 +229,19 @@ static void test_logical(void) {
     expect_ok("func f(x: int) -> bool { return x > 0 && x < 10 || x == 42; }");
     expect_error("x = 1 && true;", "expected bool, found int");
     expect_error("x = true || \"a\";", "expected bool, found str");
-    expect_error("x = !1;", "expected bool, found int");
+    expect_error("x = !1.5;", "! needs a bool or an integer, found float");
     expect_error("x = -true;", "cannot negate bool");
+}
+
+static void test_bits(void) {
+    expect_ok("a: u32 = 0xF0; b = a & 0x30 | 1 ^ a; c = a << 2 >> 1; d = !a; ok = a & 0x10 == 0x10;");
+    expect_ok("mut x: u8 = 1; x |= 2; x &= 3; x ^= 4; x <<= 1; x >>= 1;");
+    expect_ok("n = !0; m: i8 = !5;");
+    expect_error("x = 1.5 & 2.0;", "operator not supported for float");
+    expect_error("x = true | false;", "operator not supported for bool");
+    expect_error("a: u8 = 1; b: u32 = 2; c = a << b;", "mismatched types u8 and u32");
+    expect_error("mut f = 1.5; f |= 1.0;", "operator not supported for float");
+    expect_error("ok = 1 & true;", "mismatched types int and bool");
 }
 
 static void test_compound_assign(void) {
@@ -796,6 +807,7 @@ int main(void) {
     test_expr_types();
     test_assignment_flag();
     test_loops();
+    test_bits();
     test_logical();
     test_compound_assign();
     test_chars();

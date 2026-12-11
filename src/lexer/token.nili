@@ -39,6 +39,10 @@ pub enum Kind {
     Star,
     Slash,
     Percent,
+    Pipe,
+    Caret,
+    LessLess,
+    GreaterGreater,
     Equal,
     EqualEqual,
     BangEqual,
@@ -51,6 +55,11 @@ pub enum Kind {
     StarEqual,
     SlashEqual,
     PercentEqual,
+    AmpEqual,
+    PipeEqual,
+    CaretEqual,
+    LessLessEqual,
+    GreaterGreaterEqual,
     AndAnd,
     Amp,
     PipePipe,
@@ -123,6 +132,10 @@ pub func kind_name(kind: Kind) -> str {
         Kind.Star => { return "STAR"; }
         Kind.Slash => { return "SLASH"; }
         Kind.Percent => { return "PERCENT"; }
+        Kind.Pipe => { return "PIPE"; }
+        Kind.Caret => { return "CARET"; }
+        Kind.LessLess => { return "LESS_LESS"; }
+        Kind.GreaterGreater => { return "GREATER_GREATER"; }
         Kind.Equal => { return "EQUAL"; }
         Kind.EqualEqual => { return "EQUAL_EQUAL"; }
         Kind.BangEqual => { return "BANG_EQUAL"; }
@@ -135,6 +148,11 @@ pub func kind_name(kind: Kind) -> str {
         Kind.StarEqual => { return "STAR_EQUAL"; }
         Kind.SlashEqual => { return "SLASH_EQUAL"; }
         Kind.PercentEqual => { return "PERCENT_EQUAL"; }
+        Kind.AmpEqual => { return "AMP_EQUAL"; }
+        Kind.PipeEqual => { return "PIPE_EQUAL"; }
+        Kind.CaretEqual => { return "CARET_EQUAL"; }
+        Kind.LessLessEqual => { return "LESS_LESS_EQUAL"; }
+        Kind.GreaterGreaterEqual => { return "GREATER_GREATER_EQUAL"; }
         Kind.AndAnd => { return "AND_AND"; }
         Kind.Amp => { return "AMP"; }
         Kind.PipePipe => { return "PIPE_PIPE"; }

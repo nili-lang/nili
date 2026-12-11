@@ -996,11 +996,17 @@ static bool check_unary(Sema *sema, Scope *scope, AstExpr *expr, Type expected) 
     if (expr->as.unary.op == TOKEN_QUESTION)
         return check_try(sema, scope, expr);
 
+    // ! flips a bool, or every bit of an integer
     if (expr->as.unary.op == TOKEN_BANG) {
-        if (!check_value(sema, scope, operand, TYPE_BOOL))
+        if (!check_expr(sema, scope, operand, type_is_integer(expected) ? expected : TYPE_BOOL))
             return false;
-        expr->type = TYPE_BOOL;
-        return true;
+        if (operand->type != TYPE_BOOL && !type_is_integer(operand->type) && operand->type != TYPE_UNKNOWN) {
+            set_error(sema, operand->line, operand->column, "! needs a bool or an integer, found %s",
+                      type_name(operand->type));
+            return false;
+        }
+        expr->type = operand->type;
+        return take(sema, scope, operand);
     }
 
     bool ok = operand->kind == AST_EXPR_INT && (!type_is_integer(expected) || type_is_signed(expected))
@@ -1018,6 +1024,12 @@ static bool check_unary(Sema *sema, Scope *scope, AstExpr *expr, Type expected) 
     return true;
 }
 
+static bool is_bit_op(TokenType op) {
+    return op == TOKEN_AMP || op == TOKEN_PIPE || op == TOKEN_CARET || op == TOKEN_LESS_LESS ||
+           op == TOKEN_GREATER_GREATER || op == TOKEN_AMP_EQUAL || op == TOKEN_PIPE_EQUAL ||
+           op == TOKEN_CARET_EQUAL || op == TOKEN_LESS_LESS_EQUAL || op == TOKEN_GREATER_GREATER_EQUAL;
+}
+
 static bool check_binary(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
     TokenType op = expr->as.binary.op;
 
@@ -1029,7 +1041,8 @@ static bool check_binary(Sema *sema, Scope *scope, AstExpr *expr, Type expected)
         return true;
     }
 
-    bool is_arithmetic = op == TOKEN_PLUS || op == TOKEN_MINUS || op == TOKEN_STAR ||
+    bool is_bits = is_bit_op(op);
+    bool is_arithmetic = is_bits || op == TOKEN_PLUS || op == TOKEN_MINUS || op == TOKEN_STAR ||
                          op == TOKEN_SLASH || op == TOKEN_PERCENT;
     AstExpr *first = expr->as.binary.left;
     AstExpr *second = expr->as.binary.right;
@@ -1064,7 +1077,8 @@ static bool check_binary(Sema *sema, Scope *scope, AstExpr *expr, Type expected)
         return false;
 
     bool is_equality = op == TOKEN_EQUAL_EQUAL || op == TOKEN_BANG_EQUAL;
-    bool allowed = is_arithmetic ? is_numeric(left)
+    bool allowed = is_bits ? type_is_integer(left)
+                 : is_arithmetic ? is_numeric(left)
                  // shortcut: arrays cannot be compared with == yet, loop over them instead
                  : is_equality ? (left != TYPE_VOID && left != TYPE_FUNC &&
                                   (type_kind(left) == TYPE_KIND_BASIC || type_kind(left) == TYPE_KIND_PTR ||
@@ -2954,7 +2968,8 @@ static bool check_assign(Sema *sema, Scope *scope, AstStmt *stmt) {
     if (!check_place(sema, scope, target, PLACE_ASSIGN))
         return false;
 
-    if (stmt->as.assign.op != TOKEN_EQUAL && !is_numeric(target->type)) {
+    bool allowed = is_bit_op(stmt->as.assign.op) ? type_is_integer(target->type) : is_numeric(target->type);
+    if (stmt->as.assign.op != TOKEN_EQUAL && !allowed) {
         set_error(sema, stmt->line, stmt->column, "operator not supported for %s", type_name(target->type));
         return false;
     }

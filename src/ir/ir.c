@@ -51,6 +51,11 @@ static const char *op_name(IrOp op) {
         case IR_MUL: return "mul";
         case IR_DIV: return "div";
         case IR_REM: return "rem";
+        case IR_AND: return "and";
+        case IR_OR: return "or";
+        case IR_XOR: return "xor";
+        case IR_SHL: return "shl";
+        case IR_SHR: return "shr";
         case IR_EQ: return "eq";
         case IR_NE: return "ne";
         case IR_LT: return "lt";
@@ -201,6 +206,11 @@ static void print_instr(FILE *out, const IrModule *module, const IrFunction *fun
         case IR_MUL:
         case IR_DIV:
         case IR_REM:
+        case IR_AND:
+        case IR_OR:
+        case IR_XOR:
+        case IR_SHL:
+        case IR_SHR:
         case IR_EQ:
         case IR_NE:
         case IR_LT:

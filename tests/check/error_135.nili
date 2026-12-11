@@ -1,1 +1,1 @@
-func f(u: uint) { for i in -1..u { } }
+x: uint = 0x1_0000_0000_0000_0000;

@@ -1,1 +1,1 @@
-func f(s: str) -> int { if len(s) > 0 { return f(s); } return 0; } func h() { s = String.new(); f(s); }
+ikwid func f() { v: Vec[*u8] = Vec.new(); p: **u8 = v.as_ptr(); }

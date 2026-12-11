@@ -46,6 +46,12 @@ typedef enum {
     IR_MUL,
     IR_DIV,
     IR_REM,
+    // bit operators on integers, shr is arithmetic for signed types
+    IR_AND,
+    IR_OR,
+    IR_XOR,
+    IR_SHL,
+    IR_SHR,
     IR_EQ,
     IR_NE,
     IR_LT,

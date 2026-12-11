@@ -1,1 +1,1 @@
-func f(v: &Vec[int]) { v.push(2); }
+enum E[T] { A, B(T) } func f() { a = E.A; }

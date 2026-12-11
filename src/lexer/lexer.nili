@@ -345,12 +345,28 @@ impl Lexer {
             kind = self.either('=', token.Kind.BangEqual, token.Kind.Bang);
         } else if c == '&' {
             kind = self.either('&', token.Kind.AndAnd, token.Kind.Amp);
+            if kind == token.Kind.Amp {
+                kind = self.either('=', token.Kind.AmpEqual, token.Kind.Amp);
+            }
         } else if c == '|' {
-            kind = self.either('|', token.Kind.PipePipe, token.Kind.Error);
+            kind = self.either('|', token.Kind.PipePipe, token.Kind.Pipe);
+            if kind == token.Kind.Pipe {
+                kind = self.either('=', token.Kind.PipeEqual, token.Kind.Pipe);
+            }
+        } else if c == '^' {
+            kind = self.either('=', token.Kind.CaretEqual, token.Kind.Caret);
         } else if c == '<' {
-            kind = self.either('=', token.Kind.LessEqual, token.Kind.Less);
+            if self.eat('<') {
+                kind = self.either('=', token.Kind.LessLessEqual, token.Kind.LessLess);
+            } else {
+                kind = self.either('=', token.Kind.LessEqual, token.Kind.Less);
+            }
         } else if c == '>' {
-            kind = self.either('=', token.Kind.GreaterEqual, token.Kind.Greater);
+            if self.eat('>') {
+                kind = self.either('=', token.Kind.GreaterGreaterEqual, token.Kind.GreaterGreater);
+            } else {
+                kind = self.either('=', token.Kind.GreaterEqual, token.Kind.Greater);
+            }
         } else if c == '{' {
             kind = token.Kind.LeftBrace;
         } else if c == '}' {

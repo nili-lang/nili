@@ -54,6 +54,12 @@ typedef enum {
     TOKEN_SLASH,
     TOKEN_PERCENT,
 
+    // bit operators, & is TOKEN_AMP and ! is TOKEN_BANG
+    TOKEN_PIPE,
+    TOKEN_CARET,
+    TOKEN_LESS_LESS,
+    TOKEN_GREATER_GREATER,
+
     // Comparison operators
     TOKEN_EQUAL,
     TOKEN_EQUAL_EQUAL,
@@ -69,6 +75,11 @@ typedef enum {
     TOKEN_STAR_EQUAL,
     TOKEN_SLASH_EQUAL,
     TOKEN_PERCENT_EQUAL,
+    TOKEN_AMP_EQUAL,
+    TOKEN_PIPE_EQUAL,
+    TOKEN_CARET_EQUAL,
+    TOKEN_LESS_LESS_EQUAL,
+    TOKEN_GREATER_GREATER_EQUAL,
 
     // Logical operators
     TOKEN_AND_AND,

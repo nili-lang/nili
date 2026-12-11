@@ -1,1 +1,1 @@
-func f() -> Option[int] { return None; } func g() -> int { return f()?; }
+func f(s: str) { s.push("a"); }

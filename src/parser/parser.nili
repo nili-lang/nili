@@ -33,7 +33,9 @@ func is_type_token(kind: token.Kind) -> bool {
 
 func is_assign_op(kind: token.Kind) -> bool {
     return kind == token.Kind.Equal || kind == token.Kind.PlusEqual || kind == token.Kind.MinusEqual ||
-           kind == token.Kind.StarEqual || kind == token.Kind.SlashEqual || kind == token.Kind.PercentEqual;
+           kind == token.Kind.StarEqual || kind == token.Kind.SlashEqual || kind == token.Kind.PercentEqual ||
+           kind == token.Kind.AmpEqual || kind == token.Kind.PipeEqual || kind == token.Kind.CaretEqual ||
+           kind == token.Kind.LessLessEqual || kind == token.Kind.GreaterGreaterEqual;
 }
 
 // the operators of a binary level, 1 binds tightest
@@ -45,13 +47,26 @@ func binds_at(level: int, kind: token.Kind) -> bool {
         return kind == token.Kind.Plus || kind == token.Kind.Minus;
     }
     if level == 3 {
+        return kind == token.Kind.LessLess || kind == token.Kind.GreaterGreater;
+    }
+    if level == 4 {
+        return kind == token.Kind.Amp;
+    }
+    if level == 5 {
+        return kind == token.Kind.Caret;
+    }
+    // bit operators bind tighter than comparisons, so `flags & MASK == 0` tests the masked bits
+    if level == 6 {
+        return kind == token.Kind.Pipe;
+    }
+    if level == 7 {
         return kind == token.Kind.Less || kind == token.Kind.LessEqual || kind == token.Kind.Greater ||
                kind == token.Kind.GreaterEqual;
     }
-    if level == 4 {
+    if level == 8 {
         return kind == token.Kind.EqualEqual || kind == token.Kind.BangEqual;
     }
-    if level == 5 {
+    if level == 9 {
         return kind == token.Kind.AndAnd;
     }
     return kind == token.Kind.PipePipe;
@@ -398,7 +413,7 @@ impl Parser {
     }
 
     func expression(mut self) -> Result[int, Fail] {
-        return self.binary(6);
+        return self.binary(10);
     }
 
     // after the '{'

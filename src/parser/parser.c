@@ -680,11 +680,32 @@ static AstExpr *parse_term(Parser *parser) {
     return parse_binary(parser, parse_factor, ops, sizeof(ops) / sizeof(ops[0]));
 }
 
+static AstExpr *parse_shift(Parser *parser) {
+    static const TokenType ops[] = {TOKEN_LESS_LESS, TOKEN_GREATER_GREATER};
+    return parse_binary(parser, parse_term, ops, sizeof(ops) / sizeof(ops[0]));
+}
+
+static AstExpr *parse_bit_and(Parser *parser) {
+    static const TokenType ops[] = {TOKEN_AMP};
+    return parse_binary(parser, parse_shift, ops, 1);
+}
+
+static AstExpr *parse_bit_xor(Parser *parser) {
+    static const TokenType ops[] = {TOKEN_CARET};
+    return parse_binary(parser, parse_bit_and, ops, 1);
+}
+
+// bit operators bind tighter than comparisons, so `flags & MASK == 0` tests the masked bits
+static AstExpr *parse_bit_or(Parser *parser) {
+    static const TokenType ops[] = {TOKEN_PIPE};
+    return parse_binary(parser, parse_bit_xor, ops, 1);
+}
+
 static AstExpr *parse_comparison(Parser *parser) {
     static const TokenType ops[] = {
         TOKEN_LESS, TOKEN_LESS_EQUAL, TOKEN_GREATER, TOKEN_GREATER_EQUAL
     };
-    return parse_binary(parser, parse_term, ops, sizeof(ops) / sizeof(ops[0]));
+    return parse_binary(parser, parse_bit_or, ops, sizeof(ops) / sizeof(ops[0]));
 }
 
 static AstExpr *parse_equality(Parser *parser) {
@@ -1363,7 +1384,9 @@ static AstStmt *parse_return_stmt(Parser *parser, Token start_tok) {
 
 static bool is_assign_op(TokenType type) {
     return type == TOKEN_EQUAL || type == TOKEN_PLUS_EQUAL || type == TOKEN_MINUS_EQUAL ||
-           type == TOKEN_STAR_EQUAL || type == TOKEN_SLASH_EQUAL || type == TOKEN_PERCENT_EQUAL;
+           type == TOKEN_STAR_EQUAL || type == TOKEN_SLASH_EQUAL || type == TOKEN_PERCENT_EQUAL ||
+           type == TOKEN_AMP_EQUAL || type == TOKEN_PIPE_EQUAL || type == TOKEN_CARET_EQUAL ||
+           type == TOKEN_LESS_LESS_EQUAL || type == TOKEN_GREATER_GREATER_EQUAL;
 }
 
 static AstStmt *parse_assign(Parser *parser, AstExpr *target, Token start_tok) {

@@ -338,6 +338,12 @@ func distance(a: str, b: str) -> int {
     return row[len(y)];
 }
 
+func is_bit_op(op: token.Kind) -> bool {
+    return op == token.Kind.Amp || op == token.Kind.Pipe || op == token.Kind.Caret || op == token.Kind.LessLess ||
+           op == token.Kind.GreaterGreater || op == token.Kind.AmpEqual || op == token.Kind.PipeEqual ||
+           op == token.Kind.CaretEqual || op == token.Kind.LessLessEqual || op == token.Kind.GreaterGreaterEqual;
+}
+
 func is_numeric(t: int) -> bool {
     return type.is_integer(t) || type.is_float(t);
 }
@@ -1701,12 +1707,21 @@ impl Sema {
         if op == token.Kind.Question {
             return self.check_try(scope, e, operand);
         }
+        // ! flips a bool, or every bit of an integer
         if op == token.Kind.Bang {
-            if !self.check_value(scope, operand, type.BOOL) {
+            mut hint = type.BOOL;
+            if type.is_integer(expected) {
+                hint = expected;
+            }
+            if !self.check_expr(scope, operand, hint) {
                 return false;
             }
-            self.notes[e].ty = type.BOOL;
-            return true;
+            t = self.ty(operand);
+            if t != type.BOOL && !type.is_integer(t) && t != type.UNKNOWN {
+                return self.fail_expr(operand, f1("! needs a bool or an integer, found ", self.tname(t), ""));
+            }
+            self.notes[e].ty = t;
+            return self.take(scope, operand);
         }
 
         mut literal = false;
@@ -1742,7 +1757,8 @@ impl Sema {
             return true;
         }
 
-        is_arithmetic = op == token.Kind.Plus || op == token.Kind.Minus || op == token.Kind.Star ||
+        is_bits = is_bit_op(op);
+        is_arithmetic = is_bits || op == token.Kind.Plus || op == token.Kind.Minus || op == token.Kind.Star ||
                         op == token.Kind.Slash || op == token.Kind.Percent;
         mut first = left;
         mut second = right;
@@ -1782,7 +1798,9 @@ impl Sema {
         is_equality = op == token.Kind.EqualEqual || op == token.Kind.BangEqual;
         k = self.kind(l);
         mut allowed = false;
-        if is_arithmetic {
+        if is_bits {
+            allowed = type.is_integer(l);
+        } else if is_arithmetic {
             allowed = is_numeric(l);
         } else if is_equality {
             // shortcut: arrays cannot be compared with == yet, loop over them instead
@@ -3742,7 +3760,11 @@ impl Sema {
         if !self.check_place(scope, target, PLACE_ASSIGN) {
             return false;
         }
-        if op != token.Kind.Equal && !is_numeric(self.ty(target)) {
+        mut allowed = is_numeric(self.ty(target));
+        if is_bit_op(op) {
+            allowed = type.is_integer(self.ty(target));
+        }
+        if op != token.Kind.Equal && !allowed {
             return self.fail_stmt(s, f1("operator not supported for ", self.tname(self.ty(target)), ""));
         }
         if !self.check_value(scope, value, self.ty(target)) {

@@ -1,1 +1,0 @@
-func k(s: str) -> str { t = s; return t; } func f(s: str) -> str { return k(s); } func h() { s = String.new(); f(s); }

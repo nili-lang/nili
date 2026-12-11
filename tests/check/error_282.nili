@@ -1,1 +1,1 @@
-func f() { b = String.from("x") == "x"; }
+func f() { for i in 0..2 { defer { break; } } }

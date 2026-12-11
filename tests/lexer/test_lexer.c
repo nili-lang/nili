@@ -113,8 +113,18 @@ static void test_logical_operators(void) {
     expect_token(&single, TOKEN_IDENTIFIER, "a", 1, 1);
     expect_token(&single, TOKEN_AMP, "&", 1, 3);
 
-    lexer_init(&single, "|");
-    expect_token(&single, TOKEN_ERROR, "|", 1, 1);
+    lexer_init(&single, "| ^ << >> &= |= ^= <<= >>= <= >=");
+    expect_token(&single, TOKEN_PIPE, "|", 1, 1);
+    expect_token(&single, TOKEN_CARET, "^", 1, 3);
+    expect_token(&single, TOKEN_LESS_LESS, "<<", 1, 5);
+    expect_token(&single, TOKEN_GREATER_GREATER, ">>", 1, 8);
+    expect_token(&single, TOKEN_AMP_EQUAL, "&=", 1, 11);
+    expect_token(&single, TOKEN_PIPE_EQUAL, "|=", 1, 14);
+    expect_token(&single, TOKEN_CARET_EQUAL, "^=", 1, 17);
+    expect_token(&single, TOKEN_LESS_LESS_EQUAL, "<<=", 1, 20);
+    expect_token(&single, TOKEN_GREATER_GREATER_EQUAL, ">>=", 1, 24);
+    expect_token(&single, TOKEN_LESS_EQUAL, "<=", 1, 28);
+    expect_token(&single, TOKEN_GREATER_EQUAL, ">=", 1, 31);
 }
 
 static void test_compound_assignment(void) {

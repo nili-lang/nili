@@ -1,0 +1,1 @@
+a = Some(1); match a { Ok(x) => { } _ => { } }
