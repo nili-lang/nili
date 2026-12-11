@@ -97,6 +97,9 @@ typedef enum {
     IR_PTR_WRITE,
     IR_PTR_OFFSET,
     IR_FUNC_ADDR,
+    // the size or alignment of a's type in bytes, a is only there for its type
+    IR_SIZE_OF,
+    IR_ALIGN_OF,
     // Map: a is the map's address and b a key. at is the address of the key's value and panics without one
     IR_MAP_INSERT,
     IR_MAP_GET,

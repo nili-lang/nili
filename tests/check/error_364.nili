@@ -1,1 +1,1 @@
-extern func f() -> str;
+func f(a: u16) { b = -a; }

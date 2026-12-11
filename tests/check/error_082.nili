@@ -1,1 +1,1 @@
-x = -true;
+a = 1; b: uint = 2; c = a + b;

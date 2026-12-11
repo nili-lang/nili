@@ -1,1 +1,1 @@
-func f() { for x in 5 { } }
+extern func f() -> str;

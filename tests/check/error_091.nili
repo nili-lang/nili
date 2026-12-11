@@ -1,1 +1,1 @@
-x = print("hi");
+func f() -> Foo { }

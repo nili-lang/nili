@@ -90,6 +90,8 @@ static const char *op_name(IrOp op) {
         case IR_PTR_WRITE: return "ptr_write";
         case IR_PTR_OFFSET: return "ptr_offset";
         case IR_FUNC_ADDR: return "func_addr";
+        case IR_SIZE_OF: return "size_of";
+        case IR_ALIGN_OF: return "align_of";
         case IR_MAP_INSERT: return "map.insert";
         case IR_MAP_GET: return "map.get";
         case IR_MAP_CONTAINS: return "map.contains";
@@ -296,6 +298,11 @@ static void print_instr(FILE *out, const IrModule *module, const IrFunction *fun
                 fputs(i > 0 ? ", " : " ", out);
                 print_operand(out, instr->args[i]);
             }
+            break;
+
+        case IR_SIZE_OF:
+        case IR_ALIGN_OF:
+            fprintf(out, " %s", type_name(instr->a.type));
             break;
 
         case IR_FUNC_ADDR:

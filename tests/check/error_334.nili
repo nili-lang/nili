@@ -1,1 +1,1 @@
-struct P { x: int } impl P { func f[T](self) {} }
+struct P[T] { x: T } func f(p: P[int, int]) {}

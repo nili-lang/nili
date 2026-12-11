@@ -1,0 +1,1 @@
+struct P { b: Box[int] } impl P { func take(self) { } } func f() { p = P { b: box(1) }; p.take(); p.take(); }

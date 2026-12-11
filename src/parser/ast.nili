@@ -27,6 +27,8 @@ pub enum Expr {
     Deref(int),
     // is mut, operand
     Ref(bool, int),
+    // size_of or align_of token, type
+    SizeOf(int, int),
 }
 
 pub enum Type {
@@ -279,6 +281,12 @@ impl Printer {
                 self.out.push("\n");
                 self.expr(t, left, depth + 1);
                 self.expr(t, right, depth + 1);
+            }
+            Expr.SizeOf(name, ty) => {
+                self.tok(t, name);
+                self.out.push(" ");
+                self.type_node(t, ty);
+                self.out.push("\n");
             }
             Expr.Cast(target, value) => {
                 self.out.push("cast ");

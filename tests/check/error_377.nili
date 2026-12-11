@@ -1,1 +1,1 @@
-enum S { A(int), B } func f(s: S) -> bool { return s == S.B; }
+struct S { v: Vec[int] } impl S { func take(self) -> int { return 1; } } func f() { s = S { v: Vec.new() }; a = s.take(); b = s.take(); }

@@ -1,1 +1,1 @@
-func f(o: Option[Box[int]]) -> int { match o { Some(b) => { return *b; } None => { return 0; } } }
+func f(b: Box[int]) -> Box[int] { return b; } func g() { x = f(box(1)); y = f(x); }

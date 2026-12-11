@@ -1,1 +1,1 @@
-func f() { s = to_string(); }
+a = max(1);

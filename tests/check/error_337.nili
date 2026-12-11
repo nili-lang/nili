@@ -1,1 +1,1 @@
-func f[T](x: T) { f(box(x)); } func g() { f(1); }
+struct P { x: int } impl P[T] {}

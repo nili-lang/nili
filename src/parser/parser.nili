@@ -287,6 +287,16 @@ impl Parser {
             return self.struct_literal(-1, at);
         }
 
+        // size_of(T) and align_of(T) take a type where a call would take values
+        if kind == token.Kind.Identifier && self.next_kind() == token.Kind.LeftParen &&
+           (self.tree.toks[at].text == "size_of" || self.tree.toks[at].text == "align_of") {
+            self.advance();
+            self.advance();
+            ty = self.parse_type()?;
+            self.expect(token.Kind.RightParen, "expected ')' after the type")?;
+            return Ok(self.add_expr(ast.Expr.SizeOf(at, ty), at));
+        }
+
         if self.eat(token.Kind.Identifier) {
             return Ok(self.add_expr(ast.Expr.Ident(at), at));
         }

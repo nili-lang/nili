@@ -62,7 +62,9 @@ typedef enum {
     // *value, the value inside a box or behind a reference
     AST_EXPR_DEREF,
     // &place or &mut place
-    AST_EXPR_REF
+    AST_EXPR_REF,
+    // size_of(T) or align_of(T), in bytes
+    AST_EXPR_SIZE_OF
 } AstExprKind;
 
 typedef struct {
@@ -118,6 +120,14 @@ struct AstExpr {
             AstExpr *operand;
             bool is_mut;
         } ref;
+
+        struct {
+            // size_of or align_of
+            Token name;
+            AstType *type;
+            // set by sema
+            Type resolved;
+        } size_of;
 
         struct {
             TokenType op;

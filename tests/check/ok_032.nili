@@ -1,1 +1,1 @@
-p: *u16 = ptr_from(0xb8000); q = p.offset(80); n = uint(q) - uint(p);
+struct P { x: u8, y: u64 } a = size_of(P); b: uint = align_of([P; 3]) + size_of(*u8);

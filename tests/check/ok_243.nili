@@ -1,0 +1,1 @@
+func Some(x: int) -> int { return x; } y: int = Some(1);

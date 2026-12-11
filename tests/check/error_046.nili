@@ -1,1 +1,1 @@
-a = uint(print);
+p = ptr_from(0xb8000);

@@ -1094,6 +1094,14 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
         case AST_EXPR_CALL:
             return lower_call(lowerer, expr, out);
 
+        case AST_EXPR_SIZE_OF: {
+            Token name = expr->as.size_of.name;
+            IrInstr size = {.op = name.length == 7 ? IR_SIZE_OF : IR_ALIGN_OF, .dst = new_temp(lowerer, TYPE_UINT),
+                            .a = {.kind = IR_OPERAND_ZERO, .type = expr->as.size_of.resolved}};
+            *out = size.dst;
+            return emit(lowerer, size);
+        }
+
         case AST_EXPR_CAST: {
             if (expr->as.cast.func) {
                 IrInstr addr = {.op = IR_FUNC_ADDR, .func = expr->as.cast.func->as.func_decl.id,

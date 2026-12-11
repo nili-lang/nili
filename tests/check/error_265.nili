@@ -1,1 +1,1 @@
-struct P { b: Box[int] } p = P { b: box(1) }; c = p.b;
+func f(c: bool) { b = box(1); if c { d = b; } e = b; }

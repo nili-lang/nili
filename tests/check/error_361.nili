@@ -1,1 +1,1 @@
-func f(a: f32) { b: float = a; }
+func f() { a: u8 = 256; }

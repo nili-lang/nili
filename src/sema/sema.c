@@ -2612,6 +2612,10 @@ static bool check_expr(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
         case AST_EXPR_DEREF:
             return check_deref(sema, scope, expr, false);
 
+        case AST_EXPR_SIZE_OF:
+            expr->type = TYPE_UINT;
+            return resolve_type(sema, scope, expr->as.size_of.type, &expr->as.size_of.resolved);
+
         case AST_EXPR_REF:
             return check_ref(sema, scope, expr);
     }

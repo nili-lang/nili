@@ -1394,6 +1394,9 @@ impl Sema {
             ast.Expr.Cast(t, value) => {
                 copy = ast.Expr.Cast(t, self.clone_expr(value));
             }
+            ast.Expr.SizeOf(name, ty) => {
+                copy = ast.Expr.SizeOf(name, ty);
+            }
             ast.Expr.Array(start, count) => {
                 copy = ast.Expr.Array(self.clone_list(start, count, true), count);
             }
@@ -3405,6 +3408,13 @@ impl Sema {
             }
             ast.Expr.Cast(t, value) => {
                 return self.check_cast(scope, e, t, value);
+            }
+            ast.Expr.SizeOf(name, ty) => {
+                if self.resolve_type(scope, ty) == FAIL {
+                    return false;
+                }
+                self.notes[e].ty = type.UINT;
+                return true;
             }
             ast.Expr.Array(start, count) => {
                 mut items: Vec[int] = Vec.new();

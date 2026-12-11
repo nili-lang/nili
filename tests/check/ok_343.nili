@@ -1,1 +1,1 @@
-func f() { v: Vec[uint] = Vec.from([1, 2]); w = v.clone(); }
+func add[T](a: T, b: T) -> T { return a + b; } func f() -> int { return add(1, 2); }

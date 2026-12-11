@@ -1,1 +1,0 @@
-ikwid func f(p: *String) -> String { return p.read(); }

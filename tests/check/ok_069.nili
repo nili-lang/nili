@@ -1,1 +1,1 @@
-func add(a: int, b: int) -> int { return a + b; } x: int = add(1, 2);
+mut x = 1; x = x * 2 - 3;

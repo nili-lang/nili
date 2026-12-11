@@ -1,1 +1,1 @@
-func f(u: uint, n: int) { for i in n..u { } }
+func f() { for i in 0..3 { i = 5; } }

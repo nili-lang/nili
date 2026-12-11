@@ -1,1 +1,1 @@
-func id[T](x: T) -> T { return x; } a = uint(id);
+func f(p: *u8) { q = p.offset(1.5); }

@@ -39,6 +39,10 @@ void ast_expr_free(AstExpr *expr) {
             ast_expr_free(expr->as.cast.value);
             break;
 
+        case AST_EXPR_SIZE_OF:
+            ast_type_free(expr->as.size_of.type);
+            break;
+
         case AST_EXPR_ARRAY:
             for (size_t i = 0; i < expr->as.array.count; i++)
                 ast_expr_free(expr->as.array.items[i]);
@@ -266,6 +270,7 @@ static bool clone_exprs(AstExpr *const *items, size_t count, AstExpr ***out) {
 }
 
 // clones an optional child, only a child that was there and could not be copied fails
+static bool clone_type_child(const AstType *type, AstType **out);
 static bool clone_child(const AstExpr *expr, AstExpr **out) {
     *out = ast_expr_clone(expr);
     return !expr || *out;
@@ -303,6 +308,10 @@ AstExpr *ast_expr_clone(const AstExpr *expr) {
 
         case AST_EXPR_CAST:
             ok = clone_child(expr->as.cast.value, &copy->as.cast.value);
+            break;
+
+        case AST_EXPR_SIZE_OF:
+            ok = clone_type_child(expr->as.size_of.type, &copy->as.size_of.type);
             break;
 
         case AST_EXPR_ARRAY:
@@ -602,6 +611,13 @@ static void print_expr(FILE *out, const AstExpr *expr, int depth) {
             fprintf(out, "binary %s\n", token_type_name(expr->as.binary.op));
             print_expr(out, expr->as.binary.left, depth + 1);
             print_expr(out, expr->as.binary.right, depth + 1);
+            break;
+
+        case AST_EXPR_SIZE_OF:
+            print_token(out, expr->as.size_of.name);
+            fputc(' ', out);
+            print_type(out, expr->as.size_of.type);
+            fputc('\n', out);
             break;
 
         case AST_EXPR_CAST:

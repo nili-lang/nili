@@ -1,1 +1,1 @@
-func f(v: Vec[String]) { for s in v { } }
+extern func f[T](x: T);

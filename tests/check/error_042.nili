@@ -1,1 +1,1 @@
-p = ptr_from(0xb8000);
+func f(p: *u8) { p.poke(); }

@@ -1,1 +1,0 @@
-r: Result[int, str] = Ok(1); e: Result[int, str] = Err("bad"); xs = [Some(1), None];

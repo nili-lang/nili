@@ -1,1 +1,1 @@
-x = "a" + "b";
+mut x = 1; x = true;

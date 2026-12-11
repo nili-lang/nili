@@ -430,6 +430,28 @@ static AstExpr *parse_primary(Parser *parser) {
         return parse_struct_literal(parser, NULL, token);
     }
 
+    // size_of(T) and align_of(T) take a type where a call would take values
+    bool is_size = token.type == TOKEN_IDENTIFIER && parser->next.type == TOKEN_LEFT_PAREN &&
+                   ((token.length == 7 && memcmp(token.start, "size_of", 7) == 0) ||
+                    (token.length == 8 && memcmp(token.start, "align_of", 8) == 0));
+    if (is_size) {
+        advance_token(parser);
+        advance_token(parser);
+        AstType *type = parse_type(parser);
+        if (!type || !consume(parser, TOKEN_RIGHT_PAREN, "expected ')' after the type")) {
+            ast_type_free(type);
+            return NULL;
+        }
+        AstExpr *expr = alloc_expr(parser, AST_EXPR_SIZE_OF, token);
+        if (!expr) {
+            ast_type_free(type);
+            return NULL;
+        }
+        expr->as.size_of.name = token;
+        expr->as.size_of.type = type;
+        return expr;
+    }
+
     if (match(parser, TOKEN_IDENTIFIER)) {
         AstExpr *expr = alloc_expr(parser, AST_EXPR_IDENT, token);
         if (expr)

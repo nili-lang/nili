@@ -1,1 +1,1 @@
-func f(o: Option[int]) { a = o.unwrap(1); }
+func f(o: Option[int]) { b = o.is_ok(); }

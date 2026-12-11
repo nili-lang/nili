@@ -1,1 +1,1 @@
-func f() -> Box[int] { return box(1); } n = *f();
+struct P { b: Box[int] } p = P { b: box(1) }; c = p.b;

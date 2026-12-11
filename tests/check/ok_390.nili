@@ -1,1 +1,1 @@
-func f(m: &mut Map[int, Vec[int]]) { m[1].push(2); m.clear(); }
+func f(s: str) -> int { if len(s) > 0 { return f(s); } return 0; } func h() { s = String.new(); f(s); }

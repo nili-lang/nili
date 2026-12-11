@@ -1,1 +1,1 @@
-mut x = 1; x = x * 2 - 3;
+func f(p: *u8) -> bool { return is_null(p); }

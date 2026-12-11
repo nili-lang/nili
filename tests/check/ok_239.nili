@@ -1,1 +1,1 @@
-func Some(x: int) -> int { return x; } y: int = Some(1);
+a = Some(1); b: Option[int] = a; c: Option[int] = None; d: Option[uint] = Some(2);

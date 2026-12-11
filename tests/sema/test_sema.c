@@ -106,6 +106,13 @@ static void test_wrapping(void) {
     expect_error("a: u8 = 1; x = wrapping_add(a, 300);", "integer literal out of range for u8");
 }
 
+static void test_size_of(void) {
+    expect_ok("struct P { x: u8, y: u64 } a = size_of(P); b: uint = align_of([P; 3]) + size_of(*u8);");
+    expect_ok("func f[T](x: T) -> uint { return size_of(T); } n = f(1);");
+    expect_error("n = size_of(Nope);", "unknown type 'Nope'");
+    expect_error("n: int = size_of(int);", "expected int, found uint");
+}
+
 static void test_pointers(void) {
     expect_ok("p: *u16 = ptr_from(0xb8000); q = p.offset(80); n = uint(q) - uint(p);");
     expect_ok("func f(p: *u32) -> u32 { ikwid { p.write(p.read() | 1); return p.offset(1).read(); } }");
@@ -838,6 +845,7 @@ int main(void) {
     test_name_errors();
     test_declaration_errors();
     test_wrapping();
+    test_size_of();
     test_pointers();
     test_export();
     test_ikwid();

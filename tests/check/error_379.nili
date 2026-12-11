@@ -1,1 +1,1 @@
-ikwid func f() { v: Vec[int] = Vec.new(); p: *u8 = v.as_ptr(); }
+func f(s: str) { s.push("a"); }

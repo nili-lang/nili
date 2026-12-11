@@ -1,1 +1,1 @@
-func f() { v = Vec.from([1]); s = v[..]; }
+func f() { v = Vec.from([String.new()]); s = v[0]; }

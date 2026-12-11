@@ -1,1 +1,1 @@
-func k(s: str) -> str { t = s; return t; } func f(s: str) -> str { return k(s); } func h() { s = String.new(); f(s); }
+func f() -> Result[int, int] { return Ok(1); } func g() -> Result[int, bool] { return Ok(f()?); }

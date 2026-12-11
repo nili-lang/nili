@@ -1,1 +1,0 @@
-func f(p: *u32) { p.write(1); }

@@ -1537,6 +1537,14 @@ static bool emit_instr(Codegen *gen, const IrFunction *func, const IrInstr *inst
             break;
         }
 
+        case IR_SIZE_OF:
+            result = LLVMSizeOf(llvm_type(gen, instr->a.type));
+            break;
+
+        case IR_ALIGN_OF:
+            result = LLVMAlignOf(llvm_type(gen, instr->a.type));
+            break;
+
         case IR_FUNC_ADDR:
             result = LLVMBuildPtrToInt(builder, gen->funcs[instr->func], LLVMInt64TypeInContext(gen->context), "");
             break;
