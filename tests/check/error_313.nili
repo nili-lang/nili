@@ -1,1 +1,0 @@
-func f() { s = String.new(); s.push("x"); }

@@ -1,0 +1,1 @@
+func f() { o = Some(box(1)); match o { Some(b) => { } None => { } } match o { _ => { } } }

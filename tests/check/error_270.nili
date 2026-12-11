@@ -1,1 +1,1 @@
-func f() { } b = box(f());
+b = box(1); *b = 2;

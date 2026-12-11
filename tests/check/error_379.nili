@@ -1,1 +1,1 @@
-func f() -> Option[int] { return None; } func g() -> int { return f()?; }
+ikwid func f() { v: Vec[int] = Vec.new(); p: *u8 = v.as_ptr(); }

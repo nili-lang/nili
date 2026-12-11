@@ -1,1 +1,1 @@
-a = abs(true);
+func f(r: Result[int, int]) { b = r.is_some(); }

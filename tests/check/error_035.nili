@@ -1,1 +1,1 @@
-ikwid func f(p: *u8) { p.write(1, 2); }
+func f(p: *u32) -> u32 { return p.read(); }

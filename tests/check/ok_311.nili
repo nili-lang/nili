@@ -1,1 +1,1 @@
-func f() { print(String.from("x")); }
+func f() { mut s = String.from("a"); s.push("b"); t = s.clone(); s.push(t); print(s, t, len(s)); }

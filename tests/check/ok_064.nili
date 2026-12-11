@@ -1,1 +1,1 @@
-func f(a: int, b: float) -> bool { x: int = a; y = b + 1.0; return x < 2; }
+u: uint = 18446744073709551615; i: int = 9223372036854775807;

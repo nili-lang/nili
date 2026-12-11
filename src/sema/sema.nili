@@ -2856,6 +2856,11 @@ impl Sema {
             if !is_numeric(self.ty(first)) {
                 return self.fail_expr(first, f1("expected a number, found ", self.tname(self.ty(first)), ""));
             }
+            // wrapping_add and the others go around instead of panicking, which only means something for integers
+            wraps = !self.is_word(callee_name, "abs") && !self.is_word(callee_name, "min") && !self.is_word(callee_name, "max");
+            if wraps && !type.is_integer(self.ty(first)) {
+                return self.fail_expr(first, f1("expected an integer, found ", self.tname(self.ty(first)), ""));
+            }
             if wanted == 2 && !self.check_value(scope, args[1], self.ty(first)) {
                 return false;
             }
@@ -4410,7 +4415,8 @@ impl Sema {
         }
         sym.is_len = name == "len";
         sym.is_box = name == "box";
-        sym.is_math = name == "abs" || name == "min" || name == "max";
+        sym.is_math = name == "abs" || name == "min" || name == "max" || name == "wrapping_add" ||
+                      name == "wrapping_sub" || name == "wrapping_mul";
         sym.is_to_string = name == "to_string";
         return self.scope_add_symbol(0, sym);
     }
@@ -4924,6 +4930,9 @@ impl Sema {
         self.add_builtin("abs", false, &none, type.UNKNOWN);
         self.add_builtin("min", false, &none, type.UNKNOWN);
         self.add_builtin("max", false, &none, type.UNKNOWN);
+        self.add_builtin("wrapping_add", false, &none, type.UNKNOWN);
+        self.add_builtin("wrapping_sub", false, &none, type.UNKNOWN);
+        self.add_builtin("wrapping_mul", false, &none, type.UNKNOWN);
         self.add_builtin("to_string", false, &none, type.STRING);
         mut ok = self.declare_structs() && self.declare_funcs();
 

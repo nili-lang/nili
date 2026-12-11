@@ -1,0 +1,1 @@
+func none[T]() -> Option[T] { return None; } func f() { x: Option[int] = none(); }

@@ -1,1 +1,1 @@
-func f(a: int) { b: str = a; }
+func f(a: Foo) { }

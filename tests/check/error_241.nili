@@ -1,1 +1,1 @@
-a: Result[int, str] = Err(1);
+a = None;

@@ -1,1 +1,1 @@
-struct P { x: Nope }
+p = Q { x: 1 };

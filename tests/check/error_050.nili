@@ -1,1 +1,1 @@
-func print() { }
+extern func k() -> int { }

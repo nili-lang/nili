@@ -1,1 +1,1 @@
-extern func k() -> String { return String.new(); }
+func id[T](x: T) -> T { return x; } a = uint(id);

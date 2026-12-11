@@ -1,1 +1,1 @@
-func f(n: &int) { m = n; }
+func f(n: &mut int) { } x = 1; f(&mut x);

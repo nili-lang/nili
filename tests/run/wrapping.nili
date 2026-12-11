@@ -1,0 +1,12 @@
+// wrapping_add, wrapping_sub and wrapping_mul go around instead of panicking
+func main() {
+    a: u8 = 250;
+    print(wrapping_add(a, 10), wrapping_sub(u8(3), 5), wrapping_mul(a, 2));
+    big = 9223372036854775807;
+    print(wrapping_add(big, 1), wrapping_mul(big, 2));
+    mut hash: u32 = 2166136261;
+    for c in "nili" {
+        hash = wrapping_mul(hash ^ u32(c), 16777619);
+    }
+    print(hash);
+}

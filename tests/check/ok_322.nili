@@ -1,1 +1,1 @@
-func none[T]() -> Option[T] { return None; } func f() { x: Option[int] = none(); }
+func f() { s = String.new(); b = s < s && "a" >= s; }

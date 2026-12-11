@@ -1,1 +1,1 @@
-a: Option[int] = Some(1); b: Option[uint] = a;
+a = Ok(1);

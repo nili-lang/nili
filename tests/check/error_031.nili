@@ -1,1 +1,1 @@
-func f(p: *u32) -> u32 { return p.read(); }
+a: u8 = 1; x = wrapping_add(a, 300);

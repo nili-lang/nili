@@ -1,0 +1,1 @@
+func f() { mut b = box(1); g = b; b = box(2); h = b; }

@@ -52,6 +52,10 @@ typedef enum {
     IR_XOR,
     IR_SHL,
     IR_SHR,
+    // integer arithmetic that goes around instead of panicking
+    IR_WRAP_ADD,
+    IR_WRAP_SUB,
+    IR_WRAP_MUL,
     IR_EQ,
     IR_NE,
     IR_LT,

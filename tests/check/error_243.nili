@@ -1,1 +1,1 @@
-a: Option[int, str] = None;
+a = Some();

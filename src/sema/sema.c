@@ -1994,6 +1994,11 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
             set_error(sema, first->line, first->column, "expected a number, found %s", type_name(first->type));
             return false;
         }
+        // wrapping_add and the others go around instead of panicking, which only means something for integers
+        if (!type_is_integer(first->type) && callee->as.ident.name.length > 9 && memcmp(callee->as.ident.name.start, "wrapping_", 9) == 0) {
+            set_error(sema, first->line, first->column, "expected an integer, found %s", type_name(first->type));
+            return false;
+        }
         if (wanted == 2 && !check_value(sema, scope, expr->as.call.args[1], first->type))
             return false;
 
@@ -3757,7 +3762,8 @@ static bool add_builtin(Sema *sema, Scope *scope, const char *name, bool is_vari
 
     added->is_len = strcmp(name, "len") == 0;
     added->is_box = strcmp(name, "box") == 0;
-    added->is_math = strcmp(name, "abs") == 0 || strcmp(name, "min") == 0 || strcmp(name, "max") == 0;
+    added->is_math = strcmp(name, "abs") == 0 || strcmp(name, "min") == 0 || strcmp(name, "max") == 0 ||
+                     strncmp(name, "wrapping_", 9) == 0;
     added->is_to_string = strcmp(name, "to_string") == 0;
     return true;
 }
@@ -4326,6 +4332,9 @@ bool sema_check(Sema *sema, AstProgram *program) {
               add_builtin(sema, &builtins, "abs", false, NULL, 0, TYPE_UNKNOWN) &&
               add_builtin(sema, &builtins, "min", false, NULL, 0, TYPE_UNKNOWN) &&
               add_builtin(sema, &builtins, "max", false, NULL, 0, TYPE_UNKNOWN) &&
+              add_builtin(sema, &builtins, "wrapping_add", false, NULL, 0, TYPE_UNKNOWN) &&
+              add_builtin(sema, &builtins, "wrapping_sub", false, NULL, 0, TYPE_UNKNOWN) &&
+              add_builtin(sema, &builtins, "wrapping_mul", false, NULL, 0, TYPE_UNKNOWN) &&
               add_builtin(sema, &builtins, "to_string", false, NULL, 0, TYPE_STRING) &&
               declare_structs(sema, scopes, program) &&
               declare_funcs(sema, &builtins, scopes, program);

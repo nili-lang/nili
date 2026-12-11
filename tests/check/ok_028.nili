@@ -1,1 +1,1 @@
-p: *u16 = ptr_from(0xb8000); q = p.offset(80); n = uint(q) - uint(p);
+a: u8 = 200; b = wrapping_add(a, 100); c: i32 = wrapping_mul(7, 9); d = wrapping_sub(0, 1);

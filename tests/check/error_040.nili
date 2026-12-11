@@ -1,1 +1,1 @@
-func f(p: *u8) { n = u32(p); }
+ikwid func f(p: *u8) { p.write(300); }

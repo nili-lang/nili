@@ -1,0 +1,1 @@
+ikwid func f() { v: Vec[*u8] = Vec.new(); p: **u8 = v.as_ptr(); }

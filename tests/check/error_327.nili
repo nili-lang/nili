@@ -1,1 +1,1 @@
-struct P[T] { p: P[T] } func f(p: Option[P[int]]) {}
+func none[T]() -> Option[T] { return None; } func f() { x = none(); }

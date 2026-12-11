@@ -409,6 +409,9 @@ static LLVMValueRef arithmetic(Codegen *gen, const IrInstr *instr, IrOp op, Type
     }
 
     switch (op) {
+        case IR_WRAP_ADD: return LLVMBuildAdd(builder, a, b, "");
+        case IR_WRAP_SUB: return LLVMBuildSub(builder, a, b, "");
+        case IR_WRAP_MUL: return LLVMBuildMul(builder, a, b, "");
         case IR_AND: return LLVMBuildAnd(builder, a, b, "");
         case IR_OR: return LLVMBuildOr(builder, a, b, "");
         case IR_XOR: return LLVMBuildXor(builder, a, b, "");
@@ -1490,6 +1493,9 @@ static bool emit_instr(Codegen *gen, const IrFunction *func, const IrInstr *inst
         case IR_XOR:
         case IR_SHL:
         case IR_SHR:
+        case IR_WRAP_ADD:
+        case IR_WRAP_SUB:
+        case IR_WRAP_MUL:
             result = arithmetic(gen, instr, instr->op, instr->a.type, a, b);
             break;
 

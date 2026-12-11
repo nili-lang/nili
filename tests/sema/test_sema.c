@@ -99,6 +99,13 @@ static void test_declaration_errors(void) {
     expect_error("func f() { func g() { } }", "functions can only be declared at top level");
 }
 
+static void test_wrapping(void) {
+    expect_ok("a: u8 = 200; b = wrapping_add(a, 100); c: i32 = wrapping_mul(7, 9); d = wrapping_sub(0, 1);");
+    expect_error("x = wrapping_add(1.5, 2.0);", "expected an integer, found float");
+    expect_error("x = wrapping_add(1);", "expected 2 arguments, got 1");
+    expect_error("a: u8 = 1; x = wrapping_add(a, 300);", "integer literal out of range for u8");
+}
+
 static void test_pointers(void) {
     expect_ok("p: *u16 = ptr_from(0xb8000); q = p.offset(80); n = uint(q) - uint(p);");
     expect_ok("func f(p: *u32) -> u32 { ikwid { p.write(p.read() | 1); return p.offset(1).read(); } }");
@@ -830,6 +837,7 @@ int main(void) {
     test_many_errors();
     test_name_errors();
     test_declaration_errors();
+    test_wrapping();
     test_pointers();
     test_export();
     test_ikwid();

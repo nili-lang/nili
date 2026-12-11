@@ -1,1 +1,1 @@
-extern func k() -> int { }
+a = uint(print);

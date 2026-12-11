@@ -1,1 +1,1 @@
-a = Some(1); match a { Ok(x) => { } _ => { } }
+a: Option[int] = Some(1); b: Option[uint] = a;

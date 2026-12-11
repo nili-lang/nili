@@ -1,0 +1,1 @@
+func f() { mut x = x + 1; }

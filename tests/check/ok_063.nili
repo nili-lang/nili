@@ -1,1 +1,1 @@
-f = -1.5; b = 1 + 2 == 3; s = "a" == "b";
+a: int = 1; b: float = 2.5; c: str = "hi"; d: bool = true;

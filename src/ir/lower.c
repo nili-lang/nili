@@ -662,6 +662,16 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
             return lower_len(lowerer, expr->as.call.args[0], out);
         if (is_named(name, "abs") || is_named(name, "min") || is_named(name, "max"))
             return lower_math(lowerer, expr, out);
+        if (name.length > 9 && memcmp(name.start, "wrapping_", 9) == 0) {
+            IrInstr wrap = {.op = is_named(name, "wrapping_add")   ? IR_WRAP_ADD
+                                  : is_named(name, "wrapping_sub") ? IR_WRAP_SUB
+                                                                   : IR_WRAP_MUL};
+            if (!lower_expr(lowerer, expr->as.call.args[0], &wrap.a) || !lower_expr(lowerer, expr->as.call.args[1], &wrap.b))
+                return false;
+            wrap.dst = new_temp(lowerer, expr->type);
+            *out = wrap.dst;
+            return emit(lowerer, wrap);
+        }
 
         // an address becomes a pointer the same way a number changes its type
         if (is_named(name, "ptr_from")) {

@@ -1,1 +1,1 @@
-func f() { x = 1; r = &x; }
+struct P { x: int } func f(p: &P) { p.x = 2; }
