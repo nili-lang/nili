@@ -1,0 +1,400 @@
+// a type is an int: the basic ones are fixed and the compound ones live in a Types table, like src/sema/type.c
+pub UNKNOWN = 0;
+pub VOID = 1;
+pub INT = 2;
+pub UINT = 3;
+pub FLOAT = 4;
+pub BOOL = 5;
+pub CHAR = 6;
+pub STR = 7;
+// an owned, growable string {ptr, len, cap}, str is a view
+pub STRING = 8;
+pub FUNC = 9;
+// sized numbers, i64 u64 and f64 are int uint and float
+pub I8 = 10;
+pub I16 = 11;
+pub I32 = 12;
+pub U8 = 13;
+pub U16 = 14;
+pub U32 = 15;
+pub F32 = 16;
+pub FIRST_COMPOUND = 17;
+
+pub enum Kind {
+    Basic,
+    Array,
+    // a read only view {ptr, len} into an array
+    Slice,
+    Struct,
+    // a tag plus the values of every variant side by side in field_types
+    Enum,
+    // an owned pointer to one elem on the heap
+    Box,
+    Vec,
+    Map,
+    Ref,
+    // only used inside the compiler for addresses in the ir
+    Ptr,
+}
+
+pub enum Generic {
+    NoGeneric,
+    Option,
+    Result,
+}
+
+pub struct Info {
+    kind: Kind,
+    name: String,
+    elem: int,
+    length: int,
+    // &mut references
+    mutable: bool,
+    // Option[elem] and Result[elem, error] are enums made once per type argument
+    generic: Generic,
+    error: int,
+    key: int,
+    field_names: Vec[String],
+    field_types: Vec[int],
+    // structs and enums made from a generic declaration: that declaration's stmt and the types it was given
+    origin: int,
+    args: Vec[int],
+    // enums only, variant i owns field_types from variant_starts[i] on, variant_sizes[i] of them
+    variant_names: Vec[String],
+    variant_starts: Vec[int],
+    variant_sizes: Vec[int],
+}
+
+pub struct Types {
+    infos: Vec[Info],
+}
+
+pub func new_types() -> Types {
+    return Types { infos: Vec.new() };
+}
+
+func info_of(kind: Kind, name: String) -> Info {
+    return Info {
+        kind: kind,
+        name: name,
+        elem: UNKNOWN,
+        length: 0,
+        mutable: false,
+        generic: Generic.NoGeneric,
+        error: UNKNOWN,
+        key: UNKNOWN,
+        field_names: Vec.new(),
+        field_types: Vec.new(),
+        origin: -1,
+        args: Vec.new(),
+        variant_names: Vec.new(),
+        variant_starts: Vec.new(),
+        variant_sizes: Vec.new(),
+    };
+}
+
+// i8 ... u64, f32 and f64 are plain names, not keywords. UNKNOWN for any other word
+pub func from_word(word: str) -> int {
+    if word == "i8" { return I8; }
+    if word == "i16" { return I16; }
+    if word == "i32" { return I32; }
+    if word == "i64" { return INT; }
+    if word == "u8" { return U8; }
+    if word == "u16" { return U16; }
+    if word == "u32" { return U32; }
+    if word == "u64" { return UINT; }
+    if word == "f32" { return F32; }
+    if word == "f64" { return FLOAT; }
+    return UNKNOWN;
+}
+
+pub func is_integer(t: int) -> bool {
+    return t == INT || t == UINT || (t >= I8 && t <= U32);
+}
+
+pub func is_signed(t: int) -> bool {
+    return t == INT || t == I8 || t == I16 || t == I32;
+}
+
+pub func is_float(t: int) -> bool {
+    return t == FLOAT || t == F32;
+}
+
+pub func bits(t: int) -> int {
+    if t == I8 || t == U8 { return 8; }
+    if t == I16 || t == U16 { return 16; }
+    if t == I32 || t == U32 || t == F32 { return 32; }
+    return 64;
+}
+
+func basic_name(t: int) -> str {
+    if t == VOID { return "void"; }
+    if t == INT { return "int"; }
+    if t == UINT { return "uint"; }
+    if t == FLOAT { return "float"; }
+    if t == BOOL { return "bool"; }
+    if t == CHAR { return "char"; }
+    if t == STR { return "str"; }
+    if t == STRING { return "String"; }
+    if t == FUNC { return "func"; }
+    if t == I8 { return "i8"; }
+    if t == I16 { return "i16"; }
+    if t == I32 { return "i32"; }
+    if t == U8 { return "u8"; }
+    if t == U16 { return "u16"; }
+    if t == U32 { return "u32"; }
+    if t == F32 { return "f32"; }
+    return "unknown";
+}
+
+impl Types {
+    func is_compound(&self, t: int) -> bool {
+        return t >= FIRST_COMPOUND && t - FIRST_COMPOUND < len(self.infos);
+    }
+
+    // the index of a compound type in infos
+    func at(&self, t: int) -> int {
+        return t - FIRST_COMPOUND;
+    }
+
+    func name(&self, t: int) -> String {
+        if self.is_compound(t) {
+            return self.infos[t - FIRST_COMPOUND].name.clone();
+        }
+        return String.from(basic_name(t));
+    }
+
+    func kind(&self, t: int) -> Kind {
+        if self.is_compound(t) {
+            return self.infos[t - FIRST_COMPOUND].kind;
+        }
+        return Kind.Basic;
+    }
+
+    func elem(&self, t: int) -> int {
+        return self.infos[t - FIRST_COMPOUND].elem;
+    }
+
+    func field_count(&self, t: int) -> int {
+        if !self.is_compound(t) {
+            return 0;
+        }
+        return len(self.infos[t - FIRST_COMPOUND].field_types);
+    }
+
+    func field_type(&self, t: int, i: int) -> int {
+        return self.infos[t - FIRST_COMPOUND].field_types[i];
+    }
+
+    func generic(&self, t: int) -> Generic {
+        if self.is_compound(t) {
+            return self.infos[t - FIRST_COMPOUND].generic;
+        }
+        return Generic.NoGeneric;
+    }
+
+    func add(mut self, info: Info) -> int {
+        self.infos.push(info);
+        return FIRST_COMPOUND + len(self.infos) - 1;
+    }
+
+    // the same shape always gives the same type, so types compare with ==. structs and enums go by declaration
+    func intern(mut self, info: Info) -> int {
+        for i in 0..len(self.infos) {
+            kind = self.infos[i].kind;
+            generic = self.infos[i].generic;
+            nominal = kind == Kind.Struct || (kind == Kind.Enum && generic == Generic.NoGeneric);
+            if kind == info.kind && !nominal && generic == info.generic && self.infos[i].elem == info.elem &&
+               self.infos[i].error == info.error && self.infos[i].key == info.key &&
+               self.infos[i].length == info.length && self.infos[i].mutable == info.mutable {
+                return FIRST_COMPOUND + i;
+            }
+        }
+        return self.add(info);
+    }
+
+    func prefixed(mut self, kind: Kind, prefix: str, elem: int) -> int {
+        mut name = String.from(prefix);
+        name.push(self.name(elem));
+        mut info = info_of(kind, name);
+        info.elem = elem;
+        return self.intern(info);
+    }
+
+    func array(mut self, elem: int, length: int) -> int {
+        mut name = String.from("[");
+        name.push(self.name(elem));
+        name.push("; ");
+        name.push(to_string(length));
+        name.push("]");
+        mut info = info_of(Kind.Array, name);
+        info.elem = elem;
+        info.length = length;
+        return self.intern(info);
+    }
+
+    func ptr(mut self, elem: int) -> int {
+        return self.prefixed(Kind.Ptr, "*", elem);
+    }
+
+    func slice(mut self, elem: int) -> int {
+        return self.prefixed(Kind.Slice, "[]", elem);
+    }
+
+    func ref(mut self, elem: int, mutable: bool) -> int {
+        mut name = String.new();
+        if mutable {
+            name.push("&mut ");
+        } else {
+            name.push("&");
+        }
+        name.push(self.name(elem));
+        mut info = info_of(Kind.Ref, name);
+        info.elem = elem;
+        info.mutable = mutable;
+        return self.intern(info);
+    }
+
+    func wrapped(mut self, kind: Kind, word: str, elem: int) -> int {
+        mut name = String.from(word);
+        name.push("[");
+        name.push(self.name(elem));
+        name.push("]");
+        mut info = info_of(kind, name);
+        info.elem = elem;
+        return self.intern(info);
+    }
+
+    func box_of(mut self, elem: int) -> int {
+        return self.wrapped(Kind.Box, "Box", elem);
+    }
+
+    func vec_of(mut self, elem: int) -> int {
+        return self.wrapped(Kind.Vec, "Vec", elem);
+    }
+
+    func map_of(mut self, key: int, value: int) -> int {
+        mut name = String.from("Map[");
+        name.push(self.name(key));
+        name.push(", ");
+        name.push(self.name(value));
+        name.push("]");
+        mut info = info_of(Kind.Map, name);
+        info.key = key;
+        info.elem = value;
+        return self.intern(info);
+    }
+
+    // a box ends the search, so recursive types through a box do not loop
+    func owned(&self, t: int) -> bool {
+        if t == STRING {
+            return true;
+        }
+        if !self.is_compound(t) {
+            return false;
+        }
+        kind = self.kind(t);
+        if kind == Kind.Box || kind == Kind.Vec || kind == Kind.Map {
+            return true;
+        }
+        if kind == Kind.Array {
+            return self.owned(self.elem(t));
+        }
+        if kind == Kind.Struct || kind == Kind.Enum {
+            for i in 0..self.field_count(t) {
+                if self.owned(self.field_type(t, i)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // structs and enums are told apart by declaration, each call makes a new one. fields come later
+    func named(mut self, kind: Kind, name: str) -> int {
+        return self.add(info_of(kind, String.from(name)));
+    }
+
+    // a struct or enum made from the generic declaration origin, named like Pair[int, str]
+    func instance(mut self, kind: Kind, name: str, origin: int, args: &Vec[int]) -> int {
+        mut full = String.from(name);
+        full.push("[");
+        for i in 0..len(args) {
+            if i > 0 {
+                full.push(", ");
+            }
+            full.push(self.name(args[i]));
+        }
+        full.push("]");
+        mut info = info_of(kind, full);
+        info.origin = origin;
+        for i in 0..len(args) {
+            info.args.push(args[i]);
+        }
+        return self.add(info);
+    }
+
+    // the variants are filled in only the first time, interning hands back the same type later
+    func generic_enum(mut self, generic: Generic, elem: int, error: int, name: String, first: str, second: str) -> int {
+        before = len(self.infos);
+        mut info = info_of(Kind.Enum, name);
+        info.generic = generic;
+        info.elem = elem;
+        info.error = error;
+        t = self.intern(info);
+        if len(self.infos) == before {
+            return t;
+        }
+
+        mut names: Vec[String] = Vec.new();
+        names.push(String.from(first));
+        names.push(String.from(second));
+        mut sizes: Vec[int] = Vec.new();
+        mut types: Vec[int] = Vec.new();
+        if generic == Generic.Option {
+            sizes.push(0);
+            types.push(elem);
+        } else {
+            sizes.push(1);
+            types.push(elem);
+            types.push(error);
+        }
+        sizes.push(1);
+        self.set_variants(t, names, sizes, types);
+        return t;
+    }
+
+    func option(mut self, elem: int) -> int {
+        mut name = String.from("Option[");
+        name.push(self.name(elem));
+        name.push("]");
+        return self.generic_enum(Generic.Option, elem, UNKNOWN, name, "None", "Some");
+    }
+
+    func result(mut self, elem: int, error: int) -> int {
+        mut name = String.from("Result[");
+        name.push(self.name(elem));
+        name.push(", ");
+        name.push(self.name(error));
+        name.push("]");
+        return self.generic_enum(Generic.Result, elem, error, name, "Ok", "Err");
+    }
+
+    func set_variants(mut self, t: int, names: Vec[String], sizes: Vec[int], types: Vec[int]) {
+        at = t - FIRST_COMPOUND;
+        mut start = 0;
+        for i in 0..len(sizes) {
+            self.infos[at].variant_starts.push(start);
+            self.infos[at].variant_sizes.push(sizes[i]);
+            start += sizes[i];
+        }
+        self.infos[at].variant_names = names;
+        self.infos[at].field_types = types;
+    }
+
+    func set_fields(mut self, t: int, names: Vec[String], types: Vec[int]) {
+        at = t - FIRST_COMPOUND;
+        self.infos[at].field_names = names;
+        self.infos[at].field_types = types;
+    }
+}
