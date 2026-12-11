@@ -1,1 +1,1 @@
-func f() -> Option[String] { n: int = arg_count(); return read_line(); }
+func f(s: str) -> int { return len(s); } func g(s: str) -> int { return f(s); } func h() { s = String.from("a"); f(s); g(&s); f(s.clone()); print(s); }

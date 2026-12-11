@@ -1,1 +1,1 @@
-func f() { x = is_null(5); }
+func f() { v = Vec.from([1]); s = v[..]; }

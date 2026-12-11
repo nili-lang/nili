@@ -551,6 +551,21 @@ static bool lower_vec(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     return emit(lowerer, instr);
 }
 
+// p.read(), p.write(x) and p.offset(n), the pointer itself is a plain value
+static bool lower_ptr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
+    const AstExpr *callee = expr->as.call.callee;
+    Token name = callee->as.field.name;
+    IrInstr instr = {.op = is_named(name, "read") ? IR_PTR_READ : is_named(name, "write") ? IR_PTR_WRITE : IR_PTR_OFFSET};
+    if (!lower_expr(lowerer, callee->as.field.base, &instr.a))
+        return false;
+    if (expr->as.call.arg_count > 0 && !lower_expr(lowerer, expr->as.call.args[0], &instr.b))
+        return false;
+    if (expr->type != TYPE_VOID)
+        instr.dst = new_temp(lowerer, expr->type);
+    *out = instr.dst;
+    return emit(lowerer, instr);
+}
+
 // Map.new() is an all zero map, the methods are ops on the map's address
 static bool lower_map(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     const AstExpr *callee = expr->as.call.callee;
@@ -619,6 +634,8 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
         return lower_vec(lowerer, expr, out);
     if (expr->as.call.helper == AST_HELPER_MAP)
         return lower_map(lowerer, expr, out);
+    if (expr->as.call.helper == AST_HELPER_PTR)
+        return lower_ptr(lowerer, expr, out);
     if (expr->as.call.helper != AST_HELPER_NONE)
         return lower_helper(lowerer, expr, out);
 
@@ -638,6 +655,16 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
             return lower_len(lowerer, expr->as.call.args[0], out);
         if (is_named(name, "abs") || is_named(name, "min") || is_named(name, "max"))
             return lower_math(lowerer, expr, out);
+
+        // an address becomes a pointer the same way a number changes its type
+        if (is_named(name, "ptr_from")) {
+            IrInstr convert = {.op = IR_CONVERT};
+            if (!lower_expr(lowerer, expr->as.call.args[0], &convert.a))
+                return false;
+            convert.dst = new_temp(lowerer, expr->type);
+            *out = convert.dst;
+            return emit(lowerer, convert);
+        }
 
         // a null pointer is the zero value of its type
         if (is_named(name, "is_null")) {
@@ -1051,6 +1078,12 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
             return lower_call(lowerer, expr, out);
 
         case AST_EXPR_CAST: {
+            if (expr->as.cast.func) {
+                IrInstr addr = {.op = IR_FUNC_ADDR, .func = expr->as.cast.func->as.func_decl.id,
+                                .dst = new_temp(lowerer, TYPE_UINT)};
+                *out = addr.dst;
+                return emit(lowerer, addr);
+            }
             IrInstr instr = {.op = IR_CONVERT, .line = expr->line, .column = expr->column};
             if (!lower_expr(lowerer, expr->as.cast.value, &instr.a))
                 return false;

@@ -1,1 +1,1 @@
-extern func getenv(n: str) -> *u8; func f() { ikwid { p = getenv("A"); } s = from_c(getenv("B")); }
+ikwid func f(p: *String) -> String { return p.read(); }

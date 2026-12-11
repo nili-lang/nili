@@ -1,1 +1,1 @@
-func sign(x: int) -> int { if x > 0 { return 1; } else if x < 0 { return -1; } else { return 0; } }
+extern func abs2(x: i32) -> i32; ikwid func f() -> i32 { return abs2(1); } func g() { x = f(); }

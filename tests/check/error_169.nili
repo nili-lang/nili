@@ -1,1 +1,1 @@
-func f() -> [int; 1] { return [1]; } f()[0] = 2;
+func f() { print(x); x = 1; }

@@ -1,1 +1,1 @@
-func f() { mut b = box(1); *b = 2; *b += 1; n: int = *b; c: Box[int] = b; }
+func f() -> Result[[int; 2], str] { return Ok([1, 2]); } func g(o: Option[str]) { } g(None);

@@ -1,1 +1,1 @@
-func f(a: &int, b: &int) { } func g() { x = 1; f(&x, &x); }
+func f(n: &mut int) { *n += 1; } func g() { mut x = 1; f(&mut x); }

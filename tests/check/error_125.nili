@@ -1,1 +1,1 @@
-x = char(true);
+mut x = 1; (x + 1) += 1;

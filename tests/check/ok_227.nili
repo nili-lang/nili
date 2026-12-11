@@ -1,1 +1,1 @@
-struct P { x: int } func f() { b = box(P { x: 1 }); n = b.x; mut m = box(P { x: 2 }); m.x = 3; }
+func f(o: Option[int]) -> int { match o { Some(n) => { return n; } None => { return 0; } } }

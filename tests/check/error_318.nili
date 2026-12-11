@@ -1,1 +1,1 @@
-func f() { v = Vec.new(); }
+struct P[T] { x: T } func f(p: P) {}

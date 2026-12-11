@@ -1,1 +1,1 @@
-func f(m: Map[String, String]) { s = m["a"]; }
+func f() -> int { x = 1?; return x; }

@@ -1,1 +1,1 @@
-a: Result[int, str] = Err(1);
+struct P { x: int } func P() { }

@@ -1,1 +1,0 @@
-func f(a: &mut [int; 2]) { a[0] = len(a); } mut a = [1, 2]; f(&mut a);

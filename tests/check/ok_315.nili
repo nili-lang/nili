@@ -1,1 +1,1 @@
-func f() { mut v: Vec[int] = Vec.new(); v.push(1); v[0] = 2; x = v.pop(); n = len(v) + v.remove(0); }
+func none[T]() -> Option[T] { return None; } func f() { x: Option[int] = none(); }

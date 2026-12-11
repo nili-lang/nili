@@ -1,1 +1,1 @@
-func take_u(u: uint) { } func main() { take_u(1); }
+ikwid func foo() { }

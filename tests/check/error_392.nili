@@ -1,1 +1,1 @@
-func f() { s = to_string(); }
+func f() { a = arg("x"); }

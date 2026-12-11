@@ -81,7 +81,9 @@ typedef enum {
     AST_HELPER_UNWRAP_OR,
     // a method of Vec or Map, or Vec.new, Vec.from and Map.new, told apart by name
     AST_HELPER_VEC,
-    AST_HELPER_MAP
+    AST_HELPER_MAP,
+    // read, write and offset of a raw pointer
+    AST_HELPER_PTR
 } AstHelper;
 
 struct AstExpr {
@@ -144,6 +146,8 @@ struct AstExpr {
         struct {
             Token target;
             AstExpr *value;
+            // set by sema for uint(f), the function whose address it is
+            AstStmt *func;
         } cast;
 
         // [a, b, c], or [value; count] when is_repeat is set

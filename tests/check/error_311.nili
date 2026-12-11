@@ -1,1 +1,0 @@
-func f[T](x: T) { f(box(x)); } func g() { f(1); }

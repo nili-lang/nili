@@ -1,1 +1,1 @@
-func f(u: uint) { for i in 0..u { x: uint = i; } for j in 1..=3 { y: int = j; } }
+x = char(97); u: uint = 0x20AC; y = char(u);

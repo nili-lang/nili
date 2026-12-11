@@ -87,6 +87,12 @@ typedef enum {
     IR_VEC_FROM,
     IR_VEC_CLONE,
     IR_VEC_PTR,
+    // raw pointers: volatile read and write at address a, offset moves a by b items,
+    // func_addr is where function func starts
+    IR_PTR_READ,
+    IR_PTR_WRITE,
+    IR_PTR_OFFSET,
+    IR_FUNC_ADDR,
     // Map: a is the map's address and b a key. at is the address of the key's value and panics without one
     IR_MAP_INSERT,
     IR_MAP_GET,

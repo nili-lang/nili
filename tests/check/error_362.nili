@@ -1,1 +1,1 @@
-func k(s: str) -> str { t = s; return t; } func f(s: str) -> str { return k(s); } func h() { s = String.new(); f(s); }
+struct S { v: Vec[int] } impl S { func take(self) -> int { return 1; } } func f() { s = S { v: Vec.new() }; a = s.take(); b = s.take(); }

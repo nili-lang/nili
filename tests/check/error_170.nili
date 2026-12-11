@@ -1,1 +1,1 @@
-mut x = ["a"]; x[0] += "b";
+func f() { if true { x = 1; } print(x); }

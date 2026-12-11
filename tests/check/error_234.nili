@@ -1,1 +1,1 @@
-func f() { b = box(1); c = b; d = b; }
+a: Result[int, str] = Err(1);

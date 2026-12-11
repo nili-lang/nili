@@ -1192,6 +1192,11 @@ static LLVMValueRef convert(Codegen *gen, const IrInstr *instr, Type from, Type 
     LLVMTypeRef target = llvm_type(gen, to);
     bool from_signed = type_is_signed(from);
 
+    if (type_kind(from) == TYPE_KIND_PTR)
+        return LLVMBuildPtrToInt(builder, value, target, "");
+    if (type_kind(to) == TYPE_KIND_PTR)
+        return LLVMBuildIntToPtr(builder, value, target, "");
+
     // a char must be a unicode scalar, the unsigned compare also catches negative ints
     if (to == TYPE_CHAR) {
         LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
@@ -1511,6 +1516,27 @@ static bool emit_instr(Codegen *gen, const IrFunction *func, const IrInstr *inst
 
         case IR_READ:
             result = LLVMBuildLoad2(builder, llvm_type(gen, instr->dst.type), a, "");
+            break;
+
+        // volatile so a device register is read and written each time the code says so
+        case IR_PTR_READ:
+            result = LLVMBuildLoad2(builder, llvm_type(gen, instr->dst.type), a, "");
+            LLVMSetVolatile(result, true);
+            break;
+
+        case IR_PTR_WRITE:
+            LLVMSetVolatile(LLVMBuildStore(builder, b, a), true);
+            break;
+
+        // no inbounds, a raw address may point anywhere
+        case IR_PTR_OFFSET: {
+            LLVMTypeRef elem = llvm_type(gen, type_info(instr->a.type)->elem);
+            result = LLVMBuildGEP2(builder, elem, a, &b, 1, "");
+            break;
+        }
+
+        case IR_FUNC_ADDR:
+            result = LLVMBuildPtrToInt(builder, gen->funcs[instr->func], LLVMInt64TypeInContext(gen->context), "");
             break;
 
         case IR_WRITE:

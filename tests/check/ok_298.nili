@@ -1,1 +1,0 @@
-struct P[T] { x: T } impl P[T] { func get(self) -> T { return self.x; } } func f() -> int { return P { x: 1 }.get(); }

@@ -1,2 +1,0 @@
-ikwid func panic(msg: str) { }
-func f() -> int { panic("a"); }

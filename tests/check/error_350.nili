@@ -1,0 +1,1 @@
+func f(a: f32) { b: float = a; }

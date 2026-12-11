@@ -1,1 +1,1 @@
-func f(n: int) { mut total = 0; total += n; }
+a = true && false; b = !a || 1 < 2; c = !(a && b);

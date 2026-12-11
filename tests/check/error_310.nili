@@ -1,1 +1,1 @@
-func main[T]() {}
+func f() { b = true < false; }

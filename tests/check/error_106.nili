@@ -1,1 +1,1 @@
-mut s = "a"; s += "b";
+x = true || "a";

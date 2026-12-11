@@ -1,1 +1,1 @@
-func f() -> int { defer { return 1; } return 0; }
+func f(b: &Box[int]) { c = *b; }

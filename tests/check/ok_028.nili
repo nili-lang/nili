@@ -1,0 +1,1 @@
+p: *u16 = ptr_from(0xb8000); q = p.offset(80); n = uint(q) - uint(p);

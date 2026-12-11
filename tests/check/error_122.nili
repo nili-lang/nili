@@ -1,1 +1,1 @@
-x = int("5");
+mut b = true; b += true;

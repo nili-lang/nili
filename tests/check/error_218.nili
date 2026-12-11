@@ -1,1 +1,1 @@
-a: Option[int] = Some(true);
+struct P { x: int } P = 1;

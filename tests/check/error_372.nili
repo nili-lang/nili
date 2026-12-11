@@ -1,1 +1,1 @@
-func f(m: Map[int, int]) { m.nope(); }
+func f() -> Option[int] { return None; } func g() -> int { return f()?; }

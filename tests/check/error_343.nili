@@ -1,1 +1,1 @@
-func f(v: Vec[String]) { for s in v { } }
+func f() { v = Vec.from(1); }

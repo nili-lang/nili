@@ -2125,6 +2125,55 @@ impl Sema {
         return ok && self.check_borrows(scope, call, changes);
     }
 
+    // raw memory: read and write go through the pointer as they are written, for devices that watch them,
+    // offset only counts in items and is safe
+    func check_ptr_method(mut self, scope: int, call: int, ptr: int) -> bool {
+        callee = self.call_callee(call);
+        name = self.field_name(callee);
+        elem = self.elem(ptr);
+        args = self.call_args(call);
+        is_read = self.is_word(name, "read");
+        is_write = self.is_word(name, "write");
+
+        if !is_read && !is_write && !self.is_word(name, "offset") {
+            return self.fail_tok(name, f2("no method '", self.text(name), "' in ", self.tname(ptr), ""));
+        }
+        mut wanted = 1;
+        if is_read {
+            wanted = 0;
+        }
+        if len(args) != wanted {
+            return self.fail_expr(call, f2("expected ", to_string(wanted), " arguments, got ", to_string(len(args)), ""));
+        }
+        if is_read && !self.unchecked(callee, "reading through a pointer") {
+            return false;
+        }
+        if is_write && !self.unchecked(callee, "writing through a pointer") {
+            return false;
+        }
+        // shortcut: nothing frees what a pointer points at, so only values that own nothing go through one
+        if (is_read || is_write) && self.types.owned(elem) {
+            mut verb = "write";
+            if is_read {
+                verb = "read";
+            }
+            return self.fail_tok(name, f2("cannot ", verb, " ", self.tname(elem), " through a pointer, it owns memory"));
+        }
+
+        mut ok = true;
+        if is_read {
+            self.notes[call].ty = elem;
+        } else if is_write {
+            self.notes[call].ty = type.VOID;
+            ok = self.check_value(scope, args[0], elem);
+        } else {
+            self.notes[call].ty = ptr;
+            ok = self.check_value(scope, args[0], type.INT);
+        }
+        self.notes[callee].ty = type.FUNC;
+        return ok;
+    }
+
     // a key that only looks something up is read, and a String map takes a str too
     func check_map_key(mut self, scope: int, arg: int, key: int) -> bool {
         if key != type.STRING {
@@ -2357,6 +2406,12 @@ impl Sema {
         }
         if !is_static && k == type.Kind.Map {
             if self.check_map_method(scope, call, owner) {
+                return DONE;
+            }
+            return FAIL;
+        }
+        if !is_static && k == type.Kind.Ptr {
+            if self.check_ptr_method(scope, call, owner) {
                 return DONE;
             }
             return FAIL;
@@ -2824,6 +2879,22 @@ impl Sema {
             return true;
         }
 
+        // ptr_from(address) makes the pointer the result goes to, like `p: *u16 = ptr_from(0xb8000);`
+        if s.decl < 0 && callee_name >= 0 && self.is_word(callee_name, "ptr_from") {
+            if len(args) != 1 {
+                return self.fail_expr(e, f1("expected 1 arguments, got ", to_string(len(args)), ""));
+            }
+            if self.kind(expected) != type.Kind.Ptr {
+                self.fail_expr(e, String.from("ptr_from has to know which pointer to make"));
+                return self.help(String.from("give the result a pointer type, like `p: *u8 = ptr_from(address);`"));
+            }
+            if !self.check_value(scope, args[0], type.UINT) {
+                return false;
+            }
+            self.notes[e].ty = expected;
+            return true;
+        }
+
         // is_null(p) takes a pointer to anything
         if s.decl < 0 && callee_name >= 0 && self.is_word(callee_name, "is_null") {
             if len(args) != 1 {
@@ -2909,6 +2980,10 @@ impl Sema {
         if to == type.CHAR {
             return type.is_integer(from);
         }
+        // an address is a uint, ptr_from turns it back
+        if self.kind(from) == type.Kind.Ptr {
+            return to == type.UINT;
+        }
         from_ok = is_numeric(from) || from == type.BOOL || from == type.CHAR;
         return from_ok && is_numeric(to);
     }
@@ -2917,6 +2992,19 @@ impl Sema {
         target = self.resolve_name(scope, target_tok);
         if target == FAIL {
             return false;
+        }
+        // uint(f) is where function f starts, for tables the cpu reads like an idt
+        mut named = -1;
+        if self.is_ident(value) && target == type.UINT {
+            named = self.lookup_ident(scope, value);
+        }
+        if named >= 0 && self.symbols[named].ty == type.FUNC && self.symbols[named].decl >= 0 {
+            if self.symbols[named].generic >= 0 {
+                return self.fail_expr(value, f1("generic function '", self.text(self.symbols[named].name), "' has no address"));
+            }
+            self.notes[value].ty = type.FUNC;
+            self.notes[e].ty = type.UINT;
+            return true;
         }
         if !self.check_expr(scope, value, type.UNKNOWN) {
             return false;
@@ -4384,6 +4472,7 @@ impl Sema {
         self.add_builtin("arg", false, &index, type.STRING);
         self.add_builtin("from_c", false, &c_text, type.STRING);
         self.add_builtin("is_null", false, &none, type.BOOL);
+        self.add_builtin("ptr_from", false, &none, type.UNKNOWN);
     }
 
     // true when a value of t is or holds target, a struct that holds itself would be infinitely big.

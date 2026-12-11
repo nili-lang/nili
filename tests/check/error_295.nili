@@ -1,1 +1,1 @@
-func f() { b = true < false; }
+defer print(1);

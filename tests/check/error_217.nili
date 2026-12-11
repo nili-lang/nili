@@ -1,1 +1,1 @@
-a = Some();
+struct P { x: int } y = P;

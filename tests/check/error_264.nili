@@ -1,1 +1,1 @@
-func f(n: &int) { } func g(n: &int) { f(&n); }
+b = box(1); c = b == b;

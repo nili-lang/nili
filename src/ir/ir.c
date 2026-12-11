@@ -83,6 +83,10 @@ static const char *op_name(IrOp op) {
         case IR_VEC_FROM: return "vec.from";
         case IR_VEC_CLONE: return "vec.clone";
         case IR_VEC_PTR: return "vec.ptr";
+        case IR_PTR_READ: return "ptr_read";
+        case IR_PTR_WRITE: return "ptr_write";
+        case IR_PTR_OFFSET: return "ptr_offset";
+        case IR_FUNC_ADDR: return "func_addr";
         case IR_MAP_INSERT: return "map.insert";
         case IR_MAP_GET: return "map.get";
         case IR_MAP_CONTAINS: return "map.contains";
@@ -262,6 +266,9 @@ static void print_instr(FILE *out, const IrModule *module, const IrFunction *fun
         case IR_VEC_FROM:
         case IR_VEC_CLONE:
         case IR_VEC_PTR:
+        case IR_PTR_READ:
+        case IR_PTR_WRITE:
+        case IR_PTR_OFFSET:
         case IR_MAP_INSERT:
         case IR_MAP_GET:
         case IR_MAP_CONTAINS:
@@ -283,6 +290,11 @@ static void print_instr(FILE *out, const IrModule *module, const IrFunction *fun
                 fputs(i > 0 ? ", " : " ", out);
                 print_operand(out, instr->args[i]);
             }
+            break;
+
+        case IR_FUNC_ADDR:
+            fputs(" @", out);
+            print_token(out, module->funcs[instr->func].name);
             break;
 
         case IR_JMP:

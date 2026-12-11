@@ -1,1 +1,0 @@
-func f() -> Result[[int; 2], str] { return Ok([1, 2]); } func g(o: Option[str]) { } g(None);

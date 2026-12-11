@@ -1,1 +1,1 @@
-x: int = float(1);
+x: char = "a";

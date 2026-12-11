@@ -1,1 +1,1 @@
-a: Maybe[int] = None;
+struct P { x: int } print(P { x: 1 });

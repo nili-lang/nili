@@ -1,1 +1,1 @@
-func add(a: int, b: int) -> int { return a + b; } x = add(1, "a");
+x = true < false;

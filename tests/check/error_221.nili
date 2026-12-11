@@ -1,1 +1,1 @@
-a: Option[int, str] = None;
+struct P { x: int } a = P { x: 1 }; b = a == a;

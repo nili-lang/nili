@@ -1,1 +1,1 @@
-func f() { for x in 5 { } }
+func f() { b = box([1]); s = b[..]; }

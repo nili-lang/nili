@@ -1,1 +1,1 @@
-func f() -> Result[int, int] { return Ok(1); } func g() -> Result[int, bool] { return Ok(f()?); }
+func f(v: Vec[String]) { for s in v { } }

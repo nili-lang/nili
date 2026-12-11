@@ -1367,6 +1367,43 @@ static bool check_vec_method(Sema *sema, Scope *scope, AstExpr *call, Type vec) 
     return ok && check_borrows(sema, scope, call, changes);
 }
 
+// raw memory: read and write go through the pointer as they are written, for devices that watch them,
+// offset only counts in items and is safe
+static bool check_ptr_method(Sema *sema, Scope *scope, AstExpr *call, Type ptr) {
+    AstExpr *callee = call->as.call.callee;
+    Token name = callee->as.field.name;
+    Type elem = type_info(ptr)->elem;
+    bool is_read = is_word(name, "read");
+    bool is_write = is_word(name, "write");
+
+    if (!is_read && !is_write && !is_word(name, "offset")) {
+        set_error(sema, name.line, name.column, "no method '%.*s' in %s", (int)name.length, name.start, type_name(ptr));
+        return false;
+    }
+    size_t wanted = is_read ? 0 : 1;
+    if (call->as.call.arg_count != wanted) {
+        set_error(sema, call->line, call->column, "expected %zu arguments, got %zu", wanted, call->as.call.arg_count);
+        return false;
+    }
+    if ((is_read || is_write) && !unchecked(sema, callee, is_read ? "reading through a pointer" : "writing through a pointer"))
+        return false;
+    // shortcut: nothing frees what a pointer points at, so only values that own nothing go through one
+    if ((is_read || is_write) && type_owned(elem)) {
+        set_error(sema, name.line, name.column, "cannot %s %s through a pointer, it owns memory", is_read ? "read" : "write",
+                  type_name(elem));
+        return false;
+    }
+
+    bool ok = true;
+    call->type = is_read ? elem : is_write ? TYPE_VOID : ptr;
+    if (!is_read)
+        ok = check_value(sema, scope, call->as.call.args[0], is_write ? elem : TYPE_INT);
+
+    callee->type = TYPE_FUNC;
+    call->as.call.helper = AST_HELPER_PTR;
+    return ok;
+}
+
 // a key that only looks something up is read, and a String map takes a str too
 static bool check_map_key(Sema *sema, Scope *scope, AstExpr *arg, Type key) {
     if (key != TYPE_STRING)
@@ -1549,6 +1586,10 @@ static bool check_method_callee(Sema *sema, Scope *scope, AstExpr *call, Type ex
     if (!is_static && kind == TYPE_KIND_MAP) {
         *out = NULL;
         return check_map_method(sema, scope, call, owner);
+    }
+    if (!is_static && kind == TYPE_KIND_PTR) {
+        *out = NULL;
+        return check_ptr_method(sema, scope, call, owner);
     }
     // a str has the String methods that only read
     bool is_text = !is_static && owner == TYPE_STR;
@@ -1981,6 +2022,23 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
         return true;
     }
 
+    // ptr_from(address) makes the pointer the result goes to, like `p: *u16 = ptr_from(0xb8000);`
+    if (!symbol->decl && is_word(callee->as.ident.name, "ptr_from")) {
+        if (expr->as.call.arg_count != 1) {
+            set_error(sema, expr->line, expr->column, "expected 1 arguments, got %zu", expr->as.call.arg_count);
+            return false;
+        }
+        if (type_kind(expected) != TYPE_KIND_PTR) {
+            set_error(sema, expr->line, expr->column, "ptr_from has to know which pointer to make");
+            set_help(sema, "give the result a pointer type, like `p: *u8 = ptr_from(address);`");
+            return false;
+        }
+        if (!check_value(sema, scope, expr->as.call.args[0], TYPE_UINT))
+            return false;
+        expr->type = expected;
+        return true;
+    }
+
     // is_null(p) takes a pointer to anything
     if (!symbol->decl && is_word(callee->as.ident.name, "is_null")) {
         if (expr->as.call.arg_count != 1) {
@@ -2079,6 +2137,10 @@ static bool convertible(Type from, Type to) {
     if (to == TYPE_CHAR)
         return type_is_integer(from);
 
+    // an address is a uint, ptr_from turns it back
+    if (type_kind(from) == TYPE_KIND_PTR)
+        return to == TYPE_UINT;
+
     bool from_ok = is_numeric(from) || from == TYPE_BOOL || from == TYPE_CHAR;
     return from_ok && is_numeric(to);
 }
@@ -2088,7 +2150,21 @@ static bool check_cast(Sema *sema, Scope *scope, AstExpr *expr) {
     if (!resolve_name(sema, scope, expr->as.cast.target, &target))
         return false;
 
+    // uint(f) is where function f starts, for tables the cpu reads like an idt
     AstExpr *value = expr->as.cast.value;
+    Symbol *func = value->kind == AST_EXPR_IDENT && target == TYPE_UINT ? lookup_ident(sema, scope, value) : NULL;
+    if (func && func->type == TYPE_FUNC && func->decl) {
+        if (func->generic) {
+            set_error(sema, value->line, value->column, "generic function '%.*s' has no address", (int)func->name.length,
+                      func->name.start);
+            return false;
+        }
+        expr->as.cast.func = func->decl;
+        value->type = TYPE_FUNC;
+        expr->type = TYPE_UINT;
+        return true;
+    }
+
     if (!check_expr(sema, scope, value, TYPE_UNKNOWN))
         return false;
 
@@ -4197,7 +4273,8 @@ static bool add_io(Sema *sema, Scope *scope) {
            add_builtin(sema, scope, "arg_count", false, NULL, 0, TYPE_INT) &&
            add_builtin(sema, scope, "arg", false, index, 1, TYPE_STRING) &&
            add_builtin(sema, scope, "from_c", false, &c_text, 1, TYPE_STRING) &&
-           add_builtin(sema, scope, "is_null", false, NULL, 0, TYPE_BOOL);
+           add_builtin(sema, scope, "is_null", false, NULL, 0, TYPE_BOOL) &&
+           add_builtin(sema, scope, "ptr_from", false, NULL, 0, TYPE_UNKNOWN);
 }
 
 bool sema_check(Sema *sema, AstProgram *program) {

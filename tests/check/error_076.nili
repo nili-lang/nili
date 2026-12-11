@@ -1,1 +1,1 @@
-func f() { } if f() { }
+func f() -> Foo { }

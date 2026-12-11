@@ -1,1 +1,1 @@
-func f() { b = box([1]); s = b[..]; }
+enum E[T] { A, B(T) } func f() { a = E.A; }

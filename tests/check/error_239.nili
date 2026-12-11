@@ -1,1 +1,1 @@
-struct P { b: Box[int] } p = P { b: box(1) }; c = p.b;
+a = Some(1); match a { Ok(x) => { } _ => { } }

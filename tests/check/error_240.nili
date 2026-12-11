@@ -1,1 +1,1 @@
-bs = [box(1)]; c = bs[0];
+func f() { } a = Some(f());

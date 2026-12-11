@@ -1,1 +1,1 @@
-a = 5; b = float(a) / 2.0; c = int(b); d = uint(-1); e = int(d);
+func f(n: int) { mut total = 0; total += n; }

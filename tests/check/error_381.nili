@@ -1,1 +1,1 @@
-func f(o: Option[int]) { b = o.is_ok(); }
+func f() { m = Map.new(); }

@@ -1,1 +1,1 @@
-func f(o: Option[Box[int]]) { a = o.unwrap(); b = o.unwrap(); }
+func f(m: Map[int, int]) { m.insert(1, 2); }

@@ -1,1 +1,1 @@
-x: int = "a";
+extern func getenv(n: str) -> *u8; func f() { ikwid { p = getenv("A"); } s = from_c(getenv("B")); }

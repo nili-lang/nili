@@ -1,1 +1,1 @@
-func f() { b = String.from("x") == "x"; }
+func f(a: &mut int, b: &int) { } func g(r: &mut int) { f(&mut *r, &*r); }

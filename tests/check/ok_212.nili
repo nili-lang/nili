@@ -1,1 +1,0 @@
-func f(o: Option[int]) -> int { match o { Some(n) => { return n; } None => { return 0; } } }

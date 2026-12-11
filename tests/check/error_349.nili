@@ -1,1 +1,1 @@
-func f(s: str) { s.push("a"); }
+func f(a: u16) { b = -a; }

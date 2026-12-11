@@ -1,1 +1,1 @@
-func f(c: bool) { b = box(1); if c { d = b; } e = b; }
+a: Option[int] = Some(1); b: Option[uint] = a;

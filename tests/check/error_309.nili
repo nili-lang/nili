@@ -1,1 +1,1 @@
-func f[T, T]() {}
+func f() { s = String.new(); t: str = s; }

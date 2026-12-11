@@ -1,1 +1,1 @@
-func f(o: Option[int], r: Result[int, String]) -> int { return o.unwrap_or(1) + r.unwrap() + abs(-1); }
+func f() { mut m: Map[String, int] = Map.new(); m.insert(String.from("a"), 1); m["a"] += 1; b = m.contains("a") && m.get("a").is_some(); r = m.remove("a"); k: Vec[String] = m.keys(); n = len(m); }

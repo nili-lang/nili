@@ -99,6 +99,25 @@ static void test_declaration_errors(void) {
     expect_error("func f() { func g() { } }", "functions can only be declared at top level");
 }
 
+static void test_pointers(void) {
+    expect_ok("p: *u16 = ptr_from(0xb8000); q = p.offset(80); n = uint(q) - uint(p);");
+    expect_ok("func f(p: *u32) -> u32 { ikwid { p.write(p.read() | 1); return p.offset(1).read(); } }");
+    expect_ok("func handler() { } extern func stub(); a = uint(handler); b = uint(stub);");
+    expect_error("func f(p: *u32) -> u32 { return p.read(); }", "reading through a pointer needs ikwid { } or an ikwid func");
+    expect_error("func f(p: *u32) { p.write(1); }", "writing through a pointer needs ikwid { } or an ikwid func");
+    expect_error("ikwid func f(p: *String) -> String { return p.read(); }", "cannot read String through a pointer, it owns memory");
+    expect_error("func f(p: *u8) { p.poke(); }", "no method 'poke' in *u8");
+    expect_error("ikwid func f(p: *u8) { p.write(1, 2); }", "expected 1 arguments, got 2");
+    expect_error("ikwid func f(p: *u8) { p.write(300); }", "integer literal out of range for u8");
+    expect_error("func f(p: *u8) { q = p.offset(1.5); }", "expected int, found float");
+    expect_help("p = ptr_from(0xb8000);", "ptr_from has to know which pointer to make",
+                "give the result a pointer type, like `p: *u8 = ptr_from(address);`");
+    expect_error("p: *u8 = ptr_from(-1);", "cannot negate uint");
+    expect_error("func f(p: *u8) { n = u32(p); }", "cannot convert *u8 to u32");
+    expect_error("func id[T](x: T) -> T { return x; } a = uint(id);", "generic function 'id' has no address");
+    expect_error("a = uint(print);", "function 'print' is not a value");
+}
+
 static void test_ikwid(void) {
     expect_error("func print() { }", "'print' is a builtin, use ikwid func to override");
     // ikwid is the one way out of the checks: extern calls, from_c and as_ptr need it
@@ -800,6 +819,7 @@ int main(void) {
     test_many_errors();
     test_name_errors();
     test_declaration_errors();
+    test_pointers();
     test_ikwid();
     test_help();
     test_valid_types();

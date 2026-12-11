@@ -1,1 +1,1 @@
-func f() { panic(); }
+x: uint = -1;

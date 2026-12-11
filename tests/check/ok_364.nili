@@ -1,1 +1,0 @@
-func f(m: &mut Map[int, Vec[int]]) { m[1].push(2); m.clear(); }
