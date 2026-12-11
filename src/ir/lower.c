@@ -15,6 +15,8 @@ typedef struct {
     IrSlotRef flag;
     // not a variable but a defer, run where the drops run
     const AstStmt *defer;
+    // the file a global is in, the same name may be a global in another file too
+    uint32_t module;
 } Binding;
 
 typedef struct {
@@ -27,6 +29,8 @@ typedef struct {
 typedef struct {
     IrModule *module;
     size_t func;
+    // the file of the code being lowered, its globals are the ones its plain names mean
+    uint32_t file;
     uint32_t block;
     size_t scope_depth;
     // bindings from here on belong to the current function and are dropped by return
@@ -117,7 +121,7 @@ static bool bind(Lowerer *lowerer, Token name, IrSlotRef ref) {
     if (!grow((void **)&lowerer->bindings, &lowerer->binding_capacity, lowerer->binding_count, sizeof(Binding)))
         return false;
 
-    lowerer->bindings[lowerer->binding_count++] = (Binding){.name = name, .ref = ref};
+    lowerer->bindings[lowerer->binding_count++] = (Binding){.name = name, .ref = ref, .module = lowerer->file};
     return true;
 }
 
@@ -242,22 +246,31 @@ static bool drop_from(Lowerer *lowerer, size_t mark) {
     return true;
 }
 
-// sema already resolved every name, so this always finds one
-static Binding find_binding(Lowerer *lowerer, Token name) {
+// sema already resolved every name, so this always finds one. a global counts only in its own file,
+// and module.name only finds the globals of that module
+static Binding find_in(Lowerer *lowerer, Token name, uint32_t file, bool only_globals) {
     for (size_t i = lowerer->binding_count; i > 0; i--) {
-        if (same_name(lowerer->bindings[i - 1].name, name))
-            return lowerer->bindings[i - 1];
+        Binding binding = lowerer->bindings[i - 1];
+        bool global = binding.ref.is_global && !binding.defer;
+        if ((global ? binding.module == file : !only_globals) && same_name(binding.name, name))
+            return binding;
     }
 
     return (Binding){0};
 }
 
-static IrSlotRef lookup(Lowerer *lowerer, Token name) {
-    return find_binding(lowerer, name).ref;
+static Binding find_binding(Lowerer *lowerer, Token name) {
+    return find_in(lowerer, name, lowerer->file, false);
+}
+
+static Binding find_var(Lowerer *lowerer, const AstExpr *ident) {
+    if (ident->as.ident.has_module)
+        return find_in(lowerer, ident->as.ident.name, ident->as.ident.module_index, true);
+    return find_binding(lowerer, ident->as.ident.name);
 }
 
 static bool is_ref(Lowerer *lowerer, const AstExpr *expr) {
-    return expr->kind == AST_EXPR_IDENT && find_binding(lowerer, expr->as.ident.name).is_ref;
+    return expr->kind == AST_EXPR_IDENT && find_var(lowerer, expr).is_ref;
 }
 
 static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out);
@@ -764,7 +777,7 @@ static bool emit_addr(Lowerer *lowerer, IrSlotRef slot, Type type, IrOperand *ou
 // the address of a variable or of an element or field inside one
 static bool lower_place(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     if (expr->kind == AST_EXPR_IDENT) {
-        Binding binding = find_binding(lowerer, expr->as.ident.name);
+        Binding binding = find_var(lowerer, expr);
         if (!binding.is_ref)
             return emit_addr(lowerer, binding.ref, expr->type, out);
 
@@ -982,7 +995,7 @@ static bool lower_expr(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
                 return emit(lowerer, read);
             }
 
-            Binding binding = find_binding(lowerer, expr->as.ident.name);
+            Binding binding = find_var(lowerer, expr);
             IrInstr instr = {.op = IR_LOAD, .slot = binding.ref};
             instr.dst = new_temp(lowerer, expr->type);
             *out = instr.dst;
@@ -1156,7 +1169,7 @@ static bool lower_assign(Lowerer *lowerer, const AstStmt *stmt) {
     IrInstr store = {.op = IR_WRITE, .a = ptr};
     IrInstr load = {.op = IR_READ, .a = ptr};
     if (is_var) {
-        store = (IrInstr){.op = IR_STORE, .slot = lookup(lowerer, target->as.ident.name)};
+        store = (IrInstr){.op = IR_STORE, .slot = find_var(lowerer, target).ref};
         load = (IrInstr){.op = IR_LOAD, .slot = store.slot};
     }
 
@@ -1164,7 +1177,7 @@ static bool lower_assign(Lowerer *lowerer, const AstStmt *stmt) {
     IrOperand *stored = is_var ? &store.a : &store.b;
 
     if (stmt->as.assign.op == TOKEN_EQUAL && is_var)
-        return store_var(lowerer, find_binding(lowerer, target->as.ident.name), target->type, value);
+        return store_var(lowerer, find_var(lowerer, target), target->type, value);
 
     if (stmt->as.assign.op == TOKEN_EQUAL) {
         // a part of a value always holds something, so an owned one is dropped before it is replaced
@@ -1444,7 +1457,7 @@ static bool lower_field_move(Lowerer *lowerer, const AstExpr *expr, IrOperand *o
         }
     }
 
-    Binding binding = find_binding(lowerer, part->as.ident.name);
+    Binding binding = find_var(lowerer, part);
     if (!binding.owned)
         return true;
     return emit(lowerer, (IrInstr){.op = IR_STORE, .slot = binding.flag, .a = bool_operand(false)});
@@ -1810,6 +1823,7 @@ static bool lower_program(Lowerer *lowerer, const AstProgram *program) {
 
     for (size_t i = 0; i < program->count; i++) {
         const AstStmt *stmt = program->stmts[i];
+        lowerer->file = stmt->module;
 
         if (is_template(stmt))
             continue;

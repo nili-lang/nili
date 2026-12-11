@@ -83,8 +83,8 @@ pub struct Arm {
 }
 
 pub enum Stmt {
-    // is mut, name token, type, value
-    Var(bool, int, int, int),
+    // is pub, is mut, name token, type, value
+    Var(bool, bool, int, int, int),
     // into funcs
     Func(int),
     // is pub, name token, type params start, count, then name token and type pairs: start, count of pairs
@@ -428,7 +428,10 @@ impl Printer {
     func stmt(mut self, t: &Tree, at: int, depth: int) {
         self.indent(depth);
         match t.stmts[at] {
-            Stmt.Var(is_mut, name, type_at, value) => {
+            Stmt.Var(is_pub, is_mut, name, type_at, value) => {
+                if is_pub {
+                    self.out.push("pub ");
+                }
                 if is_mut {
                     self.out.push("mut ");
                 } else {

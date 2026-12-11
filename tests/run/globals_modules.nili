@@ -1,0 +1,13 @@
+import lib.consts;
+
+// the same names as in lib/consts.nili, each file sees its own
+LIMIT = 3;
+mut calls = 100;
+
+func main() -> int {
+    first = consts.bump();
+    second = consts.bump();
+    calls += 1;
+    print(LIMIT, consts.LIMIT, first, second, calls, consts.calls, consts.label());
+    return 0;
+}

@@ -472,6 +472,7 @@ static void qualify(Sema *sema, AstExpr *expr) {
     expr->as.ident.name = name;
     expr->as.ident.has_module = true;
     expr->as.ident.module = module;
+    expr->as.ident.module_index = target;
 }
 
 // types from an imported file are named module.Name, so two files can each have their own Point
@@ -2709,7 +2710,9 @@ static bool check_var_decl(Sema *sema, Scope *scope, AstStmt *stmt) {
         return false;
 
     // the scope right under the builtins holds the globals
-    scope_find(scope, name)->is_global = scope->parent && !scope->parent->parent;
+    Symbol *added = scope_find(scope, name);
+    added->is_global = scope->parent && !scope->parent->parent;
+    added->is_pub = added->is_global && stmt->as.var_decl.is_pub;
     return true;
 }
 
@@ -4071,11 +4074,13 @@ bool sema_check(Sema *sema, AstProgram *program) {
         sema->module = stmt->module;
         sema->loop_depth = 0;
         sema->defer_depth = 0;
-        // shortcut: an imported file only declares things, so nothing runs before main and globals never clash
+        // an imported file only declares things, its globals are set up before main in import order
         bool declares = stmt->kind == AST_STMT_FUNC_DECL || stmt->kind == AST_STMT_STRUCT_DECL ||
-                        stmt->kind == AST_STMT_ENUM_DECL || stmt->kind == AST_STMT_IMPL || stmt->kind == AST_STMT_IMPORT;
+                        stmt->kind == AST_STMT_ENUM_DECL || stmt->kind == AST_STMT_IMPL || stmt->kind == AST_STMT_IMPORT ||
+                        stmt->kind == AST_STMT_VAR_DECL;
         if (stmt->module != 0 && !declares) {
-            set_error(sema, stmt->line, stmt->column, "an imported file can only declare functions, structs, enums and impls");
+            set_error(sema, stmt->line, stmt->column,
+                      "an imported file can only declare functions, structs, enums, impls and variables");
             ok = false;
         }
         ok = ok && check_stmt(sema, &scopes[stmt->module], stmt, TYPE_UNKNOWN);

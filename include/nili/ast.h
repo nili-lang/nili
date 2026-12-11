@@ -104,6 +104,8 @@ struct AstExpr {
             // set by sema for module.name, which it turns into an ident looked up in that module
             bool has_module;
             Token module;
+            // set by sema with has_module, the index of that module
+            uint32_t module_index;
         } ident;
 
         struct {
@@ -255,6 +257,8 @@ struct AstStmt {
         struct {
             bool is_mutable;
             bool has_type;
+            // a global other files can read as module.name
+            bool is_pub;
             // set by sema, the parser cant tell a declaration from an assignment
             bool is_assignment;
             Token name;

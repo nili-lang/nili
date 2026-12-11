@@ -1,0 +1,13 @@
+// globals other files read as consts.NAME, the same names as globals in the importing file
+pub LIMIT = 10;
+pub mut calls = 0;
+name = String.from("consts");
+
+pub func bump() -> int {
+    calls += 1;
+    return calls + LIMIT;
+}
+
+pub func label() -> String {
+    return name.clone();
+}

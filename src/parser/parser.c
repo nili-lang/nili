@@ -1568,9 +1568,11 @@ static AstStmt *parse_top_level(Parser *parser) {
         case AST_STMT_ENUM_DECL:
             stmt->as.enum_decl.is_pub = true;
             return stmt;
-        // shortcut: variables stay inside their file, share them through a function until globals can cross files
+        case AST_STMT_VAR_DECL:
+            stmt->as.var_decl.is_pub = true;
+            return stmt;
         default:
-            set_error(parser, pub, "only functions, structs and enums can be pub");
+            set_error(parser, pub, "only functions, structs, enums and variables can be pub");
             ast_stmt_free(stmt);
             return NULL;
     }

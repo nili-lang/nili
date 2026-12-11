@@ -422,7 +422,7 @@ impl Parser {
         self.expect(token.Kind.Equal, "expected '=' in variable declaration")?;
         value = self.expression()?;
         self.expect(token.Kind.Semicolon, "expected ';' after variable declaration")?;
-        return Ok(self.add_stmt(ast.Stmt.Var(is_mut, name, type_at, value), start));
+        return Ok(self.add_stmt(ast.Stmt.Var(false, is_mut, name, type_at, value), start));
     }
 
     // a method may start with `self`, `mut self` or `&self`
@@ -834,9 +834,11 @@ impl Parser {
             ast.Stmt.Enum(is_pub, name, tp, tp_count, variants, count) => {
                 self.tree.stmts[s] = ast.Stmt.Enum(true, name, tp, tp_count, variants, count);
             }
-            // shortcut: variables stay inside their file, share them through a function until globals can cross files
+            ast.Stmt.Var(is_pub, is_mut, name, type_at, value) => {
+                self.tree.stmts[s] = ast.Stmt.Var(true, is_mut, name, type_at, value);
+            }
             _ => {
-                return Err(Fail { at: start, message: "only functions, structs and enums can be pub" });
+                return Err(Fail { at: start, message: "only functions, structs, enums and variables can be pub" });
             }
         }
         return Ok(s);

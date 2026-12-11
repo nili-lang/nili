@@ -674,6 +674,8 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
 
     switch (stmt->kind) {
         case AST_STMT_VAR_DECL:
+            if (stmt->as.var_decl.is_pub)
+                fputs("pub ", out);
             fputs(stmt->as.var_decl.is_mutable ? "mut " : "var ", out);
             print_token(out, stmt->as.var_decl.name);
             if (stmt->as.var_decl.has_type) {

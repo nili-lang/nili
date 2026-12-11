@@ -707,7 +707,7 @@ static void test_imports(void) {
     lexer_init(&lexer, "pub impl S {}");
     parser_init(&parser, &lexer);
     assert(parser_parse(&parser) == NULL);
-    assert(strcmp(parser.error_message, "only functions, structs and enums can be pub") == 0);
+    assert(strcmp(parser.error_message, "only functions, structs, enums and variables can be pub") == 0);
 }
 
 static void test_type_params(void) {
