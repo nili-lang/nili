@@ -1,1 +1,1 @@
-x = [1, true];
+func f() { if true { x = 1; } print(x); }

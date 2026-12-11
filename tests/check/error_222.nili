@@ -1,1 +1,1 @@
-x = 1; y = *x;
+func f() { b = box(1); while true { c = b; } }

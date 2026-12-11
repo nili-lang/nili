@@ -96,6 +96,8 @@ pub enum Stmt {
     // value, arms start, count
     Match(int, int, int),
     Defer(int),
+    // ikwid { ... }, the unchecked things are allowed inside
+    Ikwid(int),
     // path tokens start, count
     Import(int, int),
     // condition, then, else
@@ -549,6 +551,10 @@ impl Printer {
             }
             Stmt.Defer(body) => {
                 self.out.push("defer\n");
+                self.stmt(t, body, depth + 1);
+            }
+            Stmt.Ikwid(body) => {
+                self.out.push("ikwid\n");
                 self.stmt(t, body, depth + 1);
             }
             Stmt.Import(start, count) => {

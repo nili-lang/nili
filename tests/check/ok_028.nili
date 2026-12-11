@@ -1,1 +1,1 @@
-func f() -> uint { return 1; }
+a: int = 1; b: float = 2.5; c: str = "hi"; d: bool = true;

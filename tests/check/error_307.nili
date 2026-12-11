@@ -1,1 +1,1 @@
-func f() { a: u8 = 256; }
+func f() { v = Vec.from([[1]]); b = v.contains([1]); }

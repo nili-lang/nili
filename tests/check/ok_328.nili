@@ -1,1 +1,1 @@
-func f() { v: Vec[*u8] = Vec.new(); p: **u8 = v.as_ptr(); }
+enum E { A(String), B(Box[E]) } func f(e: &E) -> int { match e { E.A(s) => { return len(s); } E.B(inner) => { return f(inner); } } }

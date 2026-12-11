@@ -233,6 +233,8 @@ typedef enum {
     AST_STMT_MATCH,
     // runs its statement when the enclosing block is left, newest first
     AST_STMT_DEFER,
+    // ikwid { ... }, the unchecked things are allowed inside
+    AST_STMT_IKWID,
     // import a.b; makes the file a/b.nili usable as b
     AST_STMT_IMPORT,
     AST_STMT_IF,
@@ -362,6 +364,10 @@ struct AstStmt {
         struct {
             AstStmt *body;
         } defer;
+
+        struct {
+            AstStmt *body;
+        } ikwid;
 
         struct {
             Token *path;

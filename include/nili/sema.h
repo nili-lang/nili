@@ -37,6 +37,8 @@ typedef struct {
     uint32_t loop_depth;
     // inside a defer the loops outside it do not count, and nothing may leave or move
     uint32_t defer_depth;
+    // inside ikwid { } or an ikwid func, where extern calls and raw memory are allowed
+    uint32_t ikwid_depth;
 
     // an ikwid panic may return, then code after a panic call is not dead
     bool panic_overridden;

@@ -1646,6 +1646,9 @@ static bool lower_stmt(Lowerer *lowerer, const AstStmt *stmt) {
             lowerer->bindings[lowerer->binding_count++] = (Binding){.defer = stmt->as.defer.body};
             return true;
 
+        case AST_STMT_IKWID:
+            return lower_stmt(lowerer, stmt->as.ikwid.body);
+
         case AST_STMT_BREAK:
         case AST_STMT_CONTINUE:
             return lower_jump(lowerer, stmt);

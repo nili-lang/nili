@@ -164,6 +164,10 @@ void ast_stmt_free(AstStmt *stmt) {
             ast_stmt_free(stmt->as.defer.body);
             break;
 
+        case AST_STMT_IKWID:
+            ast_stmt_free(stmt->as.ikwid.body);
+            break;
+
         case AST_STMT_IMPORT:
             free(stmt->as.import.path);
             break;
@@ -463,6 +467,10 @@ AstStmt *ast_stmt_clone(const AstStmt *stmt) {
 
         case AST_STMT_DEFER:
             ok = clone_stmt_child(stmt->as.defer.body, &copy->as.defer.body);
+            break;
+
+        case AST_STMT_IKWID:
+            ok = clone_stmt_child(stmt->as.ikwid.body, &copy->as.ikwid.body);
             break;
 
         case AST_STMT_ASSIGN:
@@ -822,6 +830,11 @@ static void print_stmt(FILE *out, const AstStmt *stmt, int depth) {
         case AST_STMT_DEFER:
             fputs("defer\n", out);
             print_stmt(out, stmt->as.defer.body, depth + 1);
+            break;
+
+        case AST_STMT_IKWID:
+            fputs("ikwid\n", out);
+            print_stmt(out, stmt->as.ikwid.body, depth + 1);
             break;
 
         case AST_STMT_IMPORT:

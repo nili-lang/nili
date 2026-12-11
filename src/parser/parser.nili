@@ -729,7 +729,11 @@ impl Parser {
     func statement(mut self) -> Result[int, Fail] {
         start = self.pos;
         if self.eat(token.Kind.KwIkwid) {
-            self.expect(token.Kind.KwFunc, "expected 'func' after 'ikwid'")?;
+            if self.eat(token.Kind.LeftBrace) {
+                body = self.block()?;
+                return Ok(self.add_stmt(ast.Stmt.Ikwid(body), start));
+            }
+            self.expect(token.Kind.KwFunc, "expected 'func' or '{' after 'ikwid'")?;
             return self.func_decl(true, false, start);
         }
         if self.eat(token.Kind.KwFunc) {

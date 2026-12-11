@@ -1,1 +1,1 @@
-a = 0xFF; b: uint = 0xFFFF_FFFF_FFFF_FFFF; c = 0b1010; d = 1_000; e = 1.5e3;
+c = char('x'); s = str("same"); b = bool(true);

@@ -9,15 +9,15 @@ extern func write(fd: i32, data: *u8, size: u64) -> i64;
 extern func isatty(fd: i32) -> i32;
 extern func getenv(name: str) -> *u8;
 
-// text as it is, print would add a newline
-func put(fd: int, text: str) {
+// text as it is, print would add a newline. the bytes live until write is done, so this is safe to call
+ikwid func put(fd: int, text: str) {
     bytes = text.bytes();
     if len(bytes) > 0 {
         write(i32(fd), bytes.as_ptr(), u64(len(bytes)));
     }
 }
 
-func use_color() -> bool {
+ikwid func use_color() -> bool {
     no_color = from_c(getenv("NO_COLOR"));
     return isatty(2) != 0 && no_color == "";
 }

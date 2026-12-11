@@ -1422,7 +1422,17 @@ static AstStmt *parse_expr_stmt(Parser *parser) {
 static AstStmt *parse_statement(Parser *parser) {
     if (match(parser, TOKEN_KW_IKWID)) {
         Token start_tok = parser->previous;
-        if (!consume(parser, TOKEN_KW_FUNC, "expected 'func' after 'ikwid'"))
+        if (match(parser, TOKEN_LEFT_BRACE)) {
+            AstStmt *body = parse_block(parser);
+            AstStmt *stmt = body ? alloc_stmt(parser, AST_STMT_IKWID, start_tok) : NULL;
+            if (!stmt) {
+                ast_stmt_free(body);
+                return NULL;
+            }
+            stmt->as.ikwid.body = body;
+            return stmt;
+        }
+        if (!consume(parser, TOKEN_KW_FUNC, "expected 'func' or '{' after 'ikwid'"))
             return NULL;
         return parse_func_decl(parser, true, false, start_tok);
     }

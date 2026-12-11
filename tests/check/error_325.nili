@@ -1,1 +1,0 @@
-func f(s: str) { s.push("a"); }

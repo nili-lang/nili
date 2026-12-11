@@ -1,1 +1,1 @@
-enum E { A(String), B(Box[E]) } func f(e: &E) -> int { match e { E.A(s) => { return len(s); } E.B(inner) => { return f(inner); } } }
+extern func getenv(n: str) -> *u8; ikwid func f() { p = getenv("HOME"); b = is_null(p) || p == p; s = from_c(p); }

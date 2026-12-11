@@ -1,1 +1,1 @@
-struct W { t: str } func f(s: str) -> W { return W { t: s }; } func h() { s = String.new(); f(s); }
+ikwid func f() { v: Vec[int] = Vec.new(); p: *u8 = v.as_ptr(); }

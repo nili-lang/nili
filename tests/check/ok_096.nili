@@ -1,1 +1,1 @@
-func half(n: int) -> float { return float(n) / 2.0; }
+func f(c: char) -> bool { return c >= 'a' && c <= 'z'; }

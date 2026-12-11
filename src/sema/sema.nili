@@ -173,6 +173,8 @@ pub struct Sema {
     loop_depth: int,
     // inside a defer the loops outside it do not count, and nothing may leave or move
     defer_depth: int,
+    // inside ikwid { } or an ikwid func, where extern calls and raw memory are allowed
+    ikwid_depth: int,
     // an ikwid panic may return, then code after a panic call is not dead
     panic_overridden: bool,
 
@@ -209,6 +211,7 @@ pub func new(tree: ast.Tree) -> Sema {
         return_type: type.UNKNOWN,
         loop_depth: 0,
         defer_depth: 0,
+        ikwid_depth: 0,
         panic_overridden: false,
         symbols: Vec.new(),
         scopes: Vec.new(),
@@ -1362,6 +1365,9 @@ impl Sema {
             ast.Stmt.Defer(body) => {
                 copy = ast.Stmt.Defer(self.clone_stmt(body));
             }
+            ast.Stmt.Ikwid(body) => {
+                copy = ast.Stmt.Ikwid(self.clone_stmt(body));
+            }
             ast.Stmt.If(cond, then, other) => {
                 c = self.clone_expr(cond);
                 t = self.clone_stmt(then);
@@ -1495,6 +1501,14 @@ impl Sema {
         self.notes[e] = note();
         self.notes[e].ty = self.elem(t);
         return true;
+    }
+
+    // extern calls and raw memory are only for code that says it knows what it is doing
+    func unchecked(mut self, at: int, what: str) -> bool {
+        if self.ikwid_depth > 0 {
+            return true;
+        }
+        return self.fail_expr(at, f1("", what, " needs ikwid { } or an ikwid func"));
     }
 
     // x? is the value inside a Some or Ok, a None or an Err is returned as it is
@@ -1968,6 +1982,9 @@ impl Sema {
             self.notes[call].ty = vec;
         } else if self.is_word(name, "as_ptr") {
             // for c: the items in place, null for an empty Vec, only good until the Vec changes
+            if !self.unchecked(callee, "as_ptr") {
+                return false;
+            }
             self.notes[call].ty = self.types.ptr(elem);
         }
         self.notes[callee].ty = type.FUNC;
@@ -2594,6 +2611,14 @@ impl Sema {
         }
 
         s = self.symbols[sym];
+        if s.decl >= 0 && self.tree.funcs[self.func_of(s.decl)].is_extern {
+            if !self.unchecked(callee, f1("calling extern '", self.text(self.tree.funcs[self.func_of(s.decl)].name), "'")) {
+                return false;
+            }
+        }
+        if s.decl < 0 && callee_name >= 0 && self.is_word(callee_name, "from_c") && !self.unchecked(callee, "from_c") {
+            return false;
+        }
         // anything print can show, a String is only read
         if s.is_to_string {
             if len(args) != 1 {
@@ -3413,6 +3438,9 @@ impl Sema {
                 }
                 return false;
             }
+            ast.Stmt.Ikwid(body) => {
+                return self.stmt_returns(body);
+            }
             // a panic never comes back, so it ends a path like a return
             ast.Stmt.Expr(e) => {
                 return self.is_builtin_panic(e);
@@ -3624,9 +3652,15 @@ impl Sema {
         }
 
         outer = self.return_type;
+        outer_ikwid = self.ikwid_depth;
         self.return_type = return_type;
+        self.ikwid_depth = 0;
+        if self.tree.funcs[f].is_ikwid {
+            self.ikwid_depth = 1;
+        }
         mut ok = self.check_stmt(params, self.tree.funcs[f].body, return_type);
         self.return_type = outer;
+        self.ikwid_depth = outer_ikwid;
 
         if ok && return_type != type.VOID && !self.stmt_returns(self.tree.funcs[f].body) {
             name = self.tree.funcs[f].name;
@@ -4089,6 +4123,12 @@ impl Sema {
             ast.Stmt.Defer(body) => {
                 return self.check_defer(scope, s, body, current);
             }
+            ast.Stmt.Ikwid(body) => {
+                self.ikwid_depth += 1;
+                ok = self.check_stmt(scope, body, current);
+                self.ikwid_depth -= 1;
+                return ok;
+            }
             ast.Stmt.Expr(e) => {
                 return self.check_expr(scope, e, type.UNKNOWN);
             }
@@ -4449,9 +4489,6 @@ impl Sema {
         name = self.tree.funcs[f].name;
         is_builtin = self.scope_find(0, name) >= 0;
         overrides = self.tree.funcs[f].is_ikwid;
-        if overrides && !is_builtin {
-            return self.fail_tok(name, f1("ikwid func '", self.text(name), "' overrides nothing"));
-        }
         if overrides && self.is_word(name, "panic") {
             self.panic_overridden = true;
         }
@@ -4631,6 +4668,7 @@ impl Sema {
                 self.module = self.prog_module[i];
                 self.loop_depth = 0;
                 self.defer_depth = 0;
+                self.ikwid_depth = 0;
                 mut declares = true;
                 mut independent = false;
                 match self.tree.stmts[s] {

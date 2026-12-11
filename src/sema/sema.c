@@ -861,6 +861,14 @@ static bool not_owned_temp(Sema *sema, const AstExpr *base) {
     return false;
 }
 
+// extern calls and raw memory are only for code that says it knows what it is doing
+static bool unchecked(Sema *sema, const AstExpr *at, const char *what) {
+    if (sema->ikwid_depth > 0)
+        return true;
+    set_error(sema, at->line, at->column, "%s needs ikwid { } or an ikwid func", what);
+    return false;
+}
+
 // x? is the value inside a Some or Ok, a None or an Err is returned as it is
 static bool check_try(Sema *sema, Scope *scope, AstExpr *expr) {
     AstExpr *operand = expr->as.unary.operand;
@@ -1238,6 +1246,8 @@ static bool check_vec_method(Sema *sema, Scope *scope, AstExpr *call, Type vec) 
         call->type = vec;
     } else if (is_word(name, "as_ptr")) {
         // for c: the items in place, null for an empty Vec, only good until the Vec changes
+        if (!unchecked(sema, callee, "as_ptr"))
+            return false;
         call->type = type_ptr(elem);
     }
 
@@ -1780,6 +1790,17 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
     }
 
     expr->as.call.target = symbol->decl;
+
+    if (symbol->decl && symbol->decl->as.func_decl.is_extern) {
+        char what[160];
+        Token name = symbol->decl->as.func_decl.name;
+        snprintf(what, sizeof(what), "calling extern '%.*s'", (int)name.length, name.start);
+        if (!unchecked(sema, callee, what))
+            return false;
+    }
+    if (!symbol->decl && callee->kind == AST_EXPR_IDENT && is_word(callee->as.ident.name, "from_c") &&
+        !unchecked(sema, callee, "from_c"))
+        return false;
 
     // anything print can show, a String is only read
     if (symbol->is_to_string) {
@@ -2627,6 +2648,9 @@ static bool stmt_returns(const Sema *sema, const AstStmt *stmt) {
             }
             return true;
 
+        case AST_STMT_IKWID:
+            return stmt_returns(sema, stmt->as.ikwid.body);
+
         // shortcut: a loop never counts as returning, even `while true`
         case AST_STMT_WHILE:
         case AST_STMT_FOR:
@@ -2848,10 +2872,13 @@ static bool check_func_body(Sema *sema, Scope *scope, AstStmt *stmt, Symbol *fun
     }
 
     Type outer_return = sema->return_type;
+    uint32_t outer_ikwid = sema->ikwid_depth;
     sema->return_type = return_type;
+    sema->ikwid_depth = stmt->as.func_decl.is_ikwid;
     if (ok)
         ok = check_stmt(sema, &params, stmt->as.func_decl.body, return_type);
     sema->return_type = outer_return;
+    sema->ikwid_depth = outer_ikwid;
 
     if (ok && return_type != TYPE_VOID && !stmt_returns(sema, stmt->as.func_decl.body)) {
         Token name = stmt->as.func_decl.name;
@@ -3463,6 +3490,13 @@ static bool check_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current_ret
         case AST_STMT_DEFER:
             return check_defer(sema, scope, stmt, current_return);
 
+        case AST_STMT_IKWID: {
+            sema->ikwid_depth++;
+            bool ok = check_stmt(sema, scope, stmt->as.ikwid.body, current_return);
+            sema->ikwid_depth--;
+            return ok;
+        }
+
         case AST_STMT_EXPR:
             return check_expr(sema, scope, stmt->as.expr.expr, TYPE_UNKNOWN);
 
@@ -3773,11 +3807,6 @@ static bool declare_func(Sema *sema, Scope *builtins, Scope *globals, AstStmt *s
     Token name = stmt->as.func_decl.name;
     bool is_builtin = scope_find(builtins, name) != NULL;
 
-    if (stmt->as.func_decl.is_ikwid && !is_builtin) {
-        set_error(sema, name.line, name.column, "ikwid func '%.*s' overrides nothing", (int)name.length, name.start);
-        return false;
-    }
-
     if (stmt->as.func_decl.is_ikwid && name.length == 5 && memcmp(name.start, "panic", 5) == 0)
         sema->panic_overridden = true;
 
@@ -4036,6 +4065,7 @@ bool sema_check(Sema *sema, AstProgram *program) {
     sema->error_message[0] = '\0';
     sema->loop_depth = 0;
     sema->defer_depth = 0;
+    sema->ikwid_depth = 0;
 
     sema->panic_overridden = false;
 
@@ -4074,6 +4104,7 @@ bool sema_check(Sema *sema, AstProgram *program) {
         sema->module = stmt->module;
         sema->loop_depth = 0;
         sema->defer_depth = 0;
+        sema->ikwid_depth = 0;
         // an imported file only declares things, its globals are set up before main in import order
         bool declares = stmt->kind == AST_STMT_FUNC_DECL || stmt->kind == AST_STMT_STRUCT_DECL ||
                         stmt->kind == AST_STMT_ENUM_DECL || stmt->kind == AST_STMT_IMPL || stmt->kind == AST_STMT_IMPORT ||

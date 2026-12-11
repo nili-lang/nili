@@ -1,1 +1,1 @@
-u: uint = 18446744073709551615; i: int = 9223372036854775807;
+extern func abs2(x: i32) -> i32; func f() { ikwid { x = abs2(1); } }

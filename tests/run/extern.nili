@@ -8,21 +8,24 @@ extern func free(p: *u8);
 extern func puts(s: str) -> i32;
 extern func write(fd: i32, data: *u8, size: u64) -> i64;
 
+// the ikwid block marks where c is trusted, the rest of main stays checked
 func main() -> int {
-    print(strlen("hello"), sqrt(2.0), atoi("-42"), char(u32(toupper(97))));
-    home = getenv("HOME");
-    home_text = from_c(home);
-    print(is_null(home), len(home_text) > 0);
-    missing = getenv("NILI_SURELY_NOT_SET");
-    empty = from_c(missing);
-    print(is_null(missing), empty == "");
-    p = malloc(16);
-    print(p == p, is_null(p));
-    free(p);
-    puts("from c");
-    bytes = "raw bytes\n".bytes();
-    print(write(1, bytes.as_ptr(), u64(len(bytes))));
-    none: Vec[u8] = Vec.new();
-    print(is_null(none.as_ptr()));
+    ikwid {
+        print(strlen("hello"), sqrt(2.0), atoi("-42"), char(u32(toupper(97))));
+        home = getenv("HOME");
+        home_text = from_c(home);
+        print(is_null(home), len(home_text) > 0);
+        missing = getenv("NILI_SURELY_NOT_SET");
+        empty = from_c(missing);
+        print(is_null(missing), empty == "");
+        p = malloc(16);
+        print(p == p, is_null(p));
+        free(p);
+        puts("from c");
+        bytes = "raw bytes\n".bytes();
+        print(write(1, bytes.as_ptr(), u64(len(bytes))));
+        none: Vec[u8] = Vec.new();
+        print(is_null(none.as_ptr()));
+    }
     return 0;
 }

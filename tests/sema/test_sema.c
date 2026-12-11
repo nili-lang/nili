@@ -67,7 +67,18 @@ static void test_declaration_errors(void) {
 
 static void test_ikwid(void) {
     expect_error("func print() { }", "'print' is a builtin, use ikwid func to override");
-    expect_error("ikwid func foo() { }", "ikwid func 'foo' overrides nothing");
+    // ikwid is the one way out of the checks: extern calls, from_c and as_ptr need it
+    expect_ok("ikwid func foo() { }");
+    expect_error("extern func abs2(x: i32) -> i32; func f() { x = abs2(1); }",
+                 "calling extern 'abs2' needs ikwid { } or an ikwid func");
+    expect_ok("extern func abs2(x: i32) -> i32; func f() { ikwid { x = abs2(1); } }");
+    expect_ok("extern func abs2(x: i32) -> i32; ikwid func f() -> i32 { return abs2(1); } func g() { x = f(); }");
+    expect_error("extern func getenv(n: str) -> *u8; func f() { ikwid { p = getenv(\"A\"); } s = from_c(getenv(\"B\")); }",
+                 "from_c needs ikwid { } or an ikwid func");
+    expect_error("func f(p: *u8) { s = from_c(p); }", "from_c needs ikwid { } or an ikwid func");
+    expect_error("func f() { v: Vec[int] = Vec.new(); p = v.as_ptr(); }", "as_ptr needs ikwid { } or an ikwid func");
+    expect_ok("func f(p: *u8) -> bool { return is_null(p); }");
+    expect_ok("func f() -> int { ikwid { return 1; } }");
 }
 
 static void test_valid_types(void) {
@@ -611,7 +622,7 @@ static void test_sized(void) {
 }
 
 static void test_extern(void) {
-    expect_ok("extern func getenv(n: str) -> *u8; func f() { p = getenv(\"HOME\"); b = is_null(p) || p == p; s = from_c(p); }");
+    expect_ok("extern func getenv(n: str) -> *u8; ikwid func f() { p = getenv(\"HOME\"); b = is_null(p) || p == p; s = from_c(p); }");
     expect_error("struct P { x: int } extern func f(p: P);", "cannot pass P to c, use numbers, bool, char, str or pointers");
     expect_error("extern func f() -> str;", "cannot get str back from c, use numbers, bool, char or pointers");
     expect_error("extern func f[T](x: T);", "extern functions cannot be generic");
@@ -656,8 +667,8 @@ static void test_enum_equal(void) {
 }
 
 static void test_as_ptr(void) {
-    expect_ok("func f() { v: Vec[*u8] = Vec.new(); p: **u8 = v.as_ptr(); }");
-    expect_error("func f() { v: Vec[int] = Vec.new(); p: *u8 = v.as_ptr(); }", "expected *u8, found *int");
+    expect_ok("ikwid func f() { v: Vec[*u8] = Vec.new(); p: **u8 = v.as_ptr(); }");
+    expect_error("ikwid func f() { v: Vec[int] = Vec.new(); p: *u8 = v.as_ptr(); }", "expected *u8, found *int");
 }
 
 static void test_try(void) {

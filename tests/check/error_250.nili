@@ -1,1 +1,1 @@
-struct P { x: int } impl P { func set(mut self, n: &int) { } } func g() { mut p = P { x: 1 }; p.set(&p.x); }
+func f(b: &Box[int]) { c = *b; }

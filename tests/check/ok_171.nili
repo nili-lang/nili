@@ -1,0 +1,1 @@
+func f(l: Line) -> P { return l.end; } struct Line { start: P, end: P } struct P { x: int }

@@ -1,1 +1,1 @@
-func f() { s: String = read_line(); }
+func f(m: Map[int, int]) { m.insert(1, 2); }

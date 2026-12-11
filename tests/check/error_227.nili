@@ -1,1 +1,1 @@
-func f() { o = Some(box(1)); match o { Some(b) => { } None => { } } match o { _ => { } } }
+func f() -> Box[int] { return box(1); } n = *f();
