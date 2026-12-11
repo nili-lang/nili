@@ -1,1 +1,1 @@
-func f() { a: u8 = 256; }
+func f(x: &int) { v = Vec.from([x]); }

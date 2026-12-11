@@ -1,1 +1,1 @@
-func none[T]() -> Option[T] { return None; } func f() { x = none(); }
+func f() { s = String.new(); t: str = s; }

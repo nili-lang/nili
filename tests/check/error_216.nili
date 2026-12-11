@@ -1,1 +1,1 @@
-struct P { x: Nope }
+struct P { x: int } p = P { x: true };

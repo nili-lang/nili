@@ -1,1 +1,1 @@
-b = box(1); c = b == b;
+g = box(1); func f() { c = g; }

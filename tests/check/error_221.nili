@@ -1,1 +1,1 @@
-struct P { x: int } a = P { x: 1 }; b = a == a;
+struct P { q: Q } struct Q { ps: [P; 2] }

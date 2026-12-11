@@ -167,6 +167,8 @@ typedef struct {
     bool is_init;
     // a c function, only declared, called by its own name
     bool is_extern;
+    // nili code that c calls by its own name, an extern func with a body
+    bool is_export;
     Type return_type;
     // where the function is declared, for panics that belong to the whole function
     uint32_t line;

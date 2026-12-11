@@ -1,0 +1,1 @@
+x: Box[Box[int]] = box(box(1)); y = **x;

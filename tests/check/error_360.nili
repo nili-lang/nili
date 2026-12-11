@@ -1,1 +1,1 @@
-enum E { A(int) } func f(e: &mut E) { match e { E.A(n) => {} } }
+extern func f() -> str;

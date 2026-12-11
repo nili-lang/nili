@@ -1,1 +1,1 @@
-func f(u: uint) { for i in 0..u { x: uint = i; } for j in 1..=3 { y: int = j; } }
+x: int = -0x8000_0000_0000_0000;

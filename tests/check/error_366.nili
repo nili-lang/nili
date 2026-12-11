@@ -1,1 +1,0 @@
-enum S { A(int), B } func f(s: S) -> bool { return s == S.B; }

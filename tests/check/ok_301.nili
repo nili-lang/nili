@@ -1,1 +1,1 @@
-func f(s: &String) -> bool { return *s == "x" && s.contains("x"); }
+func f() { mut b = box(1); defer print(*b); b = box(2); }

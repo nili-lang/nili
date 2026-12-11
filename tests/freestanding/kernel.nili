@@ -1,0 +1,41 @@
+// built with --freestanding and called by host.c, which stands in for a boot loader and a serial port
+
+extern func host_putc(c: u8);
+extern func exit(code: i32);
+
+mut ticks: u64 = 5;
+table = [10, 20, 30];
+screen: *u16 = ptr_from(0xb8000);
+
+ikwid func say(text: str) {
+    bytes = text.as_ptr();
+    for i in 0..len(text) {
+        host_putc(bytes.offset(i).read());
+    }
+}
+
+// every panic ends up here, there is no runtime to print it
+ikwid func panic(message: str) {
+    say("panic: ");
+    say(message);
+    say("\n");
+    exit(3);
+}
+
+extern func kmain(buffer: *u32, count: int) -> u32 {
+    ticks += 1;
+    mut sum: u32 = 0;
+    ikwid {
+        for i in 0..count {
+            p = buffer.offset(i);
+            p.write(p.read() << 1 | 1);
+            sum += p.read();
+        }
+        say("hello from nili\n");
+    }
+    return sum + u32(ticks) + u32(table[2]) + u32(uint(screen) >> 16);
+}
+
+extern func kfail(i: int) -> int {
+    return table[i];
+}

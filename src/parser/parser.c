@@ -1002,12 +1002,12 @@ static AstStmt *parse_func_decl(Parser *parser, bool is_ikwid, bool is_method, T
         ok = (stmt->as.func_decl.return_type = parse_type(parser)) != NULL;
     stmt->as.func_decl.has_return_type = stmt->as.func_decl.return_type != NULL;
 
-    // a c function ends at its signature
-    if (stmt->as.func_decl.is_extern)
-        ok = ok && consume(parser, TOKEN_SEMICOLON, "expected ';' after extern function");
-    else
-        ok = ok && consume(parser, TOKEN_LEFT_BRACE, "expected '{' before function body") &&
-             (stmt->as.func_decl.body = parse_block(parser)) != NULL;
+    // a c function ends at its signature, one with a body is nili code that c can call
+    bool has_body = !stmt->as.func_decl.is_extern || (ok && !match(parser, TOKEN_SEMICOLON));
+    const char *wanted = stmt->as.func_decl.is_extern ? "expected ';' or '{' after extern function"
+                                                     : "expected '{' before function body";
+    if (has_body)
+        ok = ok && consume(parser, TOKEN_LEFT_BRACE, wanted) && (stmt->as.func_decl.body = parse_block(parser)) != NULL;
 
     if (!ok) {
         ast_stmt_free(stmt);

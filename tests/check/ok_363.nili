@@ -1,1 +1,1 @@
-func f(s: str) { c: Vec[char] = s.chars(); b: Vec[u8] = s.bytes(); x = s.contains("a"); t = s.clone(); }
+func f(v: &Vec[int], s: &String) { for x in v { y = x + 1; } for c in s { d = c; } for b in [true] { } }

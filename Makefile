@@ -71,6 +71,7 @@ test: $(TARGET) $(STAGE1) $(TEST_LEXER) $(TEST_PARSER) $(TEST_SEMA) $(TEST_IR)
 	./$(TEST_IR)
 	sh tests/run.sh $(TARGET)
 	sh tests/stage1.sh $(TARGET) $(STAGE1)
+	sh tests/freestanding.sh $(TARGET)
 
 $(TEST_LEXER): tests/lexer/test_lexer.c $(LEXER_SRC)
 	mkdir -p build

@@ -1,1 +1,1 @@
-a = 5; b = float(a) / 2.0; c = int(b); d = uint(-1); e = int(d);
+c = 'a'; d: char = '😀'; e = c < d; f = c == 'a';

@@ -1,1 +1,1 @@
-func f() { x = is_null(5); }
+func f(a: i32, b: int) { c = a + b; }

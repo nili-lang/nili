@@ -1,1 +1,1 @@
-func f() { } print(f());
+func f(a: Foo) { }

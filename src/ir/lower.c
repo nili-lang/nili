@@ -639,8 +639,15 @@ static bool lower_call(Lowerer *lowerer, const AstExpr *expr, IrOperand *out) {
     if (expr->as.call.helper != AST_HELPER_NONE)
         return lower_helper(lowerer, expr, out);
 
-    // a String method, a mut self gets the string's address and anything else its value to read
+    // a str or String starts with its pointer like a Vec, so as_ptr reads it the same way
     bool is_runtime = !target && callee->kind == AST_EXPR_FIELD;
+    if (is_runtime && is_named(callee->as.field.name, "as_ptr")) {
+        IrInstr ptr = {.op = IR_VEC_PTR, .dst = new_temp(lowerer, expr->type)};
+        *out = ptr.dst;
+        return lower_address(lowerer, callee->as.field.base, &ptr.a) && emit(lowerer, ptr);
+    }
+
+    // a String method, a mut self gets the string's address and anything else its value to read
     Type self_type = is_runtime ? callee->as.field.base->type : TYPE_UNKNOWN;
     bool runtime_self = self_type == TYPE_STRING || self_type == TYPE_STR;
     bool runtime_mut = false;
@@ -1787,10 +1794,11 @@ static bool declare_func(IrModule *module, const AstProgram *program, const AstS
     IrFunction func = {.name = name, .line = name.line, .column = name.column};
     func.return_type = stmt->as.func_decl.resolved_return;
 
-    func.is_extern = stmt->as.func_decl.is_extern;
+    func.is_extern = stmt->as.func_decl.is_extern && !stmt->as.func_decl.body;
+    func.is_export = stmt->as.func_decl.is_extern && stmt->as.func_decl.body;
     Type owner = stmt->as.func_decl.owner;
     Token module_name = stmt->module > 0 ? program->modules[stmt->module].name : (Token){0};
-    if (!func.is_extern && (owner != TYPE_UNKNOWN || stmt->module > 0)) {
+    if (!stmt->as.func_decl.is_extern && (owner != TYPE_UNKNOWN || stmt->module > 0)) {
         const char *owner_name = owner != TYPE_UNKNOWN ? type_name(owner) : "";
         size_t length = (owner != TYPE_UNKNOWN ? strlen(owner_name) : module_name.length) + 1 + name.length;
         if (!(func.owned_name = malloc(length + 1)))
@@ -1874,7 +1882,7 @@ static bool lower_program(Lowerer *lowerer, const AstProgram *program) {
         if (is_template(stmt))
             continue;
         if (stmt->kind == AST_STMT_FUNC_DECL) {
-            if (!stmt->as.func_decl.is_extern && !lower_func(lowerer, stmt))
+            if (stmt->as.func_decl.body && !lower_func(lowerer, stmt))
                 return false;
         } else if (stmt->kind == AST_STMT_IMPL) {
             for (size_t m = 0; m < stmt->as.impl.count; m++) {

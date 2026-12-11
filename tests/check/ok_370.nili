@@ -1,1 +1,1 @@
-func f() -> Result[String, int] { return Err(1); } func g() -> Result[int, int] { s = f()?; return Ok(len(s)); }
+func f(s: str) { c: Vec[char] = s.chars(); b: Vec[u8] = s.bytes(); x = s.contains("a"); t = s.clone(); }

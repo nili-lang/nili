@@ -1,1 +1,1 @@
-struct P { x: int, y: uint } p = P { y: 1, x: -1 }; a: int = p.x; b: uint = p.y;
+u: uint = 1; x = [[1], [2]]; s = x[u..][0][..];

@@ -1,1 +1,1 @@
-func f() { } x = f;
+u: uint = 1; x = -u;

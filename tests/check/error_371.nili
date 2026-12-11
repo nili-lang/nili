@@ -1,1 +1,1 @@
-func f() -> int { x = 1?; return x; }
+func f(s: str) { s.push("a"); }

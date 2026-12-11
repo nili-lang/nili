@@ -1,1 +1,0 @@
-struct P { x: int } p = P { x: 1, z: 2 };

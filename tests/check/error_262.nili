@@ -1,1 +1,1 @@
-x: Box[int, int] = box(1);
+bs = [box(1)]; c = bs[0];

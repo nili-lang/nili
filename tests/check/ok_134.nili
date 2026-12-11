@@ -1,1 +1,1 @@
-f = int(true); g = uint('a'); h = float('z'); i = int(int(3));
+func f(c: char) -> bool { return c >= 'a' && c <= 'z'; }

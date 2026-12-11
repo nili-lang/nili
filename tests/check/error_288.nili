@@ -1,1 +1,1 @@
-func f(a: &int, b: Box[int]) { } func g() { b = box(1); f(&*b, b); }
+func f(b: &Box[int]) { c = *b; }

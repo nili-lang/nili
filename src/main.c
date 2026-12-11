@@ -88,6 +88,8 @@ static const char runtime_source[] =
 // the -l flags after build, cc gets them as they are
 static char **link_flags;
 static int link_flag_count;
+// build --freestanding writes the object itself and links nothing
+static bool freestanding;
 
 // runs cc so we dont have to know where crt files and libc live,
 // it also compiles the runtime next to the program
@@ -176,7 +178,7 @@ static int build(const IrModule *module, const char *out_path) {
 
     if (!object_path || !runtime_path) {
         // nothing to do, temp_file already said what went wrong
-    } else if (!codegen_object(module, object_path, error, sizeof(error))) {
+    } else if (!codegen_object(module, object_path, false, error, sizeof(error))) {
         fprintf(stderr, "error: %s\n", error);
     } else if (write_file(runtime_path, runtime_source)) {
         status = link_object(object_path, runtime_path, out_path);
@@ -207,7 +209,11 @@ static int emit(const IrModule *module, char mode, const char *out_path) {
             return 0;
 
         default:
-            return build(module, out_path);
+            if (freestanding && !codegen_object(module, out_path, true, error, sizeof(error))) {
+                fprintf(stderr, "error: %s\n", error);
+                return 1;
+            }
+            return freestanding ? 0 : build(module, out_path);
     }
 }
 
@@ -517,16 +523,21 @@ int main(int argc, char **argv) {
                       strcmp(argv[1], "-i") == 0 || strcmp(argv[1], "-l") == 0))
         return run_frontend(argv[2], argv[1][1], NULL);
 
-    // nili build file -o out -lfoo -lbar, only -l flags so cc never gets anything else from here
+    // nili build file -o out -lfoo -lbar, only -l flags so cc never gets anything else from here.
+    // nili build file -o out.o --freestanding makes an object for a kernel instead
+    freestanding = argc == 6 && strcmp(argv[5], "--freestanding") == 0;
     bool flags_ok = true;
-    for (int i = 5; i < argc; i++)
+    for (int i = 5; i < argc && !freestanding; i++)
         flags_ok = flags_ok && strncmp(argv[i], "-l", 2) == 0 && argv[i][2] != '\0';
     if (argc >= 5 && flags_ok && strcmp(argv[1], "build") == 0 && strcmp(argv[3], "-o") == 0) {
-        link_flags = argv + 5;
-        link_flag_count = argc - 5;
+        link_flags = freestanding ? NULL : argv + 5;
+        link_flag_count = freestanding ? 0 : argc - 5;
         return run_frontend(argv[2], 'b', argv[4]);
     }
 
-    fprintf(stderr, "usage: nili -t|-p|-c|-i|-l <file>\n       nili build <file> -o <out> [-lname...]\n       nili --version\n");
+    fprintf(stderr, "usage: nili -t|-p|-c|-i|-l <file>\n"
+                    "       nili build <file> -o <out> [-lname...]\n"
+                    "       nili build <file> -o <out.o> --freestanding\n"
+                    "       nili --version\n");
     return 1;
 }

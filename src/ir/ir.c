@@ -315,7 +315,7 @@ static void print_instr(FILE *out, const IrModule *module, const IrFunction *fun
 }
 
 static void print_func(FILE *out, const IrModule *module, const IrFunction *func) {
-    fputs("func ", out);
+    fputs(func->is_export ? "export func " : "func ", out);
     print_token(out, func->name);
     fputc('(', out);
     for (size_t i = 0; i < func->param_count; i++) {

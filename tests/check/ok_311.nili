@@ -1,1 +1,1 @@
-func f() { s = String.new(); b = s < s && "a" >= s; }
+func f() { print(String.from("x")); }

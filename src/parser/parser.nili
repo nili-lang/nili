@@ -540,10 +540,12 @@ impl Parser {
             ret = self.parse_type()?;
         }
 
-        // a c function ends at its signature
+        // a c function ends at its signature, one with a body is nili code that c can call
         mut body = -1;
-        if is_extern {
-            self.expect(token.Kind.Semicolon, "expected ';' after extern function")?;
+        if is_extern && self.eat(token.Kind.Semicolon) {
+        } else if is_extern {
+            self.expect(token.Kind.LeftBrace, "expected ';' or '{' after extern function")?;
+            body = self.block()?;
         } else {
             self.expect(token.Kind.LeftBrace, "expected '{' before function body")?;
             body = self.block()?;

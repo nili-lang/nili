@@ -1,1 +1,1 @@
-func f() { if true { continue; } }
+func f(a: int) -> int { if a > 0 { return 1; } }

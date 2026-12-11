@@ -1,1 +1,1 @@
-func f() { panic(); }
+func f(u: uint, n: int) { for i in n..u { } }

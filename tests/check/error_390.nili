@@ -1,1 +1,1 @@
-func f() { r = read_file(1); }
+func f(m: Map[int, int]) { m.insert(1, 2); }

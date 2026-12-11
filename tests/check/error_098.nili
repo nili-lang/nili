@@ -1,1 +1,1 @@
-func f() { while 1 { } }
+func f() { } if f() { }

@@ -1,1 +1,1 @@
-func f() { s = to_string(); }
+func f(o: Option[int]) { a = o.unwrap(1); }

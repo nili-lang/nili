@@ -57,6 +57,8 @@ typedef struct {
 
     char *error;
     size_t error_size;
+    // no libc, no runtime and no c main: an object for a kernel to link
+    bool freestanding;
 } Codegen;
 
 static bool fail(Codegen *gen, const char *format, ...) {
@@ -967,12 +969,6 @@ static bool emit_vec(Codegen *gen, const IrInstr *instr, LLVMValueRef a, LLVMVal
             return true;
         }
 
-        case IR_VEC_PTR: {
-            LLVMValueRef length;
-            vec_parts(gen, a, out, &length);
-            return true;
-        }
-
         default:
             return fail(gen, "not a vec op");
     }
@@ -1586,10 +1582,16 @@ static bool emit_instr(Codegen *gen, const IrFunction *func, const IrInstr *inst
         case IR_VEC_CONTAINS:
         case IR_VEC_FROM:
         case IR_VEC_CLONE:
-        case IR_VEC_PTR:
             if (!emit_vec(gen, instr, a, b, &result))
                 return false;
             break;
+
+        // a Vec, a String and a str all start with their pointer
+        case IR_VEC_PTR: {
+            LLVMValueRef length;
+            vec_parts(gen, a, &result, &length);
+            break;
+        }
 
         case IR_MAP_INSERT:
         case IR_MAP_GET:
@@ -1699,7 +1701,7 @@ static bool declare_funcs(Codegen *gen) {
         gen->func_types[i] = LLVMFunctionType(
             llvm_type(gen, func->return_type), params, (unsigned)func->param_count, false
         );
-        if (func->is_extern) {
+        if (func->is_extern || func->is_export) {
             // two externs of the same c function share one declaration
             char *c_name = strndup(func->name.start, func->name.length);
             LLVMValueRef found = c_name ? LLVMGetNamedFunction(gen->module, c_name) : NULL;
@@ -1790,6 +1792,73 @@ static bool emit_entry(Codegen *gen) {
     return true;
 }
 
+// with no runtime, every panic goes to the program's own ikwid func panic(message: str), and stays there
+// if it ever returns
+static bool emit_panics(Codegen *gen) {
+    const IrModule *ir = gen->ir;
+    size_t user = ir->func_count;
+    for (size_t i = 0; i < ir->func_count; i++) {
+        const IrFunction *func = &ir->funcs[i];
+        Token name = func->name;
+        if (!func->owned_name && !func->is_extern && name.length == 5 && memcmp(name.start, "panic", 5) == 0 &&
+            func->param_count == 1 && func->param_types[0] == TYPE_STR)
+            user = i;
+    }
+    if (user == ir->func_count)
+        return fail(gen, "a freestanding build needs an ikwid func panic(message: str) for things that go wrong");
+
+    LLVMValueRef panics[] = {gen->panic_func, gen->panic_index_func, gen->panic_slice_func};
+    const char *messages[] = {NULL, "index out of bounds", "slice out of bounds"};
+    for (size_t p = 0; p < 3; p++) {
+        LLVMSetLinkage(panics[p], LLVMInternalLinkage);
+        LLVMPositionBuilderAtEnd(gen->builder, LLVMAppendBasicBlockInContext(gen->context, panics[p], ""));
+        LLVMValueRef message = messages[p] ? const_str(gen, messages[p], strlen(messages[p])) : LLVMGetUndef(gen->str_type);
+        if (!messages[p]) {
+            message = LLVMBuildInsertValue(gen->builder, message, LLVMGetParam(panics[p], 3), 0, "");
+            message = LLVMBuildInsertValue(gen->builder, message, LLVMGetParam(panics[p], 4), 1, "");
+        }
+        LLVMBuildCall2(gen->builder, gen->func_types[user], gen->funcs[user], &message, 1, "");
+        LLVMBasicBlockRef stay = LLVMAppendBasicBlockInContext(gen->context, panics[p], "");
+        LLVMBuildBr(gen->builder, stay);
+        LLVMPositionBuilderAtEnd(gen->builder, stay);
+        LLVMBuildBr(gen->builder, stay);
+    }
+    return true;
+}
+
+// .init goes where the linker collects constructors, the optimizer then folds the values it can work out
+// into the globals themselves
+static void add_init(Codegen *gen) {
+    const IrModule *ir = gen->ir;
+    for (size_t i = 0; i < ir->func_count; i++) {
+        if (!ir->funcs[i].is_init)
+            continue;
+        LLVMTypeRef ptr = LLVMPointerTypeInContext(gen->context, 0);
+        LLVMTypeRef i32 = LLVMInt32TypeInContext(gen->context);
+        LLVMTypeRef fields[] = {i32, ptr, ptr};
+        LLVMTypeRef entry = LLVMStructTypeInContext(gen->context, fields, 3, false);
+        LLVMValueRef values[] = {LLVMConstInt(i32, 65535, false), gen->funcs[i], LLVMConstNull(ptr)};
+        LLVMValueRef first = LLVMConstNamedStruct(entry, values, 3);
+        LLVMValueRef ctors = LLVMAddGlobal(gen->module, LLVMArrayType2(entry, 1), "llvm.global_ctors");
+        LLVMSetInitializer(ctors, LLVMConstArray2(entry, &first, 1));
+        LLVMSetLinkage(ctors, LLVMAppendingLinkage);
+    }
+}
+
+// whatever is still only declared and named like the runtime has nothing to link against
+static bool no_runtime_left(Codegen *gen) {
+    for (LLVMValueRef f = LLVMGetFirstFunction(gen->module); f; f = LLVMGetNextFunction(f)) {
+        size_t length;
+        const char *name = LLVMGetValueName2(f, &length);
+        bool runtime = (length > 5 && memcmp(name, "nili_", 5) == 0) || strcmp(name, "printf") == 0;
+        // shortcut: no source position, the ir does not say where a runtime call came from
+        if (runtime && LLVMIsDeclaration(f) && LLVMGetFirstUse(f))
+            return fail(gen, "this program needs %s from the runtime, which a freestanding build does not have; "
+                             "String, Vec, Map, print and the io builtins need it", name);
+    }
+    return true;
+}
+
 static bool build(Codegen *gen) {
     const IrModule *ir = gen->ir;
     LLVMContextRef context = gen->context;
@@ -1857,8 +1926,13 @@ static bool build(Codegen *gen) {
             return false;
     }
 
-    if (!emit_entry(gen))
+    if (gen->freestanding) {
+        if (!emit_panics(gen) || !no_runtime_left(gen))
+            return false;
+        add_init(gen);
+    } else if (!emit_entry(gen)) {
         return false;
+    }
 
     char *message = NULL;
     if (LLVMVerifyModule(gen->module, LLVMReturnStatusAction, &message)) {
@@ -1871,8 +1945,8 @@ static bool build(Codegen *gen) {
     return true;
 }
 
-static bool codegen_init(Codegen *gen, const IrModule *ir, char *error, size_t error_size) {
-    *gen = (Codegen){.ir = ir, .error = error, .error_size = error_size};
+static bool codegen_init(Codegen *gen, const IrModule *ir, bool freestanding, char *error, size_t error_size) {
+    *gen = (Codegen){.ir = ir, .error = error, .error_size = error_size, .freestanding = freestanding};
     gen->context = LLVMContextCreate();
     gen->module = LLVMModuleCreateWithNameInContext("nili", gen->context);
     gen->builder = LLVMCreateBuilderInContext(gen->context);
@@ -1892,7 +1966,7 @@ static void codegen_dispose(Codegen *gen) {
 
 bool codegen_print(FILE *out, const IrModule *module, char *error, size_t error_size) {
     Codegen gen;
-    bool ok = codegen_init(&gen, module, error, error_size);
+    bool ok = codegen_init(&gen, module, false, error, error_size);
 
     if (ok) {
         char *text = LLVMPrintModuleToString(gen.module);
@@ -1904,9 +1978,9 @@ bool codegen_print(FILE *out, const IrModule *module, char *error, size_t error_
     return ok;
 }
 
-bool codegen_object(const IrModule *module, const char *path, char *error, size_t error_size) {
+bool codegen_object(const IrModule *module, const char *path, bool freestanding, char *error, size_t error_size) {
     Codegen gen;
-    bool ok = codegen_init(&gen, module, error, error_size);
+    bool ok = codegen_init(&gen, module, freestanding, error, error_size);
     if (!ok) {
         codegen_dispose(&gen);
         return false;
@@ -1920,11 +1994,29 @@ bool codegen_object(const IrModule *module, const char *path, char *error, size_
     LLVMTargetRef target;
     LLVMTargetMachineRef machine = NULL;
 
+    // a kernel runs on the same cpu with no os under it. interrupts may land on the stack below rsp,
+    // and the sse registers are not saved on them, so no red zone and no sse
+    char bare[64];
+    const char *features = "";
+    if (freestanding) {
+        size_t arch = strcspn(triple, "-");
+        snprintf(bare, sizeof(bare), "%.*s-unknown-none-elf", (int)arch, triple);
+        LLVMDisposeMessage(triple);
+        triple = LLVMCreateMessage(bare);
+        if (strncmp(bare, "x86_64-", 7) == 0)
+            features = "-mmx,-sse,-sse2,-sse3,-ssse3,-sse4.1,-sse4.2,-avx,-avx2,+soft-float";
+        unsigned noredzone = LLVMGetEnumAttributeKindForName("noredzone", 9);
+        for (LLVMValueRef f = LLVMGetFirstFunction(gen.module); f; f = LLVMGetNextFunction(f)) {
+            if (!LLVMIsDeclaration(f))
+                LLVMAddAttributeAtIndex(f, LLVMAttributeFunctionIndex, LLVMCreateEnumAttribute(gen.context, noredzone, 0));
+        }
+    }
+
     if (LLVMGetTargetFromTriple(triple, &target, &message)) {
         ok = fail(&gen, "no target for %s: %s", triple, message);
     } else {
         machine = LLVMCreateTargetMachine(
-            target, triple, "generic", "", LLVMCodeGenLevelDefault, LLVMRelocPIC, LLVMCodeModelDefault
+            target, triple, "generic", features, LLVMCodeGenLevelDefault, LLVMRelocPIC, LLVMCodeModelDefault
         );
 
         LLVMSetTarget(gen.module, triple);
@@ -1940,6 +2032,13 @@ bool codegen_object(const IrModule *module, const char *path, char *error, size_
             ok = fail(&gen, "llvm passes failed: %s", pass_message);
             LLVMDisposeErrorMessage(pass_message);
         }
+
+        // nothing runs constructors before a kernel, so what the optimizer could not fold stays unset.
+        // what it did fold leaves an empty list behind
+        LLVMValueRef ctors = LLVMGetNamedGlobal(gen.module, "llvm.global_ctors");
+        if (ok && freestanding && ctors && LLVMGetArrayLength2(LLVMGlobalGetValueType(ctors)) > 0)
+            ok = fail(&gen, "a freestanding build has nothing that runs code before it starts, "
+                            "so globals need values like numbers and arrays of them, and no other top level code");
 
         // llvm wants a mutable path here
         if (ok && LLVMTargetMachineEmitToFile(machine, gen.module, (char *)path, LLVMObjectFile, &message))

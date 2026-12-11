@@ -2806,12 +2806,18 @@ impl Sema {
         }
 
         s = self.symbols[sym];
-        if s.decl >= 0 && self.tree.funcs[self.func_of(s.decl)].is_extern {
+        if s.decl >= 0 && self.tree.funcs[self.func_of(s.decl)].is_extern && self.tree.funcs[self.func_of(s.decl)].body < 0 {
             if !self.unchecked(callee, f1("calling extern '", self.text(self.tree.funcs[self.func_of(s.decl)].name), "'")) {
                 return false;
             }
         }
         if s.decl < 0 && callee_name >= 0 && self.is_word(callee_name, "from_c") && !self.unchecked(callee, "from_c") {
+            return false;
+        }
+        // the bytes of a str or String in place, for code that hands text to a device
+        method_name = self.field_name(callee);
+        if s.decl < 0 && s.owner == type.STRING && method_name >= 0 && self.is_word(method_name, "as_ptr") &&
+           !self.unchecked(callee, "as_ptr") {
             return false;
         }
         // anything print can show, a String is only read
@@ -4321,7 +4327,7 @@ impl Sema {
                 return true;
             }
             ast.Stmt.Func(f) => {
-                if self.is_template(s) || self.tree.funcs[f].is_extern {
+                if self.is_template(s) || (self.tree.funcs[f].is_extern && self.tree.funcs[f].body < 0) {
                     return true;
                 }
                 return self.check_func_body(scope, s, self.lookup(scope, self.tree.funcs[f].name));
@@ -4443,6 +4449,7 @@ impl Sema {
         self.add_string_method("clone", 1, &none, type.STRING);
         self.add_string_method("chars", 1, &none, chars);
         self.add_string_method("bytes", 1, &none, bytes);
+        self.add_string_method("as_ptr", 1, &none, self.types.ptr(type.U8));
     }
 
     // input, files and arguments, all in the c runtime
@@ -4711,6 +4718,13 @@ impl Sema {
     }
 
     func c_signature(mut self, f: int, sym: int) -> bool {
+        // c hands over a bare char pointer, not a str with its length
+        for i in 0..self.symbols[sym].param_count {
+            if self.tree.funcs[f].body >= 0 && self.pool[self.symbols[sym].params + i] == type.STR {
+                return self.fail_tok(self.list(self.tree.funcs[f].params + 2 * i),
+                                     String.from("c cannot pass a str to nili, take *u8 instead"));
+            }
+        }
         for i in 0..self.symbols[sym].param_count {
             pt = self.pool[self.symbols[sym].params + i];
             if !self.c_type(pt, true) {

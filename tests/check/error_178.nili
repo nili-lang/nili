@@ -1,1 +1,1 @@
-x = [1, true];
+func f() { mut x = x + 1; }

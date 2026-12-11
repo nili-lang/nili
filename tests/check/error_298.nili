@@ -1,1 +1,1 @@
-func f() { b = box(1); defer { c = b; } }
+g = box(1); func f(a: &int) { } func h() { f(&*g); }

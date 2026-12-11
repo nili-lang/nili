@@ -1,1 +1,1 @@
-struct P { x: int } s = [P { x: 1 }][..]; mut t = s; t[0].x = 2;
+struct P { x: Nope }

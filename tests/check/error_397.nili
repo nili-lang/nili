@@ -1,1 +1,1 @@
-func f(r: Result[int, int]) { b = r.is_some(); }
+func f() { r = read_file(1); }

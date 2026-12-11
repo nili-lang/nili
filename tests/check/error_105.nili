@@ -1,1 +1,1 @@
-x = 1 && true;
+func f() { while 1 { } }

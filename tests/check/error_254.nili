@@ -1,1 +1,0 @@
-struct P { b: Box[int] } p = P { b: box(1) }; c = p.b;

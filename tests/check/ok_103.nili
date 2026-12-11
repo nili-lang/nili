@@ -1,1 +1,1 @@
-a = true && false; b = !a || 1 < 2; c = !(a && b);
+func f() { while true { while false { break; } continue; } }

@@ -1,1 +1,1 @@
-func f(u: uint) { for i in -1..u { } }
+x: uint = -1;

@@ -1,1 +1,1 @@
-x: char = "a";
+mut s = "a"; s += "b";

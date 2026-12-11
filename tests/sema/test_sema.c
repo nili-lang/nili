@@ -118,6 +118,17 @@ static void test_pointers(void) {
     expect_error("a = uint(print);", "function 'print' is not a value");
 }
 
+static void test_export(void) {
+    // an extern func with a body is nili code that c calls by its name, nili calls it without ikwid
+    expect_ok("extern func kmain(info: *u8, n: u64) -> u32 { return u32(n); } func f() { x = kmain(ptr_from(0), 2); }");
+    expect_error("extern func k(s: str) { }", "c cannot pass a str to nili, take *u8 instead");
+    expect_error("extern func k() -> String { return String.new(); }", "cannot get String back from c, use numbers, bool, char or pointers");
+    expect_error("extern func k() -> int { }", "missing return in function 'k'");
+    expect_error("extern func k() { x: u8 = 300; }", "integer literal out of range for u8");
+    expect_ok("func f(s: str) -> u8 { ikwid { return s.as_ptr().read(); } }");
+    expect_error("func f(s: str) -> *u8 { return s.as_ptr(); }", "as_ptr needs ikwid { } or an ikwid func");
+}
+
 static void test_ikwid(void) {
     expect_error("func print() { }", "'print' is a builtin, use ikwid func to override");
     // ikwid is the one way out of the checks: extern calls, from_c and as_ptr need it
@@ -820,6 +831,7 @@ int main(void) {
     test_name_errors();
     test_declaration_errors();
     test_pointers();
+    test_export();
     test_ikwid();
     test_help();
     test_valid_types();

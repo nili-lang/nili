@@ -1,1 +1,1 @@
-func main[T]() {}
+struct P[T] { x: T } func f(p: P) {}

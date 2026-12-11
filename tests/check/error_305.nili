@@ -1,1 +1,1 @@
-func f() { b = String.from("x") == "x"; }
+func f() { b = box(1); defer { c = b; } }

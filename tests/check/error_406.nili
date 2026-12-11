@@ -1,1 +1,1 @@
-func f() { s = to_string([1]); }
+func f(o: Option[int]) { a = o.unwrap_or("x"); }

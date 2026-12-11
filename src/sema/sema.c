@@ -1945,7 +1945,7 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
 
     expr->as.call.target = symbol->decl;
 
-    if (symbol->decl && symbol->decl->as.func_decl.is_extern) {
+    if (symbol->decl && symbol->decl->as.func_decl.is_extern && !symbol->decl->as.func_decl.body) {
         char what[160];
         Token name = symbol->decl->as.func_decl.name;
         snprintf(what, sizeof(what), "calling extern '%.*s'", (int)name.length, name.start);
@@ -1954,6 +1954,10 @@ static bool check_call(Sema *sema, Scope *scope, AstExpr *expr, Type expected) {
     }
     if (!symbol->decl && callee->kind == AST_EXPR_IDENT && is_word(callee->as.ident.name, "from_c") &&
         !unchecked(sema, callee, "from_c"))
+        return false;
+    // the bytes of a str or String in place, for code that hands text to a device
+    if (!symbol->decl && symbol->owner == TYPE_STRING && callee->kind == AST_EXPR_FIELD &&
+        is_word(callee->as.field.name, "as_ptr") && !unchecked(sema, callee, "as_ptr"))
         return false;
 
     // anything print can show, a String is only read
@@ -3664,7 +3668,7 @@ static bool check_stmt(Sema *sema, Scope *scope, AstStmt *stmt, Type current_ret
             return true;
 
         case AST_STMT_FUNC_DECL:
-            if (is_template(stmt) || stmt->as.func_decl.is_extern)
+            if (is_template(stmt) || (stmt->as.func_decl.is_extern && !stmt->as.func_decl.body))
                 return true;
             return check_func_body(sema, scope, stmt, lookup(scope, stmt->as.func_decl.name));
 
@@ -4005,6 +4009,14 @@ static bool c_type(Type type, bool is_param) {
 }
 
 static bool c_signature(Sema *sema, const AstStmt *stmt, const Symbol *symbol) {
+    // c hands over a bare char pointer, not a str with its length
+    for (size_t i = 0; stmt->as.func_decl.body && i < symbol->param_count; i++) {
+        if (symbol->param_types[i] == TYPE_STR) {
+            Token param = stmt->as.func_decl.params[i].name;
+            set_error(sema, param.line, param.column, "c cannot pass a str to nili, take *u8 instead");
+            return false;
+        }
+    }
     Token name = stmt->as.func_decl.name;
     for (size_t i = 0; i < symbol->param_count; i++) {
         if (!c_type(symbol->param_types[i], true)) {
@@ -4226,7 +4238,8 @@ static bool add_string(Sema *sema, Scope *scope) {
     Type found = type_option(TYPE_INT);
     Type chars = type_vec(TYPE_CHAR);
     Type bytes = type_vec(TYPE_U8);
-    if (found == TYPE_UNKNOWN || chars == TYPE_UNKNOWN || bytes == TYPE_UNKNOWN) {
+    Type c_bytes = type_ptr(TYPE_U8);
+    if (found == TYPE_UNKNOWN || chars == TYPE_UNKNOWN || bytes == TYPE_UNKNOWN || c_bytes == TYPE_UNKNOWN) {
         set_error(sema, 0, 0, "out of memory");
         return false;
     }
@@ -4241,7 +4254,8 @@ static bool add_string(Sema *sema, Scope *scope) {
            add_string_method(sema, scope, "slice", 1, range, 2, TYPE_STRING) &&
            add_string_method(sema, scope, "clone", 1, NULL, 0, TYPE_STRING) &&
            add_string_method(sema, scope, "chars", 1, NULL, 0, chars) &&
-           add_string_method(sema, scope, "bytes", 1, NULL, 0, bytes);
+           add_string_method(sema, scope, "bytes", 1, NULL, 0, bytes) &&
+           add_string_method(sema, scope, "as_ptr", 1, NULL, 0, c_bytes);
 }
 
 // input, files and arguments, all in the c runtime
