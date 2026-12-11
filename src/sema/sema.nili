@@ -1,0 +1,4682 @@
+// checks the program and works out the type of every expression, like src/sema/sema.c and with the same messages
+import lexer.token;
+import parser.ast;
+import sema.type;
+
+// a broken function does not stop the others from being checked, up to this many errors
+MAX_ERRORS = 10;
+// a function that failed, or a type that could not be made
+FAIL = -1;
+// check_method_callee: the call was a helper and is checked already
+DONE = -2;
+
+// what a place is needed for, it only changes the messages
+PLACE_ASSIGN = 0;
+PLACE_METHOD = 1;
+PLACE_BORROW = 2;
+
+USE_SHARED = 0;
+USE_MUT = 1;
+USE_MOVE = 2;
+
+// shortcut: a generic that calls itself with ever bigger types would never stop, so copies are capped
+MAX_INSTANCES = 4096;
+
+pub struct Error {
+    line: int,
+    column: int,
+    // the file it is in
+    module: int,
+    message: String,
+}
+
+struct Symbol {
+    // a token, builtins get one made for them
+    name: int,
+    is_mutable: bool,
+    is_variadic: bool,
+    // len, box, abs, min and max take any type, so their arguments are checked by hand
+    is_len: bool,
+    is_box: bool,
+    is_math: bool,
+    is_to_string: bool,
+    // an owned value was moved out and the variable cannot be used until it is assigned again
+    moved: bool,
+    // a defer reads it when the block ends, so it cannot be moved away before that
+    deferred: bool,
+    is_global: bool,
+    is_type: bool,
+    is_pub: bool,
+    // methods have the type they belong to as owner and are only found through it
+    owner: int,
+    has_self: bool,
+    self_mutable: bool,
+    self_ref: bool,
+    // the func stmt of a user function or method
+    decl: int,
+    // a generic function, struct or enum, copies are made from this stmt
+    generic: int,
+    ty: int,
+    return_type: int,
+    // the parameter types, in the pool
+    params: int,
+    param_count: int,
+    // a str parameter: its slot in kept, set when the function keeps it
+    kept: int,
+    // mut self: the caller's value, it can be changed but not moved away
+    lent: bool,
+}
+
+func symbol(name: int, ty: int) -> Symbol {
+    return Symbol {
+        name: name,
+        is_mutable: false,
+        is_variadic: false,
+        is_len: false,
+        is_box: false,
+        is_math: false,
+        is_to_string: false,
+        moved: false,
+        deferred: false,
+        is_global: false,
+        is_type: false,
+        is_pub: false,
+        owner: type.UNKNOWN,
+        has_self: false,
+        self_mutable: false,
+        self_ref: false,
+        decl: -1,
+        generic: -1,
+        ty: ty,
+        return_type: type.UNKNOWN,
+        params: 0,
+        param_count: 0,
+        kept: -1,
+        lent: false,
+    };
+}
+
+struct Scope {
+    parent: int,
+    syms: Vec[int],
+}
+
+// a generic declaration copied for one set of types
+struct Instance {
+    origin: int,
+    // in the pool
+    args: int,
+    arg_count: int,
+    // functions and methods: the copy that is checked like any other function, and its symbol
+    decl: int,
+    sym: int,
+    checked: bool,
+    // structs and enums
+    ty: int,
+    // the type parameters as type names for args, its parent is the globals
+    scope: int,
+    module: int,
+}
+
+// impl Name[T] { ... }, its methods are copied when a Name[...] calls one
+struct GenericImpl {
+    impl_stmt: int,
+    origin: int,
+}
+
+// a String lent to a str parameter, or a str parameter handed on to another one, then by is its slot
+struct Lend {
+    param: int,
+    by: int,
+    line: int,
+    column: int,
+    module: int,
+}
+
+// what sema found out about one expression
+struct Note {
+    ty: int,
+    // module.name turned into an ident: the module token and its file
+    module_tok: int,
+    module_index: int,
+    is_variant: bool,
+    is_move: bool,
+    // the len a for loop made for itself, a variable named len cannot hide it
+    builtin_len: bool,
+}
+
+func note() -> Note {
+    return Note { ty: type.UNKNOWN, module_tok: -1, module_index: -1, is_variant: false, is_move: false, builtin_len: false };
+}
+
+// the moved flags of every visible variable, so branches can be checked from the same start
+struct Moves {
+    syms: Vec[int],
+    moved: Vec[bool],
+}
+
+struct Use {
+    root: int,
+    kind: int,
+    at: int,
+}
+
+pub struct Sema {
+    tree: ast.Tree,
+    types: type.Types,
+    errors: Vec[Error],
+    had_error: bool,
+    // the file being checked, its imports decide what module.name means
+    module: int,
+    // what the function being checked returns, ? needs it
+    return_type: int,
+    loop_depth: int,
+    // inside a defer the loops outside it do not count, and nothing may leave or move
+    defer_depth: int,
+    // an ikwid panic may return, then code after a panic call is not dead
+    panic_overridden: bool,
+
+    symbols: Vec[Symbol],
+    // scope 0 holds the builtins and every method, the globals of file m are in scope m + 1
+    scopes: Vec[Scope],
+    notes: Vec[Note],
+    // one per entry of tree.lists, true for a str parameter the function keeps
+    kept: Vec[bool],
+    // parameter types of symbols and type arguments of instances
+    pool: Vec[int],
+    instances: Vec[Instance],
+    impls: Vec[GenericImpl],
+    lends: Vec[Lend],
+    type_count: int,
+    // the top statements in program order and their files
+    prog: Vec[int],
+    prog_module: Vec[int],
+    // the file of every top statement and method, -1 for the rest
+    stmt_module: Vec[int],
+    // the type a method belongs to, per func
+    func_owner: Vec[int],
+    // the token a file is called by, from the last import that found it
+    module_names: Vec[int],
+}
+
+pub func new(tree: ast.Tree) -> Sema {
+    mut s = Sema {
+        tree: tree,
+        types: type.new_types(),
+        errors: Vec.new(),
+        had_error: false,
+        module: 0,
+        return_type: type.UNKNOWN,
+        loop_depth: 0,
+        defer_depth: 0,
+        panic_overridden: false,
+        symbols: Vec.new(),
+        scopes: Vec.new(),
+        notes: Vec.new(),
+        kept: Vec.new(),
+        pool: Vec.new(),
+        instances: Vec.new(),
+        impls: Vec.new(),
+        lends: Vec.new(),
+        type_count: 0,
+        prog: Vec.new(),
+        prog_module: Vec.new(),
+        stmt_module: Vec.new(),
+        func_owner: Vec.new(),
+        module_names: Vec.new(),
+    };
+    s.setup();
+    return s;
+}
+
+// a ++ x ++ b and longer, for messages
+func f1(a: str, x: str, b: str) -> String {
+    mut s = String.from(a);
+    s.push(x);
+    s.push(b);
+    return s;
+}
+
+func f2(a: str, x: str, b: str, y: str, c: str) -> String {
+    mut s = f1(a, x, b);
+    s.push(y);
+    s.push(c);
+    return s;
+}
+
+func f3(a: str, x: str, b: str, y: str, c: str, z: str, d: str) -> String {
+    mut s = f2(a, x, b, y, c);
+    s.push(z);
+    s.push(d);
+    return s;
+}
+
+func digit_value(c: char) -> int {
+    if c >= '0' && c <= '9' {
+        return int(c) - int('0');
+    }
+    if c >= 'a' && c <= 'z' {
+        return int(c) - int('a') + 10;
+    }
+    return int(c) - int('A') + 10;
+}
+
+// the value of an integer token, None when it does not fit in 64 bits
+func int_value(text: str) -> Option[uint] {
+    whole = String.from(text);
+    cs = whole.chars();
+    mut base: uint = 10;
+    mut i = 0;
+    if len(cs) > 2 && cs[0] == '0' && ((cs[1] >= 'a' && cs[1] <= 'z') || (cs[1] >= 'A' && cs[1] <= 'Z')) {
+        if cs[1] == 'x' {
+            base = 16;
+        } else if cs[1] == 'b' {
+            base = 2;
+        } else {
+            base = 8;
+        }
+        i = 2;
+    }
+    max: uint = 18446744073709551615;
+    mut value: uint = 0;
+    while i < len(cs) {
+        if cs[i] != '_' {
+            digit = uint(digit_value(cs[i]));
+            if value > (max - digit) / base {
+                return None;
+            }
+            value = value * base + digit;
+        }
+        i += 1;
+    }
+    return Some(value);
+}
+
+func is_numeric(t: int) -> bool {
+    return type.is_integer(t) || type.is_float(t);
+}
+
+impl Sema {
+    // ---- the arena
+
+    func setup(mut self) {
+        for i in 0..len(self.tree.exprs) {
+            self.notes.push(note());
+        }
+        for i in 0..len(self.tree.lists) {
+            self.kept.push(false);
+        }
+        for i in 0..len(self.tree.stmts) {
+            self.stmt_module.push(-1);
+        }
+        for i in 0..len(self.tree.funcs) {
+            self.func_owner.push(type.UNKNOWN);
+        }
+        for i in 0..len(self.tree.files) {
+            self.module_names.push(-1);
+        }
+        for n in 0..len(self.tree.order) {
+            for i in 0..len(self.tree.top) {
+                if self.tree.top_file[i] == self.tree.order[n] {
+                    s = self.tree.top[i];
+                    self.prog.push(s);
+                    self.prog_module.push(self.tree.order[n]);
+                    self.stmt_module[s] = self.tree.order[n];
+                    match self.tree.stmts[s] {
+                        ast.Stmt.Impl(name, tp, tp_count, start, count) => {
+                            for k in 0..count {
+                                self.stmt_module[self.tree.lists[start + k]] = self.tree.order[n];
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        // a module is called by the last part of the import that found it
+        for i in 0..len(self.prog) {
+            match self.tree.stmts[self.prog[i]] {
+                ast.Stmt.Import(start, count) => {
+                    target = self.import_target(self.prog[i]);
+                    self.module_names[target] = self.tree.lists[start + count - 1];
+                }
+                _ => {}
+            }
+        }
+    }
+
+    func import_target(&self, s: int) -> int {
+        for i in 0..len(self.tree.imports) {
+            if self.tree.imports[i] == s {
+                return self.tree.import_files[i];
+            }
+        }
+        return 0;
+    }
+
+    func add_expr(mut self, e: ast.Expr, at: int) -> int {
+        self.tree.exprs.push(e);
+        self.tree.expr_at.push(at);
+        self.notes.push(note());
+        return len(self.tree.exprs) - 1;
+    }
+
+    func add_stmt(mut self, s: ast.Stmt, at: int, module: int) -> int {
+        self.tree.stmts.push(s);
+        self.tree.stmt_at.push(at);
+        self.stmt_module.push(module);
+        return len(self.tree.stmts) - 1;
+    }
+
+    func add_list(mut self, items: &Vec[int]) -> int {
+        start = len(self.tree.lists);
+        for i in 0..len(items) {
+            self.tree.lists.push(items[i]);
+            self.kept.push(false);
+        }
+        return start;
+    }
+
+    func add_tok(mut self, kind: token.Kind, text: str, line: int, column: int) -> int {
+        self.tree.toks.push(token.Token { kind: kind, text: String.from(text), line: line, column: column });
+        return len(self.tree.toks) - 1;
+    }
+
+    func tok_line(&self, t: int) -> int {
+        return self.tree.toks[t].line;
+    }
+
+    func tok_column(&self, t: int) -> int {
+        return self.tree.toks[t].column;
+    }
+
+    func text(&self, t: int) -> String {
+        return self.tree.toks[t].text.clone();
+    }
+
+    func same(&self, a: int, b: int) -> bool {
+        return self.tree.toks[a].text == self.tree.toks[b].text;
+    }
+
+    func is_word(&self, t: int, word: str) -> bool {
+        return self.tree.toks[t].text == word;
+    }
+
+    func ty(&self, e: int) -> int {
+        return self.notes[e].ty;
+    }
+
+    func tname(&self, t: int) -> String {
+        return self.types.name(t);
+    }
+
+    func list(&self, i: int) -> int {
+        return self.tree.lists[i];
+    }
+
+    // ---- errors
+
+    func fail_at(mut self, line: int, column: int, message: String) -> bool {
+        if self.had_error {
+            return false;
+        }
+        self.had_error = true;
+        if len(self.errors) == MAX_ERRORS {
+            return false;
+        }
+        self.errors.push(Error { line: line, column: column, module: self.module, message: message });
+        return false;
+    }
+
+    func fail_tok(mut self, t: int, message: String) -> bool {
+        return self.fail_at(self.tok_line(t), self.tok_column(t), message);
+    }
+
+    func fail_expr(mut self, e: int, message: String) -> bool {
+        return self.fail_tok(self.tree.expr_at[e], message);
+    }
+
+    func fail_stmt(mut self, s: int, message: String) -> bool {
+        return self.fail_tok(self.tree.stmt_at[s], message);
+    }
+
+    // ---- types
+
+    func at(&self, t: int) -> int {
+        return t - type.FIRST_COMPOUND;
+    }
+
+    func kind(&self, t: int) -> type.Kind {
+        return self.types.kind(t);
+    }
+
+    func elem(&self, t: int) -> int {
+        return self.types.infos[t - type.FIRST_COMPOUND].elem;
+    }
+
+    func generic_of(&self, t: int) -> type.Generic {
+        return self.types.generic(t);
+    }
+
+    func origin_of(&self, t: int) -> int {
+        if !self.types.is_compound(t) {
+            return -1;
+        }
+        return self.types.infos[t - type.FIRST_COMPOUND].origin;
+    }
+
+    func is_generic(&self, t: int, g: type.Generic) -> bool {
+        return self.types.is_compound(t) && self.types.generic(t) == g;
+    }
+
+    func is_sequence(&self, t: int) -> bool {
+        k = self.kind(t);
+        return k == type.Kind.Array || k == type.Kind.Slice;
+    }
+
+    // through a reference an owned value can only be lent, and the inside of a box is lent straight away
+    func lent_type(mut self, t: int) -> int {
+        if !self.types.owned(t) {
+            return t;
+        }
+        if self.kind(t) == type.Kind.Box {
+            return self.types.ref(self.elem(t), false);
+        }
+        return self.types.ref(t, false);
+    }
+
+    // ---- scopes
+
+    func new_scope(mut self, parent: int) -> int {
+        self.scopes.push(Scope { parent: parent, syms: Vec.new() });
+        return len(self.scopes) - 1;
+    }
+
+    func module_scope(&self, m: int) -> int {
+        return m + 1;
+    }
+
+    func scope_find(&self, scope: int, name: int) -> int {
+        for i in 0..len(self.scopes[scope].syms) {
+            id = self.scopes[scope].syms[i];
+            if self.symbols[id].owner == type.UNKNOWN && self.same(self.symbols[id].name, name) {
+                return id;
+            }
+        }
+        return -1;
+    }
+
+    // methods live in the outermost scope next to the builtins
+    func find_method(&self, owner: int, name: int) -> int {
+        for i in 0..len(self.scopes[0].syms) {
+            id = self.scopes[0].syms[i];
+            if self.symbols[id].owner == owner && self.same(self.symbols[id].name, name) {
+                return id;
+            }
+        }
+        return -1;
+    }
+
+    func lookup(&self, scope: int, name: int) -> int {
+        mut s = scope;
+        while s >= 0 {
+            found = self.scope_find(s, name);
+            if found >= 0 {
+                return found;
+            }
+            s = self.scopes[s].parent;
+        }
+        return -1;
+    }
+
+    func scope_push(mut self, scope: int, sym: Symbol) -> int {
+        self.symbols.push(sym);
+        id = len(self.symbols) - 1;
+        self.scopes[scope].syms.push(id);
+        return id;
+    }
+
+    // the new symbol, -1 when the name is taken
+    func scope_add_symbol(mut self, scope: int, sym: Symbol) -> int {
+        if self.scope_find(scope, sym.name) >= 0 {
+            self.fail_tok(sym.name, f1("'", self.text(sym.name), "' is already declared"));
+            return -1;
+        }
+        return self.scope_push(scope, sym);
+    }
+}
+
+impl Sema {
+    // ---- modules
+
+    // import a.b in the file being checked makes b mean that module, -1 when nothing does
+    func find_import(&self, name: int) -> int {
+        for i in 0..len(self.prog) {
+            if self.prog_module[i] == self.module {
+                match self.tree.stmts[self.prog[i]] {
+                    ast.Stmt.Import(start, count) => {
+                        if self.same(self.list(start + count - 1), name) {
+                            return self.import_target(self.prog[i]);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        return -1;
+    }
+
+    // module.name from outside the module only sees what it made pub
+    func lookup_in(mut self, module: int, name: int) -> int {
+        target = self.find_import(module);
+        if target < 0 {
+            self.fail_tok(module, f1("unknown module '", self.text(module), "', import it first"));
+            return -1;
+        }
+        found = self.scope_find(self.module_scope(target), name);
+        if found < 0 {
+            self.fail_tok(name, f2("no '", self.text(name), "' in ", self.text(module), ""));
+            return -1;
+        }
+        if !self.symbols[found].is_pub {
+            self.fail_tok(name, f2("'", self.text(name), "' is not pub in ", self.text(module), ""));
+            return -1;
+        }
+        return found;
+    }
+
+    func ident_tok(&self, e: int) -> int {
+        match self.tree.exprs[e] {
+            ast.Expr.Ident(t) => {
+                return t;
+            }
+            _ => {
+                return -1;
+            }
+        }
+    }
+
+    func lookup_ident(mut self, scope: int, e: int) -> int {
+        name = self.ident_tok(e);
+        if self.notes[e].builtin_len {
+            return self.scope_find(0, name);
+        }
+        if self.notes[e].module_tok >= 0 {
+            return self.lookup_in(self.notes[e].module_tok, name);
+        }
+        return self.lookup(scope, name);
+    }
+
+    // module.name becomes an ident that remembers the module, then everything else treats it like a plain name.
+    // shortcut: an import hides a variable of the same name in module.x, rename one of them if both are needed
+    func qualify(mut self, e: int) {
+        match self.tree.exprs[e] {
+            ast.Expr.Field(base, name) => {
+                module = self.ident_tok(base);
+                if module < 0 || self.notes[base].module_tok >= 0 {
+                    return;
+                }
+                target = self.find_import(module);
+                if target < 0 {
+                    return;
+                }
+                self.tree.exprs[e] = ast.Expr.Ident(name);
+                self.tree.expr_at[e] = name;
+                self.notes[e].module_tok = module;
+                self.notes[e].module_index = target;
+            }
+            _ => {}
+        }
+    }
+
+    // types from an imported file are named module.Name, so two files can each have their own Point
+    func type_label(&self, module: int, name: int) -> String {
+        if module == 0 {
+            return self.text(name);
+        }
+        mut label = self.text(self.module_names[module]);
+        label.push(".");
+        label.push(self.tree.toks[name].text);
+        return label;
+    }
+
+    // ---- written types
+
+    // module.Name, a type another file made pub
+    func module_type(mut self, t: int, module: int, name: int, is_generic: bool) -> int {
+        found = self.lookup_in(module, name);
+        if found < 0 {
+            return FAIL;
+        }
+        if !self.symbols[found].is_type || (self.symbols[found].generic >= 0) != is_generic {
+            if self.symbols[found].generic >= 0 {
+                self.fail_tok(name, f2("'", self.text(name), "' needs type arguments, like ", self.text(name), "[...]"));
+            } else {
+                self.fail_tok(name, f1("'", self.text(name), "' is not a type with arguments"));
+            }
+            return FAIL;
+        }
+        return self.symbols[found].ty;
+    }
+
+    func resolve_name(mut self, scope: int, name: int) -> int {
+        k = self.tree.toks[name].kind;
+        if k == token.Kind.TypeInt { return type.INT; }
+        if k == token.Kind.TypeUint { return type.UINT; }
+        if k == token.Kind.TypeFloat { return type.FLOAT; }
+        if k == token.Kind.TypeBool { return type.BOOL; }
+        if k == token.Kind.TypeChar { return type.CHAR; }
+        if k == token.Kind.TypeStr { return type.STR; }
+
+        mut found = -1;
+        if k == token.Kind.Identifier {
+            found = self.lookup(scope, name);
+        }
+        if found < 0 && k == token.Kind.Identifier {
+            word = type.from_word(self.tree.toks[name].text);
+            if word != type.UNKNOWN {
+                return word;
+            }
+        }
+        if found >= 0 && self.symbols[found].is_type && self.symbols[found].generic >= 0 {
+            self.fail_tok(name, f2("'", self.text(name), "' needs type arguments, like ", self.text(name), "[...]"));
+            return FAIL;
+        }
+        if found >= 0 && self.symbols[found].is_type {
+            return self.symbols[found].ty;
+        }
+        self.fail_tok(name, f1("unknown type '", self.text(name), "'"));
+        return FAIL;
+    }
+
+    func array_length(mut self, t: int) -> int {
+        match int_value(self.tree.toks[t].text) {
+            Some(v) => {
+                return int(v);
+            }
+            None => {
+                self.fail_tok(t, String.from("array length out of range"));
+                return FAIL;
+            }
+        }
+    }
+
+    // a generic struct or enum from the program
+    func resolve_instance(mut self, scope: int, name: int, args: int, arg_count: int, origin: int) -> int {
+        wanted = self.tp_count(origin);
+        if arg_count != wanted {
+            self.fail_tok(name, f3("", self.text(name), " takes ", to_string(wanted), " types, got ",
+                                   to_string(arg_count), ""));
+            return FAIL;
+        }
+        mut resolved: Vec[int] = Vec.new();
+        for i in 0..wanted {
+            r = self.resolve_type(scope, self.list(args + i));
+            if r == FAIL {
+                return FAIL;
+            }
+            resolved.push(r);
+        }
+        return self.instance_type(origin, &resolved);
+    }
+
+    // Option, Result and Box are builtin, the rest come from the program
+    func resolve_generic(mut self, scope: int, module: int, name: int, args: int, arg_count: int) -> int {
+        if module >= 0 && self.module_type(-1, module, name, true) == FAIL {
+            return FAIL;
+        }
+        mut found = -1;
+        if module >= 0 {
+            found = self.lookup_in(module, name);
+        } else {
+            found = self.lookup(scope, name);
+        }
+        if found >= 0 && self.symbols[found].is_type && self.symbols[found].generic >= 0 {
+            return self.resolve_instance(scope, name, args, arg_count, self.symbols[found].generic);
+        }
+        one = self.is_word(name, "Option") || self.is_word(name, "Box") || self.is_word(name, "Vec");
+        mut wanted = 0;
+        if one {
+            wanted = 1;
+        } else if self.is_word(name, "Result") || self.is_word(name, "Map") {
+            wanted = 2;
+        }
+        if wanted == 0 {
+            self.fail_tok(name, f1("unknown generic type '", self.text(name), "'"));
+            return FAIL;
+        }
+        if arg_count != wanted {
+            self.fail_tok(name, f3("", self.text(name), " takes ", to_string(wanted), " types, got ",
+                                   to_string(arg_count), ""));
+            return FAIL;
+        }
+
+        mut resolved: Vec[int] = Vec.new();
+        for i in 0..wanted {
+            r = self.resolve_type(scope, self.list(args + i));
+            if r == FAIL {
+                return FAIL;
+            }
+            resolved.push(r);
+        }
+
+        // keys are hashed and compared by their bytes or their text
+        key = resolved[0];
+        plain_key = type.is_integer(key) || key == type.CHAR || key == type.BOOL;
+        if self.is_word(name, "Map") && !plain_key && key != type.STR && key != type.STRING {
+            self.fail_tok(name, f1("Map keys must be integers, char, bool, str or String, found ", self.tname(key), ""));
+            return FAIL;
+        }
+
+        if self.is_word(name, "Box") { return self.types.box_of(key); }
+        if self.is_word(name, "Vec") { return self.types.vec_of(key); }
+        if self.is_word(name, "Map") { return self.types.map_of(key, resolved[1]); }
+        if wanted == 1 { return self.types.option(key); }
+        return self.types.result(key, resolved[1]);
+    }
+
+    func resolve_type(mut self, scope: int, t: int) -> int {
+        match self.tree.types[t] {
+            ast.Type.Name(module, name) => {
+                if module >= 0 {
+                    return self.module_type(t, module, name, false);
+                }
+                return self.resolve_name(scope, name);
+            }
+            ast.Type.Array(inner, length) => {
+                e = self.resolve_type(scope, inner);
+                if e == FAIL {
+                    return FAIL;
+                }
+                n = self.array_length(length);
+                if n == FAIL {
+                    return FAIL;
+                }
+                return self.types.array(e, n);
+            }
+            ast.Type.Slice(inner) => {
+                e = self.resolve_type(scope, inner);
+                if e == FAIL {
+                    return FAIL;
+                }
+                return self.types.slice(e);
+            }
+            ast.Type.Generic(module, name, args, count) => {
+                return self.resolve_generic(scope, module, name, args, count);
+            }
+            ast.Type.Ref(is_mut, inner) => {
+                e = self.resolve_type(scope, inner);
+                if e == FAIL {
+                    return FAIL;
+                }
+                return self.types.ref(e, is_mut);
+            }
+            ast.Type.Ptr(inner) => {
+                e = self.resolve_type(scope, inner);
+                if e == FAIL {
+                    return FAIL;
+                }
+                return self.types.ptr(e);
+            }
+        }
+    }
+
+    // ---- declarations
+
+    func func_of(&self, s: int) -> int {
+        match self.tree.stmts[s] {
+            ast.Stmt.Func(f) => {
+                return f;
+            }
+            _ => {
+                return -1;
+            }
+        }
+    }
+
+    // the type parameter tokens of a func, struct or enum: where they start in lists and how many
+    func tp_start(&self, s: int) -> int {
+        match self.tree.stmts[s] {
+            ast.Stmt.Func(f) => {
+                return self.tree.funcs[f].type_params;
+            }
+            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count) => {
+                return tp;
+            }
+            ast.Stmt.Enum(is_pub, name, tp, tp_count, variants, count) => {
+                return tp;
+            }
+            _ => {
+                return 0;
+            }
+        }
+    }
+
+    func tp_count(&self, s: int) -> int {
+        match self.tree.stmts[s] {
+            ast.Stmt.Func(f) => {
+                return self.tree.funcs[f].type_param_count;
+            }
+            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count) => {
+                return tp_count;
+            }
+            ast.Stmt.Enum(is_pub, name, tp, tp_count, variants, count) => {
+                return tp_count;
+            }
+            _ => {
+                return 0;
+            }
+        }
+    }
+
+    // generic declarations are only templates, their copies are what gets checked
+    func is_template(&self, s: int) -> bool {
+        match self.tree.stmts[s] {
+            ast.Stmt.Impl(name, tp, tp_count, start, count) => {
+                return tp_count > 0;
+            }
+            _ => {
+                return self.tp_count(s) > 0;
+            }
+        }
+    }
+
+    func type_decl_name(&self, s: int) -> int {
+        match self.tree.stmts[s] {
+            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count) => {
+                return name;
+            }
+            ast.Stmt.Enum(is_pub, name, tp, tp_count, variants, count) => {
+                return name;
+            }
+            _ => {
+                return -1;
+            }
+        }
+    }
+
+    func is_struct_decl(&self, s: int) -> bool {
+        match self.tree.stmts[s] {
+            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count) => {
+                return true;
+            }
+            _ => {
+                return false;
+            }
+        }
+    }
+
+    func bind_type_params(mut self, scope: int, params: int, count: int, args: &Vec[int]) -> bool {
+        for i in 0..count {
+            mut sym = symbol(self.list(params + i), args[i]);
+            sym.is_type = true;
+            if self.scope_add_symbol(scope, sym) < 0 {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    func find_instance(&self, origin: int, args: &Vec[int]) -> int {
+        for i in 0..len(self.instances) {
+            if self.instances[i].origin == origin && self.instances[i].arg_count == len(args) {
+                mut same = true;
+                for k in 0..len(args) {
+                    same = same && self.pool[self.instances[i].args + k] == args[k];
+                }
+                if same {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    func add_instance(mut self, origin: int, args: &Vec[int], at: int) -> int {
+        if len(self.instances) >= MAX_INSTANCES {
+            self.fail_tok(at, String.from("too many generic copies, does a generic use itself with ever bigger types?"));
+            return -1;
+        }
+        start = len(self.pool);
+        for i in 0..len(args) {
+            self.pool.push(args[i]);
+        }
+        module = self.stmt_module[origin];
+        scope = self.new_scope(self.module_scope(module));
+        self.instances.push(Instance {
+            origin: origin,
+            args: start,
+            arg_count: len(args),
+            decl: -1,
+            sym: -1,
+            checked: false,
+            ty: type.UNKNOWN,
+            scope: scope,
+            module: module,
+        });
+        return len(self.instances) - 1;
+    }
+
+    // Name[args] for a generic struct or enum, made the first time and found again after that.
+    // it is remembered before its fields are worked out, so a field can point back at it through a box
+    func instance_type(mut self, origin: int, args: &Vec[int]) -> int {
+        found = self.find_instance(origin, args);
+        if found >= 0 {
+            return self.instances[found].ty;
+        }
+
+        name = self.type_decl_name(origin);
+        i = self.add_instance(origin, args, name);
+        if i < 0 {
+            return FAIL;
+        }
+        is_struct = self.is_struct_decl(origin);
+        label = self.type_label(self.stmt_module[origin], name);
+        mut kind = type.Kind.Enum;
+        if is_struct {
+            kind = type.Kind.Struct;
+        }
+        t = self.types.instance(kind, label, origin, args);
+        self.instances[i].checked = true;
+        self.instances[i].ty = t;
+
+        // the fields are written in the generic's own file
+        caller = self.module;
+        self.module = self.stmt_module[origin];
+        scope = self.instances[i].scope;
+        mut ok = self.bind_type_params(scope, self.tp_start(origin), self.tp_count(origin), args);
+        if ok && is_struct {
+            ok = self.declare_struct_fields(scope, origin, t);
+        } else if ok {
+            ok = self.declare_enum_variants(scope, origin, t);
+        }
+        if ok {
+            self.module = caller;
+        }
+
+        if ok && self.holds_itself(t, self.type_count + len(self.instances)) {
+            self.fail_tok(name, f1("", self.tname(t), " contains itself"));
+            return FAIL;
+        }
+        if !ok {
+            return FAIL;
+        }
+        return t;
+    }
+
+    // a copy of a generic function, or of a method from a generic impl where owner is the type it belongs to.
+    // params are the names bound to args, the function's own or the impl's
+    func instance_func(mut self, origin: int, args: &Vec[int], owner: int, params: int) -> int {
+        found = self.find_instance(origin, args);
+        if found >= 0 {
+            return found;
+        }
+
+        f = self.func_of(origin);
+        name = self.tree.funcs[f].name;
+        i = self.add_instance(origin, args, name);
+        if i < 0 {
+            return -1;
+        }
+
+        // the copy is a plain function now
+        decl = self.clone_stmt(origin);
+        copy = self.func_of(decl);
+        self.tree.funcs[copy].type_params = 0;
+        self.tree.funcs[copy].type_param_count = 0;
+        self.func_owner[copy] = owner;
+        self.instances[i].decl = decl;
+
+        caller = self.module;
+        self.module = self.stmt_module[origin];
+        if !self.bind_type_params(self.instances[i].scope, params, len(args), args) {
+            return -1;
+        }
+        sym = self.declare_signature(self.instances[i].scope, decl);
+        if sym < 0 {
+            return -1;
+        }
+        self.instances[i].sym = sym;
+        self.module = caller;
+        return i;
+    }
+
+    func is_type_param(&self, name: int, params: int, count: int) -> int {
+        if self.tree.toks[name].kind != token.Kind.Identifier {
+            return -1;
+        }
+        for i in 0..count {
+            if self.same(self.list(params + i), name) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    // lines a written type up with a real one and fills in the type parameters it meets.
+    // shapes that do not fit are left alone, comparing the types afterwards reports them better
+    // at is the value the real type came from, clashes are reported there
+    func unify(mut self, pattern: int, actual: int, params: int, count: int, args: &mut Vec[int], at: int) -> bool {
+        if actual == type.UNKNOWN {
+            return true;
+        }
+        compound = self.types.is_compound(actual);
+        match self.tree.types[pattern] {
+            ast.Type.Name(module, name) => {
+                index = self.is_type_param(name, params, count);
+                if index < 0 {
+                    return true;
+                }
+                if args[index] == type.UNKNOWN {
+                    args[index] = actual;
+                }
+                if args[index] == actual {
+                    return true;
+                }
+                return self.fail_expr(at, f3("type parameter '", self.text(name), "' is both ", self.tname(args[index]),
+                                             " and ", self.tname(actual), ""));
+            }
+            ast.Type.Array(inner, length) => {
+                if !compound || self.kind(actual) != type.Kind.Array {
+                    return true;
+                }
+                return self.unify(inner, self.elem(actual), params, count, args, at);
+            }
+            ast.Type.Slice(inner) => {
+                if !compound || self.kind(actual) != type.Kind.Slice {
+                    return true;
+                }
+                return self.unify(inner, self.elem(actual), params, count, args, at);
+            }
+            ast.Type.Ref(is_mut, inner) => {
+                if !compound || self.kind(actual) != type.Kind.Ref {
+                    return true;
+                }
+                return self.unify(inner, self.elem(actual), params, count, args, at);
+            }
+            ast.Type.Ptr(inner) => {
+                if !compound || self.kind(actual) != type.Kind.Ptr {
+                    return true;
+                }
+                return self.unify(inner, self.elem(actual), params, count, args, at);
+            }
+            ast.Type.Generic(module, name, start, arg_count) => {
+                if !compound {
+                    return true;
+                }
+                a = self.at(actual);
+                mut found: Vec[int] = Vec.new();
+                kind = self.types.infos[a].kind;
+                generic = self.types.infos[a].generic;
+                origin = self.types.infos[a].origin;
+                if self.is_word(name, "Option") && generic == type.Generic.Option {
+                    found.push(self.types.infos[a].elem);
+                } else if self.is_word(name, "Result") && generic == type.Generic.Result {
+                    found.push(self.types.infos[a].elem);
+                    found.push(self.types.infos[a].error);
+                } else if (self.is_word(name, "Box") && kind == type.Kind.Box) ||
+                          (self.is_word(name, "Vec") && kind == type.Kind.Vec) {
+                    found.push(self.types.infos[a].elem);
+                } else if self.is_word(name, "Map") && kind == type.Kind.Map {
+                    found.push(self.types.infos[a].key);
+                    found.push(self.types.infos[a].elem);
+                } else if origin >= 0 && self.same(self.type_decl_name(origin), name) {
+                    for i in 0..len(self.types.infos[a].args) {
+                        found.push(self.types.infos[a].args[i]);
+                    }
+                }
+                for i in 0..len(found) {
+                    if i < arg_count && !self.unify(self.list(start + i), found[i], params, count, args, at) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+        }
+    }
+
+    func mentions_unbound(&self, pattern: int, params: int, count: int, args: &Vec[int]) -> bool {
+        match self.tree.types[pattern] {
+            ast.Type.Name(module, name) => {
+                index = self.is_type_param(name, params, count);
+                return index >= 0 && args[index] == type.UNKNOWN;
+            }
+            ast.Type.Array(inner, length) => {
+                return self.mentions_unbound(inner, params, count, args);
+            }
+            ast.Type.Slice(inner) => {
+                return self.mentions_unbound(inner, params, count, args);
+            }
+            ast.Type.Ref(is_mut, inner) => {
+                return self.mentions_unbound(inner, params, count, args);
+            }
+            ast.Type.Ptr(inner) => {
+                return self.mentions_unbound(inner, params, count, args);
+            }
+            ast.Type.Generic(module, name, start, arg_count) => {
+                for i in 0..arg_count {
+                    if self.mentions_unbound(self.list(start + i), params, count, args) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }
+    }
+
+    // what a written type means with the parameters known so far, unknown while some are missing.
+    // it tells literals what to become, like the 1 in push(v, 1) for a Vec[uint]
+    func pattern_hint(mut self, origin: int, pattern: int, params: int, count: int, args: &Vec[int]) -> int {
+        if self.mentions_unbound(pattern, params, count, args) {
+            return type.UNKNOWN;
+        }
+        caller = self.module;
+        self.module = self.stmt_module[origin];
+        bound = self.new_scope(self.module_scope(self.stmt_module[origin]));
+        if !self.bind_type_params(bound, params, count, args) {
+            return FAIL;
+        }
+        t = self.resolve_type(bound, pattern);
+        if t != FAIL {
+            self.module = caller;
+        }
+        return t;
+    }
+
+    // every parameter has to be found, there is no way to write them out at the call yet
+    func all_inferred(mut self, at: int, params: int, count: int, args: &Vec[int]) -> bool {
+        for i in 0..count {
+            if args[i] == type.UNKNOWN {
+                return self.fail_expr(at, f1("cannot infer type parameter '", self.text(self.list(params + i)), "'"));
+            }
+        }
+        return true;
+    }
+
+    // a generic name like Pair or Tree on its own takes its types from where the value goes
+    func expected_instance(mut self, sym: int, expected: int, at: int) -> int {
+        if self.origin_of(expected) >= 0 && self.origin_of(expected) == self.symbols[sym].generic {
+            return expected;
+        }
+        name = self.symbols[sym].name;
+        self.fail_tok(at, f1("cannot infer the types of ", self.text(name), " here, write the type out"));
+        return FAIL;
+    }
+
+    // a plain type, or any copy of a generic one
+    func symbol_names(&self, sym: int, t: int) -> bool {
+        if self.symbols[sym].generic >= 0 {
+            return self.origin_of(t) == self.symbols[sym].generic;
+        }
+        return self.symbols[sym].ty == t;
+    }
+
+    // checks values against written types and works out the type parameters from them
+    func infer_from_values(mut self, scope: int, values: &Vec[int], patterns: &Vec[int], origin: int, at: int) -> int {
+        params = self.tp_start(origin);
+        count = self.tp_count(origin);
+        mut args: Vec[int] = Vec.new();
+        for i in 0..count {
+            args.push(type.UNKNOWN);
+        }
+        for i in 0..len(values) {
+            hint = self.pattern_hint(origin, patterns[i], params, count, &args);
+            if hint == FAIL || !self.check_expr(scope, values[i], hint) ||
+               !self.unify(patterns[i], self.ty(values[i]), params, count, &mut args, values[i]) {
+                return FAIL;
+            }
+        }
+        if !self.all_inferred(at, params, count, &args) {
+            return FAIL;
+        }
+        return self.instance_type(origin, &args);
+    }
+
+    // ---- copies of generic functions
+
+    func clone_list(mut self, start: int, count: int, exprs: bool) -> int {
+        mut items: Vec[int] = Vec.new();
+        for i in 0..count {
+            if exprs {
+                items.push(self.clone_expr(self.list(start + i)));
+            } else {
+                items.push(self.clone_stmt(self.list(start + i)));
+            }
+        }
+        return self.add_list(&items);
+    }
+
+    func clone_opt(mut self, e: int) -> int {
+        if e < 0 {
+            return -1;
+        }
+        return self.clone_expr(e);
+    }
+
+    func clone_expr(mut self, e: int) -> int {
+        at = self.tree.expr_at[e];
+        mut copy = self.tree.exprs[e];
+        match self.tree.exprs[e] {
+            ast.Expr.Unary(op, operand) => {
+                copy = ast.Expr.Unary(op, self.clone_expr(operand));
+            }
+            ast.Expr.Binary(op, left, right) => {
+                l = self.clone_expr(left);
+                copy = ast.Expr.Binary(op, l, self.clone_expr(right));
+            }
+            ast.Expr.Call(callee, start, count) => {
+                c = self.clone_expr(callee);
+                copy = ast.Expr.Call(c, self.clone_list(start, count, true), count);
+            }
+            ast.Expr.Cast(t, value) => {
+                copy = ast.Expr.Cast(t, self.clone_expr(value));
+            }
+            ast.Expr.Array(start, count) => {
+                copy = ast.Expr.Array(self.clone_list(start, count, true), count);
+            }
+            ast.Expr.Repeat(value, count) => {
+                copy = ast.Expr.Repeat(self.clone_expr(value), count);
+            }
+            ast.Expr.Index(base, index) => {
+                b = self.clone_expr(base);
+                copy = ast.Expr.Index(b, self.clone_expr(index));
+            }
+            ast.Expr.Slice(base, start, end) => {
+                b = self.clone_expr(base);
+                s = self.clone_opt(start);
+                copy = ast.Expr.Slice(b, s, self.clone_opt(end));
+            }
+            ast.Expr.Struct(module, name, start, count) => {
+                mut items: Vec[int] = Vec.new();
+                for i in 0..count {
+                    items.push(self.list(start + 2 * i));
+                    items.push(self.clone_expr(self.list(start + 2 * i + 1)));
+                }
+                copy = ast.Expr.Struct(module, name, self.add_list(&items), count);
+            }
+            ast.Expr.Field(base, name) => {
+                copy = ast.Expr.Field(self.clone_expr(base), name);
+            }
+            ast.Expr.Deref(operand) => {
+                copy = ast.Expr.Deref(self.clone_expr(operand));
+            }
+            ast.Expr.Ref(is_mut, operand) => {
+                copy = ast.Expr.Ref(is_mut, self.clone_expr(operand));
+            }
+            _ => {}
+        }
+        return self.add_expr(copy, at);
+    }
+
+    func clone_body(mut self, s: int) -> int {
+        if s < 0 {
+            return -1;
+        }
+        return self.clone_stmt(s);
+    }
+
+    func clone_stmt(mut self, s: int) -> int {
+        at = self.tree.stmt_at[s];
+        mut copy = self.tree.stmts[s];
+        match self.tree.stmts[s] {
+            ast.Stmt.Var(is_pub, is_mut, name, t, value) => {
+                copy = ast.Stmt.Var(is_pub, is_mut, name, t, self.clone_expr(value));
+            }
+            ast.Stmt.Func(f) => {
+                mut params: Vec[int] = Vec.new();
+                start = self.tree.funcs[f].params;
+                for i in 0..2 * self.tree.funcs[f].param_count {
+                    params.push(self.list(start + i));
+                }
+                body = self.clone_body(self.tree.funcs[f].body);
+                self.tree.funcs.push(ast.Func {
+                    is_pub: self.tree.funcs[f].is_pub,
+                    is_extern: self.tree.funcs[f].is_extern,
+                    is_ikwid: self.tree.funcs[f].is_ikwid,
+                    name: self.tree.funcs[f].name,
+                    type_params: self.tree.funcs[f].type_params,
+                    type_param_count: self.tree.funcs[f].type_param_count,
+                    self_kind: self.tree.funcs[f].self_kind,
+                    params: self.add_list(&params),
+                    param_count: self.tree.funcs[f].param_count,
+                    ret: self.tree.funcs[f].ret,
+                    body: body,
+                });
+                self.func_owner.push(self.func_owner[f]);
+                copy = ast.Stmt.Func(len(self.tree.funcs) - 1);
+            }
+            ast.Stmt.Match(value, start, count) => {
+                v = self.clone_expr(value);
+                first = len(self.tree.arms);
+                mut bodies: Vec[int] = Vec.new();
+                for i in 0..count {
+                    bodies.push(self.clone_stmt(self.tree.arms[start + i].body));
+                }
+                for i in 0..count {
+                    mut arm = self.tree.arms[start + i];
+                    arm.body = bodies[i];
+                    self.tree.arms.push(arm);
+                }
+                copy = ast.Stmt.Match(v, first, count);
+            }
+            ast.Stmt.Defer(body) => {
+                copy = ast.Stmt.Defer(self.clone_stmt(body));
+            }
+            ast.Stmt.If(cond, then, other) => {
+                c = self.clone_expr(cond);
+                t = self.clone_stmt(then);
+                copy = ast.Stmt.If(c, t, self.clone_body(other));
+            }
+            ast.Stmt.While(cond, body) => {
+                c = self.clone_expr(cond);
+                copy = ast.Stmt.While(c, self.clone_stmt(body));
+            }
+            ast.Stmt.For(var, start, end, inclusive, body) => {
+                a = self.clone_expr(start);
+                b = self.clone_opt(end);
+                copy = ast.Stmt.For(var, a, b, inclusive, self.clone_stmt(body));
+            }
+            ast.Stmt.Assign(op, target, value) => {
+                t = self.clone_expr(target);
+                copy = ast.Stmt.Assign(op, t, self.clone_expr(value));
+            }
+            ast.Stmt.Return(value) => {
+                copy = ast.Stmt.Return(self.clone_opt(value));
+            }
+            ast.Stmt.Expr(e) => {
+                copy = ast.Stmt.Expr(self.clone_expr(e));
+            }
+            ast.Stmt.Block(start, count) => {
+                copy = ast.Stmt.Block(self.clone_list(start, count, false), count);
+            }
+            _ => {}
+        }
+        return self.add_stmt(copy, at, self.stmt_module[s]);
+    }
+}
+
+impl Sema {
+    // ---- expression helpers
+
+    func is_int_literal(&self, e: int) -> bool {
+        match self.tree.exprs[e] {
+            ast.Expr.Unary(op, operand) => {
+                return op == token.Kind.Minus && self.is_int_literal(operand);
+            }
+            ast.Expr.Literal(t) => {
+                return self.tree.toks[t].kind == token.Kind.Integer;
+            }
+            _ => {
+                return false;
+            }
+        }
+    }
+
+    func is_ident(&self, e: int) -> bool {
+        return self.ident_tok(e) >= 0;
+    }
+
+    func field_parts(&self, e: int) -> int {
+        match self.tree.exprs[e] {
+            ast.Expr.Field(base, name) => {
+                return base;
+            }
+            _ => {
+                return -1;
+            }
+        }
+    }
+
+    func field_name(&self, e: int) -> int {
+        match self.tree.exprs[e] {
+            ast.Expr.Field(base, name) => {
+                return name;
+            }
+            _ => {
+                return -1;
+            }
+        }
+    }
+
+    func is_question(&self, e: int) -> bool {
+        match self.tree.exprs[e] {
+            ast.Expr.Unary(op, operand) => {
+                return op == token.Kind.Question;
+            }
+            _ => {
+                return false;
+            }
+        }
+    }
+
+    // a call, struct literal, array or x?: a value nobody else owns
+    func is_fresh(&self, e: int) -> bool {
+        match self.tree.exprs[e] {
+            ast.Expr.Call(callee, start, count) => {
+                return true;
+            }
+            ast.Expr.Struct(module, name, start, count) => {
+                return true;
+            }
+            ast.Expr.Array(start, count) => {
+                return true;
+            }
+            ast.Expr.Repeat(value, count) => {
+                return true;
+            }
+            _ => {
+                return self.is_question(e);
+            }
+        }
+    }
+
+    // reading a part of a fresh owned value would leave the rest with nobody to free it
+    func not_owned_temp(mut self, base: int) -> bool {
+        if !self.is_fresh(base) || !self.types.owned(self.ty(base)) {
+            return true;
+        }
+        return self.fail_expr(base, f1("store this ", self.tname(self.ty(base)), " in a variable first, it owns memory"));
+    }
+
+    // b.x on a box or reference to a struct means (*b).x, so a deref goes in between.
+    // the node moves to a new place and a deref of it takes its old one, so whoever pointed at it sees the deref
+    func auto_deref(mut self, e: int) -> bool {
+        t = self.ty(e);
+        if !self.types.is_compound(t) {
+            return true;
+        }
+        k = self.kind(t);
+        if k != type.Kind.Box && k != type.Kind.Ref {
+            return true;
+        }
+        moved = self.add_expr(self.tree.exprs[e], self.tree.expr_at[e]);
+        self.notes[moved] = self.notes[e];
+        self.tree.exprs[e] = ast.Expr.Deref(moved);
+        self.notes[e] = note();
+        self.notes[e].ty = self.elem(t);
+        return true;
+    }
+
+    // x? is the value inside a Some or Ok, a None or an Err is returned as it is
+    func check_try(mut self, scope: int, e: int, operand: int) -> bool {
+        if !self.check_expr(scope, operand, type.UNKNOWN) {
+            return false;
+        }
+        t = self.ty(operand);
+        g = self.generic_of(t);
+        if g != type.Generic.Option && g != type.Generic.Result {
+            return self.fail_expr(e, f1("? needs an Option or a Result, found ", self.tname(t), ""));
+        }
+        if self.defer_depth > 0 {
+            return self.fail_expr(e, String.from("cannot use ? inside a defer"));
+        }
+        error = self.types.infos[self.at(t)].error;
+        ret = self.return_type;
+        fits = self.types.is_compound(ret) && self.generic_of(ret) == g &&
+               (g == type.Generic.Option || self.types.infos[self.at(ret)].error == error);
+        if !fits {
+            if g == type.Generic.Option {
+                return self.fail_expr(e, String.from("? on an Option needs the function to return an Option"));
+            }
+            return self.fail_expr(e, f1("? on a Result needs the function to return a Result with error ",
+                                        self.tname(error), ""));
+        }
+        self.notes[e].ty = self.elem(t);
+        return self.take(scope, operand);
+    }
+
+    // a negated literal may go one past INT64_MAX so -9223372036854775808 fits
+    func check_int_literal(mut self, e: int, expected: int, negated: bool) -> bool {
+        mut t = type.INT;
+        if type.is_integer(expected) {
+            t = expected;
+        }
+        mut bits = type.bits(t);
+        if type.is_signed(t) {
+            bits -= 1;
+        }
+        mut max: uint = 18446744073709551615;
+        if bits < 64 {
+            max = 1;
+            for i in 0..bits {
+                max = max * 2;
+            }
+            max = max - 1;
+        }
+        if negated && type.is_signed(t) {
+            max = max + 1;
+        }
+        mut tok = -1;
+        match self.tree.exprs[e] {
+            ast.Expr.Literal(lit) => {
+                tok = lit;
+            }
+            _ => {}
+        }
+        mut fits = false;
+        match int_value(self.tree.toks[tok].text) {
+            Some(v) => {
+                fits = v <= max;
+            }
+            None => {}
+        }
+        if !fits {
+            return self.fail_expr(e, f1("integer literal out of range for ", self.tname(t), ""));
+        }
+        self.notes[e].ty = t;
+        return true;
+    }
+
+    func check_unary(mut self, scope: int, e: int, op: token.Kind, operand: int, expected: int) -> bool {
+        if op == token.Kind.Question {
+            return self.check_try(scope, e, operand);
+        }
+        if op == token.Kind.Bang {
+            if !self.check_value(scope, operand, type.BOOL) {
+                return false;
+            }
+            self.notes[e].ty = type.BOOL;
+            return true;
+        }
+
+        mut literal = false;
+        match self.tree.exprs[operand] {
+            ast.Expr.Literal(t) => {
+                literal = self.tree.toks[t].kind == token.Kind.Integer;
+            }
+            _ => {}
+        }
+        mut ok = false;
+        if literal && (!type.is_integer(expected) || type.is_signed(expected)) {
+            ok = self.check_int_literal(operand, expected, true);
+        } else {
+            ok = self.check_expr(scope, operand, expected);
+        }
+        if !ok {
+            return false;
+        }
+        t = self.ty(operand);
+        if !type.is_signed(t) && !type.is_float(t) && t != type.UNKNOWN {
+            return self.fail_expr(e, f1("cannot negate ", self.tname(t), ""));
+        }
+        self.notes[e].ty = t;
+        return true;
+    }
+
+    func check_binary(mut self, scope: int, e: int, op: token.Kind, left: int, right: int, expected: int) -> bool {
+        if op == token.Kind.AndAnd || op == token.Kind.PipePipe {
+            if !self.check_value(scope, left, type.BOOL) || !self.check_value(scope, right, type.BOOL) {
+                return false;
+            }
+            self.notes[e].ty = type.BOOL;
+            return true;
+        }
+
+        is_arithmetic = op == token.Kind.Plus || op == token.Kind.Minus || op == token.Kind.Star ||
+                        op == token.Kind.Slash || op == token.Kind.Percent;
+        mut first = left;
+        mut second = right;
+        // check the non literal side first so `1 < u` makes the literal a uint
+        if self.is_int_literal(first) && !self.is_int_literal(second) {
+            first = right;
+            second = left;
+        }
+        mut hint = type.UNKNOWN;
+        if is_arithmetic {
+            hint = expected;
+        }
+        if !self.check_expr(scope, first, hint) || !self.check_expr(scope, second, self.ty(first)) {
+            return false;
+        }
+
+        l = self.ty(left);
+        r = self.ty(right);
+        if l == type.UNKNOWN || r == type.UNKNOWN {
+            if is_arithmetic {
+                self.notes[e].ty = type.UNKNOWN;
+            } else {
+                self.notes[e].ty = type.BOOL;
+            }
+            return true;
+        }
+
+        // String and str compare by their bytes either way round
+        is_text = (l == type.STR || l == type.STRING) && (r == type.STR || r == type.STRING);
+        if l != r && !is_text {
+            return self.fail_expr(e, f2("mismatched types ", self.tname(l), " and ", self.tname(r), ""));
+        }
+        if is_text && (!self.not_owned_temp(left) || !self.not_owned_temp(right)) {
+            return false;
+        }
+
+        is_equality = op == token.Kind.EqualEqual || op == token.Kind.BangEqual;
+        k = self.kind(l);
+        mut allowed = false;
+        if is_arithmetic {
+            allowed = is_numeric(l);
+        } else if is_equality {
+            // shortcut: arrays cannot be compared with == yet, loop over them instead
+            allowed = l != type.VOID && l != type.FUNC &&
+                      (k == type.Kind.Basic || k == type.Kind.Ptr ||
+                       (k == type.Kind.Enum && self.types.field_count(l) == 0));
+        } else {
+            allowed = is_numeric(l) || l == type.CHAR || is_text;
+        }
+        if !allowed {
+            return self.fail_expr(e, f1("operator not supported for ", self.tname(l), ""));
+        }
+        if is_arithmetic {
+            self.notes[e].ty = l;
+        } else {
+            self.notes[e].ty = type.BOOL;
+        }
+        return true;
+    }
+
+    func find_variant(&self, t: int, name: int) -> int {
+        a = self.at(t);
+        for i in 0..len(self.types.infos[a].variant_names) {
+            if self.types.infos[a].variant_names[i] == self.tree.toks[name].text {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    // Enum.Variant when base names an enum, -1 otherwise
+    func enum_symbol(mut self, scope: int, base: int) -> int {
+        if !self.is_ident(base) {
+            return -1;
+        }
+        found = self.lookup_ident(scope, base);
+        if found < 0 || !self.symbols[found].is_type {
+            return -1;
+        }
+        g = self.symbols[found].generic;
+        if g >= 0 {
+            if self.is_struct_decl(g) {
+                return -1;
+            }
+            return found;
+        }
+        if self.kind(self.symbols[found].ty) == type.Kind.Enum {
+            return found;
+        }
+        return -1;
+    }
+
+    // the variant of a generic enum declaration, an index into tree.variants
+    func template_variant(&self, origin: int, name: int) -> int {
+        match self.tree.stmts[origin] {
+            ast.Stmt.Enum(is_pub, n, tp, tp_count, start, count) => {
+                for i in 0..count {
+                    if self.same(self.tree.variants[start + i].name, name) {
+                        return start + i;
+                    }
+                }
+            }
+            _ => {}
+        }
+        return -1;
+    }
+
+    func check_variant_name(mut self, t: int, name: int) -> int {
+        v = self.find_variant(t, name);
+        if v >= 0 {
+            return v;
+        }
+        self.fail_tok(name, f2("no variant '", self.text(name), "' in ", self.tname(t), ""));
+        return -1;
+    }
+
+    func call_args(&self, e: int) -> Vec[int] {
+        mut args: Vec[int] = Vec.new();
+        match self.tree.exprs[e] {
+            ast.Expr.Call(callee, start, count) => {
+                for i in 0..count {
+                    args.push(self.list(start + i));
+                }
+            }
+            _ => {}
+        }
+        return args;
+    }
+
+    func call_callee(&self, e: int) -> int {
+        match self.tree.exprs[e] {
+            ast.Expr.Call(callee, start, count) => {
+                return callee;
+            }
+            _ => {
+                return -1;
+            }
+        }
+    }
+
+    // Shape.Circle(1.0) builds a variant, the values are checked like call arguments.
+    // prechecked values were already checked while the type parameters were worked out
+    func check_variant_call(mut self, scope: int, e: int, t: int, prechecked: bool) -> bool {
+        name = self.field_name(self.call_callee(e));
+        v = self.check_variant_name(t, name);
+        if v < 0 {
+            return false;
+        }
+        a = self.at(t);
+        size = self.types.infos[a].variant_sizes[v];
+        args = self.call_args(e);
+        if len(args) != size || size == 0 {
+            return self.fail_expr(e, f3("variant '", self.text(name), "' takes ", to_string(size), " values, got ",
+                                        to_string(len(args)), ""));
+        }
+        for i in 0..size {
+            field = self.types.infos[a].field_types[self.types.infos[a].variant_starts[v] + i];
+            if prechecked {
+                if !self.expect_checked(scope, args[i], field) {
+                    return false;
+                }
+            } else if !self.check_value(scope, args[i], field) {
+                return false;
+            }
+        }
+        self.notes[e].is_variant = true;
+        self.notes[e].ty = t;
+        return true;
+    }
+
+    // Some(x) knows its type from x, Ok and Err need the Result type from where the value goes
+    func check_builtin_variant(mut self, scope: int, e: int, expected: int) -> bool {
+        name = self.ident_tok(self.call_callee(e));
+        is_some = self.is_word(name, "Some");
+        mut g = type.Generic.Result;
+        if is_some {
+            g = type.Generic.Option;
+        }
+        args = self.call_args(e);
+        if len(args) != 1 {
+            return self.fail_expr(e, f2("", self.text(name), " takes 1 value, got ", to_string(len(args)), ""));
+        }
+        arg = args[0];
+        mut want = expected;
+        if !self.is_generic(want, g) {
+            if !is_some {
+                return self.fail_tok(name, f1("cannot infer the type of ", self.text(name), "(...), write the Result type out"));
+            }
+            if !self.check_expr(scope, arg, type.UNKNOWN) {
+                return false;
+            }
+            if self.ty(arg) == type.VOID {
+                return self.fail_expr(arg, String.from("cannot put a void value in Some"));
+            }
+            want = self.types.option(self.ty(arg));
+        }
+        is_err = self.is_word(name, "Err");
+        mut inner = self.elem(want);
+        if is_err {
+            inner = self.types.infos[self.at(want)].error;
+        }
+        if !self.check_value(scope, arg, inner) {
+            return false;
+        }
+        self.notes[e].is_variant = true;
+        self.notes[e].ty = want;
+        return true;
+    }
+
+    // is_some and friends borrow the value, unwrap and unwrap_or take it
+    func check_helper(mut self, scope: int, call: int, t: int) -> bool {
+        callee = self.call_callee(call);
+        base = self.field_parts(callee);
+        name = self.field_name(callee);
+        is_option = self.generic_of(t) == type.Generic.Option;
+        args = self.call_args(call);
+
+        mut wanted = -1;
+        mut is_check = false;
+        if (self.is_word(name, "is_some") || self.is_word(name, "is_none")) && is_option {
+            wanted = 0;
+            is_check = true;
+        } else if (self.is_word(name, "is_ok") || self.is_word(name, "is_err")) && !is_option {
+            wanted = 0;
+            is_check = true;
+        } else if self.is_word(name, "unwrap") {
+            wanted = 0;
+        } else if self.is_word(name, "unwrap_or") {
+            wanted = 1;
+        }
+        if wanted < 0 {
+            return self.fail_tok(name, f2("no method '", self.text(name), "' in ", self.tname(self.ty(base)), ""));
+        }
+        if len(args) != wanted {
+            return self.fail_expr(call, f2("expected ", to_string(wanted), " arguments, got ", to_string(len(args)), ""));
+        }
+        self.notes[callee].ty = type.FUNC;
+        if is_check {
+            self.notes[call].ty = type.BOOL;
+            return self.not_owned_temp(base);
+        }
+        self.notes[call].ty = self.elem(t);
+        return self.take(scope, base) && (wanted == 0 || self.check_value(scope, args[0], self.elem(t)));
+    }
+
+    // items go in by value and are owned by the vec, so references cannot go in at all
+    func check_vec_item(mut self, scope: int, value: int, elem: int) -> bool {
+        return self.check_value(scope, value, elem) && self.not_kept_ref(value);
+    }
+
+    // a key or a searched item: a String one takes a str too, and it is only read
+    func check_text_key(mut self, scope: int, arg: int) -> bool {
+        if !self.check_expr(scope, arg, type.UNKNOWN) || !self.not_owned_temp(arg) {
+            return false;
+        }
+        t = self.ty(arg);
+        if t != type.STR && t != type.STRING {
+            return self.fail_expr(arg, f1("expected str or String, found ", self.tname(t), ""));
+        }
+        return true;
+    }
+
+    // == works for the basic types, and a Vec[String] is searched with a str or a String
+    func check_vec_contains(mut self, scope: int, arg: int, elem: int) -> bool {
+        comparable = elem == type.STRING ||
+                     (self.kind(elem) == type.Kind.Basic && elem != type.VOID && elem != type.FUNC);
+        if !comparable {
+            return self.fail_expr(arg, f1("cannot search a Vec[", self.tname(elem), "], its items cannot be compared"));
+        }
+        if elem != type.STRING {
+            return self.check_value(scope, arg, elem);
+        }
+        return self.check_text_key(scope, arg);
+    }
+
+    // how many arguments a method of a builtin type takes, -1 when there is no such method
+    func method_args(&self, name: int, names: &Vec[str], counts: &Vec[int]) -> int {
+        mut found = -1;
+        for i in 0..len(names) {
+            if self.tree.toks[name].text == names[i] {
+                found = i;
+            }
+        }
+        if found < 0 {
+            return -1;
+        }
+        return counts[found];
+    }
+
+    // the methods of Vec, those that change it need a mutable place like a mut self method
+    func check_vec_method(mut self, scope: int, call: int, vec: int) -> bool {
+        callee = self.call_callee(call);
+        base = self.field_parts(callee);
+        name = self.field_name(callee);
+        elem = self.elem(vec);
+        args = self.call_args(call);
+
+        mut names: Vec[str] = Vec.new();
+        mut counts: Vec[int] = Vec.new();
+        names.push("push");
+        counts.push(1);
+        names.push("pop");
+        counts.push(0);
+        names.push("insert");
+        counts.push(2);
+        names.push("remove");
+        counts.push(1);
+        names.push("clear");
+        counts.push(0);
+        names.push("contains");
+        counts.push(1);
+        names.push("clone");
+        counts.push(0);
+        names.push("as_ptr");
+        counts.push(0);
+        wanted = self.method_args(name, &names, &counts);
+        if wanted < 0 {
+            return self.fail_tok(name, f2("no method '", self.text(name), "' in ", self.tname(vec), ""));
+        }
+        if len(args) != wanted {
+            return self.fail_expr(call, f2("expected ", to_string(wanted), " arguments, got ", to_string(len(args)), ""));
+        }
+
+        changes = self.is_word(name, "push") || self.is_word(name, "pop") || self.is_word(name, "insert") ||
+                  self.is_word(name, "remove") || self.is_word(name, "clear");
+        if changes {
+            if !self.check_place(scope, base, PLACE_METHOD) {
+                return false;
+            }
+        } else if !self.not_owned_temp(base) {
+            return false;
+        }
+
+        mut ok = true;
+        self.notes[call].ty = type.VOID;
+        if self.is_word(name, "push") {
+            ok = self.check_vec_item(scope, args[0], elem);
+        } else if self.is_word(name, "pop") {
+            self.notes[call].ty = self.types.option(elem);
+        } else if self.is_word(name, "insert") {
+            ok = self.check_position(scope, args[0]) && self.check_vec_item(scope, args[1], elem);
+        } else if self.is_word(name, "remove") {
+            ok = self.check_position(scope, args[0]);
+            self.notes[call].ty = elem;
+        } else if self.is_word(name, "contains") {
+            ok = self.check_vec_contains(scope, args[0], elem);
+            self.notes[call].ty = type.BOOL;
+        } else if self.is_word(name, "clone") {
+            // shortcut: items that own memory would need a deep copy, add one when it is needed
+            if self.types.owned(elem) {
+                return self.fail_tok(name, f1("cannot clone ", self.tname(vec), " yet, its items own memory"));
+            }
+            self.notes[call].ty = vec;
+        } else if self.is_word(name, "as_ptr") {
+            // for c: the items in place, null for an empty Vec, only good until the Vec changes
+            self.notes[call].ty = self.types.ptr(elem);
+        }
+        self.notes[callee].ty = type.FUNC;
+        return ok && self.check_borrows(scope, call, changes);
+    }
+
+    // a key that only looks something up is read, and a String map takes a str too
+    func check_map_key(mut self, scope: int, arg: int, key: int) -> bool {
+        if key != type.STRING {
+            return self.check_value(scope, arg, key);
+        }
+        return self.check_text_key(scope, arg);
+    }
+
+    // the methods of Map, insert takes the key and the value, the rest only look the key up
+    func check_map_method(mut self, scope: int, call: int, map: int) -> bool {
+        callee = self.call_callee(call);
+        base = self.field_parts(callee);
+        name = self.field_name(callee);
+        key = self.types.infos[self.at(map)].key;
+        value = self.elem(map);
+        args = self.call_args(call);
+
+        mut names: Vec[str] = Vec.new();
+        mut counts: Vec[int] = Vec.new();
+        names.push("insert");
+        counts.push(2);
+        names.push("get");
+        counts.push(1);
+        names.push("contains");
+        counts.push(1);
+        names.push("remove");
+        counts.push(1);
+        names.push("keys");
+        counts.push(0);
+        names.push("clear");
+        counts.push(0);
+        wanted = self.method_args(name, &names, &counts);
+        if wanted < 0 {
+            return self.fail_tok(name, f2("no method '", self.text(name), "' in ", self.tname(map), ""));
+        }
+        if len(args) != wanted {
+            return self.fail_expr(call, f2("expected ", to_string(wanted), " arguments, got ", to_string(len(args)), ""));
+        }
+
+        changes = self.is_word(name, "insert") || self.is_word(name, "remove") || self.is_word(name, "clear");
+        if changes {
+            if !self.check_place(scope, base, PLACE_METHOD) {
+                return false;
+            }
+        } else if !self.not_owned_temp(base) {
+            return false;
+        }
+
+        mut ok = true;
+        self.notes[call].ty = type.VOID;
+        if self.is_word(name, "insert") {
+            ok = self.check_value(scope, args[0], key) && self.check_vec_item(scope, args[1], value);
+        } else if self.is_word(name, "get") {
+            // shortcut: get copies the value out, an owned one would need a reference to come back
+            if self.types.owned(value) {
+                return self.fail_tok(name, f2("cannot get a ", self.tname(value), " out of ", self.tname(map),
+                                              ", use map[key] or remove"));
+            }
+            ok = self.check_map_key(scope, args[0], key);
+            self.notes[call].ty = self.types.option(value);
+        } else if self.is_word(name, "contains") {
+            ok = self.check_map_key(scope, args[0], key);
+            self.notes[call].ty = type.BOOL;
+        } else if self.is_word(name, "remove") {
+            ok = self.check_map_key(scope, args[0], key);
+            self.notes[call].ty = self.types.option(value);
+        } else if self.is_word(name, "keys") {
+            self.notes[call].ty = self.types.vec_of(key);
+        }
+        self.notes[callee].ty = type.FUNC;
+        return ok && self.check_borrows(scope, call, changes);
+    }
+
+    // Vec.new() takes its type from where it goes, Vec.from(array) from the array
+    func check_vec_static(mut self, scope: int, call: int, expected: int) -> bool {
+        callee = self.call_callee(call);
+        name = self.field_name(callee);
+        hint = self.kind(expected) == type.Kind.Vec;
+        mut wanted = 2;
+        if self.is_word(name, "new") {
+            wanted = 0;
+        } else if self.is_word(name, "from") {
+            wanted = 1;
+        }
+        args = self.call_args(call);
+        if wanted == 2 {
+            return self.fail_tok(name, f1("no method '", self.text(name), "' in Vec"));
+        }
+        if len(args) != wanted {
+            return self.fail_expr(call, f2("expected ", to_string(wanted), " arguments, got ", to_string(len(args)), ""));
+        }
+        self.notes[callee].ty = type.FUNC;
+        if wanted == 0 {
+            if !hint {
+                return self.fail_expr(call, String.from("cannot infer the type of Vec.new(), write the Vec type out"));
+            }
+            self.notes[call].ty = expected;
+            return true;
+        }
+
+        // an array literal learns its item type from the vec it goes into
+        arg = args[0];
+        mut array_hint = type.UNKNOWN;
+        match self.tree.exprs[arg] {
+            ast.Expr.Array(start, count) => {
+                if hint {
+                    array_hint = self.types.array(self.elem(expected), count);
+                }
+            }
+            ast.Expr.Repeat(value, count) => {
+                if hint {
+                    mut length = 0;
+                    match int_value(self.tree.toks[count].text) {
+                        Some(v) => {
+                            length = int(v);
+                        }
+                        None => {}
+                    }
+                    array_hint = self.types.array(self.elem(expected), length);
+                }
+            }
+            _ => {}
+        }
+        if !self.check_expr(scope, arg, array_hint) {
+            return false;
+        }
+        if self.kind(self.ty(arg)) != type.Kind.Array {
+            return self.fail_expr(arg, f1("Vec.from needs an array, found ", self.tname(self.ty(arg)), ""));
+        }
+        if !self.take(scope, arg) || !self.not_kept_ref(arg) {
+            return false;
+        }
+        self.notes[call].ty = self.types.vec_of(self.elem(self.ty(arg)));
+        return true;
+    }
+
+    // the impl of a generic type that has a method called name, -1 when none has
+    func generic_impl_of(&self, origin: int, name: int) -> int {
+        for i in 0..len(self.impls) {
+            if self.impls[i].origin == origin && self.impl_method(i, name) >= 0 {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    func impl_method(&self, i: int, name: int) -> int {
+        match self.tree.stmts[self.impls[i].impl_stmt] {
+            ast.Stmt.Impl(n, tp, tp_count, start, count) => {
+                for m in 0..count {
+                    method = self.list(start + m);
+                    if self.same(self.tree.funcs[self.func_of(method)].name, name) {
+                        return method;
+                    }
+                }
+            }
+            _ => {}
+        }
+        return -1;
+    }
+
+    // methods of a generic type are copied for each of its copies the first time one is called
+    func find_method_for(mut self, owner: int, name: int) -> int {
+        method = self.find_method(owner, name);
+        origin = self.origin_of(owner);
+        if method >= 0 || origin < 0 {
+            return method;
+        }
+        i = self.generic_impl_of(origin, name);
+        if i < 0 {
+            return -1;
+        }
+        mut args: Vec[int] = Vec.new();
+        a = self.at(owner);
+        for k in 0..len(self.types.infos[a].args) {
+            args.push(self.types.infos[a].args[k]);
+        }
+        mut params = 0;
+        match self.tree.stmts[self.impls[i].impl_stmt] {
+            ast.Stmt.Impl(n, tp, tp_count, start, count) => {
+                params = tp;
+            }
+            _ => {}
+        }
+        instance = self.instance_func(self.impl_method(i, name), &args, owner, params);
+        if instance < 0 {
+            return -1;
+        }
+        return self.instances[instance].sym;
+    }
+
+    // the method's symbol, DONE when the call was a helper and is checked already
+    func check_method_callee(mut self, scope: int, call: int, expected: int) -> int {
+        callee = self.call_callee(call);
+        base = self.field_parts(callee);
+        name = self.field_name(callee);
+        mut type_symbol = -1;
+        if self.is_ident(base) {
+            type_symbol = self.lookup_ident(scope, base);
+        }
+        is_static = type_symbol >= 0 && self.symbols[type_symbol].is_type;
+
+        if !is_static && (!self.check_expr(scope, base, type.UNKNOWN) || !self.auto_deref(base)) {
+            return FAIL;
+        }
+
+        // Stack.new() on a generic Stack takes its types from where the result goes
+        mut owner = self.ty(base);
+        if is_static {
+            owner = self.symbols[type_symbol].ty;
+        }
+        if is_static && self.symbols[type_symbol].generic >= 0 {
+            owner = self.expected_instance(type_symbol, expected, self.tree.expr_at[base]);
+            if owner == FAIL {
+                return FAIL;
+            }
+        }
+        k = self.kind(owner);
+        if !is_static && k == type.Kind.Enum && self.generic_of(owner) != type.Generic.NoGeneric {
+            if self.check_helper(scope, call, owner) {
+                return DONE;
+            }
+            return FAIL;
+        }
+        if !is_static && k == type.Kind.Vec {
+            if self.check_vec_method(scope, call, owner) {
+                return DONE;
+            }
+            return FAIL;
+        }
+        if !is_static && k == type.Kind.Map {
+            if self.check_map_method(scope, call, owner) {
+                return DONE;
+            }
+            return FAIL;
+        }
+
+        // a str has the String methods that only read
+        is_text = !is_static && owner == type.STR;
+        has_methods = k == type.Kind.Struct || k == type.Kind.Enum || owner == type.STRING || is_text;
+        mut method = -1;
+        if has_methods {
+            if is_text {
+                method = self.find_method_for(type.STRING, name);
+            } else {
+                method = self.find_method_for(owner, name);
+            }
+        }
+        if self.had_error {
+            return FAIL;
+        }
+        if method >= 0 && is_text && (!self.symbols[method].has_self || self.symbols[method].self_mutable) {
+            method = -1;
+        }
+        if method < 0 {
+            self.fail_tok(name, f2("no method '", self.text(name), "' in ", self.tname(owner), ""));
+            return FAIL;
+        }
+        if is_static && self.symbols[method].has_self {
+            self.fail_tok(name, f2("method '", self.text(name), "' needs a ", self.tname(owner), " value to call it on"));
+            return FAIL;
+        }
+        if !is_static && !self.symbols[method].has_self {
+            self.fail_tok(name, f3("method '", self.text(name), "' has no self, call it as ", self.tname(owner), ".",
+                                   self.text(name), ""));
+            return FAIL;
+        }
+
+        // a mut self method changes the receiver, so it has to be a mutable place. a plain self takes it
+        self_mutable = self.symbols[method].self_mutable;
+        if self_mutable && !self.check_place(scope, base, PLACE_METHOD) {
+            return FAIL;
+        }
+        // runtime methods and &self only read the receiver, so it stays where it is
+        reads = self.symbols[method].decl < 0 || self.symbols[method].self_ref;
+        if !is_static && !self_mutable && reads && !self.not_owned_temp(base) {
+            return FAIL;
+        }
+        if !is_static && !self_mutable && !reads && !self.take(scope, base) {
+            return FAIL;
+        }
+        self.notes[callee].ty = type.FUNC;
+        return method;
+    }
+
+    // e is the argument, a reference to text is looked through
+    func check_text(mut self, scope: int, e: int, expected: int) -> bool {
+        if !self.check_expr(scope, e, expected) {
+            return false;
+        }
+        t = self.ty(e);
+        if self.kind(t) == type.Kind.Ref && (self.elem(t) == type.STR || self.elem(t) == type.STRING) {
+            self.auto_deref(e);
+        }
+        // a fresh String is dropped right after the call, lowering takes care of it
+        if self.ty(e) == type.STRING {
+            return true;
+        }
+        if expected != type.UNKNOWN && self.ty(e) != expected {
+            return self.fail_expr(e, f2("expected ", self.tname(expected), ", found ", self.tname(self.ty(e)), ""));
+        }
+        return self.ty(e) == type.STR || self.take(scope, e);
+    }
+
+    // the variable a place lives in, -1 for anything else
+    func place_root(&self, e: int) -> int {
+        match self.tree.exprs[e] {
+            ast.Expr.Ident(t) => {
+                if self.notes[e].is_variant {
+                    return -1;
+                }
+                return e;
+            }
+            ast.Expr.Field(base, name) => {
+                if self.notes[e].is_variant {
+                    return -1;
+                }
+                return self.place_root(base);
+            }
+            ast.Expr.Index(base, index) => {
+                return self.place_root(base);
+            }
+            ast.Expr.Deref(operand) => {
+                return self.place_root(operand);
+            }
+            _ => {
+                return -1;
+            }
+        }
+    }
+
+    // a receiver that is not moved is looked at for the whole call, like a & argument
+    func use_of(&self, scope: int, arg: int, is_receiver: bool, receiver_mut: bool) -> Use {
+        mut root = -1;
+        mut kind = USE_SHARED;
+        mut is_ref = false;
+        mut ref_mut = false;
+        mut operand = -1;
+        match self.tree.exprs[arg] {
+            ast.Expr.Ref(m, o) => {
+                is_ref = true;
+                ref_mut = m;
+                operand = o;
+            }
+            _ => {}
+        }
+        moves = self.notes[arg].is_move;
+        if is_receiver && receiver_mut {
+            root = self.place_root(arg);
+            kind = USE_MUT;
+        } else if is_ref {
+            root = self.place_root(operand);
+            if ref_mut {
+                kind = USE_MUT;
+            }
+        } else if moves {
+            root = self.place_root(arg);
+            kind = USE_MOVE;
+        } else if is_receiver {
+            root = self.place_root(arg);
+        }
+        mut sym = -1;
+        if root >= 0 {
+            sym = self.lookup(scope, self.ident_tok(root));
+        }
+        return Use { root: sym, kind: kind, at: arg };
+    }
+
+    // references live for one call, so two uses of the same variable in it are the only way they can clash
+    func check_borrows(mut self, scope: int, e: int, receiver_mut: bool) -> bool {
+        callee = self.call_callee(e);
+        mut uses: Vec[Use] = Vec.new();
+        if self.field_parts(callee) >= 0 && self.ty(callee) == type.FUNC {
+            uses.push(self.use_of(scope, self.field_parts(callee), true, receiver_mut));
+        }
+        args = self.call_args(e);
+        for i in 0..len(args) {
+            uses.push(self.use_of(scope, args[i], false, false));
+        }
+        for i in 0..len(uses) {
+            for j in i + 1..len(uses) {
+                a = uses[i];
+                b = uses[j];
+                if a.root >= 0 && a.root == b.root && !(a.kind == USE_SHARED && b.kind == USE_SHARED) {
+                    name = self.text(self.symbols[a.root].name);
+                    if a.kind == USE_MOVE || b.kind == USE_MOVE {
+                        return self.fail_expr(b.at, f1("cannot move '", name, "' while it is borrowed"));
+                    }
+                    if a.kind == USE_MUT && b.kind == USE_MUT {
+                        return self.fail_expr(b.at, f1("cannot borrow '", name, "' as mutable more than once in a call"));
+                    }
+                    return self.fail_expr(b.at, f1("cannot borrow '", name, "' as mutable while it is also borrowed"));
+                }
+            }
+        }
+        return true;
+    }
+
+    // the values were checked before their types were known, so moving them out happens here
+    func expect_checked(mut self, scope: int, value: int, expected: int) -> bool {
+        t = self.ty(value);
+        if t != expected && t != type.UNKNOWN {
+            return self.fail_expr(value, f2("expected ", self.tname(expected), ", found ", self.tname(t), ""));
+        }
+        return self.take(scope, value);
+    }
+
+    // the type parameters come from the expected result and the arguments, each argument is checked once
+    func check_generic_call(mut self, scope: int, e: int, expected: int, origin: int) -> bool {
+        f = self.func_of(origin);
+        count = self.tree.funcs[f].type_param_count;
+        params = self.tree.funcs[f].type_params;
+        args = self.call_args(e);
+        if len(args) != self.tree.funcs[f].param_count {
+            return self.fail_expr(e, f2("expected ", to_string(self.tree.funcs[f].param_count), " arguments, got ",
+                                        to_string(len(args)), ""));
+        }
+
+        mut found: Vec[int] = Vec.new();
+        for i in 0..count {
+            found.push(type.UNKNOWN);
+        }
+        // a clash with the expected type is reported later as a plain mismatch, so this one stays quiet
+        ret = self.tree.funcs[f].ret;
+        if ret >= 0 && expected != type.UNKNOWN {
+            mut guess: Vec[int] = Vec.new();
+            for i in 0..count {
+                guess.push(type.UNKNOWN);
+            }
+            had = self.had_error;
+            errors = len(self.errors);
+            module = self.module;
+            if self.unify(ret, expected, params, count, &mut guess, e) {
+                found = guess;
+            }
+            while len(self.errors) > errors {
+                self.errors.pop();
+            }
+            self.had_error = had;
+            self.module = module;
+        }
+
+        for i in 0..len(args) {
+            pattern = self.list(self.tree.funcs[f].params + 2 * i + 1);
+            hint = self.pattern_hint(origin, pattern, params, count, &found);
+            if hint == FAIL || !self.check_expr(scope, args[i], hint) ||
+               !self.unify(pattern, self.ty(args[i]), params, count, &mut found, args[i]) {
+                return false;
+            }
+        }
+
+        if !self.all_inferred(e, params, count, &found) {
+            return false;
+        }
+        instance = self.instance_func(origin, &found, type.UNKNOWN, params);
+        if instance < 0 {
+            return false;
+        }
+        sym = self.instances[instance].sym;
+        for i in 0..len(args) {
+            if !self.expect_checked(scope, args[i], self.pool[self.symbols[sym].params + i]) {
+                return false;
+            }
+        }
+        if !self.check_borrows(scope, e, false) {
+            return false;
+        }
+        self.notes[self.call_callee(e)].ty = type.FUNC;
+        self.notes[e].ty = self.symbols[sym].return_type;
+        return true;
+    }
+
+    // a String or a str parameter handed to a user function's str, settled once every body is checked
+    func lend(mut self, scope: int, arg: int, param: int) -> bool {
+        mut by = -1;
+        if self.is_ident(arg) && self.ty(arg) == type.STR && !self.notes[arg].is_variant {
+            found = self.lookup_ident(scope, arg);
+            if found < 0 || self.symbols[found].kept < 0 {
+                return true;
+            }
+            by = self.symbols[found].kept;
+        } else if self.ty(arg) != type.STRING {
+            return true;
+        }
+        at = self.tree.expr_at[arg];
+        self.lends.push(Lend { param: param, by: by, line: self.tok_line(at), column: self.tok_column(at),
+                               module: self.module });
+        return true;
+    }
+
+    // a function that hands its str on to one that keeps it keeps it too, then every lent String is checked
+    func check_lends(mut self) -> bool {
+        mut changed = true;
+        while changed {
+            changed = false;
+            for i in 0..len(self.lends) {
+                by = self.lends[i].by;
+                if by >= 0 && self.kept[self.lends[i].param] && !self.kept[by] {
+                    self.kept[by] = true;
+                    changed = true;
+                }
+            }
+        }
+
+        mut ok = true;
+        for i in 0..len(self.lends) {
+            if self.lends[i].by < 0 && self.kept[self.lends[i].param] {
+                name = self.list(self.lends[i].param);
+                self.module = self.lends[i].module;
+                self.had_error = false;
+                self.fail_at(self.lends[i].line, self.lends[i].column,
+                             f1("'", self.text(name), "' is kept by the function, pass a str or make it take String"));
+                ok = false;
+            }
+        }
+        self.had_error = !ok;
+        return ok;
+    }
+}
+
+impl Sema {
+    func check_call(mut self, scope: int, e: int, expected: int) -> bool {
+        callee = self.call_callee(e);
+        args = self.call_args(e);
+
+        // i32(x) and the other sized names convert like int(x), they are only names so the parser sees a call
+        callee_name = self.ident_tok(callee);
+        if callee_name >= 0 && self.notes[callee].module_tok < 0 && self.lookup(scope, callee_name) < 0 &&
+           type.from_word(self.tree.toks[callee_name].text) != type.UNKNOWN && len(args) == 1 {
+            self.tree.exprs[e] = ast.Expr.Cast(callee_name, args[0]);
+            return self.check_cast(scope, e, callee_name, args[0]);
+        }
+
+        mut sym = -1;
+        if callee_name >= 0 {
+            sym = self.lookup_ident(scope, callee);
+        }
+
+        // Some, Ok and Err are builtin variants unless the program has its own
+        if callee_name >= 0 && sym < 0 {
+            if self.is_word(callee_name, "Some") || self.is_word(callee_name, "Ok") || self.is_word(callee_name, "Err") {
+                return self.check_builtin_variant(scope, e, expected);
+            }
+        }
+
+        // Vec.new(), Vec.from(...) and Map.new() unless the program has its own Vec or Map
+        static_base = self.field_parts(callee);
+        mut builtin_base = false;
+        if static_base >= 0 && self.is_ident(static_base) {
+            builtin_base = self.lookup_ident(scope, static_base) < 0;
+        }
+        if builtin_base && self.is_word(self.ident_tok(static_base), "Vec") {
+            return self.check_vec_static(scope, e, expected);
+        }
+        if builtin_base && self.is_word(self.ident_tok(static_base), "Map") {
+            name = self.field_name(callee);
+            if !self.is_word(name, "new") || len(args) != 0 || self.kind(expected) != type.Kind.Map {
+                if self.is_word(name, "new") && len(args) == 0 {
+                    return self.fail_expr(e, String.from("cannot infer the type of Map.new(), write the Map type out"));
+                }
+                return self.fail_expr(e, String.from("Map only has new()"));
+            }
+            self.notes[callee].ty = type.FUNC;
+            self.notes[e].ty = expected;
+            return true;
+        }
+
+        mut enum_type = -1;
+        if static_base >= 0 {
+            enum_type = self.enum_symbol(scope, static_base);
+        }
+        if enum_type >= 0 && self.symbols[enum_type].generic < 0 &&
+           self.find_variant(self.symbols[enum_type].ty, self.field_name(callee)) >= 0 {
+            return self.check_variant_call(scope, e, self.symbols[enum_type].ty, false);
+        }
+
+        // Tree.Node(1, leaf) finds its types in the values unless the expected type already says
+        mut variant = -1;
+        if enum_type >= 0 && self.symbols[enum_type].generic >= 0 {
+            variant = self.template_variant(self.symbols[enum_type].generic, self.field_name(callee));
+        }
+        if variant >= 0 {
+            origin = self.symbols[enum_type].generic;
+            if self.origin_of(expected) >= 0 && self.origin_of(expected) == origin {
+                return self.check_variant_call(scope, e, expected, false);
+            }
+            vname = self.tree.variants[variant].name;
+            vcount = self.tree.variants[variant].count;
+            if len(args) != vcount {
+                return self.fail_expr(e, f3("variant '", self.text(vname), "' takes ", to_string(vcount), " values, got ",
+                                            to_string(len(args)), ""));
+            }
+            mut patterns: Vec[int] = Vec.new();
+            for i in 0..vcount {
+                patterns.push(self.list(self.tree.variants[variant].types + i));
+            }
+            t = self.infer_from_values(scope, &args, &patterns, origin, e);
+            return t != FAIL && self.check_variant_call(scope, e, t, true);
+        }
+
+        if static_base >= 0 {
+            sym = self.check_method_callee(scope, e, expected);
+            if sym == FAIL {
+                return false;
+            }
+            if sym == DONE {
+                return true;
+            }
+        } else if sym >= 0 && self.symbols[sym].ty == type.FUNC && self.symbols[sym].generic >= 0 {
+            return self.check_generic_call(scope, e, expected, self.symbols[sym].generic);
+        } else if sym >= 0 && self.symbols[sym].ty == type.FUNC {
+            self.notes[callee].ty = type.FUNC;
+        } else {
+            if !self.check_expr(scope, callee, type.UNKNOWN) {
+                return false;
+            }
+            return self.fail_expr(callee, String.from("only functions can be called"));
+        }
+
+        s = self.symbols[sym];
+        // anything print can show, a String is only read
+        if s.is_to_string {
+            if len(args) != 1 {
+                return self.fail_expr(e, f1("expected 1 arguments, got ", to_string(len(args)), ""));
+            }
+            if !self.check_text(scope, args[0], type.UNKNOWN) {
+                return false;
+            }
+            t = self.ty(args[0]);
+            if self.kind(t) != type.Kind.Basic || t == type.VOID || t == type.FUNC {
+                return self.fail_expr(args[0], f1("cannot turn ", self.tname(t), " into a string"));
+            }
+            self.notes[e].ty = type.STRING;
+            return true;
+        }
+
+        if s.is_math {
+            mut wanted = 2;
+            if self.is_word(callee_name, "abs") {
+                wanted = 1;
+            }
+            if len(args) != wanted {
+                return self.fail_expr(e, f2("expected ", to_string(wanted), " arguments, got ", to_string(len(args)), ""));
+            }
+            // the first argument picks the type, so min(x, 1) makes the 1 whatever x is
+            first = args[0];
+            mut hint = type.UNKNOWN;
+            if is_numeric(expected) {
+                hint = expected;
+            }
+            if !self.check_value(scope, first, hint) {
+                return false;
+            }
+            if !is_numeric(self.ty(first)) {
+                return self.fail_expr(first, f1("expected a number, found ", self.tname(self.ty(first)), ""));
+            }
+            if wanted == 2 && !self.check_value(scope, args[1], self.ty(first)) {
+                return false;
+            }
+            self.notes[e].ty = self.ty(first);
+            return true;
+        }
+
+        if s.is_box {
+            if len(args) != 1 {
+                return self.fail_expr(e, f1("expected 1 arguments, got ", to_string(len(args)), ""));
+            }
+            arg = args[0];
+            mut hint = type.UNKNOWN;
+            if self.kind(expected) == type.Kind.Box {
+                hint = self.elem(expected);
+            }
+            if !self.check_value(scope, arg, hint) {
+                return false;
+            }
+            if self.ty(arg) == type.VOID {
+                return self.fail_expr(arg, String.from("cannot box a void value"));
+            }
+            if !self.not_kept_ref(arg) {
+                return false;
+            }
+            self.notes[e].ty = self.types.box_of(self.ty(arg));
+            return true;
+        }
+
+        // is_null(p) takes a pointer to anything
+        if s.decl < 0 && callee_name >= 0 && self.is_word(callee_name, "is_null") {
+            if len(args) != 1 {
+                return self.fail_expr(e, f1("expected 1 arguments, got ", to_string(len(args)), ""));
+            }
+            if !self.check_value(scope, args[0], type.UNKNOWN) {
+                return false;
+            }
+            if self.kind(self.ty(args[0])) != type.Kind.Ptr {
+                return self.fail_expr(args[0], f1("expected a pointer, found ", self.tname(self.ty(args[0])), ""));
+            }
+            self.notes[e].ty = type.BOOL;
+            return true;
+        }
+
+        if s.is_len {
+            if len(args) != 1 {
+                return self.fail_expr(e, f1("expected 1 arguments, got ", to_string(len(args)), ""));
+            }
+            arg = args[0];
+            if !self.check_expr(scope, arg, type.UNKNOWN) || !self.not_owned_temp(arg) || !self.auto_deref(arg) {
+                return false;
+            }
+            t = self.ty(arg);
+            k = self.kind(t);
+            if !self.is_sequence(t) && t != type.STR && t != type.STRING && k != type.Kind.Vec && k != type.Kind.Map {
+                return self.fail_expr(arg, f1("len needs an array, slice, Vec, Map or string, found ", self.tname(t), ""));
+            }
+            self.notes[e].ty = type.INT;
+            return true;
+        }
+
+        if !s.is_variadic && len(args) != s.param_count {
+            return self.fail_expr(e, f2("expected ", to_string(s.param_count), " arguments, got ", to_string(len(args)), ""));
+        }
+
+        for i in 0..len(args) {
+            arg = args[i];
+            mut expected_arg = type.UNKNOWN;
+            if !s.is_variadic {
+                expected_arg = self.pool[s.params + i];
+            }
+            // builtins never keep what they read, so a String given for text is lent, not moved
+            reads_text = s.is_variadic || expected_arg == type.STR;
+            if reads_text {
+                if !self.check_text(scope, arg, expected_arg) {
+                    return false;
+                }
+            } else if !self.check_value(scope, arg, expected_arg) {
+                return false;
+            }
+            if s.decl >= 0 && expected_arg == type.STR {
+                f = self.func_of(s.decl);
+                if !self.lend(scope, arg, self.tree.funcs[f].params + 2 * i) {
+                    return false;
+                }
+            }
+            // print shows what a reference points at
+            if s.is_variadic && self.kind(self.ty(arg)) == type.Kind.Ref {
+                self.auto_deref(arg);
+            }
+            if self.ty(arg) == type.VOID {
+                return self.fail_expr(arg, String.from("cannot pass void value"));
+            }
+            // print is the only variadic builtin and only knows the basic types
+            if s.is_variadic && self.kind(self.ty(arg)) != type.Kind.Basic {
+                return self.fail_expr(arg, f1("cannot print ", self.tname(self.ty(arg)), ""));
+            }
+        }
+
+        if !self.check_borrows(scope, e, s.self_mutable) {
+            return false;
+        }
+        self.notes[e].ty = s.return_type;
+        return true;
+    }
+
+    func convertible(&self, from: int, to: int) -> bool {
+        if from == to {
+            return true;
+        }
+        // an int to char conversion is checked when the program runs
+        if to == type.CHAR {
+            return type.is_integer(from);
+        }
+        from_ok = is_numeric(from) || from == type.BOOL || from == type.CHAR;
+        return from_ok && is_numeric(to);
+    }
+
+    func check_cast(mut self, scope: int, e: int, target_tok: int, value: int) -> bool {
+        target = self.resolve_name(scope, target_tok);
+        if target == FAIL {
+            return false;
+        }
+        if !self.check_expr(scope, value, type.UNKNOWN) {
+            return false;
+        }
+        if !self.convertible(self.ty(value), target) {
+            return self.fail_expr(e, f2("cannot convert ", self.tname(self.ty(value)), " to ", self.tname(target), ""));
+        }
+        self.notes[e].ty = target;
+        return true;
+    }
+
+    // the expected array type tells literals inside what to become, like [0; 4] for [uint; 4]
+    func check_array(mut self, scope: int, e: int, items: &Vec[int], repeat: int, expected: int) -> bool {
+        hint = self.kind(expected) == type.Kind.Array;
+        mut elem = type.UNKNOWN;
+        if hint {
+            elem = self.elem(expected);
+        }
+        if len(items) == 0 && !hint {
+            return self.fail_expr(e, String.from("cannot infer the type of an empty array"));
+        }
+        for i in 0..len(items) {
+            item = items[i];
+            if !self.check_value(scope, item, elem) {
+                return false;
+            }
+            if self.ty(item) == type.VOID {
+                return self.fail_expr(item, String.from("cannot put a void value in an array"));
+            }
+            elem = self.ty(item);
+        }
+        mut length = len(items);
+        if repeat >= 0 {
+            length = self.array_length(repeat);
+            if length == FAIL {
+                return false;
+            }
+        }
+        self.notes[e].ty = self.types.array(elem, length);
+        return true;
+    }
+
+    // an index or a slice bound
+    func check_position(mut self, scope: int, index: int) -> bool {
+        if !self.check_expr(scope, index, type.INT) {
+            return false;
+        }
+        t = self.ty(index);
+        if t != type.INT && t != type.UINT {
+            return self.fail_expr(index, f1("index must be int or uint, found ", self.tname(t), ""));
+        }
+        return true;
+    }
+
+    // a place already checked its base on the way down, so it skips that here
+    func check_index(mut self, scope: int, e: int, base: int, index: int, base_checked: bool) -> bool {
+        if !base_checked && !self.check_expr(scope, base, type.UNKNOWN) {
+            return false;
+        }
+        if !self.not_owned_temp(base) || !self.auto_deref(base) {
+            return false;
+        }
+        t = self.ty(base);
+        // m[key] is the value for key and panics when there is none
+        if self.kind(t) == type.Kind.Map {
+            if !self.check_map_key(scope, index, self.types.infos[self.at(t)].key) {
+                return false;
+            }
+            self.notes[e].ty = self.elem(t);
+            return true;
+        }
+        if !self.is_sequence(t) && self.kind(t) != type.Kind.Vec {
+            return self.fail_expr(e, f1("cannot index ", self.tname(t), ""));
+        }
+        if !self.check_position(scope, index) {
+            return false;
+        }
+        self.notes[e].ty = self.elem(t);
+        return true;
+    }
+
+    func check_slice(mut self, scope: int, e: int, base: int, start: int, end: int) -> bool {
+        if !self.check_expr(scope, base, type.UNKNOWN) || !self.not_owned_temp(base) || !self.auto_deref(base) {
+            return false;
+        }
+        t = self.ty(base);
+        if !self.is_sequence(t) {
+            return self.fail_expr(e, f1("cannot slice ", self.tname(t), ""));
+        }
+
+        // a box can be replaced and a vec can grow, a slice into either would point at freed memory
+        mut step = base;
+        while step >= 0 {
+            mut next = -1;
+            match self.tree.exprs[step] {
+                ast.Expr.Index(b, i) => {
+                    if self.kind(self.ty(b)) == type.Kind.Vec {
+                        return self.fail_expr(e, String.from("cannot slice inside a Box or Vec, it may move or be freed"));
+                    }
+                    next = b;
+                }
+                ast.Expr.Deref(o) => {
+                    if self.kind(self.ty(o)) == type.Kind.Box {
+                        return self.fail_expr(e, String.from("cannot slice inside a Box or Vec, it may move or be freed"));
+                    }
+                    next = o;
+                }
+                ast.Expr.Field(b, name) => {
+                    next = b;
+                }
+                _ => {}
+            }
+            step = next;
+        }
+
+        if (start >= 0 && !self.check_position(scope, start)) || (end >= 0 && !self.check_position(scope, end)) {
+            return false;
+        }
+        self.notes[e].ty = self.types.slice(self.elem(t));
+        return true;
+    }
+
+    func find_field(&self, t: int, name: int) -> int {
+        a = self.at(t);
+        for i in 0..len(self.types.infos[a].field_names) {
+            if self.types.infos[a].field_names[i] == self.tree.toks[name].text {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    // Pair { a: 1, b: "x" } finds its types in the field values unless the expected type already says
+    func generic_literal_type(mut self, scope: int, e: int, sym: int, start: int, count: int) -> int {
+        origin = self.symbols[sym].generic;
+        mut values: Vec[int] = Vec.new();
+        mut patterns: Vec[int] = Vec.new();
+        mut fields = 0;
+        mut field_count = 0;
+        match self.tree.stmts[origin] {
+            ast.Stmt.Struct(is_pub, name, tp, tp_count, s, c) => {
+                fields = s;
+                field_count = c;
+            }
+            _ => {}
+        }
+        for i in 0..count {
+            field = self.list(start + 2 * i);
+            values.push(self.list(start + 2 * i + 1));
+            mut pattern = -1;
+            for f in 0..field_count {
+                if self.same(self.list(fields + 2 * f), field) {
+                    pattern = self.list(fields + 2 * f + 1);
+                }
+            }
+            if pattern < 0 {
+                self.fail_tok(field, f2("no field '", self.text(field), "' in ", self.text(self.symbols[sym].name), ""));
+                return FAIL;
+            }
+            patterns.push(pattern);
+        }
+        return self.infer_from_values(scope, &values, &patterns, origin, e);
+    }
+
+    func check_struct_literal(mut self, scope: int, e: int, module: int, name: int, start: int, count: int,
+                              expected: int) -> bool {
+        mut sym = -1;
+        if module >= 0 {
+            sym = self.lookup_in(module, name);
+            if sym < 0 {
+                return false;
+            }
+        } else {
+            sym = self.lookup(scope, name);
+        }
+        is_template = sym >= 0 && self.symbols[sym].is_type && self.symbols[sym].generic >= 0 &&
+                      self.is_struct_decl(self.symbols[sym].generic);
+        if sym < 0 || !self.symbols[sym].is_type ||
+           (!is_template && self.kind(self.symbols[sym].ty) != type.Kind.Struct) {
+            return self.fail_tok(name, f1("unknown struct '", self.text(name), "'"));
+        }
+
+        mut t = self.symbols[sym].ty;
+        mut prechecked = false;
+        if is_template {
+            if self.origin_of(expected) >= 0 && self.origin_of(expected) == self.symbols[sym].generic {
+                t = expected;
+            } else {
+                t = self.generic_literal_type(scope, e, sym, start, count);
+                prechecked = true;
+                if t == FAIL {
+                    return false;
+                }
+            }
+        }
+
+        mut indexes: Vec[int] = Vec.new();
+        for i in 0..count {
+            field = self.list(start + 2 * i);
+            value = self.list(start + 2 * i + 1);
+            index = self.find_field(t, field);
+            if index < 0 {
+                return self.fail_tok(field, f2("no field '", self.text(field), "' in ", self.tname(t), ""));
+            }
+            for j in 0..i {
+                if indexes[j] == index {
+                    return self.fail_tok(field, f1("field '", self.text(field), "' is given twice"));
+                }
+            }
+            indexes.push(index);
+            field_type = self.types.field_type(t, index);
+            if prechecked {
+                if !self.expect_checked(scope, value, field_type) {
+                    return false;
+                }
+            } else if !self.check_value(scope, value, field_type) {
+                return false;
+            }
+        }
+
+        // every field was found once, so a short count means some are missing
+        field_count = self.types.field_count(t);
+        if count < field_count {
+            for f in 0..field_count {
+                mut given = false;
+                for i in 0..count {
+                    given = given || indexes[i] == f;
+                }
+                if !given {
+                    return self.fail_expr(e, f2("missing field '", self.types.infos[self.at(t)].field_names[f], "' in ",
+                                                self.tname(t), ""));
+                }
+            }
+        }
+        self.notes[e].ty = t;
+        return true;
+    }
+
+    // like check_index, a place already checked its base
+    func check_field(mut self, scope: int, e: int, base_checked: bool, expected: int) -> bool {
+        base = self.field_parts(e);
+        name = self.field_name(e);
+
+        // Shape.Empty is a variant without values
+        mut enum_type = -1;
+        if !base_checked {
+            enum_type = self.enum_symbol(scope, base);
+        }
+        if enum_type >= 0 {
+            mut t = self.symbols[enum_type].ty;
+            if self.symbols[enum_type].generic >= 0 {
+                t = self.expected_instance(enum_type, expected, self.tree.expr_at[e]);
+                if t == FAIL {
+                    return false;
+                }
+            }
+            v = self.check_variant_name(t, name);
+            if v < 0 {
+                return false;
+            }
+            size = self.types.infos[self.at(t)].variant_sizes[v];
+            if size > 0 {
+                ename = self.text(self.symbols[enum_type].name);
+                return self.fail_tok(name, f3("variant '", self.text(name), "' takes ", to_string(size), " values, use ",
+                                              ename, f1(".", self.text(name), "(...)")));
+            }
+            self.notes[e].is_variant = true;
+            self.notes[e].ty = t;
+            return true;
+        }
+
+        if !base_checked && !self.check_expr(scope, base, type.UNKNOWN) {
+            return false;
+        }
+        if !self.not_owned_temp(base) || !self.auto_deref(base) {
+            return false;
+        }
+        t = self.ty(base);
+        if self.kind(t) != type.Kind.Struct {
+            return self.fail_tok(name, f1("", self.tname(t), " has no fields"));
+        }
+        index = self.find_field(t, name);
+        if index < 0 {
+            return self.fail_tok(name, f2("no field '", self.text(name), "' in ", self.tname(t), ""));
+        }
+        self.notes[e].ty = self.types.field_type(t, index);
+        return true;
+    }
+
+    func check_deref(mut self, scope: int, e: int, operand: int, operand_checked: bool) -> bool {
+        if !operand_checked && !self.check_expr(scope, operand, type.UNKNOWN) {
+            return false;
+        }
+        if !self.not_owned_temp(operand) {
+            return false;
+        }
+        t = self.ty(operand);
+        if self.kind(t) != type.Kind.Box && self.kind(t) != type.Kind.Ref {
+            return self.fail_expr(e, f1("cannot dereference ", self.tname(t), ""));
+        }
+        self.notes[e].ty = self.elem(t);
+        return true;
+    }
+
+    func check_ident(mut self, scope: int, e: int, name: int, expected: int) -> bool {
+        sym = self.lookup_ident(scope, e);
+        if sym < 0 && self.notes[e].module_tok >= 0 {
+            return false;
+        }
+        if sym < 0 && self.is_word(name, "None") {
+            if !self.is_generic(expected, type.Generic.Option) {
+                return self.fail_tok(name, String.from("cannot infer the type of None, write the Option type out"));
+            }
+            self.notes[e].is_variant = true;
+            self.notes[e].ty = expected;
+            return true;
+        }
+        if sym < 0 {
+            return self.fail_tok(name, f1("undefined name '", self.text(name), "'"));
+        }
+        if self.symbols[sym].ty == type.FUNC {
+            return self.fail_tok(name, f1("function '", self.text(name), "' is not a value"));
+        }
+        if self.symbols[sym].is_type {
+            return self.fail_tok(name, f1("'", self.text(name), "' is a type, not a value"));
+        }
+        if self.symbols[sym].moved {
+            return self.fail_tok(name, f1("use of moved value '", self.text(name), "'"));
+        }
+        if self.defer_depth > 0 {
+            self.symbols[sym].deferred = true;
+        }
+        self.notes[e].ty = self.symbols[sym].ty;
+        return true;
+    }
+
+    // expected is only a hint for integer literals, callers compare the result
+    func check_expr(mut self, scope: int, e: int, expected: int) -> bool {
+        // module.f(), module.T.new() and module.E.A, the parts that are looked at before they are checked
+        self.qualify(e);
+        mut inner = e;
+        callee = self.call_callee(e);
+        if callee >= 0 {
+            inner = callee;
+        }
+        self.qualify(inner);
+        if self.field_parts(inner) >= 0 {
+            self.qualify(self.field_parts(inner));
+        }
+
+        match self.tree.exprs[e] {
+            ast.Expr.Literal(t) => {
+                k = self.tree.toks[t].kind;
+                if k == token.Kind.Integer {
+                    return self.check_int_literal(e, expected, false);
+                }
+                if k == token.Kind.Float {
+                    if expected == type.F32 {
+                        self.notes[e].ty = type.F32;
+                    } else {
+                        self.notes[e].ty = type.FLOAT;
+                    }
+                } else if k == token.Kind.String {
+                    self.notes[e].ty = type.STR;
+                } else if k == token.Kind.Char {
+                    self.notes[e].ty = type.CHAR;
+                } else {
+                    self.notes[e].ty = type.BOOL;
+                }
+                return true;
+            }
+            ast.Expr.Ident(name) => {
+                return self.check_ident(scope, e, name, expected);
+            }
+            ast.Expr.Unary(op, operand) => {
+                return self.check_unary(scope, e, op, operand, expected);
+            }
+            ast.Expr.Binary(op, left, right) => {
+                return self.check_binary(scope, e, op, left, right, expected);
+            }
+            ast.Expr.Call(c, start, count) => {
+                return self.check_call(scope, e, expected);
+            }
+            ast.Expr.Cast(t, value) => {
+                return self.check_cast(scope, e, t, value);
+            }
+            ast.Expr.Array(start, count) => {
+                mut items: Vec[int] = Vec.new();
+                for i in 0..count {
+                    items.push(self.list(start + i));
+                }
+                return self.check_array(scope, e, &items, -1, expected);
+            }
+            ast.Expr.Repeat(value, count) => {
+                mut items: Vec[int] = Vec.new();
+                items.push(value);
+                return self.check_array(scope, e, &items, count, expected);
+            }
+            ast.Expr.Index(base, index) => {
+                return self.check_index(scope, e, base, index, false);
+            }
+            ast.Expr.Slice(base, start, end) => {
+                return self.check_slice(scope, e, base, start, end);
+            }
+            ast.Expr.Struct(module, name, start, count) => {
+                return self.check_struct_literal(scope, e, module, name, start, count, expected);
+            }
+            ast.Expr.Field(base, name) => {
+                return self.check_field(scope, e, false, expected);
+            }
+            ast.Expr.Deref(operand) => {
+                return self.check_deref(scope, e, operand, false);
+            }
+            ast.Expr.Ref(is_mut, operand) => {
+                return self.check_ref(scope, e, is_mut, operand);
+            }
+        }
+    }
+
+    // the variable named by ident is moved away, or the reason it cannot be
+    func move_variable(mut self, scope: int, ident: int) -> bool {
+        sym = self.lookup_ident(scope, ident);
+        name = self.ident_tok(ident);
+        if self.symbols[sym].is_global {
+            return self.fail_tok(name, f1("cannot move out of global '", self.text(name), "'"));
+        }
+        if self.symbols[sym].lent {
+            return self.fail_tok(name, f1("cannot move out of '", self.text(name), "', it belongs to the caller"));
+        }
+        if self.defer_depth > 0 {
+            return self.fail_tok(name, f1("cannot move '", self.text(name), "' inside a defer"));
+        }
+        if self.symbols[sym].deferred {
+            return self.fail_tok(name, f1("cannot move '", self.text(name), "', a defer still uses it"));
+        }
+        self.symbols[sym].moved = true;
+        return true;
+    }
+
+    // a variable holding an owned value can only be used again after it is assigned again
+    func take(mut self, scope: int, value: int) -> bool {
+        // a str parameter that goes anywhere is kept by the function
+        if self.is_ident(value) && self.ty(value) == type.STR && !self.notes[value].is_variant {
+            sym = self.lookup_ident(scope, value);
+            if sym >= 0 && self.symbols[sym].kept >= 0 {
+                self.kept[self.symbols[sym].kept] = true;
+            }
+        }
+        if !self.types.owned(self.ty(value)) {
+            return true;
+        }
+
+        match self.tree.exprs[value] {
+            ast.Expr.Ident(t) => {
+                if self.notes[value].is_variant {
+                    return true;
+                }
+                self.notes[value].is_move = true;
+                return self.move_variable(scope, value);
+            }
+            // these make a fresh value that nobody else owns
+            ast.Expr.Call(c, start, count) => {
+                return true;
+            }
+            ast.Expr.Struct(module, name, start, count) => {
+                return true;
+            }
+            ast.Expr.Array(start, count) => {
+                return true;
+            }
+            ast.Expr.Repeat(v, count) => {
+                return true;
+            }
+            // a field of a variable takes the whole variable, the other fields are dropped right there
+            ast.Expr.Field(base, name) => {
+                if self.notes[value].is_variant {
+                    return true;
+                }
+                mut root = value;
+                while self.field_parts(root) >= 0 && !self.notes[root].is_variant &&
+                      self.kind(self.ty(self.field_parts(root))) == type.Kind.Struct {
+                    root = self.field_parts(root);
+                }
+                if root != value && self.is_ident(root) && !self.notes[root].is_variant {
+                    self.notes[value].is_move = true;
+                    return self.move_variable(scope, root);
+                }
+            }
+            // x? already took x
+            ast.Expr.Unary(op, operand) => {
+                if op == token.Kind.Question {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        // shortcut: moving out of a field, element or box would leave a hole behind, so it is not allowed yet
+        return self.fail_expr(value, f1("cannot move ", self.tname(self.ty(value)), " out of here, it owns memory"));
+    }
+
+    // arrays and options can be built around a reference, structs never hold one
+    func holds_ref(&self, t: int) -> bool {
+        if !self.types.is_compound(t) {
+            return false;
+        }
+        a = self.at(t);
+        k = self.types.infos[a].kind;
+        if k == type.Kind.Ref {
+            return true;
+        }
+        if k == type.Kind.Array || k == type.Kind.Vec || k == type.Kind.Map ||
+           (k == type.Kind.Enum && self.types.infos[a].generic != type.Generic.NoGeneric) {
+            return self.holds_ref(self.types.infos[a].elem) || self.holds_ref(self.types.infos[a].error) ||
+                   self.holds_ref(self.types.infos[a].key);
+        }
+        return false;
+    }
+
+    // a reference lives only as long as the call it is passed to, so it cannot be kept anywhere
+    func not_kept_ref(mut self, value: int) -> bool {
+        if !self.holds_ref(self.ty(value)) {
+            return true;
+        }
+        return self.fail_expr(value, f1("references can only be passed to functions, cannot keep ",
+                                        self.tname(self.ty(value)), ""));
+    }
+
+    func check_ref(mut self, scope: int, e: int, is_mut: bool, operand: int) -> bool {
+        mut placeable = false;
+        match self.tree.exprs[operand] {
+            ast.Expr.Ident(t) => {
+                placeable = true;
+            }
+            ast.Expr.Field(b, n) => {
+                placeable = true;
+            }
+            ast.Expr.Index(b, i) => {
+                placeable = true;
+            }
+            ast.Expr.Deref(o) => {
+                placeable = true;
+            }
+            _ => {}
+        }
+        if !placeable {
+            return self.fail_expr(operand, String.from("can only borrow a variable or a part of one"));
+        }
+        mut ok = false;
+        if is_mut {
+            ok = self.check_inner_place(scope, operand, PLACE_BORROW);
+        } else {
+            ok = self.check_expr(scope, operand, type.UNKNOWN);
+        }
+        if !ok {
+            return false;
+        }
+        t = self.ty(operand);
+        if t == type.FUNC || self.kind(t) == type.Kind.Ref {
+            return self.fail_expr(operand, f1("cannot borrow ", self.tname(t), ""));
+        }
+
+        // the callee could replace a global's box, so nothing inside one can be borrowed
+        root = self.place_root(operand);
+        mut global = -1;
+        if root >= 0 {
+            global = self.lookup_ident(scope, root);
+        }
+        if global >= 0 && self.symbols[global].is_global {
+            mut step = operand;
+            while step != root {
+                match self.tree.exprs[step] {
+                    ast.Expr.Field(b, n) => {
+                        step = b;
+                    }
+                    ast.Expr.Index(b, i) => {
+                        step = b;
+                    }
+                    ast.Expr.Deref(o) => {
+                        if self.kind(self.ty(o)) == type.Kind.Box {
+                            return self.fail_expr(operand, f1("cannot borrow inside the box of global '",
+                                                              self.text(self.symbols[global].name), "'"));
+                        }
+                        step = o;
+                    }
+                    _ => {
+                        step = root;
+                    }
+                }
+            }
+        }
+        self.notes[e].ty = self.types.ref(t, is_mut);
+        return true;
+    }
+
+    // a value that goes somewhere, owned values are moved there
+    func check_value(mut self, scope: int, value: int, expected: int) -> bool {
+        if !self.check_expr(scope, value, expected) {
+            return false;
+        }
+        t = self.ty(value);
+        if t != expected && t != type.UNKNOWN && expected != type.UNKNOWN {
+            return self.fail_expr(value, f2("expected ", self.tname(expected), ", found ", self.tname(t), ""));
+        }
+        return self.take(scope, value);
+    }
+}
+
+impl Sema {
+    // ---- statements
+
+    func save_moves(&self, scope: int) -> Moves {
+        mut moves = Moves { syms: Vec.new(), moved: Vec.new() };
+        mut s = scope;
+        while s >= 0 {
+            for i in 0..len(self.scopes[s].syms) {
+                id = self.scopes[s].syms[i];
+                moves.syms.push(id);
+                moves.moved.push(self.symbols[id].moved);
+            }
+            s = self.scopes[s].parent;
+        }
+        return moves;
+    }
+
+    // puts the saved flags back
+    func restore_moves(mut self, moves: &Moves) {
+        for i in 0..len(moves.syms) {
+            self.symbols[moves.syms[i]].moved = moves.moved[i];
+        }
+    }
+
+    func is_builtin_panic(&self, e: int) -> bool {
+        if self.panic_overridden {
+            return false;
+        }
+        callee = self.call_callee(e);
+        if callee < 0 || !self.is_ident(callee) {
+            return false;
+        }
+        return self.is_word(self.ident_tok(callee), "panic");
+    }
+
+    func stmt_returns(&self, s: int) -> bool {
+        if s < 0 {
+            return false;
+        }
+        match self.tree.stmts[s] {
+            ast.Stmt.Return(value) => {
+                return true;
+            }
+            ast.Stmt.If(cond, then, other) => {
+                return other >= 0 && self.stmt_returns(then) && self.stmt_returns(other);
+            }
+            ast.Stmt.Block(start, count) => {
+                for i in 0..count {
+                    if self.stmt_returns(self.list(start + i)) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            // a panic never comes back, so it ends a path like a return
+            ast.Stmt.Expr(e) => {
+                return self.is_builtin_panic(e);
+            }
+            // sema made sure some arm runs, so it returns when all of them do
+            ast.Stmt.Match(value, start, count) => {
+                for i in 0..count {
+                    if !self.stmt_returns(self.tree.arms[start + i].body) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            // shortcut: a loop never counts as returning, even `while true`
+            _ => {
+                return false;
+            }
+        }
+    }
+
+    func check_var_decl(mut self, scope: int, s: int, is_pub: bool, is_mut: bool, name: int, type_at: int,
+                        value: int) -> bool {
+        // plain `x = ...` on a visible name is an assignment
+        if !is_mut && type_at < 0 {
+            mut existing = self.lookup(scope, name);
+            // builtins cannot be assigned anyway, so `max = 0` makes a variable that hides one
+            if existing >= 0 && self.symbols[existing].ty == type.FUNC && self.symbols[existing].decl < 0 {
+                existing = -1;
+            }
+            if existing >= 0 && self.symbols[existing].ty == type.FUNC {
+                return self.fail_tok(name, f1("cannot assign to function '", self.text(name), "'"));
+            }
+            if existing >= 0 && self.symbols[existing].is_type {
+                return self.fail_tok(name, f1("cannot assign to type '", self.text(name), "'"));
+            }
+            if existing >= 0 && !self.symbols[existing].is_mutable {
+                return self.fail_tok(name, f1("cannot assign to immutable '", self.text(name), "'"));
+            }
+            if existing >= 0 {
+                if !self.check_value(scope, value, self.symbols[existing].ty) {
+                    return false;
+                }
+                self.symbols[existing].moved = false;
+                return true;
+            }
+        }
+
+        mut t = type.UNKNOWN;
+        if type_at >= 0 {
+            t = self.resolve_type(scope, type_at);
+            if t == FAIL {
+                return false;
+            }
+        }
+        if !self.check_value(scope, value, t) {
+            return false;
+        }
+        if self.ty(value) == type.VOID {
+            return self.fail_expr(value, String.from("cannot assign void value"));
+        }
+        if !self.not_kept_ref(value) {
+            return false;
+        }
+        if type_at < 0 {
+            t = self.ty(value);
+        }
+        mut sym = symbol(name, t);
+        sym.is_mutable = is_mut;
+        added = self.scope_add_symbol(scope, sym);
+        if added < 0 {
+            return false;
+        }
+        // the scopes right under the builtins hold the globals
+        global = scope != 0 && self.scopes[scope].parent == 0;
+        self.symbols[added].is_global = global;
+        self.symbols[added].is_pub = global && is_pub;
+        return true;
+    }
+
+    // assigning a whole moved variable gives it a value again, but a part of it needs the rest to be there
+    func check_inner_place(mut self, scope: int, base: int, use: int) -> bool {
+        // a reference is changed through, not reassigned, so it only has to be &mut
+        mut ref = -1;
+        if self.is_ident(base) {
+            ref = self.lookup_ident(scope, base);
+        }
+        if ref >= 0 && self.kind(self.symbols[ref].ty) == type.Kind.Ref {
+            self.notes[base].ty = self.symbols[ref].ty;
+            if self.types.infos[self.at(self.symbols[ref].ty)].mutable {
+                return true;
+            }
+            name = self.ident_tok(base);
+            return self.fail_tok(name, f1("cannot change anything through '", self.text(name),
+                                          "', it is not a &mut reference"));
+        }
+        if !self.check_place(scope, base, use) {
+            return false;
+        }
+        mut sym = -1;
+        if self.is_ident(base) {
+            sym = self.lookup_ident(scope, base);
+        }
+        if sym >= 0 && self.symbols[sym].moved {
+            name = self.ident_tok(base);
+            return self.fail_tok(name, f1("use of moved value '", self.text(name), "'"));
+        }
+        return true;
+    }
+
+    // a place is a mutable variable or an element or field inside one, use only changes the messages
+    func check_place(mut self, scope: int, target: int, use: int) -> bool {
+        match self.tree.exprs[target] {
+            ast.Expr.Deref(operand) => {
+                return self.check_inner_place(scope, operand, use) && self.check_deref(scope, target, operand, true);
+            }
+            ast.Expr.Field(base, name) => {
+                return self.check_inner_place(scope, base, use) && self.check_field(scope, target, true, type.UNKNOWN);
+            }
+            ast.Expr.Index(base, index) => {
+                if !self.check_inner_place(scope, base, use) || !self.check_index(scope, target, base, index, true) {
+                    return false;
+                }
+                if self.kind(self.ty(base)) == type.Kind.Slice {
+                    return self.fail_expr(target, String.from("cannot assign through a slice, slices are read only"));
+                }
+                return true;
+            }
+            ast.Expr.Ident(name) => {
+                sym = self.lookup(scope, name);
+                if sym < 0 {
+                    return self.fail_tok(name, f1("undefined name '", self.text(name), "'"));
+                }
+                if self.symbols[sym].ty == type.FUNC {
+                    return self.fail_tok(name, f1("cannot assign to function '", self.text(name), "'"));
+                }
+                if self.symbols[sym].is_type {
+                    return self.fail_tok(name, f1("cannot assign to type '", self.text(name), "'"));
+                }
+                if !self.symbols[sym].is_mutable {
+                    if use == PLACE_METHOD {
+                        return self.fail_tok(name, f1("cannot call a mut method on immutable '", self.text(name), "'"));
+                    }
+                    if use == PLACE_BORROW {
+                        return self.fail_tok(name, f1("cannot borrow immutable '", self.text(name), "' as mutable"));
+                    }
+                    return self.fail_tok(name, f1("cannot assign to immutable '", self.text(name), "'"));
+                }
+                self.notes[target].ty = self.symbols[sym].ty;
+                return true;
+            }
+            _ => {
+                if use == PLACE_METHOD {
+                    return self.fail_expr(target, String.from("a mut method needs a variable it can change"));
+                }
+                if use == PLACE_BORROW {
+                    return self.fail_expr(target, String.from("can only borrow a variable or a part of one"));
+                }
+                return self.fail_expr(target, String.from("invalid assignment target"));
+            }
+        }
+    }
+
+    // the value is checked before the target, which is also the order they run in
+    func check_assign(mut self, scope: int, s: int, op: token.Kind, target: int, value: int) -> bool {
+        if !self.check_place(scope, target, PLACE_ASSIGN) {
+            return false;
+        }
+        if op != token.Kind.Equal && !is_numeric(self.ty(target)) {
+            return self.fail_stmt(s, f1("operator not supported for ", self.tname(self.ty(target)), ""));
+        }
+        if !self.check_value(scope, value, self.ty(target)) {
+            return false;
+        }
+        if self.is_ident(target) {
+            sym = self.lookup_ident(scope, target);
+            self.symbols[sym].moved = false;
+        }
+        return true;
+    }
+
+    func check_func_body(mut self, scope: int, s: int, sym: int) -> bool {
+        f = self.func_of(s);
+        return_type = self.symbols[sym].return_type;
+        params = self.new_scope(scope);
+        kind = self.tree.funcs[f].self_kind;
+
+        // &self is a reference like a & parameter, so reading it never moves the caller's value
+        if kind != ast.SelfKind.NoSelf {
+            mut self_type = self.symbols[sym].owner;
+            if kind == ast.SelfKind.Ref {
+                self_type = self.types.ref(self_type, false);
+            }
+            mut me = symbol(self.add_tok(token.Kind.Identifier, "self", 0, 0), self_type);
+            me.is_mutable = kind == ast.SelfKind.Mut;
+            me.lent = kind == ast.SelfKind.Mut;
+            if self.scope_add_symbol(params, me) < 0 {
+                return false;
+            }
+        }
+        for i in 0..self.tree.funcs[f].param_count {
+            slot = self.tree.funcs[f].params + 2 * i;
+            mut p = symbol(self.list(slot), self.pool[self.symbols[sym].params + i]);
+            if p.ty == type.STR {
+                p.kept = slot;
+            }
+            if self.scope_add_symbol(params, p) < 0 {
+                return false;
+            }
+        }
+
+        outer = self.return_type;
+        self.return_type = return_type;
+        mut ok = self.check_stmt(params, self.tree.funcs[f].body, return_type);
+        self.return_type = outer;
+
+        if ok && return_type != type.VOID && !self.stmt_returns(self.tree.funcs[f].body) {
+            name = self.tree.funcs[f].name;
+            return self.fail_tok(name, f1("missing return in function '", self.text(name), "'"));
+        }
+        return ok;
+    }
+
+    func check_return(mut self, scope: int, s: int, value: int, current: int) -> bool {
+        if current == type.UNKNOWN {
+            return self.fail_stmt(s, String.from("return outside function"));
+        }
+        if self.defer_depth > 0 {
+            return self.fail_stmt(s, String.from("cannot return from inside a defer"));
+        }
+        if current == type.VOID {
+            if value >= 0 {
+                if !self.check_expr(scope, value, type.UNKNOWN) {
+                    return false;
+                }
+                return self.fail_expr(value, String.from("cannot return value from void function"));
+            }
+            return true;
+        }
+        if value < 0 {
+            return self.fail_stmt(s, String.from("expected return value"));
+        }
+        return self.check_value(scope, value, current);
+    }
+
+    // checks one branch from the saved start, then ors what it moved into moved.
+    // a branch that returns ends there, so what it moved does not matter afterwards
+    func check_branch(mut self, scope: int, branch: int, current: int, start: &Moves, moved: &mut Vec[bool]) -> bool {
+        self.restore_moves(start);
+        if !self.check_stmt(scope, branch, current) {
+            return false;
+        }
+        returns = self.stmt_returns(branch);
+        for i in 0..len(start.syms) {
+            moved[i] = moved[i] || (!returns && self.symbols[start.syms[i]].moved);
+        }
+        return true;
+    }
+
+    func finish_branches(mut self, start: &Moves, moved: &Vec[bool]) {
+        for i in 0..len(start.syms) {
+            self.symbols[start.syms[i]].moved = moved[i];
+        }
+    }
+
+    func check_if(mut self, scope: int, cond: int, then: int, other: int, current: int) -> bool {
+        if !self.check_value(scope, cond, type.BOOL) {
+            return false;
+        }
+        start = self.save_moves(scope);
+        mut moved: Vec[bool] = Vec.new();
+        for i in 0..len(start.syms) {
+            moved.push(false);
+        }
+        // no else is an empty branch that moves nothing
+        if !self.check_branch(scope, then, current, &start, &mut moved) {
+            return false;
+        }
+        if other >= 0 {
+            if !self.check_branch(scope, other, current, &start, &mut moved) {
+                return false;
+            }
+        } else {
+            for i in 0..len(start.syms) {
+                moved[i] = moved[i] || start.moved[i];
+            }
+        }
+        self.finish_branches(&start, &moved);
+        return true;
+    }
+
+    // a value moved in a loop would be gone on the next round
+    func check_loop_body(mut self, scope: int, body: int, current: int) -> bool {
+        start = self.save_moves(scope);
+        self.loop_depth += 1;
+        ok = self.check_stmt(scope, body, current);
+        self.loop_depth -= 1;
+        if !ok {
+            return false;
+        }
+        for i in 0..len(start.syms) {
+            id = start.syms[i];
+            if self.symbols[id].moved && !start.moved[i] {
+                return self.fail_stmt(body, f1("'", self.text(self.symbols[id].name), "' is moved inside a loop"));
+            }
+        }
+        return true;
+    }
+
+    // only a place can be read twice without making a second value
+    func is_place_expr(&self, e: int) -> bool {
+        match self.tree.exprs[e] {
+            ast.Expr.Field(base, name) => {
+                return self.is_place_expr(base);
+            }
+            ast.Expr.Index(base, index) => {
+                return self.is_place_expr(base);
+            }
+            ast.Expr.Ident(t) => {
+                return true;
+            }
+            _ => {
+                return false;
+            }
+        }
+    }
+
+    func made_ident(mut self, text: str, line: int, column: int) -> int {
+        t = self.add_tok(token.Kind.Identifier, text, line, column);
+        return self.add_expr(ast.Expr.Ident(t), t);
+    }
+
+    // name = value as the next part of s, checked right away. the ident to use after it goes to items
+    func name_value(mut self, block: int, s: int, name: str, value: int, parts: &mut Vec[int], current: int) -> int {
+        at = self.tree.expr_at[value];
+        line = self.tok_line(at);
+        column = self.tok_column(at);
+        decl = self.add_stmt(ast.Stmt.Var(false, false, self.add_tok(token.Kind.Identifier, name, line, column), -1, value),
+                             self.tree.stmt_at[s], self.stmt_module[s]);
+        parts.push(decl);
+        ident = self.made_ident(name, line, column);
+        if !self.check_stmt(block, decl, current) {
+            return -1;
+        }
+        return ident;
+    }
+
+    // for x in items { body } becomes a block
+    //     { for.items = items; for for.index in 0..len(for.items) { x = for.items[for.index]; body } }
+    // a place is used as it is so nothing moves out of it, and text goes over its chars.
+    // each part is checked as soon as it is made, so items is checked exactly once
+    func check_for_each(mut self, scope: int, s: int, var: int, start: int, body: int, current: int) -> bool {
+        at = self.tree.expr_at[start];
+        line = self.tok_line(at);
+        column = self.tok_column(at);
+        mut parts: Vec[int] = Vec.new();
+        block = self.new_scope(scope);
+        mut items = start;
+        mut ok = true;
+
+        // a fresh value is kept in a variable first, after that it is a place like any other
+        if !self.is_place_expr(items) {
+            items = self.name_value(block, s, "for.items", items, &mut parts, current);
+            ok = items >= 0;
+        }
+        ok = ok && self.check_expr(block, items, type.UNKNOWN);
+
+        mut t = type.UNKNOWN;
+        if ok {
+            t = self.ty(items);
+        }
+        if self.kind(t) == type.Kind.Ref {
+            t = self.elem(t);
+        }
+        if ok && (t == type.STR || t == type.STRING) {
+            chars = self.add_tok(token.Kind.Identifier, "chars", line, column);
+            method = self.add_expr(ast.Expr.Field(items, chars), chars);
+            empty: Vec[int] = Vec.new();
+            call = self.add_expr(ast.Expr.Call(method, self.add_list(&empty), 0), chars);
+            items = self.name_value(block, s, "for.chars", call, &mut parts, current);
+            ok = items >= 0;
+            t = self.types.vec_of(type.CHAR);
+        } else if ok && !self.is_sequence(t) && self.kind(t) != type.Kind.Vec {
+            self.fail_at(line, column, f1("cannot loop over ", self.tname(t),
+                                          ", only over arrays, slices, Vec and strings"));
+            ok = false;
+        }
+
+        if ok {
+            // for for.index in 0..len(items) { var = items[for.index]; body }
+            again = self.clone_expr(items);
+            zero_tok = self.add_tok(token.Kind.Integer, "0", line, column);
+            zero = self.add_expr(ast.Expr.Literal(zero_tok), zero_tok);
+            len_ident = self.made_ident("len", line, column);
+            self.notes[len_ident].builtin_len = true;
+            mut one: Vec[int] = Vec.new();
+            one.push(items);
+            end = self.add_expr(ast.Expr.Call(len_ident, self.add_list(&one), 1), self.tree.expr_at[len_ident]);
+            index = self.made_ident("for.index", line, column);
+            item = self.add_expr(ast.Expr.Index(again, index), self.tree.expr_at[index]);
+            decl = self.add_stmt(ast.Stmt.Var(false, false, var, -1, item), self.tree.stmt_at[s], self.stmt_module[s]);
+            mut inner: Vec[int] = Vec.new();
+            inner.push(decl);
+            inner.push(body);
+            wrap = self.add_stmt(ast.Stmt.Block(self.add_list(&inner), 2), self.tree.stmt_at[s], self.stmt_module[s]);
+            loop_var = self.add_tok(token.Kind.Identifier, "for.index", line, column);
+            loop = self.add_stmt(ast.Stmt.For(loop_var, zero, end, false, wrap), self.tree.stmt_at[s], self.stmt_module[s]);
+            parts.push(loop);
+            ok = self.check_stmt(block, loop, current);
+        }
+
+        // either way the for is a block of the parts now
+        self.tree.stmts[s] = ast.Stmt.Block(self.add_list(&parts), len(parts));
+        return ok;
+    }
+
+    func check_for(mut self, scope: int, s: int, var: int, start: int, end: int, body: int, current: int) -> bool {
+        if end < 0 {
+            return self.check_for_each(scope, s, var, start, body, current);
+        }
+        mut first = start;
+        mut second = end;
+        // like binary ops, the non literal bound decides the type so `0..u` works for a uint u
+        if self.is_int_literal(first) && !self.is_int_literal(second) {
+            first = end;
+            second = start;
+        }
+        if !self.check_expr(scope, first, type.UNKNOWN) {
+            return false;
+        }
+        t = self.ty(first);
+        if t != type.INT && t != type.UINT {
+            return self.fail_expr(first, f1("for range needs int or uint, found ", self.tname(t), ""));
+        }
+        if !self.check_value(scope, second, t) {
+            return false;
+        }
+        loop_scope = self.new_scope(scope);
+        mut sym = symbol(var, t);
+        if self.scope_add_symbol(loop_scope, sym) < 0 {
+            return false;
+        }
+        return self.check_loop_body(loop_scope, body, current);
+    }
+
+    // one arm, its bindings live in a scope of their own around the body
+    func check_arm(mut self, scope: int, arm: int, t: int, by_ref: bool, covered: &mut Vec[bool], current: int) -> bool {
+        arm_scope = self.new_scope(scope);
+        a = self.tree.arms[arm];
+        if !a.is_wildcard {
+            mut sym = -1;
+            if a.enum_name >= 0 && a.module >= 0 {
+                sym = self.lookup_in(a.module, a.enum_name);
+                if sym < 0 {
+                    return false;
+                }
+            } else if a.enum_name >= 0 {
+                sym = self.lookup(scope, a.enum_name);
+            }
+            if a.enum_name >= 0 && (sym < 0 || !self.symbols[sym].is_type || !self.symbol_names(sym, t)) {
+                return self.fail_tok(a.enum_name, f2("expected a ", self.tname(t), " pattern, found '",
+                                                     self.text(a.enum_name), "'"));
+            }
+            v = self.check_variant_name(t, a.variant);
+            if v < 0 {
+                return false;
+            }
+            info = self.at(t);
+            size = self.types.infos[info].variant_sizes[v];
+            if covered[v] {
+                return self.fail_tok(a.variant, f1("variant '", self.text(a.variant), "' is already matched"));
+            }
+            if a.binding_count != size {
+                return self.fail_tok(a.variant, f3("variant '", self.text(a.variant), "' has ", to_string(size),
+                                                   " values, the pattern binds ", to_string(a.binding_count), ""));
+            }
+            covered[v] = true;
+            for b in 0..a.binding_count {
+                binding = self.list(a.bindings + b);
+                if !self.is_word(binding, "_") {
+                    field = self.types.infos[info].field_types[self.types.infos[info].variant_starts[v] + b];
+                    mut bound = field;
+                    if by_ref {
+                        bound = self.lent_type(field);
+                    }
+                    if self.scope_add_symbol(arm_scope, symbol(binding, bound)) < 0 {
+                        return false;
+                    }
+                }
+            }
+        }
+        return self.check_stmt(arm_scope, a.body, current);
+    }
+
+    // every variant needs an arm unless a `_` arm takes the rest
+    func check_match(mut self, scope: int, s: int, value: int, start: int, count: int, current: int) -> bool {
+        if !self.check_expr(scope, value, type.UNKNOWN) {
+            return false;
+        }
+        // through a & the arms only look, so nothing moves and owned parts are lent.
+        // shortcut: a &mut is refused, an arm could change the value its bindings look into
+        vt = self.ty(value);
+        is_ref = self.kind(vt) == type.Kind.Ref;
+        mut ref_mut = false;
+        mut by_ref = false;
+        mut t = vt;
+        if is_ref {
+            ref_mut = self.types.infos[self.at(vt)].mutable;
+            by_ref = !ref_mut && self.kind(self.elem(vt)) == type.Kind.Enum;
+            if by_ref {
+                t = self.elem(vt);
+            }
+        }
+        if self.kind(t) != type.Kind.Enum {
+            if is_ref && ref_mut {
+                return self.fail_expr(value, f1("cannot match through ", self.tname(vt), " yet, use a & reference"));
+            }
+            return self.fail_expr(value, f1("cannot match on ", self.tname(vt), ""));
+        }
+        // the arms take the values out, so an owned enum is moved into the match
+        if !by_ref && (!self.take(scope, value) || !self.not_kept_ref(value)) {
+            return false;
+        }
+
+        moves = self.save_moves(scope);
+        mut moved: Vec[bool] = Vec.new();
+        for i in 0..len(moves.syms) {
+            moved.push(false);
+        }
+        variant_count = len(self.types.infos[self.at(t)].variant_names);
+        mut covered: Vec[bool] = Vec.new();
+        for i in 0..variant_count {
+            covered.push(false);
+        }
+
+        mut has_wildcard = false;
+        for i in 0..count {
+            arm = start + i;
+            if has_wildcard {
+                return self.fail_stmt(self.tree.arms[arm].body, String.from("unreachable arm after '_'"));
+            }
+            has_wildcard = self.tree.arms[arm].is_wildcard;
+            self.restore_moves(&moves);
+            if !self.check_arm(scope, arm, t, by_ref, &mut covered, current) {
+                return false;
+            }
+            returns = self.stmt_returns(self.tree.arms[arm].body);
+            for k in 0..len(moves.syms) {
+                moved[k] = moved[k] || (!returns && self.symbols[moves.syms[k]].moved);
+            }
+        }
+        self.finish_branches(&moves, &moved);
+
+        if !has_wildcard {
+            for v in 0..variant_count {
+                if !covered[v] {
+                    return self.fail_stmt(s, f1("match is missing variant '",
+                                                self.types.infos[self.at(t)].variant_names[v], "'"));
+                }
+            }
+        }
+        return true;
+    }
+
+    // the body is checked where it is written, it only runs later
+    func check_defer(mut self, scope: int, s: int, body: int, current: int) -> bool {
+        if current == type.UNKNOWN {
+            return self.fail_stmt(s, String.from("defer outside function"));
+        }
+        loops = self.loop_depth;
+        self.loop_depth = 0;
+        self.defer_depth += 1;
+        ok = self.check_stmt(scope, body, current);
+        self.defer_depth -= 1;
+        self.loop_depth = loops;
+        return ok;
+    }
+
+    func check_jump(mut self, s: int, word: str) -> bool {
+        if self.loop_depth > 0 {
+            return true;
+        }
+        if self.defer_depth > 0 {
+            return self.fail_stmt(s, f1("cannot ", word, " out of a defer"));
+        }
+        return self.fail_stmt(s, f1("", word, " outside loop"));
+    }
+
+    func check_block(mut self, scope: int, start: int, count: int, current: int) -> bool {
+        block = self.new_scope(scope);
+        for i in 0..count {
+            inner = self.list(start + i);
+            match self.tree.stmts[inner] {
+                ast.Stmt.Func(f) => {
+                    return self.fail_tok(self.tree.funcs[f].name, String.from("functions can only be declared at top level"));
+                }
+                ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, n) => {
+                    return self.fail_tok(name, String.from("structs can only be declared at top level"));
+                }
+                ast.Stmt.Enum(is_pub, name, tp, tp_count, variants, n) => {
+                    return self.fail_tok(name, String.from("enums can only be declared at top level"));
+                }
+                ast.Stmt.Impl(name, tp, tp_count, methods, n) => {
+                    return self.fail_stmt(inner, String.from("impl blocks can only be at top level"));
+                }
+                _ => {
+                    if !self.check_stmt(block, inner, current) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    func check_stmt(mut self, scope: int, s: int, current: int) -> bool {
+        match self.tree.stmts[s] {
+            ast.Stmt.Var(is_pub, is_mut, name, type_at, value) => {
+                return self.check_var_decl(scope, s, is_pub, is_mut, name, type_at, value);
+            }
+            ast.Stmt.Import(start, count) => {
+                return true;
+            }
+            ast.Stmt.Func(f) => {
+                if self.is_template(s) || self.tree.funcs[f].is_extern {
+                    return true;
+                }
+                return self.check_func_body(scope, s, self.lookup(scope, self.tree.funcs[f].name));
+            }
+            ast.Stmt.Impl(name, tp, tp_count, start, count) => {
+                if tp_count > 0 {
+                    return true;
+                }
+                for i in 0..count {
+                    method = self.list(start + i);
+                    f = self.func_of(method);
+                    sym = self.find_method(self.func_owner[f], self.tree.funcs[f].name);
+                    if !self.check_func_body(scope, method, sym) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            // declare_structs already did all the work
+            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count) => {
+                return true;
+            }
+            ast.Stmt.Enum(is_pub, name, tp, tp_count, variants, count) => {
+                return true;
+            }
+            ast.Stmt.Match(value, start, count) => {
+                return self.check_match(scope, s, value, start, count, current);
+            }
+            ast.Stmt.If(cond, then, other) => {
+                return self.check_if(scope, cond, then, other, current);
+            }
+            ast.Stmt.While(cond, body) => {
+                return self.check_value(scope, cond, type.BOOL) && self.check_loop_body(scope, body, current);
+            }
+            ast.Stmt.For(var, start, end, inclusive, body) => {
+                return self.check_for(scope, s, var, start, end, body, current);
+            }
+            ast.Stmt.Break => {
+                return self.check_jump(s, "break");
+            }
+            ast.Stmt.Continue => {
+                return self.check_jump(s, "continue");
+            }
+            ast.Stmt.Assign(op, target, value) => {
+                return self.check_assign(scope, s, op, target, value);
+            }
+            ast.Stmt.Return(value) => {
+                return self.check_return(scope, s, value, current);
+            }
+            ast.Stmt.Defer(body) => {
+                return self.check_defer(scope, s, body, current);
+            }
+            ast.Stmt.Expr(e) => {
+                return self.check_expr(scope, e, type.UNKNOWN);
+            }
+            ast.Stmt.Block(start, count) => {
+                return self.check_block(scope, start, count, current);
+            }
+        }
+    }
+}
+
+impl Sema {
+    // ---- declarations
+
+    func add_builtin(mut self, name: str, is_variadic: bool, params: &Vec[int], return_type: int) -> int {
+        mut sym = symbol(self.add_tok(token.Kind.Identifier, name, 0, 0), type.FUNC);
+        sym.is_variadic = is_variadic;
+        sym.return_type = return_type;
+        sym.params = len(self.pool);
+        sym.param_count = len(params);
+        for i in 0..len(params) {
+            self.pool.push(params[i]);
+        }
+        sym.is_len = name == "len";
+        sym.is_box = name == "box";
+        sym.is_math = name == "abs" || name == "min" || name == "max";
+        sym.is_to_string = name == "to_string";
+        return self.scope_add_symbol(0, sym);
+    }
+
+    // self: 0 for String.name(), 1 for self, 2 for mut self
+    func add_string_method(mut self, name: str, has_self: int, params: &Vec[int], return_type: int) {
+        id = self.add_builtin(name, false, params, return_type);
+        self.symbols[id].owner = type.STRING;
+        self.symbols[id].has_self = has_self > 0;
+        self.symbols[id].self_mutable = has_self == 2;
+    }
+
+    // String and its methods live in the c runtime, they only borrow the strings they are given
+    func add_string(mut self) {
+        mut string = symbol(self.add_tok(token.Kind.Identifier, "String", 0, 0), type.STRING);
+        string.is_type = true;
+        self.scope_add_symbol(0, string);
+        none: Vec[int] = Vec.new();
+        mut text: Vec[int] = Vec.new();
+        text.push(type.STR);
+        mut c: Vec[int] = Vec.new();
+        c.push(type.CHAR);
+        mut range: Vec[int] = Vec.new();
+        range.push(type.INT);
+        range.push(type.INT);
+        found = self.types.option(type.INT);
+        chars = self.types.vec_of(type.CHAR);
+        bytes = self.types.vec_of(type.U8);
+        self.add_string_method("new", 0, &none, type.STRING);
+        self.add_string_method("from", 0, &text, type.STRING);
+        self.add_string_method("push", 2, &text, type.VOID);
+        self.add_string_method("push_char", 2, &c, type.VOID);
+        self.add_string_method("contains", 1, &text, type.BOOL);
+        self.add_string_method("find", 1, &text, found);
+        self.add_string_method("slice", 1, &range, type.STRING);
+        self.add_string_method("clone", 1, &none, type.STRING);
+        self.add_string_method("chars", 1, &none, chars);
+        self.add_string_method("bytes", 1, &none, bytes);
+    }
+
+    // input, files and arguments, all in the c runtime
+    func add_io(mut self) {
+        none: Vec[int] = Vec.new();
+        mut text: Vec[int] = Vec.new();
+        text.push(type.STR);
+        mut two: Vec[int] = Vec.new();
+        two.push(type.STR);
+        two.push(type.STR);
+        mut index: Vec[int] = Vec.new();
+        index.push(type.INT);
+        line = self.types.option(type.STRING);
+        contents = self.types.result(type.STRING, type.STRING);
+        written = self.types.result(type.INT, type.STRING);
+        parsed_int = self.types.option(type.INT);
+        parsed_float = self.types.option(type.FLOAT);
+        // a nul ended string from c
+        mut c_text: Vec[int] = Vec.new();
+        c_text.push(self.types.ptr(type.U8));
+        self.add_builtin("parse_int", false, &text, parsed_int);
+        self.add_builtin("parse_float", false, &text, parsed_float);
+        self.add_builtin("read_line", false, &none, line);
+        self.add_builtin("read_file", false, &text, contents);
+        self.add_builtin("write_file", false, &two, written);
+        self.add_builtin("arg_count", false, &none, type.INT);
+        self.add_builtin("arg", false, &index, type.STRING);
+        self.add_builtin("from_c", false, &c_text, type.STRING);
+        self.add_builtin("is_null", false, &none, type.BOOL);
+    }
+
+    // true when a value of t is or holds target, a struct that holds itself would be infinitely big.
+    // slices only point at their items, so they end the search. depth stops cycles that miss target
+    func holds(&self, t: int, target: int, depth: int) -> bool {
+        if t == target {
+            return true;
+        }
+        if !self.types.is_compound(t) || depth == 0 {
+            return false;
+        }
+        k = self.kind(t);
+        if k == type.Kind.Array {
+            return self.holds(self.elem(t), target, depth);
+        }
+        if k == type.Kind.Struct || k == type.Kind.Enum {
+            for i in 0..self.types.field_count(t) {
+                if self.holds(self.types.field_type(t, i), target, depth - 1) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    func holds_itself(&self, t: int, depth: int) -> bool {
+        for i in 0..self.types.field_count(t) {
+            if self.holds(self.types.field_type(t, i), t, depth) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    func declare_struct_fields(mut self, scope: int, s: int, t: int) -> bool {
+        mut start = 0;
+        mut count = 0;
+        match self.tree.stmts[s] {
+            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, n) => {
+                start = fields;
+                count = n;
+            }
+            _ => {}
+        }
+        mut names: Vec[String] = Vec.new();
+        mut types: Vec[int] = Vec.new();
+        for i in 0..count {
+            name = self.list(start + 2 * i);
+            ft = self.resolve_type(scope, self.list(start + 2 * i + 1));
+            if ft == FAIL {
+                return false;
+            }
+            for j in 0..i {
+                if self.same(self.list(start + 2 * j), name) {
+                    return self.fail_tok(name, f1("field '", self.text(name), "' is already declared"));
+                }
+            }
+            names.push(self.text(name));
+            types.push(ft);
+        }
+        self.types.set_fields(t, names, types);
+        return true;
+    }
+
+    func declare_enum_variants(mut self, scope: int, s: int, t: int) -> bool {
+        mut start = 0;
+        mut count = 0;
+        match self.tree.stmts[s] {
+            ast.Stmt.Enum(is_pub, name, tp, tp_count, variants, n) => {
+                start = variants;
+                count = n;
+            }
+            _ => {}
+        }
+        mut names: Vec[String] = Vec.new();
+        mut sizes: Vec[int] = Vec.new();
+        mut types: Vec[int] = Vec.new();
+        for i in 0..count {
+            v = start + i;
+            name = self.tree.variants[v].name;
+            sizes.push(self.tree.variants[v].count);
+            for k in 0..self.tree.variants[v].count {
+                vt = self.resolve_type(scope, self.list(self.tree.variants[v].types + k));
+                if vt == FAIL {
+                    return false;
+                }
+                types.push(vt);
+            }
+            for j in 0..i {
+                if self.same(self.tree.variants[start + j].name, name) {
+                    return self.fail_tok(name, f1("variant '", self.text(name), "' is already declared"));
+                }
+            }
+            names.push(self.text(name));
+        }
+        self.types.set_variants(t, names, sizes, types);
+        return true;
+    }
+
+    func distinct_type_params(mut self, params: int, count: int) -> bool {
+        for i in 0..count {
+            for j in 0..i {
+                if self.same(self.list(params + i), self.list(params + j)) {
+                    p = self.list(params + i);
+                    return self.fail_tok(p, f1("type parameter '", self.text(p), "' is already declared"));
+                }
+            }
+        }
+        return true;
+    }
+
+    func is_type_decl(&self, s: int) -> bool {
+        return self.type_decl_name(s) >= 0;
+    }
+
+    func type_decl_pub(&self, s: int) -> bool {
+        match self.tree.stmts[s] {
+            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count) => {
+                return is_pub;
+            }
+            ast.Stmt.Enum(is_pub, name, tp, tp_count, variants, count) => {
+                return is_pub;
+            }
+            _ => {
+                return false;
+            }
+        }
+    }
+
+    // names first, so fields and functions can use structs and enums declared further down
+    func declare_structs(mut self) -> bool {
+        mut struct_count = 0;
+        for i in 0..len(self.prog) {
+            s = self.prog[i];
+            if self.is_type_decl(s) {
+                globals = self.module_scope(self.prog_module[i]);
+                self.module = self.prog_module[i];
+                name = self.type_decl_name(s);
+                mut sym = symbol(name, type.UNKNOWN);
+                sym.is_type = true;
+                sym.is_pub = self.type_decl_pub(s);
+                if self.is_template(s) {
+                    if !self.distinct_type_params(self.tp_start(s), self.tp_count(s)) {
+                        return false;
+                    }
+                    sym.generic = s;
+                } else {
+                    label = self.type_label(self.prog_module[i], name);
+                    if self.is_struct_decl(s) {
+                        sym.ty = self.types.named(type.Kind.Struct, label);
+                    } else {
+                        sym.ty = self.types.named(type.Kind.Enum, label);
+                    }
+                }
+                if self.scope_add_symbol(globals, sym) < 0 {
+                    return false;
+                }
+                struct_count += 1;
+            }
+        }
+
+        self.type_count = struct_count;
+        for i in 0..len(self.prog) {
+            s = self.prog[i];
+            globals = self.module_scope(self.prog_module[i]);
+            self.module = self.prog_module[i];
+            if self.is_type_decl(s) && !self.is_template(s) {
+                t = self.symbols[self.lookup(globals, self.type_decl_name(s))].ty;
+                if self.is_struct_decl(s) {
+                    if !self.declare_struct_fields(globals, s, t) {
+                        return false;
+                    }
+                } else if !self.declare_enum_variants(globals, s, t) {
+                    return false;
+                }
+            }
+        }
+
+        for i in 0..len(self.prog) {
+            s = self.prog[i];
+            if self.is_type_decl(s) && !self.is_template(s) {
+                name = self.type_decl_name(s);
+                self.module = self.prog_module[i];
+                t = self.symbols[self.lookup(self.module_scope(self.prog_module[i]), name)].ty;
+                if self.holds_itself(t, struct_count) {
+                    mut what = "enum";
+                    if self.is_struct_decl(s) {
+                        what = "struct";
+                    }
+                    return self.fail_tok(name, f2("", what, " '", self.text(name), "' contains itself"));
+                }
+            }
+        }
+        return true;
+    }
+
+    // resolves the parameter and return types into a symbol for the function or method, -1 when that fails
+    func declare_signature(mut self, scope: int, s: int) -> int {
+        f = self.func_of(s);
+        mut return_type = type.VOID;
+        if self.tree.funcs[f].ret >= 0 {
+            return_type = self.resolve_type(scope, self.tree.funcs[f].ret);
+            if return_type == FAIL {
+                return -1;
+            }
+        }
+        mut types: Vec[int] = Vec.new();
+        for p in 0..self.tree.funcs[f].param_count {
+            pt = self.resolve_type(scope, self.list(self.tree.funcs[f].params + 2 * p + 1));
+            if pt == FAIL {
+                return -1;
+            }
+            types.push(pt);
+        }
+        mut sym = symbol(self.tree.funcs[f].name, type.FUNC);
+        sym.return_type = return_type;
+        sym.params = len(self.pool);
+        sym.param_count = len(types);
+        for i in 0..len(types) {
+            self.pool.push(types[i]);
+        }
+        kind = self.tree.funcs[f].self_kind;
+        sym.owner = self.func_owner[f];
+        sym.has_self = kind != ast.SelfKind.NoSelf;
+        sym.self_mutable = kind == ast.SelfKind.Mut;
+        sym.self_ref = kind == ast.SelfKind.Ref;
+        sym.decl = s;
+        self.symbols.push(sym);
+        return len(self.symbols) - 1;
+    }
+
+    // what c understands by value: numbers, bool, char and pointers. a str goes in as a nul ended copy
+    func c_type(&self, t: int, is_param: bool) -> bool {
+        return type.is_integer(t) || type.is_float(t) || t == type.BOOL || t == type.CHAR ||
+               self.kind(t) == type.Kind.Ptr || (is_param && t == type.STR);
+    }
+
+    func c_signature(mut self, f: int, sym: int) -> bool {
+        for i in 0..self.symbols[sym].param_count {
+            pt = self.pool[self.symbols[sym].params + i];
+            if !self.c_type(pt, true) {
+                return self.fail_tok(self.list(self.tree.funcs[f].params + 2 * i),
+                                     f1("cannot pass ", self.tname(pt), " to c, use numbers, bool, char, str or pointers"));
+            }
+        }
+        rt = self.symbols[sym].return_type;
+        if rt != type.VOID && !self.c_type(rt, false) {
+            return self.fail_tok(self.tree.funcs[f].name,
+                                 f1("cannot get ", self.tname(rt), " back from c, use numbers, bool, char or pointers"));
+        }
+        return true;
+    }
+
+    // puts a symbol that is already made into a scope, false when the name is taken
+    func scope_add_id(mut self, scope: int, id: int) -> bool {
+        name = self.symbols[id].name;
+        if self.scope_find(scope, name) >= 0 {
+            return self.fail_tok(name, f1("'", self.text(name), "' is already declared"));
+        }
+        self.scopes[scope].syms.push(id);
+        return true;
+    }
+
+    func declare_func(mut self, globals: int, s: int) -> bool {
+        f = self.func_of(s);
+        name = self.tree.funcs[f].name;
+        is_builtin = self.scope_find(0, name) >= 0;
+        overrides = self.tree.funcs[f].is_ikwid;
+        if overrides && !is_builtin {
+            return self.fail_tok(name, f1("ikwid func '", self.text(name), "' overrides nothing"));
+        }
+        if overrides && self.is_word(name, "panic") {
+            self.panic_overridden = true;
+        }
+        if !overrides && is_builtin {
+            return self.fail_tok(name, f1("'", self.text(name), "' is a builtin, use ikwid func to override"));
+        }
+        if self.tree.funcs[f].is_extern && self.is_template(s) {
+            return self.fail_tok(name, String.from("extern functions cannot be generic"));
+        }
+
+        // a generic function is resolved per copy, the symbol only points at it
+        if self.is_template(s) {
+            if !self.distinct_type_params(self.tree.funcs[f].type_params, self.tree.funcs[f].type_param_count) {
+                return false;
+            }
+            if self.is_word(name, "main") {
+                return self.fail_tok(name, String.from("main cannot be generic"));
+            }
+            mut sym = symbol(name, type.FUNC);
+            sym.is_pub = self.tree.funcs[f].is_pub;
+            sym.decl = s;
+            sym.generic = s;
+            return self.scope_add_symbol(globals, sym) >= 0;
+        }
+
+        sym = self.declare_signature(globals, s);
+        if sym < 0 {
+            return false;
+        }
+        self.symbols[sym].is_pub = self.tree.funcs[f].is_pub;
+        if self.tree.funcs[f].is_extern && !self.c_signature(f, sym) {
+            return false;
+        }
+        return self.scope_add_id(globals, sym);
+    }
+
+    // impl Name[T] keeps its methods aside, they are copied for each Name[...] that calls them
+    func declare_generic_impl(mut self, s: int, owner: int) -> bool {
+        mut name = 0;
+        mut tp = 0;
+        mut tp_count = 0;
+        mut start = 0;
+        mut count = 0;
+        match self.tree.stmts[s] {
+            ast.Stmt.Impl(n, p, pc, m, c) => {
+                name = n;
+                tp = p;
+                tp_count = pc;
+                start = m;
+                count = c;
+            }
+            _ => {}
+        }
+        origin = self.symbols[owner].generic;
+        wanted = self.tp_count(origin);
+        if !self.distinct_type_params(tp, tp_count) {
+            return false;
+        }
+        if tp_count != wanted {
+            return self.fail_tok(name, f3("impl ", self.text(name), " needs ", to_string(wanted),
+                                          " type parameters, like impl ", self.text(name), "[T]"));
+        }
+        for i in 0..count {
+            method = self.tree.funcs[self.func_of(self.list(start + i))].name;
+            mut twice = self.generic_impl_of(origin, method) >= 0;
+            for j in 0..i {
+                twice = twice || self.same(self.tree.funcs[self.func_of(self.list(start + j))].name, method);
+            }
+            if twice {
+                return self.fail_tok(method, f2("method '", self.text(method), "' is already declared for ",
+                                                self.text(name), ""));
+            }
+        }
+        self.impls.push(GenericImpl { impl_stmt: s, origin: origin });
+        return true;
+    }
+
+    func declare_methods(mut self, globals: int, s: int) -> bool {
+        mut name = 0;
+        mut tp_count = 0;
+        mut start = 0;
+        mut count = 0;
+        match self.tree.stmts[s] {
+            ast.Stmt.Impl(n, p, pc, m, c) => {
+                name = n;
+                tp_count = pc;
+                start = m;
+                count = c;
+            }
+            _ => {}
+        }
+        owner = self.lookup(globals, name);
+        if owner < 0 || !self.symbols[owner].is_type {
+            return self.fail_tok(name, f1("unknown type '", self.text(name), "'"));
+        }
+        for i in 0..count {
+            f = self.func_of(self.list(start + i));
+            if self.tree.funcs[f].type_param_count > 0 {
+                return self.fail_tok(self.tree.funcs[f].name, String.from("methods cannot have type parameters yet"));
+            }
+        }
+        if self.symbols[owner].generic >= 0 {
+            return self.declare_generic_impl(s, owner);
+        }
+        if tp_count > 0 {
+            return self.fail_tok(name, f1("'", self.text(name), "' is not generic"));
+        }
+
+        owner_type = self.symbols[owner].ty;
+        for i in 0..count {
+            method = self.list(start + i);
+            f = self.func_of(method);
+            mname = self.tree.funcs[f].name;
+            self.func_owner[f] = owner_type;
+            if self.find_method(owner_type, mname) >= 0 {
+                return self.fail_tok(mname, f2("method '", self.text(mname), "' is already declared for ",
+                                               self.tname(owner_type), ""));
+            }
+            sym = self.declare_signature(globals, method);
+            if sym < 0 {
+                return false;
+            }
+            // methods never clash with plain names, find_method already ruled out a second one
+            self.scopes[0].syms.push(sym);
+        }
+        return true;
+    }
+
+    // functions are collected first so they can be called before they appear
+    func declare_funcs(mut self) -> bool {
+        for i in 0..len(self.prog) {
+            s = self.prog[i];
+            globals = self.module_scope(self.prog_module[i]);
+            self.module = self.prog_module[i];
+            match self.tree.stmts[s] {
+                ast.Stmt.Func(f) => {
+                    if !self.declare_func(globals, s) {
+                        return false;
+                    }
+                }
+                ast.Stmt.Impl(name, tp, tp_count, start, count) => {
+                    if !self.declare_methods(globals, s) {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        return true;
+    }
+
+    // checks the whole program, the errors are in errors
+    func check(mut self) -> bool {
+        self.new_scope(-1);
+        for i in 0..len(self.tree.files) {
+            self.new_scope(0);
+        }
+        none: Vec[int] = Vec.new();
+        mut text: Vec[int] = Vec.new();
+        text.push(type.STR);
+        self.add_builtin("print", true, &none, type.VOID);
+        self.add_builtin("panic", false, &text, type.VOID);
+        self.add_builtin("len", false, &none, type.INT);
+        self.add_builtin("box", false, &none, type.UNKNOWN);
+        self.add_string();
+        self.add_io();
+        self.add_builtin("abs", false, &none, type.UNKNOWN);
+        self.add_builtin("min", false, &none, type.UNKNOWN);
+        self.add_builtin("max", false, &none, type.UNKNOWN);
+        self.add_builtin("to_string", false, &none, type.STRING);
+        mut ok = self.declare_structs() && self.declare_funcs();
+
+        mut all_ok = ok;
+        for i in 0..len(self.prog) {
+            if ok {
+                s = self.prog[i];
+                self.module = self.prog_module[i];
+                self.loop_depth = 0;
+                self.defer_depth = 0;
+                mut declares = true;
+                mut independent = false;
+                match self.tree.stmts[s] {
+                    ast.Stmt.Func(f) => {
+                        independent = true;
+                    }
+                    ast.Stmt.Impl(name, tp, tp_count, start, count) => {
+                        independent = true;
+                    }
+                    ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count) => {}
+                    ast.Stmt.Enum(is_pub, name, tp, tp_count, variants, count) => {}
+                    ast.Stmt.Import(start, count) => {}
+                    ast.Stmt.Var(is_pub, is_mut, name, type_at, value) => {}
+                    _ => {
+                        declares = false;
+                    }
+                }
+                // an imported file only declares things, its globals are set up before main in import order
+                if self.module != 0 && !declares {
+                    self.fail_stmt(s, String.from("an imported file can only declare functions, structs, enums, impls and variables"));
+                    ok = false;
+                }
+                ok = ok && self.check_stmt(self.module_scope(self.module), s, type.UNKNOWN);
+
+                // functions do not lean on each other's bodies, so checking goes on with the next one.
+                // a broken global would only bring a flood of unknown names, so that stops it
+                if !ok && independent && len(self.errors) < MAX_ERRORS {
+                    all_ok = false;
+                    ok = true;
+                    self.had_error = false;
+                }
+            }
+        }
+        ok = ok && all_ok;
+        self.had_error = !ok;
+
+        // checking one copy can make more, so the count is read again every round
+        mut i = 0;
+        while ok && i < len(self.instances) {
+            if !self.instances[i].checked {
+                self.instances[i].checked = true;
+                self.module = self.instances[i].module;
+                ok = self.check_func_body(self.instances[i].scope, self.instances[i].decl, self.instances[i].sym);
+            }
+            i += 1;
+        }
+        return ok && self.check_lends();
+    }
+}

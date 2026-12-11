@@ -138,6 +138,9 @@ pub struct Tree {
     // the statements at the top of the files and the file each one is in
     top: Vec[int],
     top_file: Vec[int],
+    // each import statement and the file it found
+    imports: Vec[int],
+    import_files: Vec[int],
 }
 
 pub func new_tree() -> Tree {
@@ -156,6 +159,8 @@ pub func new_tree() -> Tree {
         lists: Vec.new(),
         top: Vec.new(),
         top_file: Vec.new(),
+        imports: Vec.new(),
+        import_files: Vec.new(),
     };
 }
 

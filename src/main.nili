@@ -3,6 +3,7 @@ import lexer.lexer;
 import lexer.token;
 import parser.ast;
 import parser.parser;
+import sema.sema;
 
 extern func write(fd: i32, data: *u8, size: u64) -> i64;
 extern func isatty(fd: i32) -> i32;
@@ -199,18 +200,24 @@ impl Loader {
         }
 
         mut imports: Vec[String] = Vec.new();
+        mut stmts: Vec[int] = Vec.new();
         for i in first..len(self.parser.tree.top) {
-            match self.parser.tree.stmts[self.parser.tree.top[i]] {
+            s = self.parser.tree.top[i];
+            match self.parser.tree.stmts[s] {
                 ast.Stmt.Import(start, count) => {
                     imports.push(self.import_path(start, count));
+                    stmts.push(s);
                 }
                 _ => {}
             }
         }
         for i in 0..len(imports) {
-            if self.load(imports[i]) < 0 {
+            found = self.load(imports[i]);
+            if found < 0 {
                 return -1;
             }
+            self.parser.tree.imports.push(stmts[i]);
+            self.parser.tree.import_files.push(found);
         }
 
         self.states[at] = 2;
@@ -243,15 +250,39 @@ func print_tree(path: str) -> int {
     }
 }
 
+// -c checks the program and prints every error sema found
+func check(path: str) -> int {
+    match load(path) {
+        Ok(tree) => {
+            mut s = sema.new(tree);
+            if s.check() {
+                return 0;
+            }
+            for i in 0..len(s.errors) {
+                m = s.errors[i].module;
+                report(s.tree.files[m].path, s.tree.files[m].source, s.errors[i].line, s.errors[i].column,
+                       s.errors[i].message);
+            }
+            return 1;
+        }
+        Err(status) => {
+            return status;
+        }
+    }
+}
+
 func main() -> int {
     mode = arg(1);
-    if arg_count() != 3 || (mode != "-t" && mode != "-p") {
-        print("usage: nili -t|-p <file>");
+    if arg_count() != 3 || (mode != "-t" && mode != "-p" && mode != "-c") {
+        print("usage: nili -t|-p|-c <file>");
         return 1;
     }
     path = arg(2);
     if mode == "-p" {
         return print_tree(path);
+    }
+    if mode == "-c" {
+        return check(path);
     }
     match read_file(path) {
         Ok(source) => {
