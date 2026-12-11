@@ -11,6 +11,8 @@ pub struct Fail {
 
 pub struct Parser {
     tree: ast.Tree,
+    // the file being read
+    file: int,
     // the current token
     pos: int,
     // in an if, while or for header `name {` starts the body, not a struct literal
@@ -19,25 +21,8 @@ pub struct Parser {
     bad: int,
 }
 
-// every token up to the end or the first bad one, the parser never gets past a bad token
-pub func tokens(source: str) -> Vec[token.Token] {
-    mut lex = lexer.new(source);
-    mut toks: Vec[token.Token] = Vec.new();
-    mut done = false;
-    while !done {
-        t = lex.next();
-        done = t.kind == token.Kind.Eof || t.kind == token.Kind.Error;
-        toks.push(t);
-    }
-    return toks;
-}
-
-pub func new(source: str) -> Parser {
-    mut p = Parser { tree: ast.new_tree(tokens(source)), pos: 0, no_struct: false, bad: -1 };
-    if p.cur() == token.Kind.Error {
-        p.bad = 0;
-    }
-    return p;
+pub func new() -> Parser {
+    return Parser { tree: ast.new_tree(), file: -1, pos: 0, no_struct: false, bad: -1 };
 }
 
 func is_type_token(kind: token.Kind) -> bool {
@@ -861,12 +846,38 @@ impl Parser {
         while !self.check(token.Kind.Eof) {
             s = self.top_level()?;
             self.tree.top.push(s);
+            self.tree.top_file.push(self.file);
         }
         return Ok(len(self.tree.top));
     }
 
+    // adds a file to the tree, its index
+    func add_file(mut self, path: str, source: String) -> int {
+        self.tree.files.push(ast.File { path: String.from(path), source: source });
+        return len(self.tree.files) - 1;
+    }
+
+    // every token up to the end or the first bad one, the parser never gets past a bad token
+    func read_tokens(mut self) {
+        mut lex = lexer.new(self.tree.files[self.file].source);
+        mut done = false;
+        while !done {
+            t = lex.next();
+            done = t.kind == token.Kind.Eof || t.kind == token.Kind.Error;
+            self.tree.toks.push(t);
+        }
+    }
+
     // the whole file, or why it is not a program
-    func parse(mut self) -> Result[int, Fail] {
+    func parse(mut self, file: int) -> Result[int, Fail] {
+        self.file = file;
+        self.pos = len(self.tree.toks);
+        self.bad = -1;
+        self.no_struct = false;
+        self.read_tokens();
+        if self.cur() == token.Kind.Error {
+            self.bad = self.pos;
+        }
         match self.program() {
             Ok(count) => {
                 return Ok(count);

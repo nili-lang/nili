@@ -140,25 +140,21 @@ func dir_of(path: str) -> String {
     return path.slice(0, slash);
 }
 
-// every file of a program, the main one first
+// reads a program file by file into one tree, the main one first
 struct Loader {
     root: String,
-    paths: Vec[String],
-    sources: Vec[String],
-    parsers: Vec[parser.Parser],
+    parser: parser.Parser,
     // 1 while its imports load, 2 when done, a 1 seen again is an import cycle
     states: Vec[int],
-    // the order the files go into the program, each after the files it imports
-    order: Vec[int],
 }
 
 impl Loader {
     // import a.b names root/a/b.nili, whichever file the import is in
-    func import_path(&self, file: int, start: int, count: int) -> String {
+    func import_path(&self, start: int, count: int) -> String {
         mut path = self.root.clone();
         for i in start..start + count {
             path.push("/");
-            path.push(self.parsers[file].tree.toks[self.parsers[file].tree.lists[i]].text);
+            path.push(self.parser.tree.toks[self.parser.tree.lists[i]].text);
         }
         path.push(".nili");
         return path;
@@ -166,8 +162,8 @@ impl Loader {
 
     // loads a file and everything it imports, -1 when that failed and the reason is printed
     func load(mut self, path: str) -> int {
-        for i in 0..len(self.paths) {
-            if self.paths[i] == path {
+        for i in 0..len(self.parser.tree.files) {
+            if self.parser.tree.files[i].path == path {
                 if self.states[i] == 1 {
                     mut message = String.from(path);
                     message.push(": import cycle\n");
@@ -178,12 +174,10 @@ impl Loader {
             }
         }
 
-        at = len(self.paths);
-        self.paths.push(String.from(path));
-        self.states.push(1);
+        mut at = -1;
         match read_file(path) {
             Ok(source) => {
-                self.sources.push(source);
+                at = self.parser.add_file(path, source);
             }
             Err(e) => {
                 put(2, e);
@@ -191,23 +185,24 @@ impl Loader {
                 return -1;
             }
         }
+        self.states.push(1);
 
-        self.parsers.push(parser.new(self.sources[at]));
-        match self.parsers[at].parse() {
+        first = len(self.parser.tree.top);
+        match self.parser.parse(at) {
             Ok(count) => {}
             Err(f) => {
                 t = f.at;
-                report(path, self.sources[at], self.parsers[at].tree.toks[t].line, self.parsers[at].tree.toks[t].column,
-                       f.message);
+                report(path, self.parser.tree.files[at].source, self.parser.tree.toks[t].line,
+                       self.parser.tree.toks[t].column, f.message);
                 return -1;
             }
         }
 
         mut imports: Vec[String] = Vec.new();
-        for i in 0..len(self.parsers[at].tree.top) {
-            match self.parsers[at].tree.stmts[self.parsers[at].tree.top[i]] {
+        for i in first..len(self.parser.tree.top) {
+            match self.parser.tree.stmts[self.parser.tree.top[i]] {
                 ast.Stmt.Import(start, count) => {
-                    imports.push(self.import_path(at, start, count));
+                    imports.push(self.import_path(start, count));
                 }
                 _ => {}
             }
@@ -219,30 +214,33 @@ impl Loader {
         }
 
         self.states[at] = 2;
-        self.order.push(at);
+        self.parser.tree.order.push(at);
         return at;
     }
 }
 
+// the tree of the file and of everything it imports, or why there is none
+func load(path: str) -> Result[ast.Tree, int] {
+    mut loader = Loader { root: dir_of(path), parser: parser.new(), states: Vec.new() };
+    if loader.load(path) < 0 {
+        return Err(1);
+    }
+    return Ok(loader.parser.tree);
+}
+
 // -p prints the tree of the file and of everything it imports
 func print_tree(path: str) -> int {
-    mut loader = Loader {
-        root: dir_of(path),
-        paths: Vec.new(),
-        sources: Vec.new(),
-        parsers: Vec.new(),
-        states: Vec.new(),
-        order: Vec.new(),
-    };
-    if loader.load(path) < 0 {
-        return 1;
+    match load(path) {
+        Ok(tree) => {
+            mut printer = ast.Printer { out: String.new() };
+            printer.program(&tree);
+            put(1, printer.out);
+            return 0;
+        }
+        Err(status) => {
+            return status;
+        }
     }
-    mut printer = ast.Printer { out: String.new() };
-    for i in 0..len(loader.order) {
-        printer.program(&loader.parsers[loader.order[i]].tree);
-    }
-    put(1, printer.out);
-    return 0;
 }
 
 func main() -> int {

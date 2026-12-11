@@ -113,7 +113,17 @@ pub enum Stmt {
     Block(int, int),
 }
 
+// one source file of the program
+pub struct File {
+    path: String,
+    source: String,
+}
+
+// every file of a program in one arena, the main file is file 0
 pub struct Tree {
+    files: Vec[File],
+    // the order the files go into the program, each after the files it imports
+    order: Vec[int],
     toks: Vec[token.Token],
     exprs: Vec[Expr],
     // the token each expr starts at, for messages
@@ -125,13 +135,16 @@ pub struct Tree {
     variants: Vec[Variant],
     arms: Vec[Arm],
     lists: Vec[int],
-    // the statements at the top of the file
+    // the statements at the top of the files and the file each one is in
     top: Vec[int],
+    top_file: Vec[int],
 }
 
-pub func new_tree(toks: Vec[token.Token]) -> Tree {
+pub func new_tree() -> Tree {
     return Tree {
-        toks: toks,
+        files: Vec.new(),
+        order: Vec.new(),
+        toks: Vec.new(),
         exprs: Vec.new(),
         expr_at: Vec.new(),
         types: Vec.new(),
@@ -142,6 +155,7 @@ pub func new_tree(toks: Vec[token.Token]) -> Tree {
         arms: Vec.new(),
         lists: Vec.new(),
         top: Vec.new(),
+        top_file: Vec.new(),
     };
 }
 
@@ -565,9 +579,14 @@ impl Printer {
         }
     }
 
+    // the files in program order
     func program(mut self, t: &Tree) {
-        for i in 0..len(t.top) {
-            self.stmt(t, t.top[i], 0);
+        for n in 0..len(t.order) {
+            for i in 0..len(t.top) {
+                if t.top_file[i] == t.order[n] {
+                    self.stmt(t, t.top[i], 0);
+                }
+            }
         }
     }
 }
