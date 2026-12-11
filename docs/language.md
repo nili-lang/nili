@@ -63,7 +63,7 @@ name = "nili";            // immutable
 mut count = 0;            // mutable
 limit: uint = 10;         // with a type
 count = count + 1;        // assigns, because count is visible and mut
-count += 1;               // += -= *= /= %= on numbers
+count += 1;               // += -= *= /= %= on numbers, &= |= ^= <<= >>= on integers
 ```
 
 A plain `x = value` assigns when a mutable `x` is visible. Otherwise it declares a new immutable `x`. If an
@@ -130,13 +130,20 @@ From loosest to tightest:
 | 2 | `&&` |
 | 3 | `==` `!=` |
 | 4 | `<` `<=` `>` `>=` |
-| 5 | `+` `-` |
-| 6 | `*` `/` `%` |
-| 7 | `-x`, `!x`, `&x`, `&mut x`, `*x` |
-| 8 | calls, `a[i]`, `a[i..j]`, `a.field`, `x?` |
+| 5 | `\|` |
+| 6 | `^` |
+| 7 | `&` |
+| 8 | `<<` `>>` |
+| 9 | `+` `-` |
+| 10 | `*` `/` `%` |
+| 11 | `-x`, `!x`, `&x`, `&mut x`, `*x` |
+| 12 | calls, `a[i]`, `a[i..j]`, `a.field`, `x?` |
 
 - **Arithmetic.** Both sides must have the same type. Overflow, division by zero and an out of range index
   stop the program (see [Panics](#panics)).
+- **Bits.** `&`, `|`, `^`, `<<` and `>>` work on integers of the same type, and `!x` flips every bit of an
+  integer. They bind tighter than comparisons, so `flags & MASK == 0` tests the masked bits. `>>` keeps the
+  sign of a signed integer. Shifting by the width of the type or more stops the program.
 - **Comparing with `==`.** Works on numbers, `bool`, `char`, text, pointers, and enums whose variants hold
   nothing.
 - **Text.** `String` and `str` compare with each other in any mix, `<` and `>` included.
@@ -204,6 +211,7 @@ Items that own memory can't be looped over with `for x in items` yet. Loop over 
 | `write_file(path, text)` | `Result[int, String]`, the bytes written |
 | `arg_count()`, `arg(i)` | the command line, `arg(0)` is the program |
 | `is_null(p)` | whether a raw pointer is null |
+| `ptr_from(address)` | a raw pointer to an address, see [Raw pointers](#raw-pointers) |
 | `from_c(p)` | a nul ended C string as a `String`, needs `ikwid` |
 
 Methods of the builtin types:
@@ -213,6 +221,7 @@ Methods of the builtin types:
   - `push(s)`, `push_char(c)`
   - `contains(s)`, `find(s) -> Option[int]`, `slice(start, end)`, `clone()`
   - `chars() -> Vec[char]`, `bytes() -> Vec[u8]`
+  - `as_ptr() -> *u8`, the bytes in place, needs `ikwid`
 
   A `str` has the methods that only read.
 - **`Vec[T]`.**
@@ -239,7 +248,7 @@ when there is nothing to take it from: `v: Vec[int] = Vec.new();`.
 These stop the program with exit code 101, and print a message with the place it happened:
 
 - `panic(...)`
-- integer overflow, and division or remainder by zero
+- integer overflow, division or remainder by zero, and shifting by the width of the type or more
 - an index or slice out of bounds
 - a missing map key
 - `unwrap()` on `None` or `Err`
@@ -264,13 +273,69 @@ An `extern func` can take numbers, `bool`, `char`, `str` and raw pointers, and c
 `char` and raw pointers. A `str` is passed as a nul ended copy. Calling an `extern` function needs `ikwid`, and
 so do `from_c` and `Vec.as_ptr()`. Libraries are linked with `nili build app.nili -o app -lname`.
 
+An `extern func` with a body goes the other way: it is Nili code that C, or assembly, calls by its own name.
+It is checked like any other function, so calling it from Nili needs no `ikwid`. C has no `str` to give it,
+so it takes a `*u8` and a length instead.
+
+```
+extern func kmain(info: *u8) -> u32 {
+    return 0;
+}
+```
+
+## Raw pointers
+
+A `*T` is an address and nothing more. Nili does not know what is there, so reading and writing need `ikwid`:
+
+```
+ikwid func clear_screen() {
+    screen: *u16 = ptr_from(0xb8000);
+    for i in 0..80 * 25 {
+        screen.offset(i).write(0x0720);
+    }
+}
+```
+
+- `ptr_from(address)` turns a `uint` into the pointer type the result goes to.
+- `uint(p)` is the address of a pointer, and `uint(f)` is where function `f` starts.
+- `p.offset(n)` moves `n` items forward, or back for a negative `n`. It only does arithmetic and needs no
+  `ikwid`. `uint(p.offset(1)) - uint(p)` is the size of the item.
+- `p.read()` and `p.write(value)` need `ikwid`. They are volatile, so each one happens exactly where it is
+  written, the way a device register needs it.
+- The item can't own memory, because nothing would free it.
+
+Fields can't be reached through a pointer yet. Read the whole struct, or write all of it.
+
+## Freestanding builds
+
+```
+nili build kernel.nili -o kernel.o --freestanding
+```
+
+This makes an object for a kernel to link, with no libc, no runtime and no C `main`. Export the entry point
+with an `extern func` that has a body, and call it from the boot code.
+
+- **Panics.** The program must have an `ikwid func panic(message: str)`. Every panic goes there, including
+  overflow and out of bounds indexes. If it returns, the program stops in a loop.
+- **No runtime.** `String`, `Vec`, `Map`, `print` and the io builtins come from the runtime and can't be
+  used. A `Box` calls `malloc` and `free`, so it works once the kernel has them. Overriding `print` with an
+  `ikwid func print` also works.
+- **Memory functions.** Like any freestanding C code, the kernel provides `memcpy`, `memmove`, `memset` and
+  `memcmp`, which the compiler may call.
+- **Globals.** Nothing runs before the entry point, so globals need values the compiler can work out, like
+  numbers, text and arrays of them. Other top level code is an error.
+- **Code generation.** The target is the host's cpu with `unknown-none-elf`, as position independent code.
+  On x86_64 there is no red zone and no SSE, so interrupts can't clobber anything. Floats then go through
+  software, which needs `libgcc` or `compiler-rt`.
+
 ## ikwid
 
 `ikwid { ... }` and `ikwid func` mark code that nili can't check:
 
-- calls to `extern` functions
+- calls to `extern` functions that have no body
 - `from_c`
-- `Vec.as_ptr()`
+- `as_ptr()` on a `Vec`, a `String` or a `str`
+- `read()` and `write()` through a raw pointer
 
 An `ikwid func` can also replace a builtin, like `print` or `panic`, for the whole program. Replacing a builtin
 without `ikwid` is an error.
@@ -279,6 +344,7 @@ without `ikwid` is an error.
 
 ```
 nili build app.nili -o app [-lname...]    build a program
+nili build k.nili -o k.o --freestanding    build an object for a kernel
 nili -c app.nili                           only check it
 nili -t | -p | -i | -l app.nili            show the tokens, the tree, the ir or the llvm ir
 nili --version
