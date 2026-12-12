@@ -15,8 +15,9 @@ LLVM_CFLAGS = $(shell $(LLVM_CONFIG) --cflags)
 AS_NEEDED = -Wl,--as-needed
 STATIC_FLAGS = $(if $(MACOS),,$(if $(WINDOWS),-static,$(AS_NEEDED)))
 CXX_LIB = $(if $(MACOS)$(WINDOWS),-lc++,-lstdc++)
+# msys2's llvm-config names import libraries like -lzstd.dll, which would keep the dll even with -static
 LLVM_LIBS = $(if $(LLVM_LINK),$(STATIC_FLAGS)) \
-	$(shell $(LLVM_CONFIG) $(LLVM_LINK) --ldflags --system-libs --libs core target native passes analysis x86 aarch64 riscv) \
+	$(patsubst -l%.dll,-l%,$(shell $(LLVM_CONFIG) $(LLVM_LINK) --ldflags --system-libs --libs core target native passes analysis x86 aarch64 riscv)) \
 	$(if $(LLVM_LINK),$(CXX_LIB))
 LLVM_BIN = $(shell $(LLVM_CONFIG) --bindir)
 # on windows the compiler gets the stack linux gives it, and the manifest that makes it use utf-8
