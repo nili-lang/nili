@@ -59,7 +59,7 @@ jobs:
       - name: build the release compiler
         run: |
           rm -f build/nili
-          make CC=$(brew --prefix llvm)/bin/clang LLVM_CONFIG=$LLVM_CONFIG LLVM_LINK=--link-static
+          make CC=$(brew --prefix llvm)/bin/clang LLVM_CONFIG=$LLVM_CONFIG LLVM_LINK=--link-static ZSTD=$(brew --prefix zstd)/lib/libzstd.a
           sh tests/run.sh build/nili
           ./build/nili --version
           # only what every mac has, the release must run without homebrew
