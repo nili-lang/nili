@@ -37,22 +37,35 @@ The rest of the design follows from that one rule:
 
 ## Install
 
-Download `nili-vX-linux-x86_64.tar.gz` from the [releases](https://github.com/nili-lang/nili/releases) and put
-`nili` on your `PATH`. Building a program also needs a C compiler on the system as `cc`, which links the result.
+Download the archive for your system from the [releases](https://github.com/nili-lang/nili/releases) and put
+`nili` on your `PATH`. Building a program also needs a C compiler, which links the result:
+
+| system | archive | C compiler |
+|---|---|---|
+| Linux | `nili-vX-linux-x86_64.tar.gz` | `cc`, from gcc or clang |
+| macOS | `nili-vX-macos-arm64.tar.gz` | `cc`, from `xcode-select --install` |
+| Windows | `nili-vX-windows-x86_64.zip` | `clang` of an [MSYS2](https://www.msys2.org) CLANG64 shell: `pacman -S mingw-w64-clang-x86_64-clang` |
 
 ```
 nili build hello.nili -o hello
 ./hello
 ```
 
+On Windows the program gets `.exe` at the end of its name. It only needs Windows itself to run, reads its
+arguments and file names as UTF-8, and writes its output byte for byte, with `\n` and not `\r\n`.
+
 ## Build from source
 
-You need clang and LLVM 23.
+You need clang and LLVM 23: from your package manager on Linux, `brew install llvm` on macOS, and on Windows
+`pacman -S make mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-lld mingw-w64-clang-x86_64-llvm` in an MSYS2
+CLANG64 shell.
 
 ```
 make            # build/nili
 make test       # unit tests, run tests, and the compiler written in nili checked against this one
 ```
+
+On macOS, pass Homebrew's tools: `make CC=$(brew --prefix llvm)/bin/clang LLVM_CONFIG=$(brew --prefix llvm)/bin/llvm-config`.
 
 ## Status
 

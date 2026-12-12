@@ -10,8 +10,6 @@ jobs:
   linux:
     # the oldest supported ubuntu, so the release runs on older glibc too
     runs-on: ubuntu-22.04
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -34,14 +32,108 @@ jobs:
           ldd build/nili
           ! ldd build/nili | grep -Ev 'linux-vdso|ld-linux|lib(c|m|stdc\+\+|gcc_s|z|zstd)\.so'
 
+      - name: package
+        run: |
+          name=nili-${GITHUB_REF_NAME//\//-}-linux-x86_64
+          mkdir $name && cp build/nili $name/ && tar czf $name.tar.gz $name
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: nili-*.tar.gz
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install llvm
+        run: |
+          brew install llvm
+          echo "LLVM_CONFIG=$(brew --prefix llvm)/bin/llvm-config" >> $GITHUB_ENV
+          $(brew --prefix llvm)/bin/llvm-config --version
+
+      - name: test
+        run: make test CC=$(brew --prefix llvm)/bin/clang LLVM_CONFIG=$LLVM_CONFIG
+
+      - name: build the release compiler
+        run: |
+          rm -f build/nili
+          make CC=$(brew --prefix llvm)/bin/clang LLVM_CONFIG=$LLVM_CONFIG LLVM_LINK=--link-static
+          sh tests/run.sh build/nili
+          ./build/nili --version
+          # only what every mac has, the release must run without homebrew
+          otool -L build/nili
+          ! otool -L build/nili | tail -n +2 | grep -v '/usr/lib/\|/System/'
+
+      - name: package
+        run: |
+          name=nili-${GITHUB_REF_NAME//\//-}-macos-arm64
+          mkdir $name && cp build/nili $name/ && tar czf $name.tar.gz $name
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: nili-*.tar.gz
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      # programs are linked by the clang of an msys2 clang64 shell, which is also where nili is built
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          install: >-
+            make diffutils zip
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-lld
+            mingw-w64-clang-x86_64-llvm
+            mingw-w64-clang-x86_64-llvm-tools
+
+      - name: test
+        run: make test
+
+      - name: build the release compiler
+        run: |
+          rm -f build/nili.exe
+          make LLVM_LINK=--link-static
+          sh tests/run.sh build/nili.exe
+          ./build/nili.exe --version
+          # only windows itself, the release must run without msys2 dlls
+          ! ldd build/nili.exe | grep -iv '/c/windows/'
+
+      - name: package
+        run: |
+          name=nili-${GITHUB_REF_NAME//\//-}-windows-x86_64
+          mkdir $name && cp build/nili.exe $name/ && zip -qr $name.zip $name
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: nili-*.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
       - name: publish
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          test "$(./build/nili --version)" = "nili ${GITHUB_REF_NAME#v}"
-          name=nili-$GITHUB_REF_NAME-linux-x86_64
-          mkdir $name
-          cp build/nili $name/
-          tar czf $name.tar.gz $name
-          gh release create "$GITHUB_REF_NAME" $name.tar.gz --title "Nili $GITHUB_REF_NAME" --generate-notes
+          grep -q "version\[\] = \"${GITHUB_REF_NAME#v}\"" src/main.c
+          gh release create "$GITHUB_REF_NAME" dist/* --title "Nili $GITHUB_REF_NAME" --generate-notes
