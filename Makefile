@@ -8,12 +8,13 @@ WINDOWS = $(filter Windows_NT,$(OS))
 MACOS = $(filter Darwin,$(shell uname -s))
 EXE = $(if $(WINDOWS),.exe)
 # make LLVM_LINK=--link-static gives a compiler that runs without libLLVM installed.
-# --as-needed drops system libs llvm lists but never uses, like z3. windows links everything in, so nili.exe
+# --as-needed (-dead_strip_dylibs on macos) drops system libs llvm lists but never uses, like z3. windows links everything in, so nili.exe
 # only needs windows itself. llvm is c++, macos and msys2 use libc++
 LLVM_LINK =
 LLVM_CFLAGS = $(shell $(LLVM_CONFIG) --cflags)
 AS_NEEDED = -Wl,--as-needed
-STATIC_FLAGS = $(if $(MACOS),,$(if $(WINDOWS),-static,$(AS_NEEDED)))
+DEAD_STRIP = -Wl,-dead_strip_dylibs
+STATIC_FLAGS = $(if $(MACOS),$(DEAD_STRIP),$(if $(WINDOWS),-static,$(AS_NEEDED)))
 CXX_LIB = $(if $(MACOS)$(WINDOWS),-lc++,-lstdc++)
 # msys2's llvm-config names import libraries like -lzstd.dll, which would keep the dll even with -static.
 # macos has no -static, a release passes ZSTD=/path/to/libzstd.a so it does not need homebrew
