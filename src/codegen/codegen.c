@@ -2178,8 +2178,16 @@ bool codegen_object(const IrModule *module, const char *path, bool freestanding,
             features = "-mmx,-sse,-sse2,-sse3,-ssse3,-sse4.1,-sse4.2,-avx,-avx2,+soft-float";
         unsigned noredzone = LLVMGetEnumAttributeKindForName("noredzone", 9);
         for (LLVMValueRef f = LLVMGetFirstFunction(gen.module); f; f = LLVMGetNextFunction(f)) {
-            if (!LLVMIsDeclaration(f))
-                LLVMAddAttributeAtIndex(f, LLVMAttributeFunctionIndex, LLVMCreateEnumAttribute(gen.context, noredzone, 0));
+            if (LLVMIsDeclaration(f))
+                continue;
+            LLVMAddAttributeAtIndex(f, LLVMAttributeFunctionIndex, LLVMCreateEnumAttribute(gen.context, noredzone, 0));
+            // like -ffreestanding, malloc and memset are the kernel's own and are not turned into calloc
+            LLVMAddAttributeAtIndex(f, LLVMAttributeFunctionIndex,
+                                    LLVMCreateStringAttribute(gen.context, "no-builtins", 11, "", 0));
+            // the runtime core is only there for this program, what it does not call is dropped
+            size_t length;
+            if (strncmp(LLVMGetValueName2(f, &length), "nili_", 5) == 0)
+                LLVMSetLinkage(f, LLVMInternalLinkage);
         }
     }
 

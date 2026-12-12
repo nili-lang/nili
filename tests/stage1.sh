@@ -6,7 +6,7 @@ tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 failed=0
 
-for source in $(find tests examples src -name '*.nili' | sort); do
+for source in $(find tests examples src runtime -name '*.nili' | sort); do
     for mode in -t -p -c; do
         "$c" $mode "$source" > "$tmp/want" 2>&1
         echo "exit $?" >> "$tmp/want"

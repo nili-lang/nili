@@ -40,6 +40,7 @@ CODEGEN_SRC = \
 	src/codegen/codegen.c
 
 RUNTIME_INC = build/runtime.inc
+CORE_INC = build/core.inc
 
 TARGET = build/nili
 # the compiler written in nili, built by the c one
@@ -52,7 +53,7 @@ TEST_IR = build/test_ir
 
 all: $(TARGET)
 
-$(TARGET): $(SRC) $(RUNTIME_INC)
+$(TARGET): $(SRC) $(RUNTIME_INC) $(CORE_INC)
 	mkdir -p build
 	$(CC) $(CFLAGS) $(INCLUDES) -Ibuild $(LLVM_CFLAGS) $(SRC) $(LLVM_LIBS) -o $(TARGET)
 
@@ -60,6 +61,10 @@ $(TARGET): $(SRC) $(RUNTIME_INC)
 $(RUNTIME_INC): runtime/runtime.c
 	mkdir -p build
 	awk '{ gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); print "\"" $$0 "\\n\"" }' runtime/runtime.c > $(RUNTIME_INC)
+
+$(CORE_INC): runtime/core.nili
+	mkdir -p build
+	awk '{ gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); print "\"" $$0 "\\n\"" }' runtime/core.nili > $(CORE_INC)
 
 $(STAGE1): $(TARGET) $(STAGE1_SRC)
 	./$(TARGET) build src/main.nili -o $(STAGE1)

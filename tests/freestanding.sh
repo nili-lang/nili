@@ -25,6 +25,27 @@ if ! cmp -s "$tmp/actual" $dir/host.out; then
     failed=1
 fi
 
+# String, Vec, Map and to_string come from the runtime core, which only needs a heap and memory functions.
+# floats need the soft float helpers a kernel gets from its compiler runtime, softfloat.c here
+"$nili" build $dir/heap.nili -o "$tmp/heap.o" --freestanding || exit 1
+extra=$(nm -u "$tmp/heap.o" | awk '{print $2}' | LC_ALL=C grep -vxE '__[a-z0-9]+|exit|host_putc|malloc|realloc|free|memcpy|memmove|memset|memcmp')
+if [ -n "$extra" ]; then
+    echo "FAIL freestanding: heap.o also needs" $extra
+    failed=1
+fi
+cc $dir/heap_host.c $dir/softfloat.c "$tmp/heap.o" -o "$tmp/heap" || exit 1
+"$tmp/heap" > "$tmp/actual"
+if ! cmp -s "$tmp/actual" $dir/heap.out; then
+    echo "FAIL freestanding heap:"
+    diff $dir/heap.out "$tmp/actual"
+    failed=1
+fi
+
+# float text has to come out exactly like the hosted runtime's printf and strtod
+"$nili" build $dir/floats.nili -o "$tmp/floats.o" --freestanding || exit 1
+cc $dir/floats.c $dir/softfloat.c "$tmp/floats.o" -lm -o "$tmp/floats" || exit 1
+"$tmp/floats" > "$tmp/actual" || { echo "FAIL freestanding floats:"; cat "$tmp/actual"; failed=1; }
+
 # each of these has to fail with its message
 expect() {
     printf '%s\n' "$1" > "$tmp/bad.nili"
@@ -35,8 +56,8 @@ expect() {
     fi
 }
 expect 'extern func f() -> int { return 1; }' 'needs an ikwid func panic(message: str)'
-expect 'ikwid func panic(m: str) { } extern func f() -> int { s = String.from("a"); return len(s); }' \
-    'needs nili_string_from from the runtime'
+expect 'ikwid func panic(m: str) { } extern func f() -> int { s = read_line(); return 1; }' \
+    'needs nili_read_line from the runtime'
 expect 'ikwid func panic(m: str) { } x = 1; print(x);' 'needs printf from the runtime'
 expect 'ikwid func panic(m: str) { } mut b = box(1);' 'nothing that runs code before it starts'
 expect 'ikwid func panic(m: str) { }

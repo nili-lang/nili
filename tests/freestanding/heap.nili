@@ -1,0 +1,124 @@
+// String, Vec, Map, to_string and parsing in a kernel, the runtime core gives them on top of the host's malloc
+
+extern func host_putc(c: u8);
+extern func exit(code: i32);
+
+ikwid func say(text: str) {
+    bytes = text.as_ptr();
+    for i in 0..len(text) {
+        host_putc(bytes.offset(i).read());
+    }
+}
+
+ikwid func panic(message: str) {
+    say("panic: ");
+    say(message);
+    say("\n");
+    exit(3);
+}
+
+struct Point { x: int, y: int }
+
+func line(out: String, more: String) -> String {
+    mut grown = out;
+    grown.push(more);
+    grown.push("\n");
+    return grown;
+}
+
+extern func kheap() {
+    mut log = String.new();
+    mut s = String.from("héllo");
+    s.push(" wörld");
+    s.push_char('!');
+    log = line(log, s.clone());
+    log = line(log, to_string(len(s)));
+
+    mut words: Vec[String] = Vec.new();
+    for c in s {
+        if c == 'ö' {
+            words.push(String.from("o-umlaut"));
+        }
+    }
+    words.insert(0, String.from("first"));
+    words.push(to_string(-9223372036854775807 - 1));
+    big: u64 = 18446744073709551615;
+    words.push(to_string(big));
+    words.push(to_string(true));
+    words.push(to_string('ş'));
+    removed = words.remove(1);
+    log = line(log, removed);
+    for i in 0..len(words) {
+        log = line(log, words[i].clone());
+    }
+
+    mut points: Vec[Point] = Vec.new();
+    for i in 0..100 {
+        points.push(Point { x: i, y: i * i });
+    }
+    mut total = 0;
+    while len(points) > 50 {
+        match points.pop() {
+            Some(p) => {
+                total += p.y;
+            }
+            None => {}
+        }
+    }
+    log = line(log, to_string(total));
+
+    mut ages: Map[String, int] = Map.new();
+    for i in 0..200 {
+        ages.insert(to_string(i), i * 2);
+    }
+    for i in 0..150 {
+        key = to_string(i);
+        ages.remove(key);
+    }
+    mut sum = 0;
+    keys = ages.keys();
+    for i in 0..len(keys) {
+        key = keys[i].clone();
+        sum += ages[key];
+    }
+    log = line(log, to_string(sum));
+    log = line(log, to_string(len(ages)));
+
+    match parse_int("-1234") {
+        Some(n) => {
+            log = line(log, to_string(n * 2));
+        }
+        None => {}
+    }
+    match parse_int("99999999999999999999") {
+        Some(n) => {}
+        None => {
+            log = line(log, String.from("too big"));
+        }
+    }
+    match parse_float("2.5e-3") {
+        Some(f) => {
+            log = line(log, to_string(f * 4.0));
+        }
+        None => {}
+    }
+    log = line(log, to_string(0.1 + 0.2));
+    log = line(log, to_string(1.0 / 3.0));
+    log = line(log, to_string(1e300 * 10.0));
+    log = line(log, to_string(-0.0));
+    log = line(log, to_string(5e-324));
+    log = line(log, to_string(123456789.0));
+    match s.find("wör") {
+        Some(at) => {
+            log = line(log, s.slice(at, len(s)));
+        }
+        None => {}
+    }
+    log = line(log, to_string(s.contains("llo")));
+    ikwid {
+        bytes = log.as_ptr();
+        for i in 0..len(log) {
+            host_putc(bytes.offset(i).read());
+        }
+    }
+}

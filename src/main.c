@@ -85,6 +85,12 @@ static const char runtime_source[] =
 #include "runtime.inc"
     ;
 
+// the runtime of a freestanding build, in nili, loaded like one more file
+static const char core_source[] =
+#include "core.inc"
+    ;
+static const char core_path[] = "<runtime core>";
+
 // the -l flags after build, cc gets them as they are
 static char **link_flags;
 static int link_flag_count;
@@ -345,7 +351,9 @@ static bool load_file(Loader *loader, char *path, size_t *index) {
 
     size_t at = loader->count++;
     loader->paths[at] = path;
-    loader->sources[at] = read_file(path);
+    loader->sources[at] = strcmp(path, core_path) == 0 ? strdup(core_source) : read_file(path);
+    if (!loader->sources[at] && strcmp(path, core_path) == 0)
+        fprintf(stderr, "out of memory\n");
     loader->programs[at] = NULL;
     loader->states[at] = 1;
     *index = at;
@@ -461,7 +469,15 @@ static int run_frontend(const char *path, char mode, const char *out_path) {
 
     Loader loader = {.root_dir = root_dir};
     size_t unused;
-    AstProgram *program = load_file(&loader, root, &unused) ? merge(&loader) : NULL;
+    bool loaded = load_file(&loader, root, &unused);
+    // String, Vec and the rest come from the core in a freestanding build
+    if (loaded && freestanding && mode == 'b') {
+        char *core = strdup(core_path);
+        loaded = core && load_file(&loader, core, &unused);
+        if (!core)
+            fprintf(stderr, "out of memory\n");
+    }
+    AstProgram *program = loaded ? merge(&loader) : NULL;
     if (!program) {
         loader_free(&loader);
         free(root_dir);
