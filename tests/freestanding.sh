@@ -1,8 +1,12 @@
 #!/bin/sh
 # builds tests/freestanding/kernel.nili with --freestanding, checks it only needs what host.c gives it,
-# links it into host.c, which plays the boot loader, and compares what it does with host.out
+# links it into host.c, which plays the boot loader, and compares what it does with host.out.
+# the objects are elf, so only linux links and runs them. macos and windows check the rest
 
 nili=${1:-build/nili}
+nm=${NM:-nm}
+readelf=${READELF:-readelf}
+runs=$([ "$(uname -s)" = Linux ] && echo yes)
 dir=tests/freestanding
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
@@ -10,47 +14,53 @@ failed=0
 
 "$nili" build $dir/kernel.nili -o "$tmp/kernel.o" --freestanding || exit 1
 
-needs=$(nm -u "$tmp/kernel.o" | awk '{print $2}' | sort | tr '\n' ' ')
+needs=$("$nm" -u "$tmp/kernel.o" | awk '{print $2}' | sort | tr '\n' ' ')
 if [ "$needs" != "exit host_putc " ]; then
     echo "FAIL freestanding: the object needs $needs"
     failed=1
 fi
 
-cc $dir/host.c "$tmp/kernel.o" -o "$tmp/host" || exit 1
-"$tmp/host" > "$tmp/actual"
-echo "exit $?" >> "$tmp/actual"
-if ! cmp -s "$tmp/actual" $dir/host.out; then
-    echo "FAIL freestanding:"
-    diff $dir/host.out "$tmp/actual"
-    failed=1
+if [ -n "$runs" ]; then
+    cc $dir/host.c "$tmp/kernel.o" -o "$tmp/host" || exit 1
+    "$tmp/host" > "$tmp/actual"
+    echo "exit $?" >> "$tmp/actual"
+    if ! cmp -s "$tmp/actual" $dir/host.out; then
+        echo "FAIL freestanding:"
+        diff $dir/host.out "$tmp/actual"
+        failed=1
+    fi
 fi
 
 # String, Vec, Map and to_string come from the runtime core, which only needs a heap and memory functions.
 # floats need the soft float helpers a kernel gets from its compiler runtime, softfloat.c here
 "$nili" build $dir/heap.nili -o "$tmp/heap.o" --freestanding || exit 1
-extra=$(nm -u "$tmp/heap.o" | awk '{print $2}' | LC_ALL=C grep -vxE '__[a-z0-9]+|exit|host_putc|malloc|realloc|free|memcpy|memmove|memset|memcmp')
+extra=$("$nm" -u "$tmp/heap.o" | awk '{print $2}' | LC_ALL=C grep -vxE '__[a-z0-9]+|exit|host_putc|malloc|realloc|free|memcpy|memmove|memset|memcmp')
 if [ -n "$extra" ]; then
     echo "FAIL freestanding: heap.o also needs" $extra
     failed=1
 fi
-cc $dir/heap_host.c $dir/softfloat.c "$tmp/heap.o" -o "$tmp/heap" || exit 1
-"$tmp/heap" > "$tmp/actual"
-if ! cmp -s "$tmp/actual" $dir/heap.out; then
-    echo "FAIL freestanding heap:"
-    diff $dir/heap.out "$tmp/actual"
-    failed=1
+if [ -n "$runs" ]; then
+    cc $dir/heap_host.c $dir/softfloat.c "$tmp/heap.o" -o "$tmp/heap" || exit 1
+    "$tmp/heap" > "$tmp/actual"
+    if ! cmp -s "$tmp/actual" $dir/heap.out; then
+        echo "FAIL freestanding heap:"
+        diff $dir/heap.out "$tmp/actual"
+        failed=1
+    fi
 fi
 
 # float text has to come out exactly like the hosted runtime's printf and strtod
 "$nili" build $dir/floats.nili -o "$tmp/floats.o" --freestanding || exit 1
-cc $dir/floats.c $dir/softfloat.c "$tmp/floats.o" -lm -o "$tmp/floats" || exit 1
-"$tmp/floats" > "$tmp/actual" || { echo "FAIL freestanding floats:"; cat "$tmp/actual"; failed=1; }
+if [ -n "$runs" ]; then
+    cc $dir/floats.c $dir/softfloat.c "$tmp/floats.o" -lm -o "$tmp/floats" || exit 1
+    "$tmp/floats" > "$tmp/actual" || { echo "FAIL freestanding floats:"; cat "$tmp/actual"; failed=1; }
+fi
 
 # the same kernel for the other cpus, with an instruction only they have
 printf 'extern func idle() { ikwid { asm("wfi", ""); } }\n' | cat $dir/heap.nili - > "$tmp/idle.nili"
 for arch in aarch64:AArch64 riscv64:RISC-V; do
     "$nili" build "$tmp/idle.nili" -o "$tmp/idle.o" --freestanding --target ${arch%%:*} || exit 1
-    if ! LC_ALL=C readelf -h "$tmp/idle.o" | grep -q "Machine: *${arch#*:}"; then
+    if ! LC_ALL=C "$readelf" -h "$tmp/idle.o" | grep -q "Machine: *${arch#*:}"; then
         echo "FAIL freestanding: not an ${arch#*:} object"
         failed=1
     fi

@@ -8,6 +8,74 @@
 #include <stdlib.h>
 #include <string.h>
 
+// windows hands programs text in its own code page, nili wants utf-8 everywhere
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+#include <shellapi.h>
+
+static char *utf8_from_wide(const wchar_t *wide) {
+    int size = WideCharToMultiByte(CP_UTF8, 0, wide, -1, NULL, 0, NULL, NULL);
+    char *text = size > 0 ? malloc((size_t)size) : NULL;
+    if (text)
+        WideCharToMultiByte(CP_UTF8, 0, wide, -1, text, size, NULL, NULL);
+    return text;
+}
+
+static wchar_t *wide_from_utf8(const char *text) {
+    int size = MultiByteToWideChar(CP_UTF8, 0, text, -1, NULL, 0);
+    wchar_t *wide = size > 0 ? malloc((size_t)size * sizeof(wchar_t)) : NULL;
+    if (wide)
+        MultiByteToWideChar(CP_UTF8, 0, text, -1, wide, size);
+    return wide;
+}
+
+static FILE *open_file(const char *path, const char *mode) {
+    wchar_t *wide_path = wide_from_utf8(path);
+    wchar_t *wide_mode = wide_from_utf8(mode);
+    FILE *file = wide_path && wide_mode ? _wfopen(wide_path, wide_mode) : NULL;
+    if (!wide_path || !wide_mode)
+        errno = ENOMEM;
+    free(wide_path);
+    free(wide_mode);
+    return file;
+}
+
+// the arguments again as utf-8, and stdio that keeps every byte like on linux
+static char **platform_args(int32_t *count, char **values) {
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+    _setmode(_fileno(stderr), _O_BINARY);
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
+
+    int wide_count;
+    wchar_t **wide = CommandLineToArgvW(GetCommandLineW(), &wide_count);
+    char **args = wide ? calloc((size_t)wide_count + 1, sizeof(char *)) : NULL;
+    for (int i = 0; args && i < wide_count; i++) {
+        if (!(args[i] = utf8_from_wide(wide[i]))) {
+            free(args);
+            args = NULL;
+        }
+    }
+    LocalFree(wide);
+    if (!args)
+        return values;
+    *count = wide_count;
+    return args;
+}
+#else
+static FILE *open_file(const char *path, const char *mode) {
+    return fopen(path, mode);
+}
+
+static char **platform_args(int32_t *count, char **values) {
+    (void)count;
+    return values;
+}
+#endif
+
 void nili_panic(const char *file, uint32_t line, uint32_t column, const char *message, int64_t length) {
     fflush(stdout);
     fprintf(stderr, "panic at %s:%u:%u: %.*s\n", file, line, column, (int)length, message);
@@ -208,8 +276,8 @@ static char **arg_values;
 
 // the c main hands these over before anything else runs
 void nili_set_args(int32_t count, char **values) {
+    arg_values = platform_args(&count, values);
     arg_count = count;
-    arg_values = values;
 }
 
 int64_t nili_arg_count(const char *file, uint32_t line, uint32_t column) {
@@ -272,7 +340,7 @@ void nili_read_file(const char *file, uint32_t line, uint32_t column, NiliResult
                     int64_t path_len) {
     *out = (NiliResultString){0};
     char *path = c_string(file, line, column, path_ptr, path_len);
-    FILE *f = fopen(path, "rb");
+    FILE *f = open_file(path, "rb");
     if (!f) {
         out->tag = 1;
         out->err = io_error(file, line, column, "open", path);
@@ -300,7 +368,7 @@ void nili_write_file(const char *file, uint32_t line, uint32_t column, NiliResul
                      int64_t path_len, const char *text, int64_t text_len) {
     *out = (NiliResultInt){0};
     char *path = c_string(file, line, column, path_ptr, path_len);
-    FILE *f = fopen(path, "wb");
+    FILE *f = open_file(path, "wb");
     bool failed = !f || fwrite(text, 1, (size_t)text_len, f) != (size_t)text_len;
     // fclose flushes, so a full disk can show up only here
     if (f && fclose(f) != 0)

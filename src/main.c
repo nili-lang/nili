@@ -1,18 +1,15 @@
-// mkstemps is not posix, glibc hides it without this
-#define _DEFAULT_SOURCE
 
 #include <errno.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/wait.h>
-#include <unistd.h>
 
 #include <nili/codegen.h>
 #include <nili/ir.h>
 #include <nili/lexer.h>
 #include <nili/parser.h>
+#include <nili/platform.h>
 #include <nili/sema.h>
 
 static char *read_file(const char *path) {
@@ -99,68 +96,67 @@ static bool freestanding;
 // --target after --freestanding, NULL for this machine's cpu
 static const char *target_arch;
 
-// runs cc so we dont have to know where crt files and libc live,
-// it also compiles the runtime next to the program
+
+// windows has no strndup
+static char *copy_text(const char *text, size_t length) {
+    char *copy = malloc(length + 1);
+    if (copy) {
+        memcpy(copy, text, length);
+        copy[length] = '\0';
+    }
+    return copy;
+}
+
+// links the object and the runtime, which is compiled right there. the -l flags come last
 static int link_object(const char *object_path, const char *runtime_path, const char *out_path) {
-    const char *fixed[] = {"cc", "-O2", object_path, runtime_path, "-o", out_path, "-lm"};
-    size_t fixed_count = sizeof(fixed) / sizeof(fixed[0]);
-    const char **argv = calloc(fixed_count + (size_t)link_flag_count + 1, sizeof(char *));
+    size_t fixed = 0;
+    const char *const *link_command = platform_link_command(&fixed);
+    const char **argv = calloc(fixed + 4 + (size_t)link_flag_count + 1, sizeof(char *));
     if (!argv) {
         fprintf(stderr, "out of memory\n");
         return 1;
     }
-    memcpy(argv, fixed, sizeof(fixed));
-    for (int i = 0; i < link_flag_count; i++)
-        argv[fixed_count + (size_t)i] = link_flags[i];
-
-    pid_t pid = fork();
-
-    if (pid < 0) {
-        perror("fork");
+    size_t length = strlen(out_path);
+    size_t suffix = strlen(platform_exe_suffix());
+    bool has_suffix = length >= suffix && strcmp(out_path + length - suffix, platform_exe_suffix()) == 0;
+    char *program = malloc(length + suffix + 1);
+    if (!program) {
         free(argv);
+        fprintf(stderr, "out of memory\n");
         return 1;
     }
+    snprintf(program, length + suffix + 1, "%s%s", out_path, has_suffix ? "" : platform_exe_suffix());
 
-    if (pid == 0) {
-        execvp("cc", (char *const *)argv);
-        perror("cc");
-        _exit(127);
-    }
-
+    memcpy(argv, link_command, fixed * sizeof(char *));
+    size_t count = fixed;
+    argv[count++] = object_path;
+    argv[count++] = runtime_path;
+    argv[count++] = "-o";
+    argv[count++] = program;
+    for (int i = 0; i < link_flag_count; i++)
+        argv[count++] = link_flags[i];
+    int status = platform_run(argv);
     free(argv);
-    int status;
-    if (waitpid(pid, &status, 0) < 0) {
-        perror("waitpid");
-        return 1;
-    }
-
-    return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : 1;
+    free(program);
+    return status;
 }
 
 // a unique temp file so we never clobber someones own files next to the output
 static char *temp_file(const char *suffix) {
-    const char *tmp_dir = getenv("TMPDIR");
-    if (!tmp_dir || !*tmp_dir)
-        tmp_dir = "/tmp";
-
-    size_t length = strlen(tmp_dir) + strlen("/nili-XXXXXX") + strlen(suffix) + 1;
+    const char *dir = platform_temp_dir();
+    size_t length = strlen(dir) + strlen("/nili-XXXXXXXX") + strlen(suffix) + 1;
     char *path = malloc(length);
-
     if (!path) {
         fprintf(stderr, "out of memory\n");
         return NULL;
     }
-
-    snprintf(path, length, "%s/nili-XXXXXX%s", tmp_dir, suffix);
-    int fd = mkstemps(path, (int)strlen(suffix));
-
-    if (fd < 0) {
+    FILE *file = platform_create_new(path, length, dir, suffix);
+    if (!file) {
         perror(path);
         free(path);
         return NULL;
     }
-
-    close(fd);
+    fclose(file);
     return path;
 }
 
@@ -221,7 +217,7 @@ static int emit(const IrModule *module, char mode, const char *out_path, Codegen
 // colors only for a person at a terminal, and never when NO_COLOR is set
 static bool use_color(void) {
     const char *no_color = getenv("NO_COLOR");
-    return isatty(STDERR_FILENO) && !(no_color && *no_color);
+    return !(no_color && *no_color) && platform_color_terminal();
 }
 
 // path:line:col: error: message, then the line itself with a caret under the column
@@ -353,7 +349,7 @@ static bool load_file(Loader *loader, char *path, size_t *index) {
 
     size_t at = loader->count++;
     loader->paths[at] = path;
-    loader->sources[at] = strcmp(path, core_path) == 0 ? strdup(core_source) : read_file(path);
+    loader->sources[at] = strcmp(path, core_path) == 0 ? copy_text(core_source, strlen(core_source)) : read_file(path);
     if (!loader->sources[at] && strcmp(path, core_path) == 0)
         fprintf(stderr, "out of memory\n");
     loader->programs[at] = NULL;
@@ -443,7 +439,11 @@ static AstProgram *merge(Loader *loader) {
 }
 
 static char *dir_of(const char *path) {
-    const char *slash = strrchr(path, '/');
+    const char *slash = NULL;
+    for (const char *c = path; *c; c++) {
+        if (platform_is_separator(*c))
+            slash = c;
+    }
     size_t length = slash ? (size_t)(slash - path) : 1;
     char *dir = malloc(length + 1);
     if (!dir)
@@ -474,7 +474,7 @@ static int run_frontend(const char *path, char mode, const char *out_path) {
     bool loaded = load_file(&loader, root, &unused);
     // String, Vec and the rest come from the core in a freestanding build
     if (loaded && freestanding && mode == 'b') {
-        char *core = strdup(core_path);
+        char *core = copy_text(core_path, strlen(core_path));
         loaded = core && load_file(&loader, core, &unused);
         if (!core)
             fprintf(stderr, "out of memory\n");
@@ -528,6 +528,7 @@ static int run_frontend(const char *path, char mode, const char *out_path) {
 static const char version[] = "0.1.0";
 
 int main(int argc, char **argv) {
+    platform_init();
     if (argc == 2 && strcmp(argv[1], "--version") == 0) {
         printf("nili %s\n", version);
         return 0;

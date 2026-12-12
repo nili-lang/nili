@@ -1881,7 +1881,11 @@ static bool declare_funcs(Codegen *gen) {
         );
         if (func->is_extern || func->is_export) {
             // two externs of the same c function share one declaration
-            char *c_name = strndup(func->name.start, func->name.length);
+            char *c_name = malloc(func->name.length + 1);
+            if (c_name) {
+                memcpy(c_name, func->name.start, func->name.length);
+                c_name[func->name.length] = '\0';
+            }
             LLVMValueRef found = c_name ? LLVMGetNamedFunction(gen->module, c_name) : NULL;
             gen->funcs[i] = found ? found : c_name ? LLVMAddFunction(gen->module, c_name, gen->func_types[i]) : NULL;
             free(c_name);
@@ -2211,6 +2215,9 @@ bool codegen_object(const IrModule *module, const char *path, bool freestanding,
     const char *features = "";
     if (freestanding) {
         snprintf(bare, sizeof(bare), "%.*s", (int)strcspn(triple, "-"), triple);
+        // macos calls it arm64
+        if (strcmp(bare, "arm64") == 0)
+            snprintf(bare, sizeof(bare), "aarch64");
         if (arch)
             snprintf(bare, sizeof(bare), "%s", arch);
         features = kernel_features(bare);
