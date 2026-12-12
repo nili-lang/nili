@@ -2158,7 +2158,20 @@ bool codegen_print(FILE *out, const IrModule *module, CodegenError *error) {
     return ok;
 }
 
-bool codegen_object(const IrModule *module, const char *path, bool freestanding, CodegenError *error) {
+// what a kernel's code may use on each cpu. the float and vector registers are not saved on interrupts,
+// so floats are done in software. aarch64 also gets no unaligned access, which faults before the mmu is on
+static const char *kernel_features(const char *arch) {
+    if (strcmp(arch, "x86_64") == 0)
+        return "-mmx,-sse,-sse2,-sse3,-ssse3,-sse4.1,-sse4.2,-avx,-avx2,+soft-float";
+    if (strcmp(arch, "aarch64") == 0)
+        return "+strict-align,-neon,-fp-armv8";
+    if (strcmp(arch, "riscv64") == 0)
+        return "+m,+a,+c";
+    return NULL;
+}
+
+bool codegen_object(const IrModule *module, const char *path, bool freestanding, const char *arch,
+                    CodegenError *error) {
     Codegen gen;
     bool ok = codegen_init(&gen, module, freestanding, error);
     if (!ok) {
@@ -2170,23 +2183,46 @@ bool codegen_object(const IrModule *module, const char *path, bool freestanding,
     LLVMInitializeNativeAsmPrinter();
     // asm("...") is assembled by the target's parser
     LLVMInitializeNativeAsmParser();
+    // the cpus a kernel can be built for from any machine
+    LLVMInitializeX86TargetInfo();
+    LLVMInitializeX86Target();
+    LLVMInitializeX86TargetMC();
+    LLVMInitializeX86AsmPrinter();
+    LLVMInitializeX86AsmParser();
+    LLVMInitializeAArch64TargetInfo();
+    LLVMInitializeAArch64Target();
+    LLVMInitializeAArch64TargetMC();
+    LLVMInitializeAArch64AsmPrinter();
+    LLVMInitializeAArch64AsmParser();
+    LLVMInitializeRISCVTargetInfo();
+    LLVMInitializeRISCVTarget();
+    LLVMInitializeRISCVTargetMC();
+    LLVMInitializeRISCVAsmPrinter();
+    LLVMInitializeRISCVAsmParser();
 
     char *triple = LLVMGetDefaultTargetTriple();
     char *message = NULL;
     LLVMTargetRef target;
     LLVMTargetMachineRef machine = NULL;
 
-    // a kernel runs on the same cpu with no os under it. interrupts may land on the stack below rsp,
-    // and the sse registers are not saved on them, so no red zone and no sse
+    // a kernel runs with no os under it. interrupts may land on the stack below the stack pointer,
+    // so there is no red zone
     char bare[64];
     const char *features = "";
     if (freestanding) {
-        size_t arch = strcspn(triple, "-");
-        snprintf(bare, sizeof(bare), "%.*s-unknown-none-elf", (int)arch, triple);
+        snprintf(bare, sizeof(bare), "%.*s", (int)strcspn(triple, "-"), triple);
+        if (arch)
+            snprintf(bare, sizeof(bare), "%s", arch);
+        features = kernel_features(bare);
+        if (!features) {
+            ok = fail(&gen, "cannot build a kernel for %s, the targets are x86_64, aarch64 and riscv64", bare);
+            LLVMDisposeMessage(triple);
+            codegen_dispose(&gen);
+            return false;
+        }
+        snprintf(bare + strlen(bare), sizeof(bare) - strlen(bare), "-unknown-none-elf");
         LLVMDisposeMessage(triple);
         triple = LLVMCreateMessage(bare);
-        if (strncmp(bare, "x86_64-", 7) == 0)
-            features = "-mmx,-sse,-sse2,-sse3,-ssse3,-sse4.1,-sse4.2,-avx,-avx2,+soft-float";
         unsigned noredzone = LLVMGetEnumAttributeKindForName("noredzone", 9);
         for (LLVMValueRef f = LLVMGetFirstFunction(gen.module); f; f = LLVMGetNextFunction(f)) {
             if (LLVMIsDeclaration(f))

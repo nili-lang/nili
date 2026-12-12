@@ -46,11 +46,29 @@ fi
 cc $dir/floats.c $dir/softfloat.c "$tmp/floats.o" -lm -o "$tmp/floats" || exit 1
 "$tmp/floats" > "$tmp/actual" || { echo "FAIL freestanding floats:"; cat "$tmp/actual"; failed=1; }
 
+# the same kernel for the other cpus, with an instruction only they have
+printf 'extern func idle() { ikwid { asm("wfi", ""); } }\n' | cat $dir/heap.nili - > "$tmp/idle.nili"
+for arch in aarch64:AArch64 riscv64:RISC-V; do
+    "$nili" build "$tmp/idle.nili" -o "$tmp/idle.o" --freestanding --target ${arch%%:*} || exit 1
+    if ! LC_ALL=C readelf -h "$tmp/idle.o" | grep -q "Machine: *${arch#*:}"; then
+        echo "FAIL freestanding: not an ${arch#*:} object"
+        failed=1
+    fi
+done
+
 # each of these has to fail with its message
 expect() {
     printf '%s\n' "$1" > "$tmp/bad.nili"
     if "$nili" build "$tmp/bad.nili" -o "$tmp/bad.o" --freestanding 2> "$tmp/err" || ! grep -qF "$2" "$tmp/err"; then
         echo "FAIL freestanding: expected '$2' for: $1"
+        cat "$tmp/err"
+        failed=1
+    fi
+}
+expect_for() {
+    printf '%s\n' "$2" > "$tmp/bad.nili"
+    if "$nili" build "$tmp/bad.nili" -o "$tmp/bad.o" --freestanding --target "$1" 2> "$tmp/err" || ! grep -qF "$3" "$tmp/err"; then
+        echo "FAIL freestanding: expected '$3' for $1: $2"
         cat "$tmp/err"
         failed=1
     fi
@@ -66,6 +84,10 @@ expect 'ikwid func panic(m: str) { } extern func f() -> int { return arg_count()
 expect 'ikwid func panic(m: str) { } mut b = box(1);' 'nothing that runs code before it starts'
 expect 'ikwid func panic(m: str) { }
 extern func f() { ikwid { asm("cli\nbogus", ""); } }' 'bad.nili:2:27: error: invalid instruction mnemonic '"'bogus'"
+
+expect_for x86_64 'ikwid func panic(m: str) { } extern func f() { ikwid { asm("wfi", ""); } }' \
+    "invalid instruction mnemonic 'wfi'"
+expect_for mips 'ikwid func panic(m: str) { }' 'cannot build a kernel for mips, the targets are x86_64, aarch64 and riscv64'
 
 [ $failed -eq 0 ] && echo "freestanding tests passed"
 exit $failed

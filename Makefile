@@ -9,7 +9,7 @@ LLVM_LINK =
 LLVM_CFLAGS = $(shell $(LLVM_CONFIG) --cflags)
 STATIC_FLAGS = -Wl,--as-needed
 LLVM_LIBS = $(if $(LLVM_LINK),$(STATIC_FLAGS)) \
-	$(shell $(LLVM_CONFIG) $(LLVM_LINK) --ldflags --system-libs --libs core target native passes analysis) \
+	$(shell $(LLVM_CONFIG) $(LLVM_LINK) --ldflags --system-libs --libs core target native passes analysis x86 aarch64 riscv) \
 	$(if $(LLVM_LINK),-lstdc++)
 
 LEXER_SRC = \

@@ -1,6 +1,7 @@
 // the nili runtime. nili build compiles this next to every program,
 // so it only uses libc and keeps to plain c11
 #include <errno.h>
+#include <float.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -362,7 +363,10 @@ void nili_parse_float(const char *file, uint32_t line, uint32_t column, NiliOpti
     char *end;
     errno = 0;
     double value = strtod(text, &end);
-    bool whole = end == text + len && errno == 0;
+    // arm sees a number that rounds up to the smallest normal float as too small, x86 does not.
+    // nili goes with x86 everywhere
+    bool in_range = errno == 0 || value == DBL_MIN || value == -DBL_MIN;
+    bool whole = end == text + len && in_range;
     free(text);
     if (whole) {
         out->tag = 1;
