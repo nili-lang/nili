@@ -1,0 +1,2 @@
+# expected outputs compare byte for byte, so windows checkouts keep \n too
+* text=auto eol=lf
