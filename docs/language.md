@@ -69,6 +69,12 @@ count += 1;               // += -= *= /= %= on numbers, &= |= ^= <<= >>= on inte
 A plain `x = value` assigns when a mutable `x` is visible. Otherwise it declares a new immutable `x`. If an
 immutable `x` is already visible, it is an error. Every variable needs a value when it is declared.
 
+A variable with a type can ask for an alignment in bytes, a power of two. Page tables and stacks need this:
+
+```
+mut page_table: [u64; 512] align(4096) = [0; 512];
+```
+
 ## Functions
 
 ```
@@ -119,6 +125,16 @@ Structs and enums can be generic (`struct Pair[A, B]`, `enum Tree[T]`), and so c
 (`impl Pair[A, B]`). Methods can't have type parameters of their own yet.
 
 A field of a box or reference is reached directly. When `b` is a `Box[Point]`, `b.x` means `(*b).x`.
+
+A `packed` struct has no padding between its fields, for layouts the hardware fixes:
+
+```
+struct Gdtr packed { limit: u16, base: u64 }     // 10 bytes, not 16
+```
+
+It can hold numbers, `bool`, `char`, raw pointers, arrays of them and other packed structs, and can't be
+generic. Its fields may sit on any byte, so they can't be borrowed, sliced or looped over in place, and can't be
+reached through a raw pointer. Reading and writing them works as usual.
 
 ## Expressions
 
@@ -213,6 +229,9 @@ Items that own memory can't be looped over with `for x in items` yet. Loop over 
 | `is_null(p)` | whether a raw pointer is null |
 | `ptr_from(address)` | a raw pointer to an address, see [Raw pointers](#raw-pointers) |
 | `from_c(p)` | a nul ended C string as a `String`, needs `ikwid` |
+| `wrapping_add(a, b)`, `wrapping_sub(a, b)`, `wrapping_mul(a, b)` | on integers, going around instead of stopping on overflow |
+| `size_of(T)`, `align_of(T)` | the size and alignment of a type in bytes, as a `uint` |
+| `asm("code", "constraints", ...)` | inline assembly, see [Inline assembly](#inline-assembly) |
 
 Methods of the builtin types:
 
@@ -303,30 +322,61 @@ ikwid func clear_screen() {
 - `p.read()` and `p.write(value)` need `ikwid`. They are volatile, so each one happens exactly where it is
   written, the way a device register needs it.
 - The item can't own memory, because nothing would free it.
+- On a pointer to a struct, `p.x` is a pointer to the field, so `p.x.read()` reads it and `p.x.write(v)`
+  writes it. Assigning `p.x = v` is an error, because it would hide that memory is written.
 
-Fields can't be reached through a pointer yet. Read the whole struct, or write all of it.
+## Inline assembly
+
+```
+ikwid func outb(port: u16, value: u8) {
+    asm("outb $1, $0", "{dx},{al}", port, value);
+}
+
+ikwid func read_cr3() -> u64 {
+    cr3: u64 = asm("movq %cr3, $0", "=r");
+    return cr3;
+}
+```
+
+`asm` needs `ikwid`. The first two arguments are string literals: the code, in AT&T syntax on x86_64, and the
+constraints in LLVM's form, one per value and comma separated:
+
+- `"=r"` is the result, in a register. `asm` has a result only when it goes somewhere with a type, like
+  `x: u64 = asm(...)`, and then exactly one `=` constraint has to be there.
+- `"r"`, `"{dx}"`, `"i"` and the like take the values after the constraints, in order. `"0"` puts a value in
+  the same register as the result.
+- `"~{memory}"` and `"~{rax}"` say what the code clobbers.
+- `$0`, `$1`, ... in the code are the result and the values, and `$$` is a plain `$`.
+
+The values and the result are numbers, `bool`, `char` or raw pointers. Assembly is never moved or dropped by
+the optimizer. Bad assembly is an error at the line of the `asm`.
 
 ## Freestanding builds
 
 ```
-nili build kernel.nili -o kernel.o --freestanding
+nili build kernel.nili -o kernel.o --freestanding [--target x86_64|aarch64|riscv64]
 ```
 
-This makes an object for a kernel to link, with no libc, no runtime and no C `main`. Export the entry point
-with an `extern func` that has a body, and call it from the boot code.
+This makes an object for a kernel to link, with no libc and no C `main`. Export the entry point with an
+`extern func` that has a body, and call it from the boot code. Without `--target`, the object is for the cpu
+the compiler runs on.
 
 - **Panics.** The program must have an `ikwid func panic(message: str)`. Every panic goes there, including
   overflow and out of bounds indexes. If it returns, the program stops in a loop.
-- **No runtime.** `String`, `Vec`, `Map`, `print` and the io builtins come from the runtime and can't be
-  used. A `Box` calls `malloc` and `free`, so it works once the kernel has them. Overriding `print` with an
-  `ikwid func print` also works.
-- **Memory functions.** Like any freestanding C code, the kernel provides `memcpy`, `memmove`, `memset` and
-  `memcmp`, which the compiler may call.
+- **The runtime core.** `String`, `Vec`, `Map`, `Box`, `to_string`, `parse_int` and `parse_float` work, from
+  a runtime written in Nili that is built into the object. Only what the program uses ends up in it.
+  Float text comes out exactly like in a normal build.
+- **No os.** `print`, `read_line`, `read_file`, `write_file`, `arg` and `arg_count` need an os, and using them
+  is an error at the line that does. Overriding `print` with an `ikwid func print` works.
+- **What the kernel gives.** Like any freestanding C code, the kernel provides `memcpy`, `memmove`, `memset`
+  and `memcmp`, which the compiler may call. Code that uses the heap also needs `malloc`, `realloc` and `free`.
 - **Globals.** Nothing runs before the entry point, so globals need values the compiler can work out, like
   numbers, text and arrays of them. Other top level code is an error.
-- **Code generation.** The target is the host's cpu with `unknown-none-elf`, as position independent code.
-  On x86_64 there is no red zone and no SSE, so interrupts can't clobber anything. Floats then go through
-  software, which needs `libgcc` or `compiler-rt`.
+- **Code generation.** The target is `<cpu>-unknown-none-elf`, as position independent code with no red zone.
+  The float and vector registers are left alone, so interrupts can't clobber anything: no SSE on x86_64, no
+  FP or NEON on aarch64, and only `rv64imac` on riscv64. Floats then go through software, which needs
+  `libgcc` or `compiler-rt` built for the kernel. On aarch64, memory is only read and written on aligned
+  addresses, which works before the MMU is on.
 
 ## ikwid
 
@@ -336,6 +386,7 @@ with an `extern func` that has a body, and call it from the boot code.
 - `from_c`
 - `as_ptr()` on a `Vec`, a `String` or a `str`
 - `read()` and `write()` through a raw pointer
+- `asm`
 
 An `ikwid func` can also replace a builtin, like `print` or `panic`, for the whole program. Replacing a builtin
 without `ikwid` is an error.
@@ -344,7 +395,8 @@ without `ikwid` is an error.
 
 ```
 nili build app.nili -o app [-lname...]    build a program
-nili build k.nili -o k.o --freestanding    build an object for a kernel
+nili build k.nili -o k.o --freestanding [--target cpu]
+                                           build an object for a kernel
 nili -c app.nili                           only check it
 nili -t | -p | -i | -l app.nili            show the tokens, the tree, the ir or the llvm ir
 nili --version

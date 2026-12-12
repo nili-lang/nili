@@ -29,8 +29,9 @@ The rest of the design follows from that one rule:
 - **ikwid.** Calling C and reading raw memory need an explicit `ikwid { }`, short for "I know what I'm doing".
   Every unchecked line in a program is easy to find.
 - **Errors.** Most errors come with a `help:` line that says how to fix them.
-- **Kernels.** `nili build --freestanding` makes an object with no libc and no runtime. Raw pointers, bit
-  operators and `extern func` entry points are there for the code that talks to hardware.
+- **Kernels.** `nili build --freestanding` makes an object with no libc for x86_64, aarch64 or riscv64.
+  `String`, `Vec` and `Map` still work there. Raw pointers, bit operators, packed structs, aligned variables,
+  inline assembly and `extern func` entry points are there for the code that talks to hardware.
 
 [docs/why.md](docs/why.md) explains the ideas, and [docs/language.md](docs/language.md) is the full language.
 

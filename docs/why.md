@@ -71,8 +71,8 @@ ikwid func home() -> String {
 ```
 
 `ikwid` stands for "I know what I'm doing". It goes on a block (`ikwid { ... }`) or on a whole function
-(`ikwid func`). Outside of it, calling an `extern` function, `from_c`, `as_ptr()` or reading and writing
-through a raw pointer is an error:
+(`ikwid func`). Outside of it, calling an `extern` function, `from_c`, `as_ptr()`, `asm` or reading and
+writing through a raw pointer is an error:
 
 ```
 error: calling extern 'getenv' needs ikwid { } or an ikwid func
