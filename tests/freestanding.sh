@@ -57,8 +57,12 @@ expect() {
 }
 expect 'extern func f() -> int { return 1; }' 'needs an ikwid func panic(message: str)'
 expect 'ikwid func panic(m: str) { } extern func f() -> int { s = read_line(); return 1; }' \
-    'needs nili_read_line from the runtime'
-expect 'ikwid func panic(m: str) { } x = 1; print(x);' 'needs printf from the runtime'
+    'bad.nili:1:59: error: read_line needs an os, which a freestanding build does not have'
+expect 'ikwid func panic(m: str) { } x = 1; print(x);' \
+    'bad.nili:1:37: error: print needs an os, which a freestanding build does not have'
+expect 'ikwid func panic(m: str) { } extern func f() { r = write_file("a", "b"); }' \
+    'error: write_file needs an os'
+expect 'ikwid func panic(m: str) { } extern func f() -> int { return arg_count(); }' 'error: arg_count needs an os'
 expect 'ikwid func panic(m: str) { } mut b = box(1);' 'nothing that runs code before it starts'
 expect 'ikwid func panic(m: str) { }
 extern func f() { ikwid { asm("cli\nbogus", ""); } }' 'bad.nili:2:27: error: invalid instruction mnemonic '"'bogus'"

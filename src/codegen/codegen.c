@@ -1234,7 +1234,15 @@ static LLVMValueRef convert(Codegen *gen, const IrInstr *instr, Type from, Type 
 }
 
 // print writes its arguments separated by spaces and ends the line, like one printf call
+// a freestanding build has the runtime core and nothing that needs an os
+static bool needs_os(Codegen *gen, const IrInstr *instr, const char *what) {
+    place_error(gen, instr);
+    return fail(gen, "%s needs an os, which a freestanding build does not have", what);
+}
+
 static bool emit_print(Codegen *gen, const IrInstr *instr) {
+    if (gen->freestanding)
+        return needs_os(gen, instr, "print");
     LLVMBuilderRef builder = gen->builder;
     size_t max_args = 1 + instr->arg_count * 2;
     LLVMValueRef *args = calloc(max_args, sizeof(LLVMValueRef));
@@ -1328,6 +1336,9 @@ static bool emit_print(Codegen *gen, const IrInstr *instr) {
 // runtime functions take the position, then an out pointer for anything bigger than a number, then the
 // arguments. text goes as ptr and len, because passing c structs by value depends on the platform
 static bool emit_runtime(Codegen *gen, const IrInstr *instr) {
+    // what the core has is declared by now, the rest is io
+    if (gen->freestanding && !LLVMGetNamedFunction(gen->module, instr->runtime))
+        return needs_os(gen, instr, instr->runtime + 5);
     LLVMBuilderRef builder = gen->builder;
     LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
     Type dst = instr->dst.type;
@@ -2019,7 +2030,7 @@ static bool no_runtime_left(Codegen *gen) {
         size_t length;
         const char *name = LLVMGetValueName2(f, &length);
         bool runtime = (length > 5 && memcmp(name, "nili_", 5) == 0) || strcmp(name, "printf") == 0;
-        // shortcut: no source position, the ir does not say where a runtime call came from
+        // only a guard, the calls that need an os were already reported where they are
         if (runtime && LLVMIsDeclaration(f) && LLVMGetFirstUse(f))
             return fail(gen, "this program needs %s from the runtime, which a freestanding build does not have; "
                              "String, Vec, Map, print and the io builtins need it", name);
