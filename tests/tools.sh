@@ -28,7 +28,8 @@ mcp() {
         '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"nili_test","arguments":{"path":"tests.nili"}}}' \
         '{"jsonrpc":"2.0","id":5,"method":"nothing"}' \
         '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"nili_docs","arguments":{"module":"nope"}}}' \
-        '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"nili_info","arguments":{"path":"tests.nili","line":6,"column":8}}}' | "$nili" mcp | sed 's/"version":"[0-9.]*"/"version":"x"/'
+        '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"nili_info","arguments":{"path":"tests.nili","line":6,"column":8}}}' \
+        '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"nili_caps","arguments":{"path":"caps.nili","deny":"network,files"}}}' | "$nili" mcp | sed 's/"version":"[0-9.]*"/"version":"x"/'
 }
 
 case_ check "$nili" check --json bad.nili
@@ -42,6 +43,11 @@ case_ docs "$nili" docs random
 case_ outline "$nili" outline tests.nili
 case_ info "$nili" info tests.nili 6:8
 case_ info_none "$nili" info tests.nili 1:80
+case_ caps "$nili" caps caps.nili
+case_ caps_deny "$nili" caps --deny programs,unchecked caps.nili
+case_ caps_json "$nili" caps --json caps.nili
+case_ caps_none "$nili" caps tests.nili
+case_ caps_bad "$nili" caps --deny web caps.nili
 case_ new sh -c 'cd "$1" && "$2" new demo && "$2" test demo/main.nili && "$2" new demo 2> /dev/null' x "$tmp" "$nili"
 case_ hook_bad sh -c 'echo "{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"bad.nili\"}}" | NO_COLOR=1 "$1" hook' x "$nili"
 case_ hook_good sh -c 'echo "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"tests.nili\"}}" | "$1" hook' x "$nili"

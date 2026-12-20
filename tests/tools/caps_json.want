@@ -1,0 +1,2 @@
+{"ok":true,"caps":[{"what":"files","denied":false,"calls":"main -> load -> read_file","file":"caps.nili","line":5,"column":11},{"what":"programs","denied":false,"calls":"main -> tool -> os.run","file":"caps.nili","line":17,"column":14},{"what":"unchecked","denied":false,"calls":"main -> raw -> ikwid","file":"caps.nili","line":28,"column":5}]}
+exit 0

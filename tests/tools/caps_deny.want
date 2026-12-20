@@ -1,0 +1,7 @@
+caps.nili reaches outside the program through
+  files        main -> load -> read_file, caps.nili:5:11
+  programs     main -> tool -> os.run, caps.nili:17:14  DENIED
+  unchecked    main -> raw -> ikwid, caps.nili:28:5  DENIED
+and no network, environment
+2 of them denied
+exit 1

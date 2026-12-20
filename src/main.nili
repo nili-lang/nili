@@ -1313,6 +1313,114 @@ func hook() -> int {
     return 0;
 }
 
+// nili caps app.nili: which of files, the network, other programs, the environment and unchecked code the program
+// can reach from main, each with the calls that lead there. deny lists the ones it must not reach
+func caps_report(path: &String, deny: &String, as_json: bool) -> Report {
+    mut denied: Vec[String] = Vec.new();
+    if len(deny) > 0 {
+        for d in deny.split(",") {
+            mut known = false;
+            for c in 0..sema.CAP_COUNT {
+                known = known || d == sema.cap_name(c);
+            }
+            if !known {
+                return Report { status: 2, text: f"nili: --deny takes files, network, programs, environment and unchecked, not {d}\n" };
+            }
+            denied.push(d.clone());
+        }
+    }
+    checked = check_json(path);
+    if checked.status != 0 {
+        if as_json {
+            return checked;
+        }
+        return Report { status: check(path, "c", ""), text: String.new() };
+    }
+    mut found: Vec[sema.CapPath] = Vec.new();
+    match read_file(path) {
+        Ok(text) => {
+            match analyze(path, &text) {
+                Ok(s) => {
+                    found = s.caps();
+                }
+                Err(status) => {}
+            }
+        }
+        Err(e) => {}
+    }
+    mut items = String.new();
+    mut human = String.new();
+    mut bad = 0;
+    mut seen: Vec[int] = Vec.new();
+    for c in found {
+        seen.push(c.what);
+        what = sema.cap_name(c.what);
+        mut chain = String.new();
+        for name in c.chain {
+            chain.push(name);
+            chain.push(" -> ");
+        }
+        chain.push(c.name.clone());
+        is_denied = denied.contains(what.clone());
+        if is_denied {
+            bad += 1;
+        }
+        if len(items) > 0 {
+            items.push(",");
+        }
+        items.push("{\"what\":\"");
+        items.push(what);
+        items.push("\",\"denied\":");
+        items.push(json_bool(is_denied));
+        items.push(",\"calls\":");
+        items.push(lsp.quote(&chain));
+        items.push(",\"file\":");
+        items.push(lsp.quote(&c.file));
+        items.push(f",\"line\":{c.line},\"column\":{c.column}");
+        items.push("}");
+        mut mark = "";
+        if is_denied {
+            mark = "  DENIED";
+        }
+        human.push(f"  {what:<12} {chain}, {c.file}:{c.line}:{c.column}{mark}\n");
+    }
+    mut none = String.new();
+    for i in 0..sema.CAP_COUNT {
+        if !seen.contains(i) {
+            if len(none) > 0 {
+                none.push(", ");
+            }
+            none.push(sema.cap_name(i));
+        }
+    }
+    mut status = 0;
+    if bad > 0 {
+        status = 1;
+    }
+    if as_json {
+        mut text = String.from("{\"ok\":");
+        text.push(json_bool(bad == 0));
+        text.push(",\"caps\":[");
+        text.push(items);
+        text.push("]}\n");
+        return Report { status: status, text: text };
+    }
+    mut text = String.new();
+    if len(found) == 0 {
+        text.push(f"{path} reaches nothing outside the program: no {none}\n");
+    } else {
+        text.push(f"{path} reaches outside the program through\n");
+        text.push(human);
+        if len(none) > 0 {
+            text.push(f"and no {none}\n");
+        }
+    }
+    if bad > 0 {
+        text.push(f"{bad} of them denied\n");
+    }
+    return Report { status: status, text: text };
+}
+
 // whether a line declares a function: func with only pub, ikwid and extern in front of it
 func is_func_line(t: &String) -> bool {
     for w in t.words() {
@@ -1502,7 +1610,7 @@ func outline(source: &String, only_pub: bool) -> String {
     return out;
 }
 
-MCP_TOOLS = "{\"tools\":[{\"name\":\"nili_check\",\"description\":\"Type checks a Nili program without building it. Returns JSON: ok, and errors with file, line, column, message and help. Paths are relative to where the server runs.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"the main .nili file\"}},\"required\":[\"path\"]}},{\"name\":\"nili_run\",\"description\":\"Builds a Nili program and runs it. Returns JSON: ok, code, stdout and stderr, or the errors when it does not build. A program is stopped after 10 seconds, NILI_TIME_LIMIT in the server's environment changes that.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"args\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"input\":{\"type\":\"string\",\"description\":\"stdin\"}},\"required\":[\"path\"]}},{\"name\":\"nili_test\",\"description\":\"Runs every func test_name() in a file, each as its own program, so a panic fails one test. Returns JSON: ok, build errors, and per test name, ok, code, stdout and stderr.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"nili_format\",\"description\":\"Formats a .nili file in place.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"nili_docs\",\"description\":\"Without module: the Nili language guide, with syntax, ownership rules, the standard library and the errors people hit most. Read it before writing Nili. With module, like json or std.os: every pub function, type and method of that std module with its real signature and comment, so nothing has to be guessed. module std lists the modules.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"module\":{\"type\":\"string\"}}}},{\"name\":\"nili_outline\",\"description\":\"The declarations of a .nili file without function bodies: imports, constants, structs and enums with their fields, function and method signatures, each line with its line number.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"nili_info\",\"description\":\"What the name at a line and column of a .nili file is: the type of a variable or expression, or the signature of a function, and where it is declared. Line and column count from 1, the column in bytes, as in nili_check errors.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"line\":{\"type\":\"integer\"},\"column\":{\"type\":\"integer\"}},\"required\":[\"path\",\"line\",\"column\"]}}]}";
+MCP_TOOLS = "{\"tools\":[{\"name\":\"nili_check\",\"description\":\"Type checks a Nili program without building it. Returns JSON: ok, and errors with file, line, column, message and help. Paths are relative to where the server runs.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"the main .nili file\"}},\"required\":[\"path\"]}},{\"name\":\"nili_run\",\"description\":\"Builds a Nili program and runs it. Returns JSON: ok, code, stdout and stderr, or the errors when it does not build. A program is stopped after 10 seconds, NILI_TIME_LIMIT in the server's environment changes that.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"args\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"input\":{\"type\":\"string\",\"description\":\"stdin\"}},\"required\":[\"path\"]}},{\"name\":\"nili_test\",\"description\":\"Runs every func test_name() in a file, each as its own program, so a panic fails one test. Returns JSON: ok, build errors, and per test name, ok, code, stdout and stderr.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"nili_format\",\"description\":\"Formats a .nili file in place.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"nili_docs\",\"description\":\"Without module: the Nili language guide, with syntax, ownership rules, the standard library and the errors people hit most. Read it before writing Nili. With module, like json or std.os: every pub function, type and method of that std module with its real signature and comment, so nothing has to be guessed. module std lists the modules.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"module\":{\"type\":\"string\"}}}},{\"name\":\"nili_outline\",\"description\":\"The declarations of a .nili file without function bodies: imports, constants, structs and enums with their fields, function and method signatures, each line with its line number.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"nili_info\",\"description\":\"What the name at a line and column of a .nili file is: the type of a variable or expression, or the signature of a function, and where it is declared. Line and column count from 1, the column in bytes, as in nili_check errors.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"line\":{\"type\":\"integer\"},\"column\":{\"type\":\"integer\"}},\"required\":[\"path\",\"line\",\"column\"]}},{\"name\":\"nili_caps\",\"description\":\"What outside the program a Nili program can reach from main: files, network, programs, environment and unchecked (ikwid) code, each with the chain of calls that leads there. Returns JSON: ok, and caps with what, denied, calls, file, line and column. deny, like network,programs, makes ok false when the program reaches one of them.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"deny\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}";
 
 // one tool call, the text it answers with. error is set when the call itself went wrong
 struct ToolAnswer {
@@ -1527,6 +1635,12 @@ func call_tool(name: &String, args: &String) -> ToolAnswer {
     if name == "nili_info" {
         report = info(&path, lsp.as_int(&lsp.field(args, "line")), lsp.as_int(&lsp.field(args, "column")));
         failed = report.status != 0;
+        return ToolAnswer { text: report.text, error: failed };
+    }
+    if name == "nili_caps" {
+        deny = lsp.as_string(&lsp.field(args, "deny"));
+        report = caps_report(&path, &deny, true);
+        failed = report.status == 2;
         return ToolAnswer { text: report.text, error: failed };
     }
     if name == "nili_outline" {
@@ -1749,6 +1863,32 @@ func main() -> int {
     if count == 2 && mode == "hook" {
         return hook();
     }
+    if count >= 3 && mode == "caps" {
+        mut deny = String.new();
+        mut caps_json = false;
+        mut usable = true;
+        mut i = 2;
+        while i < count - 1 {
+            if arg(i) == "--json" {
+                caps_json = true;
+            } else if arg(i) == "--deny" && i + 1 < count - 1 {
+                i += 1;
+                deny = arg(i);
+            } else {
+                usable = false;
+            }
+            i += 1;
+        }
+        if usable {
+            report = caps_report(&arg(count - 1), &deny, caps_json);
+            if report.status == 2 {
+                put(2, report.text);
+            } else {
+                put(1, report.text);
+            }
+            return report.status;
+        }
+    }
     if count == 3 && mode == "outline" {
         match read_file(arg(2)) {
             Ok(source) => {
@@ -1794,6 +1934,7 @@ func main() -> int {
     put(2, "       nili outline <file>, its declarations with their line numbers\n");
     put(2, "       nili info <file> <line>:<column>, the type of the name there and where it is declared\n");
     put(2, "       nili new <name>, a project set up for coding agents\n");
+    put(2, "       nili caps [--json] [--deny network,files,...] <file>, what outside the program it can reach\n");
     put(2, "       nili --version\n");
     return 1;
 }

@@ -1,0 +1,2 @@
+tests.nili reaches nothing outside the program: no files, network, programs, environment, unchecked
+exit 0

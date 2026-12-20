@@ -1,0 +1,35 @@
+// nili caps reads this: a file read through a helper, a program run and an ikwid block
+import std.os;
+
+func load(path: str) -> int {
+    match read_file(path) {
+        Ok(text) => {
+            return len(text);
+        }
+        Err(e) => {
+            return 0;
+        }
+    }
+}
+
+func tool(name: str) -> int {
+    args: Vec[String] = Vec.new();
+    match os.run(name, &args, "") {
+        Ok(out) => {
+            return out.code;
+        }
+        Err(e) => {
+            return -1;
+        }
+    }
+}
+
+func raw() -> int {
+    ikwid {
+        return int(uint(raw));
+    }
+}
+
+func main() {
+    print(load("caps.nili") > 0, tool("true"), raw() != 0);
+}

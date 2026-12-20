@@ -1,0 +1,2 @@
+nili: --deny takes files, network, programs, environment and unchecked, not web
+exit 2
