@@ -1,0 +1,14 @@
+package greet v1 is not fetched yet, run nili get
+exit 1
+greet v1 <commit>
+exit 0
+greet v1 <commit>
+hello, nili
+exit 0
+error: greet v1 is commit <commit>, nili.lock has <commit>
+  = help: the tag was moved. if that is fine, delete the line from nili.lock and run nili get again
+exit 1
+package greet v1 is not fetched yet, run nili get
+exit 1
+./nili.pkg:1: a line is `name url tag`, the name in a-z, 0-9 and _
+exit 0
