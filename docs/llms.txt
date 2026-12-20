@@ -196,6 +196,9 @@ func main() {
 Result[String, String]`, `write_file(path, text) -> Result[int, String]`, `arg_count()`, `arg(i)` (`arg(0)` is
 the program), `wrapping_add wrapping_sub wrapping_mul`.
 
+Packages: `nili.pkg` next to the main file lists `name url tag` a line, `nili get` fetches them and writes
+`nili.lock`, then `import name.module;` uses `module.nili` of that package.
+
 ## Standard library, `import std.name;` and call `name.function`
 
 - `std.vec`: `sort(&mut v)`, `sort_by(&mut v, less)`, `contains(&v, &x)`, `index_of`, `max_at`, `min_at`,

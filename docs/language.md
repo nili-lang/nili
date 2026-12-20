@@ -24,6 +24,19 @@ path. Another file can only use what a module marks `pub`: functions, structs, e
 as `module.name`. An imported file can only declare things. It can hold functions, structs, enums, impls,
 variables and imports, but no other statements.
 
+Packages come from git. A file `nili.pkg` next to the main file lists them, a line `name url tag` each:
+
+```
+# name     url                                   tag
+colors     https://github.com/someone/colors     v1.2.0
+```
+
+`nili get` clones each one at its tag into the cache (`~/.cache/nili/pkg/name/tag`) and writes `nili.lock` with
+the commit the tag was. Keep `nili.lock` in git: when a tag later points somewhere else, `nili get` refuses it
+and says so. Then `import colors.palette;` is `palette.nili` in the package, and inside the package its own
+imports are found from its own top directory. A name in `nili.pkg` wins over a directory of the same name next
+to the main file. A package that needs another one has it listed in the program's `nili.pkg` too.
+
 ## Lexical structure
 
 - **Comments.** `//` starts a comment that runs to the end of the line.
@@ -679,6 +692,7 @@ nili docs json                             every pub function and type of std.js
 nili outline app.nili                      its declarations without bodies, with line numbers
 nili info app.nili 12:5                    the type of the name at line 12, byte 5, and where it is declared
 nili new name                              a project set up for coding agents
+nili get [dir]                             fetch the packages dir/nili.pkg lists, see Programs and files
 nili caps [--json] [--deny list] app.nili  what outside the program it can reach, see below
 nili --version
 ```

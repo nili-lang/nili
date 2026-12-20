@@ -28,6 +28,8 @@ The rest of the design follows from that one rule:
 - **Single owners.** Every value that owns memory has one owner. Passing it moves it, and the owner frees it.
 - **References.** A reference is only an argument, so there is nothing to annotate and the borrow checker looks
   at one call at a time.
+- **Packages from git.** `nili.pkg` lists `name url tag`, `nili get` fetches them and pins each tag's commit in
+  `nili.lock`, so a tag moved later is caught.
 - **What a program can touch.** `nili caps app.nili` lists whether it can reach files, the network, other
   programs, the environment or unchecked code, with the calls that lead there, and `--deny network,programs`
   turns that into a check a build can fail on.
