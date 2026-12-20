@@ -616,6 +616,26 @@ func check(path: str, mode: str, out_path: str) -> int {
 
 // nili run file args: builds a program next to the others in the temp dir, runs it with the args and its
 // exit code, then deletes it
+// nili replay rec app.nili: builds the program and runs it on the inputs NILI_RECORD kept, the arguments too
+func replay(recording: &String, path: &String) -> int {
+    dir = platform.temp_dir();
+    exe = platform.create_new(&dir, platform.exe_suffix());
+    if exe == "" {
+        put(2, "error: cannot make a file in the temp directory\n");
+        return 1;
+    }
+    built = check(path, "b", exe.clone());
+    if built != 0 {
+        platform.delete(&exe);
+        return built;
+    }
+    mut argv: Vec[String] = Vec.new();
+    argv.push(exe.clone());
+    status = platform.run_with("NILI_REPLAY", recording, &argv);
+    platform.delete(&exe);
+    return status;
+}
+
 func run(count: int) -> int {
     dir = platform.temp_dir();
     exe = platform.create_new(&dir, platform.exe_suffix());
@@ -1914,6 +1934,8 @@ func main() -> int {
             return 1;
         }
         return 0;
+    if count == 4 && mode == "replay" {
+        return replay(&arg(2), &arg(3));
     }
     if count == 2 && mode == "hook" {
         return hook();
@@ -1989,6 +2011,7 @@ func main() -> int {
     put(2, "       nili outline <file>, its declarations with their line numbers\n");
     put(2, "       nili info <file> <line>:<column>, the type of the name there and where it is declared\n");
     put(2, "       nili new <name>, a project set up for coding agents\n");
+    put(2, "       nili replay <recording> <file>, run it again on what NILI_RECORD kept when it panicked\n");
     put(2, "       nili caps [--json] [--deny network,files,...] <file>, what outside the program it can reach\n");
     put(2, "       nili get [dir], fetch the packages dir/nili.pkg lists, a line `name url tag` each\n");
     put(2, "       nili --version\n");

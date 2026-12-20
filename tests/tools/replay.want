@@ -1,0 +1,10 @@
+exit 101
+panic at app.nili:12:9: too much
+the inputs are in crash.rec, nili replay crash.rec <file> runs the program on them again
+exit 101
+panic at app.nili:12:9: too much
+the replay printed the same
+6 someone kept for the replay
+error: bad.rec is not a recording of a nili program
+exit 1
+exit 0

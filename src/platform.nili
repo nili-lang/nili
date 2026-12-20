@@ -242,6 +242,25 @@ pub ikwid func run_status(argv: &Vec[String]) -> int {
     return exit_code(int(system(shell_line(&String.new(), argv, &Vec.new()))));
 }
 
+// run_status with one more variable in the program's environment, which this process doesn't get
+pub ikwid func run_with(name: str, value: &String, argv: &Vec[String]) -> int {
+    mut prefix = String.new();
+    if is_windows() {
+        // cmd takes set "name=value" with the quotes around both, and && right after it so no space ends up in it
+        prefix.push("set \"");
+        prefix.push(name);
+        prefix.push("=");
+        prefix.push(value);
+        prefix.push("\"&& ");
+    } else {
+        prefix.push(name);
+        prefix.push("=");
+        prefix.push(quote_posix(value));
+        prefix.push(" exec ");
+    }
+    return exit_code(int(system(shell_line(&prefix, argv, &Vec.new()))));
+}
+
 // the line the shell gets: prefix as it is, every argument quoted, then the redirections, each to a file
 func shell_line(prefix: &String, argv: &Vec[String], redirect: &Vec[String]) -> String {
     windows = is_windows();
