@@ -9,7 +9,8 @@ are in docs/language.md, and `nili docs` prints this file.
 
 1. Write the code.
 2. Run `nili check --json file.nili`. It prints {"ok":..,"errors":[{"file","line","column","message","help"}]}.
-   Most errors have a help line that says what to change. Fix the first error first, then check again.
+   It lists every error it finds, up to 10, and most have a help line that says what to change. Fix them all,
+   then check again: a syntax error stops it before the rest are found.
 3. Run it with `nili run file.nili args...`, or test it with `nili test file.nili`.
 4. `nili fmt file.nili` lays the file out the standard way.
 

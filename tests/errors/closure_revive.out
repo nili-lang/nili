@@ -2,4 +2,8 @@ tests/errors/closure_revive.nili:12:17: error: use of moved value 'x'
  12 |     go(func() { x = Vec.from([n]); });
     |                 ^
     = help: give it a new value before the func value that uses it
+tests/errors/closure_revive.nili:13:15: error: use of moved value 'x'
+ 13 |     print(len(x));
+    |               ^
+    = help: it was moved away before, give it a new value first or lend it with & where it moved
 exit 1

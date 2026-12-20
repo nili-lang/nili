@@ -351,6 +351,24 @@ pub struct Sema {
     lent_globals: Vec[LentGlobal],
     // how many loops run what is being checked again, their conditions count too
     repeats: int,
+    // variables of the function being checked whose declaration failed. using one fails without a new error,
+    // so one mistake doesn't bring a line of undefined names after it
+    poisoned: Vec[String],
+}
+
+// what a statement that fails part way may leave changed, put back before the next one is checked
+struct Depths {
+    in_anonymous: bool,
+    loop_depth: int,
+    defer_depth: int,
+    ikwid_depth: int,
+    repeats: int,
+    module: int,
+    lambda_stack: int,
+    undo_stack: int,
+    reach_stack: int,
+    body_loans: int,
+    lent_globals: int,
 }
 
 pub func new(tree: ast.Tree) -> Sema {
@@ -395,6 +413,7 @@ pub func new(tree: ast.Tree) -> Sema {
         body_loans: Vec.new(),
         lent_globals: Vec.new(),
         repeats: 0,
+        poisoned: Vec.new(),
     };
     s.setup();
     return s;
@@ -4915,6 +4934,10 @@ impl Sema {
             return true;
         }
         if sym < 0 {
+            if self.poisoned.contains(self.text(name)) {
+                self.had_error = true;
+                return false;
+            }
             self.fail_tok(name, f1("undefined name '", self.text(name), "'"));
             return self.suggest_name(scope, name);
         }
@@ -5610,6 +5633,10 @@ impl Sema {
             ast.Expr.Ident(name) => {
                 sym = self.lookup(scope, name);
                 if sym < 0 {
+                    if self.poisoned.contains(self.text(name)) {
+                        self.had_error = true;
+                        return false;
+                    }
                     self.fail_tok(name, f1("undefined name '", self.text(name), "'"));
                     return self.suggest_name(scope, name);
                 }
@@ -6716,6 +6743,7 @@ impl Sema {
 
     func check_block(mut self, scope: int, start: int, count: int, current: int) -> bool {
         block = self.new_scope(scope);
+        mut ok = true;
         for i in 0..count {
             inner = self.list(start + i);
             match self.tree.stmts[inner] {
@@ -6732,13 +6760,59 @@ impl Sema {
                     return self.fail_stmt(inner, String.from("impl blocks can only be at top level"));
                 }
                 _ => {
+                    depths = self.depths();
                     if !self.check_stmt(block, inner, current) {
-                        return false;
+                        // the next statements are checked too, so all the errors of a function come at once
+                        if len(self.errors) >= MAX_ERRORS {
+                            return false;
+                        }
+                        match self.tree.stmts[inner] {
+                            ast.Stmt.Var(is_pub, is_mut, name, type_at, value, align_tok) => {
+                                self.poisoned.push(self.text(name));
+                            }
+                            _ => {}
+                        }
+                        self.restore(&depths);
+                        self.had_error = false;
+                        ok = false;
                     }
                 }
             }
         }
-        return true;
+        self.had_error = !ok;
+        return ok;
+    }
+
+    func depths(&self) -> Depths {
+        return Depths { in_anonymous: self.in_anonymous, loop_depth: self.loop_depth, defer_depth: self.defer_depth,
+                        ikwid_depth: self.ikwid_depth, repeats: self.repeats, module: self.module,
+                        lambda_stack: len(self.lambda_stack), undo_stack: len(self.undo_stack),
+                        reach_stack: len(self.reach_stack), body_loans: len(self.body_loans),
+                        lent_globals: len(self.lent_globals) };
+    }
+
+    func restore(mut self, d: &Depths) {
+        self.in_anonymous = d.in_anonymous;
+        self.loop_depth = d.loop_depth;
+        self.defer_depth = d.defer_depth;
+        self.ikwid_depth = d.ikwid_depth;
+        self.repeats = d.repeats;
+        self.module = d.module;
+        while len(self.lambda_stack) > d.lambda_stack {
+            self.lambda_stack.pop();
+        }
+        while len(self.undo_stack) > d.undo_stack {
+            self.undo_stack.pop();
+        }
+        while len(self.reach_stack) > d.reach_stack {
+            self.reach_stack.pop();
+        }
+        while len(self.body_loans) > d.body_loans {
+            self.body_loans.pop();
+        }
+        while len(self.lent_globals) > d.lent_globals {
+            self.lent_globals.pop();
+        }
     }
 
     func check_stmt(mut self, scope: int, s: int, current: int) -> bool {
@@ -7909,6 +7983,7 @@ impl Sema {
             if ok {
                 s = self.prog[i];
                 self.module = self.prog_module[i];
+                self.poisoned = Vec.new();
                 self.loop_depth = 0;
                 self.defer_depth = 0;
                 self.ikwid_depth = 0;
