@@ -49,7 +49,8 @@ case_ caps_json "$nili" caps --json caps.nili
 case_ caps_none "$nili" caps tests.nili
 case_ caps_bad "$nili" caps --deny web caps.nili
 case_ new sh -c 'cd "$1" && "$2" new demo && "$2" test demo/main.nili && "$2" new demo 2> /dev/null' x "$tmp" "$nili"
-case_ pkg sh -c 'sh pkg.sh "$1" "$2" 2>&1 | sed "s/[0-9a-f]\{40\}/<commit>/g"' x "$nili" "$tmp"
+# shortcut: the windows runner has no git, so nili get is only tested where there is one
+command -v git > /dev/null && case_ pkg sh -c 'sh pkg.sh "$1" "$2" 2>&1 | sed "s/[0-9a-f]\{40\}/<commit>/g"' x "$nili" "$tmp"
 case_ hook_bad sh -c 'echo "{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"bad.nili\"}}" | NO_COLOR=1 "$1" hook' x "$nili"
 case_ hook_good sh -c 'echo "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"tests.nili\"}}" | "$1" hook' x "$nili"
 case_ hook_other sh -c 'echo "{\"tool_input\":{\"file_path\":\"notes.md\"}}" | "$1" hook' x "$nili"
