@@ -292,6 +292,33 @@ struct Reach {
     calls: Vec[int],
     // it calls a plain func value, which can be any function used as one
     indirect: bool,
+    // what it reaches outside the program, for nili caps
+    uses: Vec[CapUse],
+}
+
+// a file read, a program run and the like, CAPS says which. name is what was called, at where
+pub struct CapUse {
+    what: int,
+    name: String,
+    at: int,
+    module: int,
+}
+
+CAPS = ["files", "network", "programs", "environment", "unchecked"];
+pub CAP_COUNT = 5;
+
+pub func cap_name(what: int) -> String {
+    return String.from(CAPS[what]);
+}
+
+// the first place a program reaches one of CAPS, through which functions from main
+pub struct CapPath {
+    what: int,
+    chain: Vec[String],
+    name: String,
+    file: String,
+    line: int,
+    column: int,
 }
 
 // shortcut: more single items than this in one undo and the whole thing is copied, raise it if that ever costs
@@ -4658,6 +4685,9 @@ impl Sema {
         }
         self.notes[e].ty = s.return_type;
         self.calls(s.decl, e);
+        if s.decl < 0 && (self.is_word(s.name, "read_file") || self.is_word(s.name, "write_file")) {
+            self.uses_cap(0, self.text(s.name), e, -1);
+        }
         return true;
     }
 
@@ -5907,11 +5937,12 @@ impl Sema {
         self.in_anonymous = is_anonymous(&self.tree.toks[self.tree.funcs[f].name].text);
         self.return_type = return_type;
         self.ikwid_depth = 0;
+        self.reach_stack.push(len(self.reaches));
+        self.reaches.push(Reach { decl: s, globals: Vec.new(), calls: Vec.new(), indirect: false, uses: Vec.new() });
         if self.tree.funcs[f].is_ikwid {
             self.ikwid_depth = 1;
+            self.uses_cap(4, String.from("ikwid func"), -1, self.tree.funcs[f].name);
         }
-        self.reach_stack.push(len(self.reaches));
-        self.reaches.push(Reach { decl: s, globals: Vec.new(), calls: Vec.new(), indirect: false });
         mut ok = self.check_stmt(params, self.tree.funcs[f].body, return_type);
         self.reach_stack.pop();
         self.return_type = outer;
@@ -6453,7 +6484,7 @@ impl Sema {
         self.undos.push(Undo { stmt: s, module: self.module, mark: len(self.symbols), outside: outside,
                                lambdas: len(self.lambda_stack), repeats: self.repeats, reach: len(self.reaches),
                                fails: false, changes: Vec.new() });
-        self.reaches.push(Reach { decl: -1, globals: Vec.new(), calls: Vec.new(), indirect: false });
+        self.reaches.push(Reach { decl: -1, globals: Vec.new(), calls: Vec.new(), indirect: false, uses: Vec.new() });
         ok = self.check_stmt(scope, body, current);
         self.undo_stack.pop();
         self.reach_stack.pop();
@@ -6468,9 +6499,166 @@ impl Sema {
         if decl < 0 {
             return;
         }
+        self.std_cap(decl, at);
         self.runs_in_body(decl, at);
         for i in 0..len(self.reach_stack) {
             self.reaches[self.reach_stack[i]].calls.push(decl);
+        }
+    }
+
+    // what of CAPS a call into std reaches: the functions of std.os and std.http that go outside the program
+    func std_cap(mut self, decl: int, at: int) {
+        m = self.stmt_module[decl];
+        if m < 0 {
+            return;
+        }
+        path = self.tree.files[m].path.clone();
+        mut name = String.new();
+        match self.tree.stmts[decl] {
+            ast.Stmt.Func(f) => {
+                name = self.text(self.tree.funcs[f].name);
+            }
+            _ => {
+                return;
+            }
+        }
+        mut what = -1;
+        if path == "std/os.nili" {
+            if name == "run" || name == "shell" {
+                what = 2;
+            } else if name == "env" {
+                what = 3;
+            }
+        } else if path == "std/http.nili" && (name == "get" || name == "post" || name == "request") {
+            what = 1;
+        }
+        if what >= 0 {
+            mut shown = path.slice(4, len(path) - 5);
+            shown.push(".");
+            shown.push(name);
+            self.uses_cap(what, shown, at, -1);
+        }
+    }
+
+    // only what the program's own files do counts, std reaches outside on purpose and std_cap names it
+    func uses_cap(mut self, what: int, name: String, at: int, tok: int) {
+        if self.module < 0 || self.module >= len(self.tree.files) || is_std_path(&self.tree.files[self.module].path) {
+            return;
+        }
+        mut place = at;
+        if place >= 0 && self.call_callee(place) >= 0 {
+            place = self.call_callee(place);
+        }
+        if place < 0 {
+            place = self.add_expr(ast.Expr.Ident(tok), tok);
+        }
+        for i in 0..len(self.reach_stack) {
+            self.reaches[self.reach_stack[i]].uses.push(CapUse { what: what, name: name.clone(), at: place, module: self.module });
+        }
+    }
+
+    // for nili caps: from main, the first way to each of CAPS the program has, found breadth first so the chain
+    // is a shortest one
+    func caps(&self) -> Vec[CapPath] {
+        mut by_decl: Vec[int] = Vec.new();
+        for i in 0..len(self.tree.stmts) {
+            by_decl.push(-1);
+        }
+        for i in 0..len(self.reaches) {
+            if self.reaches[i].decl >= 0 {
+                by_decl[self.reaches[i].decl] = i;
+            }
+        }
+        mut out: Vec[CapPath] = Vec.new();
+        mut main_decl = -1;
+        for i in 0..len(self.prog) {
+            if self.prog_module[i] == 0 {
+                match self.tree.stmts[self.prog[i]] {
+                    ast.Stmt.Func(f) => {
+                        if self.is_word(self.tree.funcs[f].name, "main") {
+                            main_decl = self.prog[i];
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if main_decl < 0 || by_decl[main_decl] < 0 {
+            return out;
+        }
+        mut seen: Vec[bool] = Vec.new();
+        mut parent: Vec[int] = Vec.new();
+        for i in 0..len(self.reaches) {
+            seen.push(false);
+            parent.push(-1);
+        }
+        mut found: Vec[bool] = Vec.new();
+        for i in 0..len(CAPS) {
+            found.push(false);
+        }
+        mut queue: Vec[int] = Vec.new();
+        queue.push(by_decl[main_decl]);
+        seen[by_decl[main_decl]] = true;
+        mut next = 0;
+        while next < len(queue) {
+            r = queue[next];
+            next += 1;
+            for u in self.reaches[r].uses {
+                if !found[u.what] {
+                    found[u.what] = true;
+                    mut chain: Vec[String] = Vec.new();
+                    mut at = r;
+                    while at >= 0 {
+                        name = self.decl_name(self.reaches[at].decl);
+                        if len(name) > 0 {
+                            chain.insert(0, name);
+                        }
+                        at = parent[at];
+                    }
+                    tok = self.tree.expr_at[u.at];
+                    out.push(CapPath { what: u.what, chain: chain, name: u.name.clone(),
+                                       file: self.tree.files[u.module].path.clone(),
+                                       line: self.tree.toks[tok].line, column: self.tree.toks[tok].column });
+                }
+            }
+            mut targets = self.reaches[r].calls.clone();
+            if self.reaches[r].indirect {
+                for k in 0..len(self.func_values) {
+                    targets.push(self.func_values[k]);
+                }
+            }
+            for d in targets {
+                if d >= 0 && d < len(by_decl) && by_decl[d] >= 0 && !seen[by_decl[d]] && !self.std_decl(d) {
+                    seen[by_decl[d]] = true;
+                    parent[by_decl[d]] = r;
+                    queue.push(by_decl[d]);
+                }
+            }
+        }
+        return out;
+    }
+
+    func std_decl(&self, decl: int) -> bool {
+        m = self.stmt_module[decl];
+        return m >= 0 && is_std_path(&self.tree.files[m].path);
+    }
+
+    // a named function, empty for a func value written in place
+    func decl_name(&self, decl: int) -> String {
+        if decl < 0 {
+            return String.new();
+        }
+        match self.tree.stmts[decl] {
+            ast.Stmt.Func(f) => {
+                name = self.text(self.tree.funcs[f].name);
+                if is_anonymous(&name) {
+                    return String.new();
+                }
+                return name;
+            }
+            _ => {
+                return String.new();
+            }
         }
     }
 
@@ -7069,6 +7257,7 @@ impl Sema {
                 return self.check_defer(scope, s, body, current);
             }
             ast.Stmt.Ikwid(body) => {
+                self.uses_cap(4, String.from("ikwid"), -1, self.tree.stmt_at[s]);
                 self.ikwid_depth += 1;
                 ok = self.check_stmt(scope, body, current);
                 self.ikwid_depth -= 1;
@@ -8195,4 +8384,8 @@ impl Sema {
         }
         return ok && self.check_lends() && self.finish_undos();
     }
+}
+
+func is_std_path(path: &String) -> bool {
+    return path.starts_with("std/");
 }
