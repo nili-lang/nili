@@ -1,0 +1,5 @@
+1: func add(a: int, b: int) -> int
+5: func test_add()
+11: func test_broken()
+18: func main() -> int
+exit 0

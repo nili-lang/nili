@@ -1,0 +1,25 @@
+import std.random;
+
+pub struct Random {
+    state: u64,
+}
+
+// the same seed gives the same numbers every time
+pub func new(seed: int) -> Random
+
+// seeded from the clock, different on each run
+pub func from_time() -> Random
+
+impl Random {
+    // any u64
+    func next(mut self) -> u64
+    // 0 up to but not including n, n has to be above 0
+    func below(mut self, n: int) -> int
+    // low up to and including high
+    func between(mut self, low: int, high: int) -> int
+    // 0.0 up to but not including 1.0
+    func fraction(mut self) -> float
+    func coin(mut self) -> bool
+}
+
+exit 0

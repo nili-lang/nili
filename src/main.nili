@@ -738,8 +738,11 @@ func publish(uri: &String, path: &String, text: &String) {
 
 // the token of the main file at an editor position, -1 when there is none
 func token_at(s: &sema.Sema, text: &String, line: int, units: int) -> int {
-    l = line + 1;
-    c = lsp.byte_column(text, l, units);
+    return token_at_byte(s, line + 1, lsp.byte_column(text, line + 1, units));
+}
+
+// the token of the first file at line l and byte column c, both from 1. -1 when there is none
+func token_at_byte(s: &sema.Sema, l: int, c: int) -> int {
     for t in 0..len(s.tree.toks) {
         k = s.tree.toks[t].kind;
         if k == token.Kind.Eof || k == token.Kind.Error {
@@ -1172,7 +1175,273 @@ func docs() -> String {
     return runtime_text.doc_source("llms.txt");
 }
 
-MCP_TOOLS = "{\"tools\":[{\"name\":\"nili_check\",\"description\":\"Type checks a Nili program without building it. Returns JSON: ok, and errors with file, line, column, message and help. Paths are relative to where the server runs.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"the main .nili file\"}},\"required\":[\"path\"]}},{\"name\":\"nili_run\",\"description\":\"Builds a Nili program and runs it. Returns JSON: ok, code, stdout and stderr, or the errors when it does not build. A program is stopped after 10 seconds, NILI_TIME_LIMIT in the server's environment changes that.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"args\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"input\":{\"type\":\"string\",\"description\":\"stdin\"}},\"required\":[\"path\"]}},{\"name\":\"nili_test\",\"description\":\"Runs every func test_name() in a file, each as its own program, so a panic fails one test. Returns JSON: ok, build errors, and per test name, ok, code, stdout and stderr.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"nili_format\",\"description\":\"Formats a .nili file in place.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"nili_docs\",\"description\":\"The Nili language guide: syntax, ownership rules, the standard library and the errors people hit most. Read it before writing Nili.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]}";
+// nili docs json: the pub declarations of std.json without their bodies, so an agent sees what is really there.
+// an empty name lists the modules
+func std_docs(name: &String) -> Report {
+    mut wanted = name.clone();
+    if wanted.starts_with("std.") {
+        wanted = wanted.slice(4, len(wanted));
+    }
+    if wanted == "std" {
+        wanted = String.new();
+    }
+    mut list = String.from("the std modules, nili docs <name> shows what one has:\n");
+    for m in ["c", "http", "json", "math", "os", "random", "text", "vec"] {
+        source = runtime_text.std_source(m);
+        if wanted == m {
+            mut text = String.from("import std.");
+            text.push(m);
+            text.push(";\n\n");
+            text.push(outline(&source, true));
+            return Report { status: 0, text: text };
+        }
+        list.push("  std.");
+        list.push(m);
+        list.push("  ");
+        mut first = source.split("\n")[0].clone();
+        if first.starts_with("// ") {
+            if let Some(end) = first.find(". ") {
+                first = first.slice(0, end);
+            }
+            list.push(first.slice(3, len(first)));
+        }
+        list.push("\n");
+    }
+    if wanted == "" {
+        return Report { status: 0, text: list };
+    }
+    mut text = String.from("no std module named ");
+    text.push(name.clone());
+    text.push("\n");
+    text.push(list);
+    return Report { status: 1, text: text };
+}
+
+// nili info file.nili 12:5: what the name at line 12, byte 5 is, its type or signature, and where it is declared
+func info(path: &String, line: int, column: int) -> Report {
+    match read_file(path) {
+        Ok(text) => {
+            match analyze(path, &text) {
+                Ok(s) => {
+                    t = token_at_byte(&s, line, column);
+                    if t < 0 {
+                        return Report { status: 1, text: f"no name at {line}:{column}\n" };
+                    }
+                    mut out = s.hover_text(t);
+                    if len(out) == 0 {
+                        out = f"nothing is known about '{s.tree.toks[t].text}'";
+                    }
+                    out.push("\n");
+                    d = s.definition_tok(t);
+                    if d >= 0 {
+                        f = file_of_tok(&s, d);
+                        if f >= 0 && f < len(s.tree.files) && s.tree.files[f].path != RUNTIME_PATH {
+                            out.push(f"declared at {s.tree.files[f].path}:{s.tree.toks[d].line}:{s.tree.toks[d].column}\n");
+                        }
+                    }
+                    return Report { status: 0, text: out };
+                }
+                Err(status) => {
+                    return Report { status: 1, text: String.from("this file cannot be read as nili, nili check says why\n") };
+                }
+            }
+        }
+        Err(e) => {
+            return Report { status: 1, text: f"{e}\n" };
+        }
+    }
+}
+
+// whether a line declares a function: func with only pub, ikwid and extern in front of it
+func is_func_line(t: &String) -> bool {
+    for w in t.words() {
+        if w == "func" {
+            return true;
+        }
+        if w != "pub" && w != "ikwid" && w != "extern" {
+            return false;
+        }
+    }
+    return false;
+}
+
+// the name that starts at byte at, like Point in "pub struct Point[T] {"
+func name_at(line: &String, at: int) -> String {
+    mut out = String.new();
+    for c in line.slice(at, len(line)).chars() {
+        if !(c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+            return out;
+        }
+        out.push_char(c);
+    }
+    return out;
+}
+
+// a signature line without the { that starts the body
+func no_brace(line: &String) -> String {
+    mut end = len(line) - 1;
+    while end > 0 && line.slice(end - 1, end) == " " {
+        end -= 1;
+    }
+    return line.slice(0, end);
+}
+
+// a line of the outline, with its number in the file unless only what is pub is shown
+func outline_line(out: &mut String, line: &String, i: int, numbered: bool) {
+    if numbered {
+        out.push(to_string(i + 1));
+        out.push(": ");
+    }
+    out.push(line.clone());
+    out.push("\n");
+}
+
+// a file's declarations without the bodies of its functions: the comments right above them, signatures, whole
+// structs, enums and traits, and the methods of impls. only_pub keeps what an importing file can use, and the
+// methods of its pub types, otherwise each line has its number in the file.
+// shortcut: goes by how nili fmt lays a file out, a file that is not formatted may come out wrong
+func outline(source: &String, only_pub: bool) -> String {
+    lines = source.split("\n");
+    mut public: Vec[String] = Vec.new();
+    for l in lines {
+        for kind in ["pub struct ", "pub enum "] {
+            if l.starts_with(kind) {
+                public.push(name_at(l, len(kind)));
+            }
+        }
+    }
+    numbered = !only_pub;
+    mut out = String.new();
+    // lines of the comment above what comes next
+    mut comments: Vec[int] = Vec.new();
+    // 0 at the top, 1 in a block that is shown, 2 in one that is not, 3 in an impl that is shown, 4 in one that
+    // is not, 5 and 6 in a signature that goes on to the next line at the top or in an impl
+    mut inside = 0;
+    for i in 0..len(lines) {
+        l = lines[i].clone();
+        t = l.trim();
+        if inside == 5 || inside == 6 {
+            if l.ends_with("{") {
+                outline_line(&mut out, &no_brace(&l), i, numbered);
+                if inside == 5 && !numbered {
+                    out.push("\n");
+                }
+                inside = (inside - 5) * 3;
+            } else {
+                outline_line(&mut out, &l, i, numbered);
+            }
+            continue;
+        }
+        if inside == 1 || inside == 2 {
+            if inside == 1 {
+                outline_line(&mut out, &l, i, numbered);
+            }
+            if l == "}" {
+                if inside == 1 && !numbered {
+                    out.push("\n");
+                }
+                inside = 0;
+            }
+            continue;
+        }
+        if inside == 3 || inside == 4 {
+            if l == "}" {
+                if inside == 3 {
+                    outline_line(&mut out, &l, i, numbered);
+                    if !numbered {
+                        out.push("\n");
+                    }
+                }
+                inside = 0;
+            } else if inside == 3 && l.starts_with("    //") {
+                comments.push(i);
+            } else if inside == 3 && l.starts_with("    ") && !l.starts_with("     ") && is_func_line(&t) {
+                for c in comments {
+                    outline_line(&mut out, &lines[c], c, numbered);
+                }
+                if l.ends_with("{") {
+                    outline_line(&mut out, &no_brace(&l), i, numbered);
+                } else {
+                    outline_line(&mut out, &l, i, numbered);
+                    if !l.ends_with(";") {
+                        inside = 6;
+                    }
+                }
+                comments = Vec.new();
+            } else if !l.starts_with("     ") {
+                comments = Vec.new();
+            }
+            continue;
+        }
+        if l.starts_with("//") {
+            comments.push(i);
+            continue;
+        }
+        mut rest = l.clone();
+        if rest.starts_with("pub ") {
+            rest = rest.slice(4, len(rest));
+        }
+        shown = !only_pub || l.starts_with("pub ");
+        mut kept = false;
+        if is_func_line(&t) && !l.starts_with(" ") {
+            kept = shown;
+            if shown {
+                for c in comments {
+                    outline_line(&mut out, &lines[c], c, numbered);
+                }
+                if l.ends_with("{") {
+                    outline_line(&mut out, &no_brace(&l), i, numbered);
+                } else {
+                    outline_line(&mut out, &l, i, numbered);
+                    if !l.ends_with(";") {
+                        inside = 5;
+                    }
+                }
+            }
+        } else if rest.starts_with("struct ") || rest.starts_with("enum ") || rest.starts_with("trait ") {
+            kept = shown;
+            if !l.ends_with("}") {
+                inside = 2;
+                if shown {
+                    inside = 1;
+                }
+            }
+            if shown {
+                for c in comments {
+                    outline_line(&mut out, &lines[c], c, numbered);
+                }
+                outline_line(&mut out, &l, i, numbered);
+            }
+        } else if l.starts_with("impl ") {
+            mut owner = name_at(&l, 5);
+            if let Some(at) = l.find(" for ") {
+                owner = name_at(&l, at + 5);
+            }
+            inside = 4;
+            if !only_pub || public.contains(owner) {
+                inside = 3;
+                for c in comments {
+                    outline_line(&mut out, &lines[c], c, numbered);
+                }
+                outline_line(&mut out, &l, i, numbered);
+            }
+        } else if len(l) > 0 && !l.starts_with(" ") && !l.starts_with("}") && shown {
+            // constants, globals and imports
+            for c in comments {
+                outline_line(&mut out, &lines[c], c, numbered);
+            }
+            outline_line(&mut out, &l, i, numbered);
+            kept = true;
+        }
+        if kept && inside == 0 && !numbered {
+            out.push("\n");
+        }
+        comments = Vec.new();
+    }
+    return out;
+}
+
+MCP_TOOLS = "{\"tools\":[{\"name\":\"nili_check\",\"description\":\"Type checks a Nili program without building it. Returns JSON: ok, and errors with file, line, column, message and help. Paths are relative to where the server runs.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"the main .nili file\"}},\"required\":[\"path\"]}},{\"name\":\"nili_run\",\"description\":\"Builds a Nili program and runs it. Returns JSON: ok, code, stdout and stderr, or the errors when it does not build. A program is stopped after 10 seconds, NILI_TIME_LIMIT in the server's environment changes that.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"args\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"input\":{\"type\":\"string\",\"description\":\"stdin\"}},\"required\":[\"path\"]}},{\"name\":\"nili_test\",\"description\":\"Runs every func test_name() in a file, each as its own program, so a panic fails one test. Returns JSON: ok, build errors, and per test name, ok, code, stdout and stderr.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"nili_format\",\"description\":\"Formats a .nili file in place.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"nili_docs\",\"description\":\"Without module: the Nili language guide, with syntax, ownership rules, the standard library and the errors people hit most. Read it before writing Nili. With module, like json or std.os: every pub function, type and method of that std module with its real signature and comment, so nothing has to be guessed. module std lists the modules.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"module\":{\"type\":\"string\"}}}},{\"name\":\"nili_outline\",\"description\":\"The declarations of a .nili file without function bodies: imports, constants, structs and enums with their fields, function and method signatures, each line with its line number.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"nili_info\",\"description\":\"What the name at a line and column of a .nili file is: the type of a variable or expression, or the signature of a function, and where it is declared. Line and column count from 1, the column in bytes, as in nili_check errors.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"line\":{\"type\":\"integer\"},\"column\":{\"type\":\"integer\"}},\"required\":[\"path\",\"line\",\"column\"]}}]}";
 
 // one tool call, the text it answers with. error is set when the call itself went wrong
 struct ToolAnswer {
@@ -1183,10 +1452,31 @@ struct ToolAnswer {
 func call_tool(name: &String, args: &String) -> ToolAnswer {
     path = lsp.as_string(&lsp.field(args, "path"));
     if name == "nili_docs" {
-        return ToolAnswer { text: docs(), error: false };
+        module = lsp.as_string(&lsp.field(args, "module"));
+        if module == "" {
+            return ToolAnswer { text: docs(), error: false };
+        }
+        report = std_docs(&module);
+        failed = report.status != 0;
+        return ToolAnswer { text: report.text, error: failed };
     }
     if path == "" {
         return ToolAnswer { text: String.from("path is missing"), error: true };
+    }
+    if name == "nili_info" {
+        report = info(&path, lsp.as_int(&lsp.field(args, "line")), lsp.as_int(&lsp.field(args, "column")));
+        failed = report.status != 0;
+        return ToolAnswer { text: report.text, error: failed };
+    }
+    if name == "nili_outline" {
+        match read_file(path) {
+            Ok(source) => {
+                return ToolAnswer { text: outline(&source, false), error: false };
+            }
+            Err(e) => {
+                return ToolAnswer { text: e, error: true };
+            }
+        }
     }
     if name == "nili_check" {
         report = check_json(path);
@@ -1375,6 +1665,35 @@ func main() -> int {
         put(1, docs());
         return 0;
     }
+    if count == 3 && mode == "docs" {
+        report = std_docs(&arg(2));
+        put(1 + report.status, report.text);
+        return report.status;
+    }
+    if count == 4 && mode == "info" {
+        place = arg(3).split(":");
+        if len(place) == 2 {
+            if let Some(line) = parse_int(place[0]) {
+                if let Some(column) = parse_int(place[1]) {
+                    report = info(&arg(2), line, column);
+                    put(1 + report.status, report.text);
+                    return report.status;
+                }
+            }
+        }
+    }
+    if count == 3 && mode == "outline" {
+        match read_file(arg(2)) {
+            Ok(source) => {
+                put(1, outline(&source, false));
+                return 0;
+            }
+            Err(e) => {
+                put(2, f"nili: {e}\n");
+                return 1;
+            }
+        }
+    }
     // check and test take --json first, then the file
     as_json = count == 4 && arg(2) == "--json";
     if (count == 3 || as_json) && mode == "check" {
@@ -1404,7 +1723,9 @@ func main() -> int {
     put(2, "       nili fmt [--check] <file>...\n");
     put(2, "       nili lsp, a language server on stdin and stdout\n");
     put(2, "       nili mcp, a model context protocol server on stdin and stdout, for coding agents\n");
-    put(2, "       nili docs, the language guide for agents\n");
+    put(2, "       nili docs [std.name], the language guide for agents, or what a std module has\n");
+    put(2, "       nili outline <file>, its declarations with their line numbers\n");
+    put(2, "       nili info <file> <line>:<column>, the type of the name there and where it is declared\n");
     put(2, "       nili --version\n");
     return 1;
 }

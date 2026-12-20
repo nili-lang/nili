@@ -14,8 +14,12 @@ are in docs/language.md, and `nili docs` prints this file.
 3. Run it with `nili run file.nili args...`, or test it with `nili test file.nili`.
 4. `nili fmt file.nili` lays the file out the standard way.
 
+Don't guess what a std module has: `nili docs json` prints every pub function and type of std.json with its
+real signature, and `nili docs std` lists the modules. `nili outline file.nili` shows a file's declarations with
+line numbers, and `nili info file.nili 12:5` the type of the name at line 12, column 5 and where it is declared.
+
 `nili mcp` is a Model Context Protocol server on stdin and stdout with the tools nili_check, nili_run,
-nili_test, nili_format and nili_docs. For Claude Code: `claude mcp add nili -- nili mcp`.
+nili_test, nili_format, nili_docs (with an optional module), nili_outline and nili_info. For Claude Code: `claude mcp add nili -- nili mcp`.
 
 ## A whole program
 

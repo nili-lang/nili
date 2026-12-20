@@ -666,6 +666,9 @@ nili fmt [--check] files...                lay the files out, or only say which 
 nili lsp                                   a language server for editors, on stdin and stdout
 nili mcp                                   a model context protocol server for coding agents
 nili docs                                  the language guide for agents, docs/llms.txt
+nili docs json                             every pub function and type of std.json, std lists the modules
+nili outline app.nili                      its declarations without bodies, with line numbers
+nili info app.nili 12:5                    the type of the name at line 12, byte 5, and where it is declared
 nili --version
 ```
 
@@ -688,7 +691,8 @@ limit. On windows the limit counts cpu time, so a test that only waits is not st
 `--json` gives `{"ok":..,"errors":[..],"tests":[{"name":..,"ok":..,"code":..,"stdout":..,"stderr":..}]}`.
 
 `nili mcp` speaks the Model Context Protocol on stdin and stdout, one JSON message a line. Its tools are
-`nili_check`, `nili_run` (with `args` and `input`), `nili_test`, `nili_format` and `nili_docs`, and paths are
+`nili_check`, `nili_run` (with `args` and `input`), `nili_test`, `nili_format`, `nili_docs` (with an optional
+`module`), `nili_outline` and `nili_info` (with `line` and `column`), and paths are
 relative to the directory it runs in. The programs it runs have the same time limit as tests.
 
 `nili fmt` puts each line inside braces at four spaces a brace and one space between tokens where it reads

@@ -26,7 +26,9 @@ mcp() {
         '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"nili_check","arguments":{"path":"bad.nili"}}}' \
         '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nili_run","arguments":{"path":"tests.nili","args":["x"]}}}' \
         '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"nili_test","arguments":{"path":"tests.nili"}}}' \
-        '{"jsonrpc":"2.0","id":5,"method":"nothing"}' | "$nili" mcp | sed 's/"version":"[0-9.]*"/"version":"x"/'
+        '{"jsonrpc":"2.0","id":5,"method":"nothing"}' \
+        '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"nili_docs","arguments":{"module":"nope"}}}' \
+        '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"nili_info","arguments":{"path":"tests.nili","line":6,"column":8}}}' | "$nili" mcp | sed 's/"version":"[0-9.]*"/"version":"x"/'
 }
 
 case_ check "$nili" check --json bad.nili
@@ -35,6 +37,10 @@ case_ test "$nili" test tests.nili
 case_ test_json "$nili" test --json tests.nili
 case_ mcp mcp
 case_ hang env NILI_TIME_LIMIT=1 "$nili" test hang.nili
+case_ docs "$nili" docs random
+case_ outline "$nili" outline tests.nili
+case_ info "$nili" info tests.nili 6:8
+case_ info_none "$nili" info tests.nili 1:80
 
 [ "$failed" = 0 ] && echo "tools tests passed"
 exit $failed
