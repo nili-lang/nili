@@ -177,7 +177,11 @@ extern func nili_print_end() {
 // for std.thread: a thread that runs entry(arg), 0 when none could be started
 extern func nili_thread_start(entry: *u8, arg: *u8) -> u64 {
     ikwid {
-        threads_started = true;
+        // the first thread is started while only one runs, so the lock is made once
+        if !threads_started {
+            make_print_lock();
+            threads_started = true;
+        }
         return thread_start(entry, arg);
     }
 }

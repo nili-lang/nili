@@ -100,6 +100,10 @@ ikwid func cores() -> int {
 // PTHREAD_MUTEX_INITIALIZER in the 64 bytes a pthread_mutex_t has at most
 mut print_mutex: [u64; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
 
+// the mutex above needs nothing done before it is used
+ikwid func make_print_lock() {
+}
+
 ikwid func lock_print() {
     pthread_mutex_lock(ptr_from(uint(ptr_to(print_mutex[0]))));
 }

@@ -6,8 +6,8 @@ extern func GetExitCodeProcess(handle: *u8, code: *u32) -> i32;
 extern func CloseHandle(handle: *u8) -> i32;
 extern func CreateThread(security: *u8, stack: uint, entry: *u8, arg: *u8, flags: u32, id: *u32) -> *u8;
 extern func GetSystemInfo(info: *u64);
-extern func AcquireSRWLockExclusive(lock: *u64);
-extern func ReleaseSRWLockExclusive(lock: *u64);
+extern func CreateMutexW(security: *u8, owned: i32, name: *u16) -> *u8;
+extern func ReleaseMutex(mutex: *u8) -> i32;
 extern func setvbuf(file: *u8, buffer: *u8, mode: i32, size: uint) -> i32;
 extern func CreateJobObjectW(security: *u8, name: *u16) -> *u8;
 extern func SetInformationJobObject(job: *u8, class: i32, info: *u64, size: u32) -> i32;
@@ -234,12 +234,17 @@ ikwid func cores() -> int {
     return max(1, int(info[4] & 0xFFFFFFFF));
 }
 
-mut print_lock: u64 = 0;
+// a mutex of kernel32 itself, the srw locks are only forwarded there from ntdll, which nili does not link
+mut print_lock: *u8 = ptr_from(0);
+
+ikwid func make_print_lock() {
+    print_lock = CreateMutexW(ptr_from(0), 0, ptr_from(0));
+}
 
 ikwid func lock_print() {
-    AcquireSRWLockExclusive(ptr_to(print_lock));
+    WaitForSingleObject(print_lock, 0xFFFFFFFF);
 }
 
 ikwid func unlock_print() {
-    ReleaseSRWLockExclusive(ptr_to(print_lock));
+    ReleaseMutex(print_lock);
 }
