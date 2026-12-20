@@ -1,0 +1,7 @@
+import std.thread;
+func run(f: &func(int)) {
+    thread.each(4, f);
+}
+func main() {
+    run(func(i: int) { print(i); });
+}

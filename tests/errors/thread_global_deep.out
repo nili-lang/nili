@@ -1,0 +1,5 @@
+tests/errors/thread_global_deep.nili:7:20: error: this changes global 'hits', and it runs on several threads at once
+ 7 |     thread.each(4, func(i: int) { bump(); });
+   |                    ^
+   = help: pass what it needs in and give back what it works out, globals can't be shared
+exit 1

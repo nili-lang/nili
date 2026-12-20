@@ -1,0 +1,5 @@
+tests/errors/thread_map_change.nili:4:45: error: this changes 'seen', but thread.map runs the function on several threads at once
+ 4 |     r = thread.map(4, func(i: int) -> int { seen += 1; return i; });
+   |                                             ^
+   = help: only return what it works out, thread.map puts the results in order
+exit 1

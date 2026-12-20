@@ -1,0 +1,6 @@
+import std.thread;
+func main() {
+    mut total = 0;
+    thread.each(10, func(i: int) { total += i; });
+    print(total);
+}

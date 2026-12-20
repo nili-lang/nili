@@ -1,0 +1,8 @@
+import std.thread;
+mut hits = 0;
+func bump() {
+    hits += 1;
+}
+func main() {
+    thread.each(4, func(i: int) { bump(); });
+}

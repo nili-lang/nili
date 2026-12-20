@@ -1,0 +1,5 @@
+import std.thread;
+func main() {
+    mut seen = 0;
+    r = thread.map(4, func(i: int) -> int { seen += 1; return i; });
+}

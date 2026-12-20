@@ -1,0 +1,95 @@
+// work spread over the cores. each(n, f) runs f(0) up to f(n - 1) on several threads at once and returns when all
+// are done, map(n, f) gives back what each f(i) returned, in order, and both(a, b) runs two functions side by side. the checker makes sure what runs at the same time never
+// changes something another part reads or changes
+import std.c;
+import std.vec;
+
+// the part of each one thread does: f(i) for i from start up to end
+struct Part {
+    f: u64,
+    start: int,
+    end: int,
+}
+
+ikwid func run_part(f: &func(int), start: int, end: int) {
+    for i in start..end {
+        f(i);
+    }
+}
+
+// a thread starts here, arg is its Part
+extern func nili_thread_part(arg: *u8) -> *u8 {
+    ikwid {
+        part: *Part = ptr_from(uint(arg));
+        run_part(ptr_from(part.f.read()), part.start.read(), part.end.read());
+        return ptr_from(0);
+    }
+}
+
+// how many threads can run at once
+pub ikwid func cores() -> int {
+    return c.nili_cores();
+}
+
+// f(0) up to f(n - 1), each once, spread over the cores in runs of neighbours
+pub ikwid func each(n: int, f: &func(int)) {
+    if n <= 0 {
+        return;
+    }
+    count = min(n, c.nili_cores());
+    address = uint(f);
+    mut parts: Vec[Part] = Vec.new();
+    for t in 0..count {
+        parts.push(Part { f: address, start: n * t / count, end: n * (t + 1) / count });
+    }
+    // part 0 runs on this thread, and a part whose thread could not start runs here after it
+    mut threads: Vec[u64] = Vec.new();
+    for t in 1..count {
+        threads.push(c.nili_thread_start(ptr_from(uint(nili_thread_part)), ptr_from(uint(ptr_to(parts[t])))));
+    }
+    run_part(f, parts[0].start, parts[0].end);
+    for t in 1..count {
+        if threads[t - 1] == 0 {
+            run_part(f, parts[t].start, parts[t].end);
+        } else {
+            c.nili_thread_join(threads[t - 1]);
+        }
+    }
+}
+
+// f(0) up to f(n - 1) worked out on several threads at once, the results in that order
+pub ikwid func map[T](n: int, f: &func(int) -> T) -> Vec[T] {
+    count = max(0, min(n, c.nili_cores()));
+    mut parts: Vec[Vec[T]] = Vec.new();
+    for t in 0..count {
+        parts.push(Vec.new());
+    }
+    // each part only grows its own Vec, parts itself stays as it is
+    each(count, func(t: int) {
+        for i in n * t / count..n * (t + 1) / count {
+            parts[t].push(f(i));
+        }
+    });
+    // taken from the back, so nothing is copied, then turned around
+    mut out: Vec[T] = Vec.new();
+    mut t = count - 1;
+    while t >= 0 {
+        while let Some(x) = parts[t].pop() {
+            out.push(x);
+        }
+        t -= 1;
+    }
+    vec.reverse(&mut out);
+    return out;
+}
+
+// a and b at the same time, back when both are done
+pub ikwid func both(a: &func(), b: &func()) {
+    each(2, func(i: int) {
+        if i == 0 {
+            a();
+        } else {
+            b();
+        }
+    });
+}

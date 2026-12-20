@@ -1,0 +1,5 @@
+tests/errors/thread_passed_on.nili:3:20: error: thread.each can only check a function written right there or one named by its name
+ 3 |     thread.each(4, f);
+   |                    ^
+   = help: write func(...) { } in the call, or wrap it in ikwid { } once you know it is safe
+exit 1

@@ -1,0 +1,65 @@
+// thread.map, thread.both and thread.each, with output that doesn't depend on which thread runs first
+import std.thread;
+
+struct Stats {
+    sum: int,
+    count: int,
+}
+
+func collatz(start: int) -> int {
+    mut n = start;
+    mut steps = 0;
+    while n != 1 {
+        if n % 2 == 0 {
+            n = n / 2;
+        } else {
+            n = 3 * n + 1;
+        }
+        steps += 1;
+    }
+    return steps;
+}
+
+func square(i: int) {
+    if i * i < 0 {
+        panic("never");
+    }
+}
+
+func main() {
+    print(thread.cores() >= 1);
+    words = Vec.from([String.from("a"), String.from("bb"), String.from("ccc")]);
+    lengths = thread.map(len(words), func(i: int) -> int { return len(words[i]) * 10; });
+    print(len(lengths), lengths[0], lengths[1], lengths[2]);
+    names = thread.map(5, func(i: int) -> String { return f"n{i}"; });
+    print(names[0], names[4]);
+    empty = thread.map(0, func(i: int) -> int { return i; });
+    print(len(empty));
+
+    steps = thread.map(100000, func(i: int) -> int { return collatz(i + 1); });
+    mut best = 0;
+    for i in 0..len(steps) {
+        if steps[i] > steps[best] {
+            best = i;
+        }
+    }
+    print("longest under 100000:", best + 1, steps[best]);
+
+    mut left = Stats { sum: 0, count: 0 };
+    mut right = Stats { sum: 0, count: 0 };
+    thread.both(func() {
+        for i in 0..1000 {
+            left.sum += i;
+            left.count += 1;
+        }
+    }, func() {
+        for i in 1000..2000 {
+            right.sum += i;
+            right.count += 1;
+        }
+    });
+    print(left.sum + right.sum, left.count + right.count);
+    thread.each(1000, square);
+    // lines printed from many threads at once stay whole
+    thread.each(64, func(i: int) { print("a line that must not be cut in the middle"); });
+}

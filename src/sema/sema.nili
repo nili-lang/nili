@@ -230,6 +230,16 @@ pub struct Lambda {
     module: int,
     syms: Vec[int],
     places: Vec[int],
+    // the variables from around it that it changes, and where
+    changes: Vec[int],
+    change_at: Vec[int],
+}
+
+// a function std.thread runs on several threads at once, it may not change a global
+struct ThreadJob {
+    decl: int,
+    at: int,
+    module: int,
 }
 
 // a place one part of an expression still looks at while the parts after it run
@@ -354,6 +364,7 @@ pub struct Sema {
     // variables of the function being checked whose declaration failed. using one fails without a new error,
     // so one mistake doesn't bring a line of undefined names after it
     poisoned: Vec[String],
+    thread_jobs: Vec[ThreadJob],
 }
 
 // what a statement that fails part way may leave changed, put back before the next one is checked
@@ -414,6 +425,7 @@ pub func new(tree: ast.Tree) -> Sema {
         lent_globals: Vec.new(),
         repeats: 0,
         poisoned: Vec.new(),
+        thread_jobs: Vec.new(),
     };
     s.setup();
     return s;
@@ -2559,7 +2571,7 @@ impl Sema {
                   !self.types.infos[self.at(expected)].mutable;
         index = len(self.lambdas);
         self.lambdas.push(Lambda { decl: decl, sym: sym, closure: closure, mark: len(self.symbols), module: self.module,
-                                   syms: Vec.new(), places: Vec.new() });
+                                   syms: Vec.new(), places: Vec.new(), changes: Vec.new(), change_at: Vec.new() });
         self.notes[e].lambda = index;
         self.lambda_stack.push(index);
         loops = self.loop_depth;
@@ -2608,6 +2620,137 @@ impl Sema {
     }
 
     // a local from outside the func values being checked is captured by each of them on the way out
+    // a func value that changes a variable from around it notes that, std.thread needs to know
+    func lambda_changes(mut self, scope: int, root: int, target: int) {
+        sym = self.lookup_ident(scope, root);
+        if sym < 0 || self.symbols[sym].is_global {
+            return;
+        }
+        for i in 0..len(self.lambda_stack) {
+            l = self.lambda_stack[i];
+            if sym < self.lambdas[l].mark {
+                self.lambdas[l].changes.push(sym);
+                self.lambdas[l].change_at.push(target);
+            }
+        }
+    }
+
+    // thread.each, thread.map and thread.both run functions at the same time. what one of them changes can't be
+    // read or changed by another, so a func(...) { } given to each or map changes nothing from around it, and
+    // what one side of both changes the other doesn't use. globals are checked once every body is known
+    func check_thread_call(mut self, scope: int, e: int) -> bool {
+        // i32(x) and the like were turned into a conversion
+        decl = self.notes[e].target;
+        if self.call_callee(e) < 0 || decl < 0 || self.ikwid_depth > 0 {
+            return true;
+        }
+        m = self.stmt_module[decl];
+        if m < 0 || self.tree.files[m].path != "std/thread.nili" {
+            return true;
+        }
+        mut name = String.new();
+        match self.tree.stmts[decl] {
+            ast.Stmt.Func(f) => {
+                name = self.text(self.tree.funcs[f].name);
+            }
+            _ => {}
+        }
+        if name != "each" && name != "map" && name != "both" {
+            return true;
+        }
+        args = self.call_args(e);
+        mut lambdas: Vec[int] = Vec.new();
+        for a in args {
+            if self.is_func_ref(self.ty(a)) || self.kind(self.ty(a)) == type.Kind.Func {
+                // a func value lent to a &func parameter sits under a & lend_func put there
+                mut given = a;
+                match self.tree.exprs[a] {
+                    ast.Expr.Ref(is_mut, inner) => {
+                        given = inner;
+                    }
+                    _ => {}
+                }
+                l = self.notes[given].lambda;
+                mut job = -1;
+                if l >= 0 {
+                    job = self.lambdas[l].decl;
+                    lambdas.push(l);
+                    if name != "both" && len(self.lambdas[l].changes) > 0 {
+                        changed_name = self.text(self.symbols[self.lambdas[l].changes[0]].name);
+                        self.fail_expr(self.lambdas[l].change_at[0],
+                                       f1("this changes '", changed_name, f"', but thread.{name} runs the function on several threads at once"));
+                        if name == "each" {
+                            return self.help(String.from("give back what each one works out with thread.map instead, and put it together after"));
+                        }
+                        return self.help(String.from("only return what it works out, thread.map puts the results in order"));
+                    }
+                } else {
+                    mut named = -1;
+                    if self.is_ident(given) {
+                        named = self.lookup_ident(scope, given);
+                    }
+                    if named >= 0 && named < len(self.symbols) && self.symbols[named].ty == type.FUNC {
+                        job = self.symbols[named].decl;
+                    }
+                }
+                if job < 0 {
+                    self.fail_expr(a, f1("thread.", name, " can only check a function written right there or one named by its name"));
+                    return self.help(String.from("write func(...) { } in the call, or wrap it in ikwid { } once you know it is safe"));
+                }
+                self.thread_jobs.push(ThreadJob { decl: job, at: a, module: self.module });
+            }
+        }
+        if name == "both" && len(lambdas) == 2 {
+            for side in 0..2 {
+                l = lambdas[side];
+                other = lambdas[1 - side];
+                for k in 0..len(self.lambdas[l].changes) {
+                    changed_sym = self.lambdas[l].changes[k];
+                    if self.lambdas[other].syms.contains(changed_sym) {
+                        self.fail_expr(self.lambdas[l].change_at[k],
+                                       f1("this changes '", self.text(self.symbols[changed_sym].name),
+                                          "' while the other side of thread.both uses it"));
+                        return self.help(String.from("let each side work on its own variables and put them together after"));
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    func check_thread_globals(mut self, by_decl: &Vec[int]) -> bool {
+        for i in 0..len(self.thread_jobs) {
+            job = self.thread_jobs[i];
+            mut seen: Vec[bool] = Vec.new();
+            mut queue: Vec[int] = Vec.new();
+            for k in 0..len(self.reaches) {
+                seen.push(false);
+            }
+            self.reach_next(job.decl, by_decl, &mut seen, &mut queue);
+            mut next = 0;
+            while next < len(queue) {
+                r = queue[next];
+                next += 1;
+                if len(self.reaches[r].globals) > 0 {
+                    name = self.text(self.symbols[self.reaches[r].globals[0].sym].name);
+                    self.module = job.module;
+                    self.had_error = false;
+                    self.fail_expr(job.at, f1("this changes global '", name, "', and it runs on several threads at once"));
+                    return self.help(String.from("pass what it needs in and give back what it works out, globals can't be shared"));
+                }
+                for k in 0..len(self.reaches[r].calls) {
+                    self.reach_next(self.reaches[r].calls[k], by_decl, &mut seen, &mut queue);
+                }
+                if self.reaches[r].indirect {
+                    for k in 0..len(self.func_values) {
+                        self.reach_next(self.func_values[k], by_decl, &mut seen, &mut queue);
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
     func capture(mut self, sym: int, e: int) {
         s = self.symbols[sym];
         if len(self.lambda_stack) == 0 || s.is_global || s.is_type || s.ty == type.FUNC {
@@ -4382,7 +4525,7 @@ impl Sema {
             if len(args) != 1 {
                 return self.fail_expr(e, f1("expected 1 arguments, got ", to_string(len(args)), ""));
             }
-            if self.kind(expected) != type.Kind.Ptr {
+            if self.kind(expected) != type.Kind.Ptr && !(self.is_func_ref(expected) && self.ikwid_depth > 0) {
                 self.fail_expr(e, String.from("ptr_from has to know which pointer to make"));
                 return self.help(String.from("give the result a pointer type, like `p: *u8 = ptr_from(address);`"));
             }
@@ -4543,8 +4686,9 @@ impl Sema {
         if to == type.CHAR {
             return type.is_integer(from);
         }
-        // an address is a uint, ptr_from turns it back
-        if self.kind(from) == type.Kind.Ptr {
+        // an address is a uint, ptr_from turns it back. a &func is the address of what a call through it needs,
+        // std.thread hands that to another thread
+        if self.kind(from) == type.Kind.Ptr || self.is_func_ref(from) {
             return to == type.UINT;
         }
         // int(e) of an enum whose variants hold nothing is its number
@@ -4553,6 +4697,10 @@ impl Sema {
         }
         from_ok = is_numeric(from) || from == type.BOOL || from == type.CHAR;
         return from_ok && is_numeric(to);
+    }
+
+    func is_func_ref(&self, t: int) -> bool {
+        return self.kind(t) == type.Kind.Ref && self.kind(self.elem(t)) == type.Kind.Func;
     }
 
     func check_cast(mut self, scope: int, e: int, target_tok: int, value: int) -> bool {
@@ -4582,6 +4730,10 @@ impl Sema {
         }
         if !self.convertible(self.ty(value), target) {
             return self.fail_expr(e, f2("cannot convert ", self.tname(self.ty(value)), " to ", self.tname(target), ""));
+        }
+        if self.is_func_ref(self.ty(value)) && self.ikwid_depth == 0 {
+            self.fail_expr(e, String.from("the address of a &func needs ikwid { } or an ikwid func"));
+            return self.help(String.from("only code that hands it to another thread needs it, std.thread does that"));
         }
         // the number goes through a table from the lowest value to the highest
         if self.plain_enum(target) && self.ty(value) != target {
@@ -5016,7 +5168,7 @@ impl Sema {
                 return self.check_binary(scope, e, op, left, right, expected) && self.check_pair(scope, left, right, false);
             }
             ast.Expr.Call(c, start, count) => {
-                return self.check_call(scope, e, expected);
+                return self.check_call(scope, e, expected) && self.check_thread_call(scope, e);
             }
             ast.Expr.Cast(t, value) => {
                 return self.check_cast(scope, e, t, value);
@@ -6351,6 +6503,9 @@ impl Sema {
     // grows is for a push, which leaves what was there alone
     func changed(mut self, scope: int, target: int, grows: bool) -> bool {
         root = self.place_root(target);
+        if root >= 0 && len(self.lambda_stack) > 0 {
+            self.lambda_changes(scope, root, target);
+        }
         if root < 0 || (len(self.undo_stack) == 0 && len(self.reach_stack) == 0 && len(self.body_loans) == 0) {
             return true;
         }
@@ -6628,7 +6783,7 @@ impl Sema {
 
     // every body is checked now, so what each undo has to put back can be settled
     func finish_undos(mut self) -> bool {
-        if len(self.undos) == 0 && len(self.lent_globals) == 0 {
+        if len(self.undos) == 0 && len(self.lent_globals) == 0 && len(self.thread_jobs) == 0 {
             return true;
         }
         mut by_decl: Vec[int] = Vec.new();
@@ -6640,7 +6795,7 @@ impl Sema {
                 by_decl[self.reaches[i].decl] = i;
             }
         }
-        if !self.check_lent_globals(&by_decl) {
+        if !self.check_lent_globals(&by_decl) || !self.check_thread_globals(&by_decl) {
             return false;
         }
         for u in 0..len(self.undos) {

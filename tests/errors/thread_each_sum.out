@@ -1,0 +1,5 @@
+tests/errors/thread_each_sum.nili:4:36: error: this changes 'total', but thread.each runs the function on several threads at once
+ 4 |     thread.each(10, func(i: int) { total += i; });
+   |                                    ^
+   = help: give back what each one works out with thread.map instead, and put it together after
+exit 1
