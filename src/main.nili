@@ -1252,6 +1252,67 @@ func info(path: &String, line: int, column: int) -> Report {
     }
 }
 
+// ---- nili new and nili hook: a project a coding agent can work in
+
+NEW_MAIN = "// nili run main.nili runs it, nili test main.nili runs the test_ functions\n\nfunc greeting(name: str) -> String {\n    return f\"hello, {name}\";\n}\n\nfunc main() {\n    print(greeting(\"world\"));\n}\n\nfunc test_greeting() {\n    if greeting(\"nili\") != \"hello, nili\" {\n        panic(\"greeting is wrong\");\n    }\n}\n";
+
+NEW_AGENTS = "# Working on this project\n\nThis project is written in Nili, a small statically typed language. Run `nili docs` and read the guide before\nwriting any: Nili is not Rust, Go or Python, and code written from memory of those will not build.\n\n- `nili check --json file.nili` gives every error with a help line. Check after each change.\n- `nili test file.nili` runs each `func test_name()`. Add a test for each function that does real work.\n- `nili docs json` shows what std.json really has, and the same for every std module. `nili docs std` lists\n  them. Don't call a function you have not seen there or in this project.\n- `nili outline file.nili` lists a file's declarations, `nili info file.nili 12:5` the type of a name.\n- `nili fmt file.nili` lays a file out the standard way.\n\nThe `nili` MCP server in .mcp.json has the same tools, and the hook in .claude/settings.json checks each .nili\nfile right after it is changed.\n";
+
+NEW_MCP = "{\n  \"mcpServers\": {\n    \"nili\": {\n      \"command\": \"nili\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}\n";
+
+NEW_SETTINGS = "{\n  \"hooks\": {\n    \"PostToolUse\": [\n      {\n        \"matcher\": \"Edit|Write\",\n        \"hooks\": [{ \"type\": \"command\", \"command\": \"nili hook\" }]\n      }\n    ]\n  }\n}\n";
+
+// nili new name: a directory with a program, a guide for coding agents, the mcp server and a hook for claude code
+func new_project(name: &String) -> int {
+    if platform.exists(name) || len(name) == 0 {
+        put(2, f"nili: {name} is already there\n");
+        return 1;
+    }
+    mut sep = "/";
+    if platform.is_windows() {
+        sep = "\\";
+    }
+    settings_dir = f"{name}{sep}.claude";
+    if !platform.make_dir(name) || !platform.make_dir(&settings_dir) {
+        put(2, f"nili: cannot make the directory {name}\n");
+        return 1;
+    }
+    files = [f"{name}{sep}main.nili", f"{name}{sep}AGENTS.md", f"{name}{sep}CLAUDE.md", f"{name}{sep}.mcp.json",
+             f"{settings_dir}{sep}settings.json"];
+    texts = [NEW_MAIN, NEW_AGENTS, "@AGENTS.md\n", NEW_MCP, NEW_SETTINGS];
+    for i in 0..len(files) {
+        match write_file(files[i], texts[i]) {
+            Ok(n) => {}
+            Err(e) => {
+                put(2, f"nili: {e}\n");
+                return 1;
+            }
+        }
+    }
+    print(f"made {name}: main.nili, AGENTS.md and CLAUDE.md for coding agents, .mcp.json for the nili mcp server,");
+    print(".claude/settings.json with a hook that checks every .nili file claude code changes");
+    return 0;
+}
+
+// a claude code PostToolUse hook: the tool call comes as json on stdin. when it changed a .nili file that has
+// errors, they go to stderr and the exit code is 2, which claude code hands to the model
+func hook() -> int {
+    mut input = String.new();
+    while let Some(line) = read_line() {
+        input.push(line);
+        input.push("\n");
+    }
+    tool_input = lsp.field(&input, "tool_input");
+    path = lsp.as_string(&lsp.field(&tool_input, "file_path"));
+    if !path.ends_with(".nili") {
+        return 0;
+    }
+    if check(path, "c", "") != 0 {
+        return 2;
+    }
+    return 0;
+}
+
 // whether a line declares a function: func with only pub, ikwid and extern in front of it
 func is_func_line(t: &String) -> bool {
     for w in t.words() {
@@ -1682,6 +1743,12 @@ func main() -> int {
             }
         }
     }
+    if count == 3 && mode == "new" {
+        return new_project(&arg(2));
+    }
+    if count == 2 && mode == "hook" {
+        return hook();
+    }
     if count == 3 && mode == "outline" {
         match read_file(arg(2)) {
             Ok(source) => {
@@ -1726,6 +1793,7 @@ func main() -> int {
     put(2, "       nili docs [std.name], the language guide for agents, or what a std module has\n");
     put(2, "       nili outline <file>, its declarations with their line numbers\n");
     put(2, "       nili info <file> <line>:<column>, the type of the name there and where it is declared\n");
+    put(2, "       nili new <name>, a project set up for coding agents\n");
     put(2, "       nili --version\n");
     return 1;
 }

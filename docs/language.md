@@ -669,6 +669,7 @@ nili docs                                  the language guide for agents, docs/l
 nili docs json                             every pub function and type of std.json, std lists the modules
 nili outline app.nili                      its declarations without bodies, with line numbers
 nili info app.nili 12:5                    the type of the name at line 12, byte 5, and where it is declared
+nili new name                              a project set up for coding agents
 nili --version
 ```
 
@@ -694,6 +695,12 @@ limit. On windows the limit counts cpu time, so a test that only waits is not st
 `nili_check`, `nili_run` (with `args` and `input`), `nili_test`, `nili_format`, `nili_docs` (with an optional
 `module`), `nili_outline` and `nili_info` (with `line` and `column`), and paths are
 relative to the directory it runs in. The programs it runs have the same time limit as tests.
+
+`nili new name` makes a directory with a `main.nili` and a test in it, an `AGENTS.md` that tells a coding agent
+how to work with Nili, a `CLAUDE.md` that brings it in, an `.mcp.json` with the `nili mcp` server and a
+`.claude/settings.json` hook. The hook runs `nili hook` after Claude Code edits or writes a file: it reads the
+tool call on stdin, and when the file is a `.nili` with errors it prints them and exits with 2, so the model sees
+them right away.
 
 `nili fmt` puts each line inside braces at four spaces a brace and one space between tokens where it reads
 well, like `x = a + -b;` and `f(a, b)`. It keeps the line breaks, comments, one blank line of a run, and how

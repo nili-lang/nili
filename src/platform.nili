@@ -153,7 +153,10 @@ pub func cache_dir() -> String {
 pub func make_dir(dir: &String) -> bool {
     mut argv: Vec[String] = Vec.new();
     argv.push(String.from("mkdir"));
-    argv.push(String.from("-p"));
+    // cmd's mkdir makes the directories on the way by itself, and would make one named -p
+    if !is_windows() {
+        argv.push(String.from("-p"));
+    }
     argv.push(dir.clone());
     return run(&argv) == 0;
 }

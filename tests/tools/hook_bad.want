@@ -1,0 +1,7 @@
+bad.nili:2:14: error: expected int, found str
+ 2 |     x: int = "a";
+   |              ^
+bad.nili:3:12: error: undefined name 'y'
+ 3 |     return y;
+   |            ^
+exit 2

@@ -37,7 +37,8 @@ The rest of the design follows from that one rule:
 - **Coding agents.** `nili check --json` and `nili test --json` give results a program can read, `nili mcp` is a
   [Model Context Protocol](https://modelcontextprotocol.io) server that checks, runs and tests Nili, and
   [docs/llms.txt](docs/llms.txt), also printed by `nili docs`, is the language on a few pages. With Claude Code:
-  `claude mcp add nili -- nili mcp`. `std.json`, `std.http` and `os.run` are there for writing agents in Nili,
+  `claude mcp add nili -- nili mcp`, or start with `nili new app`, which sets that up and a hook that checks each
+  file as soon as Claude Code changes it. `std.json`, `std.http` and `os.run` are there for writing agents in Nili,
   like [examples/agent.nili](examples/agent.nili).
 
 [The Nili book](docs/book/README.md) teaches the language step by step, [docs/why.md](docs/why.md) explains the
