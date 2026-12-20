@@ -2138,10 +2138,10 @@ impl Codegen {
             if type.is_signed(from) {
                 from_signed = 1;
             }
-            if self.kind(from) == type.Kind.Ptr {
+            if self.kind(from) == type.Kind.Ptr || self.kind(from) == type.Kind.Ref {
                 return llvm.LLVMBuildPtrToInt(bu, value_in, target, "");
             }
-            if self.kind(to) == type.Kind.Ptr {
+            if self.kind(to) == type.Kind.Ptr || self.kind(to) == type.Kind.Ref {
                 return llvm.LLVMBuildIntToPtr(bu, value_in, target, "");
             }
 
@@ -2193,6 +2193,8 @@ impl Codegen {
                 return self.needs_os(at, "print");
             }
             bu = self.builder;
+            start: Vec[*u8] = Vec.new();
+            self.call_print("nili_print_start", start);
             for i in 0..at.arg_count {
                 o = self.l.m.args[at.args + i];
                 mut value = self.operand(o);

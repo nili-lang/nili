@@ -152,11 +152,45 @@ extern func nili_print_char(value: u32) {
     }
 }
 
+// once a second thread runs, print holds a lock from its first piece to the end of the line, so lines don't mix
+mut threads_started = false;
+
+extern func nili_print_start() {
+    ikwid {
+        if threads_started {
+            lock_print();
+        }
+    }
+}
+
 extern func nili_print_end() {
     ikwid {
         nili_print_text("\n".as_ptr(), 1);
         fwrite(ptr_to(printed[0]), 1, uint(printed_count), standard_output());
         printed_count = 0;
+        if threads_started {
+            unlock_print();
+        }
+    }
+}
+
+// for std.thread: a thread that runs entry(arg), 0 when none could be started
+extern func nili_thread_start(entry: *u8, arg: *u8) -> u64 {
+    ikwid {
+        threads_started = true;
+        return thread_start(entry, arg);
+    }
+}
+
+extern func nili_thread_join(thread: u64) {
+    ikwid {
+        thread_join(thread);
+    }
+}
+
+extern func nili_cores() -> int {
+    ikwid {
+        return cores();
     }
 }
 

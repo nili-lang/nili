@@ -35,3 +35,6 @@ pub extern func fclose(file: *u8) -> i32;
 pub extern func nili_run(line: str, input: str, output: str, errors: str) -> i32;
 pub extern func nili_create_private(path: str) -> *u8;
 pub extern func nili_delete(path: str) -> i32;
+pub extern func nili_thread_start(entry: *u8, arg: *u8) -> u64;
+pub extern func nili_thread_join(thread: u64);
+pub extern func nili_cores() -> int;

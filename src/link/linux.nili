@@ -57,6 +57,11 @@ pub func link(object: &String, runtime: &String, out: &String, triple: &String, 
     args.push(libc);
     args.push(String.from("--as-needed"));
     args.push(libm);
+    // threads live in libc since glibc 2.34, in libpthread before that
+    pthread = library(&dirs, "libpthread.so.0");
+    if pthread != "" {
+        args.push(pthread);
+    }
     texts = lld.c_texts(&args);
     ikwid {
         list = lld.pointers(&texts);

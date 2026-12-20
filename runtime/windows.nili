@@ -4,6 +4,10 @@ extern func CreateProcessW(program: *u16, line: *u16, process_security: *u8, thr
 extern func WaitForSingleObject(handle: *u8, ms: u32) -> u32;
 extern func GetExitCodeProcess(handle: *u8, code: *u32) -> i32;
 extern func CloseHandle(handle: *u8) -> i32;
+extern func CreateThread(security: *u8, stack: uint, entry: *u8, arg: *u8, flags: u32, id: *u32) -> *u8;
+extern func GetSystemInfo(info: *u64);
+extern func AcquireSRWLockExclusive(lock: *u64);
+extern func ReleaseSRWLockExclusive(lock: *u64);
 extern func setvbuf(file: *u8, buffer: *u8, mode: i32, size: uint) -> i32;
 extern func CreateJobObjectW(security: *u8, name: *u16) -> *u8;
 extern func SetInformationJobObject(job: *u8, class: i32, info: *u64, size: u32) -> i32;
@@ -211,4 +215,31 @@ ikwid func limit_time(seconds: int) {
 // _IONBF
 ikwid func unbuffer(file: *u8) {
     setvbuf(file, ptr_from(0), 4, 0);
+}
+
+// with the 8 MB stack the main thread has too. 0 when it could not start
+ikwid func thread_start(entry: *u8, arg: *u8) -> u64 {
+    return uint(CreateThread(ptr_from(0), 8388608, entry, arg, 0, ptr_from(0)));
+}
+
+ikwid func thread_join(thread: u64) {
+    WaitForSingleObject(ptr_from(thread), 0xFFFFFFFF);
+    CloseHandle(ptr_from(thread));
+}
+
+// dwNumberOfProcessors of SYSTEM_INFO, the low half of its fifth word
+ikwid func cores() -> int {
+    mut info: [u64; 6] = [0; 6];
+    GetSystemInfo(ptr_to(info[0]));
+    return max(1, int(info[4] & 0xFFFFFFFF));
+}
+
+mut print_lock: u64 = 0;
+
+ikwid func lock_print() {
+    AcquireSRWLockExclusive(ptr_to(print_lock));
+}
+
+ikwid func unlock_print() {
+    ReleaseSRWLockExclusive(ptr_to(print_lock));
 }

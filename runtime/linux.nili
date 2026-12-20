@@ -1,4 +1,11 @@
 extern func system(command: *u8) -> i32;
+extern func pthread_create(thread: *u64, attr: *u8, entry: *u8, arg: *u8) -> i32;
+extern func pthread_join(thread: u64, result: *u8) -> i32;
+extern func pthread_attr_init(attr: *u8) -> i32;
+extern func pthread_attr_setstacksize(attr: *u8, size: uint) -> i32;
+extern func pthread_mutex_lock(mutex: *u8) -> i32;
+extern func pthread_mutex_unlock(mutex: *u8) -> i32;
+extern func sysconf(name: i32) -> i64;
 extern func alarm(seconds: u32) -> u32;
 extern func setvbuf(file: *u8, buffer: *u8, mode: i32, size: uint) -> i32;
 extern func fileno(file: *u8) -> i32;
@@ -66,4 +73,37 @@ ikwid func limit_time(seconds: int) {
 // _IONBF
 ikwid func unbuffer(file: *u8) {
     setvbuf(file, ptr_from(0), 2, 0);
+}
+
+// the 8 MB stack the main thread has, not the 512 KB macos gives other threads. 0 when it could not start
+ikwid func thread_start(entry: *u8, arg: *u8) -> u64 {
+    // pthread_attr_t is 56 bytes on linux, 64 on macos
+    mut attr: [u64; 8] = [0; 8];
+    pthread_attr_init(ptr_from(uint(ptr_to(attr[0]))));
+    pthread_attr_setstacksize(ptr_from(uint(ptr_to(attr[0]))), 8388608);
+    mut thread: u64 = 0;
+    if pthread_create(ptr_to(thread), ptr_from(uint(ptr_to(attr[0]))), entry, arg) != 0 {
+        return 0;
+    }
+    return thread;
+}
+
+ikwid func thread_join(thread: u64) {
+    pthread_join(thread, ptr_from(0));
+}
+
+// _SC_NPROCESSORS_ONLN
+ikwid func cores() -> int {
+    return max(1, int(sysconf(84)));
+}
+
+// PTHREAD_MUTEX_INITIALIZER in the 64 bytes a pthread_mutex_t has at most
+mut print_mutex: [u64; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
+
+ikwid func lock_print() {
+    pthread_mutex_lock(ptr_from(uint(ptr_to(print_mutex[0]))));
+}
+
+ikwid func unlock_print() {
+    pthread_mutex_unlock(ptr_from(uint(ptr_to(print_mutex[0]))));
 }
