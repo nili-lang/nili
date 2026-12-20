@@ -323,8 +323,8 @@ pub ikwid func run_captured(argv: &Vec[String], input: &String) -> Captured {
                 done.code = exit_code(int(system(shell_line(&prefix, argv, &redirect))));
                 done.out = read_file(paths[1]).unwrap_or(String.new());
                 done.err = read_file(paths[2]).unwrap_or(String.new());
-                // SIGALRM, or the job's ERROR_NOT_ENOUGH_QUOTA on windows
-                if limit > 0 && (done.code == 142 || done.code == 1816) {
+                // SIGALRM, or STATUS_QUOTA_EXCEEDED when the job ends it on windows
+                if limit > 0 && (done.code == 142 || done.code == -1073741756) {
                     done.err.push(f"nili: stopped after {limit}s, it may never end. NILI_TIME_LIMIT changes the limit\n");
                 }
             }
