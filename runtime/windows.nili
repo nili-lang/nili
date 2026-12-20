@@ -4,6 +4,11 @@ extern func CreateProcessW(program: *u16, line: *u16, process_security: *u8, thr
 extern func WaitForSingleObject(handle: *u8, ms: u32) -> u32;
 extern func GetExitCodeProcess(handle: *u8, code: *u32) -> i32;
 extern func CloseHandle(handle: *u8) -> i32;
+extern func setvbuf(file: *u8, buffer: *u8, mode: i32, size: uint) -> i32;
+extern func CreateJobObjectW(security: *u8, name: *u16) -> *u8;
+extern func SetInformationJobObject(job: *u8, class: i32, info: *u64, size: u32) -> i32;
+extern func AssignProcessToJobObject(job: *u8, process: *u8) -> i32;
+extern func GetCurrentProcess() -> *u8;
 extern func _wremove(path: *u16) -> i32;
 
 extern func _wfopen(path: *u16, mode: *u16) -> *u8;
@@ -182,4 +187,28 @@ ikwid func delete_file(path: *u8) -> i32 {
     }
     free(ptr_from(uint(wide)));
     return status;
+}
+
+// a job ends the program once it has used seconds of cpu time.
+// shortcut: cpu time, not the clock, so a program that only sleeps or waits is never ended. a watcher thread
+// would count the clock, once nili can hand a function to c
+ikwid func limit_time(seconds: int) {
+    job = CreateJobObjectW(ptr_from(0), ptr_from(0));
+    if is_null(job) {
+        return;
+    }
+    // JOBOBJECT_BASIC_LIMIT_INFORMATION: the time per process in 100 ns steps, then at 16 the flags, where
+    // JOB_OBJECT_LIMIT_PROCESS_TIME is 2
+    mut info: [u64; 8] = [0; 8];
+    info[0] = u64(seconds) * 10000000;
+    info[2] = 2;
+    // JobObjectBasicLimitInformation
+    if SetInformationJobObject(job, 2, ptr_to(info[0]), 64) != 0 {
+        AssignProcessToJobObject(job, GetCurrentProcess());
+    }
+}
+
+// _IONBF
+ikwid func unbuffer(file: *u8) {
+    setvbuf(file, ptr_from(0), 4, 0);
 }

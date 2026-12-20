@@ -1,0 +1,12 @@
+func test_quick() {
+    print("fine");
+}
+
+// runs until the time limit ends it
+func test_forever() {
+    print("looking");
+    mut i = 0;
+    while i >= 0 {
+        i = (i + 1) % 1000;
+    }
+}

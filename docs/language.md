@@ -683,11 +683,13 @@ with line 0 for an error that is not at a place in a file, like a file that can'
 `nili test` builds the file with a `main` of its own and runs each `func test_name()` that starts a line, every
 one in a program of its own, so a panic fails only that test. A `main` the file has is kept under another name.
 It prints `ok` or `FAIL` for each test, with the output of the ones that failed, and exits with 1 when one did.
+A test that runs longer than 10 seconds is stopped and fails, `NILI_TIME_LIMIT=60` gives it a minute and `0` no
+limit. On windows the limit counts cpu time, so a test that only waits is not stopped there.
 `--json` gives `{"ok":..,"errors":[..],"tests":[{"name":..,"ok":..,"code":..,"stdout":..,"stderr":..}]}`.
 
 `nili mcp` speaks the Model Context Protocol on stdin and stdout, one JSON message a line. Its tools are
 `nili_check`, `nili_run` (with `args` and `input`), `nili_test`, `nili_format` and `nili_docs`, and paths are
-relative to the directory it runs in. A program that never ends blocks it.
+relative to the directory it runs in. The programs it runs have the same time limit as tests.
 
 `nili fmt` puts each line inside braces at four spaces a brace and one space between tokens where it reads
 well, like `x = a + -b;` and `f(a, b)`. It keeps the line breaks, comments, one blank line of a run, and how

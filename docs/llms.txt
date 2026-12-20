@@ -233,6 +233,7 @@ func main() -> int {
 
 `nili test file.nili` builds the file and runs every `func test_name()` that starts a line, each in a program
 of its own, so a panic fails only that test. A `main` in the file is fine. `--json` gives the results as json.
+A test, or a program `nili_run` starts, is stopped after 10 seconds and fails with "stopped after 10s".
 
 ```nili
 func double(x: int) -> int {

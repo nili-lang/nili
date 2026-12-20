@@ -1,4 +1,6 @@
 extern func system(command: *u8) -> i32;
+extern func alarm(seconds: u32) -> u32;
+extern func setvbuf(file: *u8, buffer: *u8, mode: i32, size: uint) -> i32;
 extern func fileno(file: *u8) -> i32;
 extern func fchmod(fd: i32, mode: u32) -> i32;
 extern func remove(path: *u8) -> i32;
@@ -54,4 +56,14 @@ ikwid func make_private(file: *u8) -> bool {
 
 ikwid func delete_file(path: *u8) -> i32 {
     return remove(path);
+}
+
+// the os ends the program with SIGALRM once seconds have gone by
+ikwid func limit_time(seconds: int) {
+    alarm(u32(seconds));
+}
+
+// _IONBF
+ikwid func unbuffer(file: *u8) {
+    setvbuf(file, ptr_from(0), 2, 0);
 }

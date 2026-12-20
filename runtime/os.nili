@@ -9,6 +9,8 @@ extern func fclose(file: *u8) -> i32;
 extern func getchar() -> i32;
 extern func strerror(code: i32) -> *u8;
 extern func exit(code: i32);
+extern func getenv(name: *u8) -> *u8;
+extern func strtol(text: *u8, end: *u8, base: i32) -> i64;
 
 // Option and Result in memory are the tag, then every variant's values one after another. None and Ok are 0
 struct OptionText { tag: int, value: Text }
@@ -177,6 +179,16 @@ extern func nili_set_args(count: i32, values: *uint) {
         args = platform_args(Args { count: count, values: values });
         arg_count = args.count;
         arg_values = args.values;
+        // nili test and nili mcp set it for the programs they run, so one that never ends doesn't hang them
+        limit = getenv("NILI_STOP_AFTER\0".as_ptr());
+        if !is_null(limit) {
+            seconds = int(strtol(limit, ptr_from(0), 10));
+            if seconds > 0 {
+                // what it printed before it was ended must not stay in the buffer
+                unbuffer(standard_output());
+                limit_time(seconds);
+            }
+        }
     }
 }
 

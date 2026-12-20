@@ -34,6 +34,7 @@ case_ missing "$nili" check --json missing.nili
 case_ test "$nili" test tests.nili
 case_ test_json "$nili" test --json tests.nili
 case_ mcp mcp
+case_ hang env NILI_TIME_LIMIT=1 "$nili" test hang.nili
 
 [ "$failed" = 0 ] && echo "tools tests passed"
 exit $failed

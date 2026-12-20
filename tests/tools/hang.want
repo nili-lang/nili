@@ -1,0 +1,6 @@
+ok   test_quick
+FAIL test_forever
+    looking
+    nili: stopped after 1s, it may never end. NILI_TIME_LIMIT changes the limit
+1 passed, 1 failed
+exit 1

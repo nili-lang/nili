@@ -216,17 +216,18 @@ pub func run(argv: &Vec[String]) -> int {
 
 // the same, with the exit code the program gave, 128 and the signal when one ended it
 pub ikwid func run_status(argv: &Vec[String]) -> int {
-    return exit_code(int(system(shell_line(argv, &Vec.new()))));
+    return exit_code(int(system(shell_line(&String.new(), argv, &Vec.new()))));
 }
 
-// the line the shell gets: every argument quoted, then the redirections, each to a file
-func shell_line(argv: &Vec[String], redirect: &Vec[String]) -> String {
+// the line the shell gets: prefix as it is, every argument quoted, then the redirections, each to a file
+func shell_line(prefix: &String, argv: &Vec[String], redirect: &Vec[String]) -> String {
     windows = is_windows();
     mut command = String.new();
     if windows {
         // cmd /c drops the first and the last quote of the whole line
         command.push("\"");
     }
+    command.push(prefix.clone());
     for i in 0..len(argv) {
         if i > 0 {
             command.push(" ");
@@ -273,7 +274,18 @@ pub struct Captured {
     err: String,
 }
 
-// runs a program with input on its stdin and keeps what it writes. code is -1 when it could not be started
+// the seconds a program run by run_captured may take, as, NILI_TIME_LIMIT or 10. 0 means no end
+func time_limit() -> int {
+    if let Some(n) = parse_int(env("NILI_TIME_LIMIT")) {
+        if n >= 0 {
+            return n;
+        }
+    }
+    return 10;
+}
+
+// runs a program with input on its stdin and keeps what it writes, its runtime ends it after time_limit seconds.
+// code is -1 when it could not be started
 pub ikwid func run_captured(argv: &Vec[String], input: &String) -> Captured {
     dir = temp_dir();
     mut paths: Vec[String] = Vec.new();
@@ -289,9 +301,24 @@ pub ikwid func run_captured(argv: &Vec[String], input: &String) -> Captured {
                     redirect.push(String.from(["<", ">", "2>"][i]));
                     redirect.push(paths[i].clone());
                 }
-                done.code = exit_code(int(system(shell_line(argv, &redirect))));
+                limit = time_limit();
+                // the program's runtime reads it, cmd.exe sets it with set, a posix shell before the command
+                mut prefix = String.from("NILI_STOP_AFTER=");
+                if is_windows() {
+                    prefix = String.from("set NILI_STOP_AFTER=");
+                }
+                prefix.push(to_string(limit));
+                if is_windows() {
+                    prefix.push("&&");
+                }
+                prefix.push(" ");
+                done.code = exit_code(int(system(shell_line(&prefix, argv, &redirect))));
                 done.out = read_file(paths[1]).unwrap_or(String.new());
                 done.err = read_file(paths[2]).unwrap_or(String.new());
+                // SIGALRM, or the job's ERROR_NOT_ENOUGH_QUOTA on windows
+                if limit > 0 && (done.code == 142 || done.code == 1816) {
+                    done.err.push(f"nili: stopped after {limit}s, it may never end. NILI_TIME_LIMIT changes the limit\n");
+                }
             }
             Err(e) => {
                 done.err = e;
