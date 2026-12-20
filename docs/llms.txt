@@ -211,6 +211,9 @@ the program), `wrapping_add wrapping_sub wrapping_mul`.
   `quote(text)`, and reading by path: `text_at(&v, "choices.0.message")`, `number_at`, `int_at`, `bool_at`,
   `count_at`, `keys_at`, `has`, `write_at`. `Json` is `Null | Bool(bool) | Number(float) | Text(String) |
   List(Vec[Json]) | Object(Map[String, Json])`, so build one with `json.Json.Object(map)`.
+- `std.thread`: `map(n, func(i: int) -> T { ... }) -> Vec[T]` works out f(0) up to f(n - 1) on all cores, in
+  order, `each(n, f)`, `both(a, b)`, `cores()`. The functions may read what is around them but not change it
+  (each side of `both` may change its own variables), and never a global: return results from `map` instead.
 - `std.http`, through the curl program: `get(url, &headers)`, `post(url, &headers, body)`,
   `request(method, url, &headers, body)`, each `-> Result[Response, String]` with `Response { status, body }`.
   A header is `"Name: value"`. Headers and body never appear on a command line.

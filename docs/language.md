@@ -477,6 +477,15 @@ own imports can use.
   - `r.below(n)`, from 0 up to `n`; `r.between(low, high)`, `high` included
   - `r.fraction()`, from 0.0 up to 1.0
   - `r.coin()`
+- `std.thread`, work spread over the cores. Each call returns when everything it started is done, so nothing
+  outlives it:
+  - `map(n, f) -> Vec[T]` works out `f(0)` up to `f(n - 1)` on several threads at once, the results in order
+  - `each(n, f)` runs `f(i)` for every `i` from 0 up to `n`, `both(a, b)` runs two functions side by side
+  - `cores()`, how many threads can run at once
+  - The checker sees to it that nothing runs into another thread: a function given to `map` or `each` can't
+    change a variable from around it, one side of `both` can't change what the other uses, and none of them may
+    change a global, also not through a function it calls. `print` keeps each line whole. A function that is
+    only passed along as a `&func` can't be checked there, so it needs `ikwid`
 - `std.c` holds the C functions these call. Like any `extern`, they need `ikwid`.
 
 ```

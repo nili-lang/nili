@@ -28,6 +28,8 @@ The rest of the design follows from that one rule:
 - **Single owners.** Every value that owns memory has one owner. Passing it moves it, and the owner frees it.
 - **References.** A reference is only an argument, so there is nothing to annotate and the borrow checker looks
   at one call at a time.
+- **Threads without data races.** `thread.map`, `thread.each` and `thread.both` spread work over the cores, and
+  the checker rejects a program where two threads could touch the same variable, with no lifetimes to write.
 - **ikwid.** Calling C and reading raw memory need an explicit `ikwid { }`, short for "I know what I'm doing".
   Every unchecked line in a program is easy to find.
 - **Errors.** Most errors come with a `help:` line that says how to fix them.
