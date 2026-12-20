@@ -679,6 +679,7 @@ nili docs json                             every pub function and type of std.js
 nili outline app.nili                      its declarations without bodies, with line numbers
 nili info app.nili 12:5                    the type of the name at line 12, byte 5, and where it is declared
 nili new name                              a project set up for coding agents
+nili caps [--json] [--deny list] app.nili  what outside the program it can reach, see below
 nili --version
 ```
 
@@ -692,6 +693,16 @@ it.
 
 `nili check --json` prints `{"ok":false,"errors":[{"file":..,"line":..,"column":..,"message":..,"help":..}]}`,
 with line 0 for an error that is not at a place in a file, like a file that can't be read.
+
+`nili caps app.nili` says which of five things the program can reach from `main`: `files` (`read_file`,
+`write_file`), `network` (`std.http`), `programs` (`os.run`, `os.shell`), `environment` (`os.env`) and
+`unchecked`, an `ikwid` block or function, which can do anything C can. For each it
+shows one shortest chain of calls from `main` and where it happens, like
+`programs     main -> tool -> os.run, app.nili:17:14`. `--deny network,programs` makes it exit with 1 when the
+program reaches one of those, so a script or an agent can hold a program to it, and `--json` gives
+`{"ok":..,"caps":[{"what":..,"denied":..,"calls":..,"file":..,"line":..,"column":..}]}`. Only the program's own
+files count. A function stored as a func value counts as called wherever a func value is called. The answer is
+what the code can reach, not what one run does.
 
 `nili test` builds the file with a `main` of its own and runs each `func test_name()` that starts a line, every
 one in a program of its own, so a panic fails only that test. A `main` the file has is kept under another name.

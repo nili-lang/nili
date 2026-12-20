@@ -17,9 +17,12 @@ are in docs/language.md, and `nili docs` prints this file.
 Don't guess what a std module has: `nili docs json` prints every pub function and type of std.json with its
 real signature, and `nili docs std` lists the modules. `nili outline file.nili` shows a file's declarations with
 line numbers, and `nili info file.nili 12:5` the type of the name at line 12, column 5 and where it is declared.
+`nili caps file.nili` shows which of files, network, programs, environment and unchecked (ikwid) code the
+program can reach from main, with the calls that lead there. `--deny network,programs` exits 1 when it reaches
+one, `--json` for a program.
 
 `nili mcp` is a Model Context Protocol server on stdin and stdout with the tools nili_check, nili_run,
-nili_test, nili_format, nili_docs (with an optional module), nili_outline and nili_info. For Claude Code: `claude mcp add nili -- nili mcp`.
+nili_test, nili_format, nili_docs (with an optional module), nili_outline, nili_info and nili_caps. For Claude Code: `claude mcp add nili -- nili mcp`.
 
 ## A whole program
 
