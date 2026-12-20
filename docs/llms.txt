@@ -188,6 +188,8 @@ func main() {
 - `panic("why")` stops the program with exit code 101 and the place it happened, and so do overflow, an index
   out of range, a missing map key, and `unwrap()` on `None` or `Err`.
 - `undo { ... }` takes back every change its block made when a `?` or returned `Err` leaves it.
+- A panic that depends on input: run with `NILI_RECORD=crash.rec`, and `nili replay crash.rec app.nili` runs the
+  program again on the same args, stdin, files, env, clock and `os.run` results, so the panic happens again.
 
 ## Builtins
 

@@ -33,6 +33,9 @@ The rest of the design follows from that one rule:
 - **What a program can touch.** `nili caps app.nili` lists whether it can reach files, the network, other
   programs, the environment or unchecked code, with the calls that lead there, and `--deny network,programs`
   turns that into a check a build can fail on.
+- **Crashes you can run again.** With `NILI_RECORD=crash.rec`, a program that panics leaves its inputs behind,
+  and `nili replay crash.rec app.nili` runs it on exactly those again: args, stdin, files, environment, clock
+  and what other programs gave back.
 - **Threads without data races.** `thread.map`, `thread.each` and `thread.both` spread work over the cores, and
   the checker rejects a program where two threads could touch the same variable, with no lifetimes to write.
 - **ikwid.** Calling C and reading raw memory need an explicit `ikwid { }`, short for "I know what I'm doing".

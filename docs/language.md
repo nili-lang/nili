@@ -522,6 +522,21 @@ These stop the program with exit code 101, and print a message with the place it
 panic at app.nili:12:9: integer overflow
 ```
 
+A panic that depends on what came in is hard to see again. Run the program with `NILI_RECORD=crash.rec` and it
+keeps every input it gets: its arguments, the lines it reads from stdin, the files it reads, `os.env`, the clock
+(and so `random.from_time`), and what `os.run` and `os.shell` gave back. When it panics, it writes them to
+`crash.rec`. Then
+
+```
+nili replay crash.rec app.nili
+```
+
+builds the program and runs it on those inputs instead, with no stdin, files or programs needed, so it panics in
+the same place again, also under a debugger or with prints added before the panic. A program that ends without
+a panic writes nothing. If the replayed program asks for its inputs in another order, for example after a change
+that reads one more line, the replay stops and says which input it was. Inputs read on several threads at once
+may come back in another order.
+
 ## Talking to C
 
 ```
@@ -693,6 +708,7 @@ nili outline app.nili                      its declarations without bodies, with
 nili info app.nili 12:5                    the type of the name at line 12, byte 5, and where it is declared
 nili new name                              a project set up for coding agents
 nili get [dir]                             fetch the packages dir/nili.pkg lists, see Programs and files
+nili replay crash.rec app.nili             run it again on what NILI_RECORD kept, see Panics
 nili caps [--json] [--deny list] app.nili  what outside the program it can reach, see below
 nili --version
 ```
