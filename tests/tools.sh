@@ -37,11 +37,12 @@ case_ test "$nili" test tests.nili
 case_ test_json "$nili" test --json tests.nili
 case_ mcp mcp
 case_ hang env NILI_TIME_LIMIT=1 "$nili" test hang.nili
+case_ hang_json env NILI_TIME_LIMIT=1 "$nili" test --json hang.nili
 case_ docs "$nili" docs random
 case_ outline "$nili" outline tests.nili
 case_ info "$nili" info tests.nili 6:8
 case_ info_none "$nili" info tests.nili 1:80
-case_ new sh -c 'cd "$1" && "$2" new demo && "$2" test demo/main.nili && "$2" new demo' x "$tmp" "$nili"
+case_ new sh -c 'cd "$1" && "$2" new demo && "$2" test demo/main.nili && "$2" new demo 2> /dev/null' x "$tmp" "$nili"
 case_ hook_bad sh -c 'echo "{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"bad.nili\"}}" | NO_COLOR=1 "$1" hook' x "$nili"
 case_ hook_good sh -c 'echo "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"tests.nili\"}}" | "$1" hook' x "$nili"
 case_ hook_other sh -c 'echo "{\"tool_input\":{\"file_path\":\"notes.md\"}}" | "$1" hook' x "$nili"

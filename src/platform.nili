@@ -150,13 +150,16 @@ pub func cache_dir() -> String {
     return dir;
 }
 
-pub func make_dir(dir: &String) -> bool {
+pub ikwid func make_dir(dir: &String) -> bool {
+    // the mkdir of cmd itself, a quoted "mkdir" would be looked for on the path
+    if is_windows() {
+        mut argv: Vec[String] = Vec.new();
+        argv.push(dir.clone());
+        return exit_code(int(system(shell_line(&String.from("mkdir "), &argv, &Vec.new())))) == 0;
+    }
     mut argv: Vec[String] = Vec.new();
     argv.push(String.from("mkdir"));
-    // cmd's mkdir makes the directories on the way by itself, and would make one named -p
-    if !is_windows() {
-        argv.push(String.from("-p"));
-    }
+    argv.push(String.from("-p"));
     argv.push(dir.clone());
     return run(&argv) == 0;
 }
@@ -311,10 +314,12 @@ pub ikwid func run_captured(argv: &Vec[String], input: &String) -> Captured {
                     prefix = String.from("set NILI_STOP_AFTER=");
                 }
                 prefix.push(to_string(limit));
+                // exec, so no shell is left to say "Alarm clock" when the limit ends the program
                 if is_windows() {
-                    prefix.push("&&");
+                    prefix.push("&& ");
+                } else {
+                    prefix.push(" exec ");
                 }
-                prefix.push(" ");
                 done.code = exit_code(int(system(shell_line(&prefix, argv, &redirect))));
                 done.out = read_file(paths[1]).unwrap_or(String.new());
                 done.err = read_file(paths[2]).unwrap_or(String.new());

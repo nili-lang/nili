@@ -1,0 +1,2 @@
+{"ok":false,"errors":[],"tests":[{"name":"test_quick","ok":true,"code":0,"stdout":"fine\n","stderr":""},{"name":"test_forever","ok":false,"code":142,"stdout":"looking\n","stderr":"nili: stopped after 1s, it may never end. NILI_TIME_LIMIT changes the limit\n"}]}
+exit 1
