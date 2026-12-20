@@ -11,6 +11,7 @@ import link.host;
 import fmt.fmt;
 import lsp.lsp;
 import platform;
+import pkg;
 
 extern func write(fd: i32, data: *u8, size: u64) -> i64;
 extern func isatty(fd: i32) -> i32;
@@ -216,20 +217,39 @@ struct Loader {
     parser: parser.Parser,
     // 1 while its imports load, 2 when done, a 1 seen again is an import cycle
     states: Vec[int],
+    // what nili.pkg next to the main file lists, and where each is kept
+    pkgs: Vec[pkg.Pkg],
+    pkg_dirs: Vec[String],
 }
 
 impl Loader {
     // import a.b names root/a/b.nili, whichever file the import is in. import std.name is std/name.nili from
-    // inside the compiler, that path is only its name
-    func import_path(&self, start: int, count: int) -> String {
-        if count == 2 && self.parser.tree.toks[self.parser.tree.lists[start]].text == "std" {
+    // inside the compiler, that path is only its name. import p.a, with p a package of nili.pkg, is a.nili in
+    // p, and inside a package root is the package's own directory
+    func import_path(&self, from: &String, start: int, count: int) -> String {
+        first = self.parser.tree.toks[self.parser.tree.lists[start]].text.clone();
+        if count == 2 && first == "std" {
             mut path = String.from("std/");
             path.push(self.parser.tree.toks[self.parser.tree.lists[start + 1]].text);
             path.push(".nili");
             return path;
         }
         mut path = self.root.clone();
-        for i in start..start + count {
+        for i in 0..len(self.pkg_dirs) {
+            mut inside = self.pkg_dirs[i].clone();
+            inside.push("/");
+            if from.starts_with(inside) {
+                path = self.pkg_dirs[i].clone();
+            }
+        }
+        mut from_word = start;
+        for i in 0..len(self.pkgs) {
+            if count >= 2 && self.pkgs[i].name == first {
+                path = self.pkg_dirs[i].clone();
+                from_word = start + 1;
+            }
+        }
+        for i in from_word..start + count {
             path.push("/");
             path.push(self.parser.tree.toks[self.parser.tree.lists[i]].text);
         }
@@ -295,13 +315,21 @@ impl Loader {
             s = self.parser.tree.top[i];
             match self.parser.tree.stmts[s] {
                 ast.Stmt.Import(start, count) => {
-                    imports.push(self.import_path(start, count));
+                    imports.push(self.import_path(&String.from(path), start, count));
                     stmts.push(s);
                 }
                 _ => {}
             }
         }
         for i in 0..len(imports) {
+            for k in 0..len(self.pkgs) {
+                mut inside = self.pkg_dirs[k].clone();
+                inside.push("/");
+                if imports[i].starts_with(inside) && !pkg.fetched(&self.pkgs[k]) {
+                    complain(path, f"package {self.pkgs[k].name} {self.pkgs[k].tag} is not fetched yet, run nili get");
+                    return -1;
+                }
+            }
             found = self.load(imports[i]);
             if found < 0 {
                 return -1;
@@ -341,7 +369,22 @@ func runtime_source() -> String {
 
 // the tree of the file and of everything it imports, or why there is none
 func load(path: str, builds: bool) -> Result[ast.Tree, int] {
-    mut loader = Loader { root: dir_of(path), parser: parser.new(), states: Vec.new() };
+    root = dir_of(path);
+    mut pkgs: Vec[pkg.Pkg] = Vec.new();
+    match pkg.read(&root) {
+        Ok(p) => {
+            pkgs = p;
+        }
+        Err(e) => {
+            complain(path, e);
+            return Err(1);
+        }
+    }
+    mut pkg_dirs: Vec[String] = Vec.new();
+    for i in 0..len(pkgs) {
+        pkg_dirs.push(pkg.dir(&pkgs[i]));
+    }
+    mut loader = Loader { root: root, parser: parser.new(), states: Vec.new(), pkgs: pkgs, pkg_dirs: pkg_dirs };
     // a main file that happens to be called std/x.nili is still the one on disk
     mut main_path = String.from(path);
     if is_std(path) {
@@ -429,7 +472,7 @@ func text_hash(text: str, seed: u64) -> u64 {
 
 // compiles the runtime into an object. it is always optimized, whatever the program asked for
 func build_runtime(path: &String) -> bool {
-    mut loader = Loader { root: String.new(), parser: parser.new(), states: Vec.new() };
+    mut loader = Loader { root: String.new(), parser: parser.new(), states: Vec.new(), pkgs: Vec.new(), pkg_dirs: Vec.new() };
     if loader.load(RUNTIME_PATH) < 0 {
         return false;
     }
@@ -1860,6 +1903,18 @@ func main() -> int {
     if count == 3 && mode == "new" {
         return new_project(&arg(2));
     }
+    if (count == 2 || count == 3) && mode == "get" {
+        mut root = String.from(".");
+        if count == 3 {
+            root = arg(2);
+        }
+        problem = pkg.get(&root);
+        if len(problem) > 0 {
+            put(2, f"error: {problem}\n");
+            return 1;
+        }
+        return 0;
+    }
     if count == 2 && mode == "hook" {
         return hook();
     }
@@ -1935,6 +1990,7 @@ func main() -> int {
     put(2, "       nili info <file> <line>:<column>, the type of the name there and where it is declared\n");
     put(2, "       nili new <name>, a project set up for coding agents\n");
     put(2, "       nili caps [--json] [--deny network,files,...] <file>, what outside the program it can reach\n");
+    put(2, "       nili get [dir], fetch the packages dir/nili.pkg lists, a line `name url tag` each\n");
     put(2, "       nili --version\n");
     return 1;
 }

@@ -1,0 +1,217 @@
+// packages from git. nili.pkg next to the main file lists them, a line `name url tag` each. nili get clones every
+// one at its tag into the cache, and nili.lock keeps the commit the tag was, so a tag moved later is caught
+import platform;
+
+pub struct Pkg {
+    name: String,
+    url: String,
+    tag: String,
+}
+
+func is_name(text: &String) -> bool {
+    if len(text) == 0 {
+        return false;
+    }
+    for c in text.chars() {
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+            return false;
+        }
+    }
+    return true;
+}
+
+// the words of a line, any run of spaces between them
+func words(line: &String) -> Vec[String] {
+    mut out: Vec[String] = Vec.new();
+    for w in line.split(" ") {
+        if len(w) > 0 {
+            out.push(w.clone());
+        }
+    }
+    return out;
+}
+
+// the packages root/nili.pkg lists, none when there is no such file
+pub func read(root: &String) -> Result[Vec[Pkg], String] {
+    mut out: Vec[Pkg] = Vec.new();
+    mut path = root.clone();
+    path.push("/nili.pkg");
+    if !platform.exists(&path) {
+        return Ok(out);
+    }
+    mut text = String.new();
+    match read_file(path) {
+        Ok(t) => {
+            text = t;
+        }
+        Err(e) => {
+            return Err(e);
+        }
+    }
+    mut number = 0;
+    for raw in text.split("\n") {
+        number += 1;
+        line = raw.trim();
+        if len(line) == 0 || line.starts_with("#") {
+            continue;
+        }
+        w = words(&line);
+        if len(w) != 3 || !is_name(&w[0]) {
+            return Err(f"{path}:{number}: a line is `name url tag`, the name in a-z, 0-9 and _");
+        }
+        for i in 0..len(out) {
+            if out[i].name == w[0] {
+                return Err(f"{path}:{number}: {w[0]} is listed twice");
+            }
+        }
+        out.push(Pkg { name: w[0].clone(), url: w[1].clone(), tag: w[2].clone() });
+    }
+    return Ok(out);
+}
+
+// where a package is kept: the cache, then its name and its tag, a / in the tag made a -
+pub func dir(p: &Pkg) -> String {
+    mut out = platform.cache_dir();
+    // on windows that is %LOCALAPPDATA% itself
+    if platform.is_windows() {
+        out.push("/nili");
+    }
+    out.push("/pkg/");
+    out.push(p.name.clone());
+    out.push("/");
+    for c in p.tag.chars() {
+        if c == '/' || c == '\\' || c == ':' {
+            out.push("-");
+        } else {
+            out.push_char(c);
+        }
+    }
+    return out;
+}
+
+func git(args: Vec[String]) -> platform.Captured {
+    mut argv: Vec[String] = Vec.new();
+    argv.push(String.from("git"));
+    for a in args {
+        argv.push(a.clone());
+    }
+    return platform.run_captured(&argv, &String.new());
+}
+
+// what nili.lock says each package was, a line `name tag commit` each
+func read_lock(path: &String) -> Vec[Vec[String]] {
+    mut out: Vec[Vec[String]] = Vec.new();
+    match read_file(path) {
+        Ok(text) => {
+            for raw in text.split("\n") {
+                w = words(&raw.trim());
+                if len(w) == 3 {
+                    out.push(w);
+                }
+            }
+        }
+        Err(e) => {}
+    }
+    return out;
+}
+
+// whether a package was fetched: a file only a finished clone has, a directory can't be asked on every os
+pub func fetched(p: &Pkg) -> bool {
+    mut head = dir(p);
+    head.push("/.git/HEAD");
+    return platform.exists(&head);
+}
+
+// the commit a checkout is at, empty when it is none
+func head(d: &String) -> String {
+    mut args: Vec[String] = Vec.new();
+    args.push(String.from("-C"));
+    args.push(d.clone());
+    args.push(String.from("rev-parse"));
+    args.push(String.from("HEAD"));
+    out = git(args);
+    if out.code != 0 {
+        return String.new();
+    }
+    return out.out.trim();
+}
+
+func moved(p: &Pkg, commit: &String, locked: &String) -> String {
+    return f"{p.name} {p.tag} is commit {commit}, nili.lock has {locked}\n  = help: the tag was moved. if that is fine, delete the line from nili.lock and run nili get again";
+}
+
+// shortcut: a build takes what is in the cache, only nili get compares it with nili.lock. a project that
+// accepted a moved tag changes it for every project with the same name and tag, check at build time if that bites
+// nili get: fetches what nili.pkg lists, says each with its commit and writes nili.lock. what went wrong, empty when
+// everything is there and as locked
+pub func get(root: &String) -> String {
+    mut pkgs: Vec[Pkg] = Vec.new();
+    match read(root) {
+        Ok(p) => {
+            pkgs = p;
+        }
+        Err(e) => {
+            return e;
+        }
+    }
+    if len(pkgs) == 0 {
+        return f"no packages, {root}/nili.pkg lists them, a line `name url tag` each";
+    }
+    mut lock_path = root.clone();
+    lock_path.push("/nili.lock");
+    locked = read_lock(&lock_path);
+    mut lock = String.new();
+    for p in pkgs {
+        mut locked_commit = String.new();
+        for i in 0..len(locked) {
+            if locked[i][0] == p.name && locked[i][1] == p.tag {
+                locked_commit = locked[i][2].clone();
+            }
+        }
+        d = dir(p);
+        mut commit = String.new();
+        if fetched(p) {
+            commit = head(&d);
+        } else {
+            // cloned next to its place and only moved there once it is the locked commit, so neither a clone cut
+            // short nor a moved tag is ever built
+            mut part = d.clone();
+            part.push(".part");
+            platform.remove_dir(&part);
+            mut args: Vec[String] = Vec.new();
+            for a in ["clone", "-q", "--depth", "1", "-c", "advice.detachedHead=false", "--branch"] {
+                args.push(String.from(a));
+            }
+            args.push(p.tag.clone());
+            args.push(p.url.clone());
+            args.push(part.clone());
+            out = git(args);
+            if out.code != 0 {
+                return f"cannot fetch {p.name} {p.tag} from {p.url}\n{out.err.trim()}";
+            }
+            commit = head(&part);
+            if len(locked_commit) > 0 && commit != locked_commit {
+                platform.remove_dir(&part);
+                return moved(p, &commit, &locked_commit);
+            }
+            if !platform.move_file(&part, &d) {
+                return f"cannot move {part} to {d}, if a directory is there already, delete it";
+            }
+        }
+        if len(commit) == 0 {
+            return f"{d} is not a git checkout, delete it and run nili get again";
+        }
+        if len(locked_commit) > 0 && commit != locked_commit {
+            return moved(p, &commit, &locked_commit);
+        }
+        print(p.name, p.tag, commit);
+        lock.push(f"{p.name} {p.tag} {commit}\n");
+    }
+    match write_file(lock_path, lock) {
+        Ok(n) => {}
+        Err(e) => {
+            return f"cannot write {lock_path}: {e}";
+        }
+    }
+    return String.new();
+}

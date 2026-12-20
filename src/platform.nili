@@ -164,6 +164,23 @@ pub ikwid func make_dir(dir: &String) -> bool {
     return run(&argv) == 0;
 }
 
+// a directory and everything in it, gone. true when nothing is left there
+pub ikwid func remove_dir(dir: &String) -> bool {
+    mut argv: Vec[String] = Vec.new();
+    if is_windows() {
+        argv.push(dir.clone());
+        system(shell_line(&String.from("rmdir /s /q "), &argv, &Vec.new()));
+    } else {
+        argv.push(String.from("rm"));
+        argv.push(String.from("-rf"));
+        argv.push(dir.clone());
+        run(&argv);
+    }
+    mut probe = dir.clone();
+    probe.push("/.git/HEAD");
+    return !exists(&probe);
+}
+
 // posix shells take anything between single quotes, a quote itself ends them for a moment
 func quote_posix(arg: &String) -> String {
     mut out = String.from("'");
