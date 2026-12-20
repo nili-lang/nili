@@ -17,6 +17,16 @@ struct OptionText { tag: int, value: Text }
 struct ResultText { tag: int, ok: Text, err: Text }
 struct ResultInt { tag: int, ok: int, err: Text }
 
+// NILI_RECORD and NILI_REPLAY, see tape_add
+mut recording = false;
+mut replaying = false;
+mut record_path: *u8 = ptr_from(0);
+mut tape = Text { ptr: ptr_from(0), len: 0, cap: 0 };
+mut tape_at = 0;
+mut tape_inputs = 0;
+mut next_start = 0;
+mut next_count = 0;
+
 ikwid func c_length(text: *u8) -> int {
     mut count = 0;
     while byte_at(text, count) != 0 {
@@ -57,6 +67,7 @@ extern func nili_panic(file: *u8, line: u32, column: u32, message: *u8, length: 
         panic_start(file, line, column);
         fwrite(message, 1, uint(length), standard_error());
         say("\n");
+        tape_save();
         exit(101);
     }
 }
@@ -69,6 +80,7 @@ extern func nili_panic_index(file: *u8, line: u32, column: u32, index: u64, is_s
         say(" out of bounds for length ");
         say_number(length, false);
         say("\n");
+        tape_save();
         exit(101);
     }
 }
@@ -84,6 +96,7 @@ extern func nili_panic_slice(file: *u8, line: u32, column: u32, start: u64, star
         say(" out of bounds for length ");
         say_number(length, false);
         say("\n");
+        tape_save();
         exit(101);
     }
 }
@@ -217,6 +230,14 @@ extern func nili_set_args(count: i32, values: *uint) {
         args = platform_args(Args { count: count, values: values });
         arg_count = args.count;
         arg_values = args.values;
+        replay = getenv("NILI_REPLAY\0".as_ptr());
+        if !is_null(replay) && byte_at(replay, 0) != 0 {
+            tape_load(replay);
+        } else {
+            record_path = getenv("NILI_RECORD\0".as_ptr());
+            recording = !is_null(record_path) && byte_at(record_path, 0) != 0;
+        }
+        tape_args();
         // nili test and nili mcp set it for the programs they run, so one that never ends doesn't hang them
         limit = getenv("NILI_STOP_AFTER\0".as_ptr());
         if !is_null(limit) {
@@ -253,9 +274,19 @@ extern func nili_read_line(file: *u8, line: u32, column: u32, out: *OptionText) 
         out.tag.write(0);
         empty(text);
         fflush(standard_output());
+        if replaying {
+            if tape_next(76, 78) == 76 {
+                out.tag.write(1);
+                nili_string_push(file, line, column, text, tape.ptr.offset(next_start), next_count);
+            }
+            return;
+        }
 
         mut c = getchar();
         if c < 0 {
+            if recording {
+                tape_add(78, ptr_from(0), 0);
+            }
             return;
         }
         out.tag.write(1);
@@ -266,6 +297,9 @@ extern func nili_read_line(file: *u8, line: u32, column: u32, out: *OptionText) 
         last = text.len.read() - 1;
         if last >= 0 && byte_at(text.ptr.read(), last) == 13 {
             text.len.write(last);
+        }
+        if recording {
+            tape_add(76, text.ptr.read(), text.len.read());
         }
     }
 }
@@ -289,12 +323,24 @@ extern func nili_read_file(file: *u8, line: u32, column: u32, out: *ResultText, 
         out.tag.write(0);
         empty(ok);
         empty(err);
+        if replaying {
+            if tape_next(70, 69) == 70 {
+                nili_string_push(file, line, column, ok, tape.ptr.offset(next_start), next_count);
+            } else {
+                out.tag.write(1);
+                nili_string_push(file, line, column, err, tape.ptr.offset(next_start), next_count);
+            }
+            return;
+        }
         path = nili_c_text(file, line, column, path_bytes, path_count);
         f = open_file(path, "rb\0".as_ptr());
         if is_null(f) {
             out.tag.write(1);
             io_error(file, line, column, err, "open", path);
             free(path);
+            if recording {
+                tape_add(69, err.ptr.read(), err.len.read());
+            }
             return;
         }
 
@@ -314,6 +360,13 @@ extern func nili_read_file(file: *u8, line: u32, column: u32, out: *ResultText, 
         }
         fclose(f);
         free(path);
+        if recording {
+            if out.tag.read() == 0 {
+                tape_add(70, ok.ptr.read(), ok.len.read());
+            } else {
+                tape_add(69, err.ptr.read(), err.len.read());
+            }
+        }
     }
 }
 
@@ -352,9 +405,16 @@ extern func nili_write_file(file: *u8, line: u32, column: u32, out: *ResultInt, 
 // the files, on windows it is only the program and its arguments. a wait status on posix, the exit code on windows
 extern func nili_run(line: *u8, input: *u8, output: *u8, errors: *u8) -> i32 {
     ikwid {
+        if replaying {
+            return i32(tape_int(82));
+        }
         fflush(standard_output());
         fflush(standard_error());
-        return run_line(line, input, output, errors);
+        status = run_line(line, input, output, errors);
+        if recording {
+            tape_add_int(82, int(status));
+        }
+        return status;
     }
 }
 
@@ -374,5 +434,219 @@ extern func nili_create_private(path: *u8) -> *u8 {
 extern func nili_delete(path: *u8) -> i32 {
     ikwid {
         return delete_file(path);
+    }
+}
+
+// NILI_RECORD=file keeps every input the program gets: its arguments, stdin lines, files it reads, the
+// environment, the clock and what programs it runs gave back. a panic writes them to the file. NILI_REPLAY=file
+// hands the program those inputs again instead, so it goes the same way, nili replay runs that. an input is a
+// letter for its kind, its length and its bytes: L5:hello
+// shortcut: threads share one tape, so inputs read on several threads at once may replay in another order
+// the tape is further down
+
+ikwid func tape_add(kind: u8, bytes: *u8, count: int) {
+    if threads_started {
+        lock_print();
+    }
+    at = "record\0".as_ptr();
+    push_byte(at, 0, 0, ptr_to(tape), kind);
+    nili_string_push_int(at, 0, 0, ptr_to(tape), count);
+    push_byte(at, 0, 0, ptr_to(tape), 58);
+    nili_string_push(at, 0, 0, ptr_to(tape), bytes, count);
+    if threads_started {
+        unlock_print();
+    }
+}
+
+ikwid func tape_add_int(kind: u8, value: int) {
+    mut digits = Text { ptr: ptr_from(0), len: 0, cap: 0 };
+    nili_string_push_int("record\0".as_ptr(), 0, 0, ptr_to(digits), value);
+    tape_add(kind, digits.ptr, digits.len);
+    free(digits.ptr);
+}
+
+ikwid func replay_lost() {
+    fflush(standard_output());
+    say("error: the program asked for its input number ");
+    say_number(u64(tape_inputs), false);
+    say(" in another way than when it was recorded, or the recording ended there\n");
+    exit(1);
+}
+
+// the next input, which must be of kind a or b. next_start and next_count say where its bytes are
+ikwid func tape_next(a: u8, b: u8) -> u8 {
+    if threads_started {
+        lock_print();
+    }
+    tape_inputs += 1;
+    if tape_at >= tape.len {
+        replay_lost();
+    }
+    kind = byte_at(tape.ptr, tape_at);
+    if kind != a && kind != b {
+        replay_lost();
+    }
+    mut i = tape_at + 1;
+    mut count = 0;
+    while i < tape.len && byte_at(tape.ptr, i) != 58 {
+        count = count * 10 + int(byte_at(tape.ptr, i)) - 48;
+        i += 1;
+    }
+    next_start = i + 1;
+    next_count = count;
+    tape_at = next_start + count;
+    if tape_at > tape.len {
+        replay_lost();
+    }
+    if threads_started {
+        unlock_print();
+    }
+    return kind;
+}
+
+ikwid func tape_int(kind: u8) -> int {
+    tape_next(kind, kind);
+    mut value = 0;
+    mut negative = false;
+    for i in 0..next_count {
+        c = byte_at(tape.ptr, next_start + i);
+        if c == 45 {
+            negative = true;
+        } else {
+            value = value * 10 + int(c) - 48;
+        }
+    }
+    if negative {
+        return 0 - value;
+    }
+    return value;
+}
+
+// a nul ended copy of the bytes of the last input, which the program may keep
+ikwid func tape_c_text() -> *u8 {
+    copy = malloc(uint(next_count + 1));
+    memcpy(copy, tape.ptr.offset(next_start), uint(next_count));
+    copy.offset(next_count).write(0);
+    return copy;
+}
+
+ikwid func tape_save() {
+    if !recording {
+        return;
+    }
+    recording = false;
+    f = open_file(record_path, "wb\0".as_ptr());
+    if is_null(f) {
+        say("cannot write the recording to ");
+        fwrite(record_path, 1, uint(c_length(record_path)), standard_error());
+        say("\n");
+        return;
+    }
+    header = "nili recording 1\n";
+    fwrite(header.as_ptr(), 1, uint(len(header)), f);
+    fwrite(tape.ptr, 1, uint(tape.len), f);
+    fclose(f);
+    say("the inputs are in ");
+    fwrite(record_path, 1, uint(c_length(record_path)), standard_error());
+    say(", nili replay ");
+    fwrite(record_path, 1, uint(c_length(record_path)), standard_error());
+    say(" <file> runs the program on them again\n");
+}
+
+ikwid func tape_load(path: *u8) {
+    f = open_file(path, "rb\0".as_ptr());
+    if is_null(f) {
+        say("error: cannot open the recording ");
+        fwrite(path, 1, uint(c_length(path)), standard_error());
+        say("\n");
+        exit(1);
+    }
+    at = "replay\0".as_ptr();
+    mut got: uint = 1;
+    while got > 0 {
+        reserve(at, 0, 0, ptr_to(tape), 4096);
+        got = fread(tape.ptr.offset(tape.len), 1, uint(tape.cap - tape.len), f);
+        tape.len = tape.len + int(got);
+    }
+    fclose(f);
+    header = "nili recording 1\n";
+    if tape.len < len(header) || memcmp(tape.ptr, header.as_ptr(), uint(len(header))) != 0 {
+        say("error: ");
+        fwrite(path, 1, uint(c_length(path)), standard_error());
+        say(" is not a recording of a nili program\n");
+        exit(1);
+    }
+    tape_at = len(header);
+    replaying = true;
+}
+
+// the arguments: recorded, or the recorded ones instead
+ikwid func tape_args() {
+    if recording {
+        tape_add_int(67, int(arg_count));
+        for i in 0..int(arg_count) {
+            text: *u8 = ptr_from(arg_values.offset(i).read());
+            tape_add(65, text, c_length(text));
+        }
+    }
+    if replaying {
+        count = tape_int(67);
+        values: *uint = ptr_from(uint(malloc(uint(count * 8 + 8))));
+        for i in 0..count {
+            tape_next(65, 65);
+            values.offset(i).write(uint(tape_c_text()));
+        }
+        arg_count = i32(count);
+        arg_values = values;
+    }
+}
+
+// milliseconds since 1970
+extern func nili_now_ms() -> int {
+    ikwid {
+        if replaying {
+            return tape_int(84);
+        }
+        now = clock_ms();
+        if recording {
+            tape_add_int(84, now);
+        }
+        return now;
+    }
+}
+
+// for std.os: getenv, through the tape
+extern func nili_env(name: *u8) -> *u8 {
+    ikwid {
+        if replaying {
+            if tape_next(86, 85) == 85 {
+                return ptr_from(0);
+            }
+            return tape_c_text();
+        }
+        value = getenv(name);
+        if recording {
+            if is_null(value) {
+                tape_add(85, ptr_from(0), 0);
+            } else {
+                tape_add(86, value, c_length(value));
+            }
+        }
+        return value;
+    }
+}
+
+// for std.os: a command for the shell, its wait status. a replay doesn't run it again
+extern func nili_shell(command: *u8) -> i32 {
+    ikwid {
+        if replaying {
+            return i32(tape_int(83));
+        }
+        fflush(standard_output());
+        status = system(command);
+        if recording {
+            tape_add_int(83, int(status));
+        }
+        return status;
     }
 }

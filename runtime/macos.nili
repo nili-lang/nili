@@ -41,7 +41,7 @@ ikwid func platform_args(given: Args) -> Args {
 }
 
 // milliseconds since 1970
-extern func nili_now_ms() -> int {
+func clock_ms() -> int {
     mut now = Time { seconds: 0, nanoseconds: 0 };
     ikwid {
         if clock_gettime(0, ptr_to(now)) != 0 {

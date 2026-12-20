@@ -1,3 +1,4 @@
+extern func system(command: *u8) -> i32;
 extern func CreateFileW(path: *u16, access: u32, share: u32, security: *u64, how: u32, flags: u32, template: *u8) -> *u8;
 extern func CreateProcessW(program: *u16, line: *u16, process_security: *u8, thread_security: *u8, inherit: i32,
                            flags: u32, environment: *u8, directory: *u16, startup: *u64, info: *u64) -> i32;
@@ -113,7 +114,7 @@ ikwid func platform_args(given: Args) -> Args {
 }
 
 // milliseconds since 1970, windows counts 100 nanoseconds from 1601
-extern func nili_now_ms() -> int {
+func clock_ms() -> int {
     mut now: u64 = 0;
     ikwid {
         GetSystemTimeAsFileTime(ptr_to(now));

@@ -13,7 +13,7 @@ pub ikwid func exit(code: int) {
 
 // the variable from the environment, None when it is not set
 pub ikwid func env(name: str) -> Option[String] {
-    value = c.getenv(name);
+    value = c.nili_env(name);
     if is_null(value) {
         return None;
     }
@@ -22,7 +22,7 @@ pub ikwid func env(name: str) -> Option[String] {
 
 // runs a command through the shell, its exit code. 128 and the signal when a signal ended it
 pub ikwid func shell(command: str) -> int {
-    return exit_code(int(c.system(command)));
+    return exit_code(int(c.nili_shell(command)));
 }
 
 pub func is_windows() -> bool {
