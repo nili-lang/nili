@@ -34,6 +34,8 @@ mcp() {
 
 case_ check "$nili" check --json bad.nili
 case_ missing "$nili" check --json missing.nili
+case_ warn env NO_COLOR=1 "$nili" check warn.nili
+case_ warn_json "$nili" check --json warn.nili
 case_ test "$nili" test tests.nili
 case_ test_json "$nili" test --json tests.nili
 case_ mcp mcp

@@ -1776,8 +1776,16 @@ exit 0
 == tests/check/ok_036.nili
 exit 0
 == tests/check/ok_037.nili
+tests/check/ok_037.nili:1:82: warning: unused variable 'y'
+ 1 | struct A packed { x: u8, y: u64 } func f() { mut a = A { x: 1, y: 2 }; a.y += 1; y = a.y; }
+   |                                                                                  ^
+   = help: remove it, or name it _y to keep it
 exit 0
 == tests/check/ok_045.nili
+tests/check/ok_045.nili:1:54: warning: unused variable 's'
+ 1 | mut t: [u64; 512] align(4096) = [0; 512]; func f() { s: [u8; 16] align(16) = [0; 16]; }
+   |                                                      ^
+   = help: remove it, or name it _s to keep it
 exit 0
 == tests/check/ok_049.nili
 exit 0
@@ -1796,14 +1804,26 @@ exit 0
 == tests/check/ok_077.nili
 exit 0
 == tests/check/ok_081.nili
+tests/check/ok_081.nili:1:75: warning: unused variable 'x'
+ 1 | extern func kmain(info: *u8, n: u64) -> u32 { return u32(n); } func f() { x = kmain(ptr_from(0), 2); }
+   |                                                                           ^
+   = help: remove it, or name it _x to keep it
 exit 0
 == tests/check/ok_086.nili
 exit 0
 == tests/check/ok_089.nili
 exit 0
 == tests/check/ok_091.nili
+tests/check/ok_091.nili:1:53: warning: unused variable 'x'
+ 1 | extern func abs2(x: i32) -> i32; func f() { ikwid { x = abs2(1); } }
+   |                                                     ^
+   = help: remove it, or name it _x to keep it
 exit 0
 == tests/check/ok_092.nili
+tests/check/ok_092.nili:1:87: warning: unused variable 'x'
+ 1 | extern func abs2(x: i32) -> i32; ikwid func f() -> i32 { return abs2(1); } func g() { x = f(); }
+   |                                                                                       ^
+   = help: remove it, or name it _x to keep it
 exit 0
 == tests/check/ok_095.nili
 exit 0
@@ -1820,6 +1840,10 @@ exit 0
 == tests/check/ok_101.nili
 exit 0
 == tests/check/ok_102.nili
+tests/check/ok_102.nili:1:48: warning: unused variable 'y'
+ 1 | func f(a: int, b: float) -> bool { x: int = a; y = b + 1.0; return x < 2; }
+   |                                                ^
+   = help: remove it, or name it _y to keep it
 exit 0
 == tests/check/ok_103.nili
 exit 0
@@ -1876,6 +1900,14 @@ exit 0
 == tests/check/ok_197.nili
 exit 0
 == tests/check/ok_198.nili
+tests/check/ok_198.nili:1:35: warning: unused variable 'x'
+ 1 | func f(u: uint) { for i in 0..u { x: uint = i; } for j in 1..=3 { y: int = j; } }
+   |                                   ^
+   = help: remove it, or name it _x to keep it
+tests/check/ok_198.nili:1:67: warning: unused variable 'y'
+ 1 | func f(u: uint) { for i in 0..u { x: uint = i; } for j in 1..=3 { y: int = j; } }
+   |                                                                   ^
+   = help: remove it, or name it _y to keep it
 exit 0
 == tests/check/ok_199.nili
 exit 0
@@ -1924,14 +1956,46 @@ exit 0
 == tests/check/ok_274.nili
 exit 0
 == tests/check/ok_286.nili
+tests/check/ok_286.nili:1:45: warning: unused variable 'n'
+ 1 | func f() { mut b = box(1); *b = 2; *b += 1; n: int = *b; c: Box[int] = b; }
+   |                                             ^
+   = help: remove it, or name it _n to keep it
+tests/check/ok_286.nili:1:58: warning: unused variable 'c'
+ 1 | func f() { mut b = box(1); *b = 2; *b += 1; n: int = *b; c: Box[int] = b; }
+   |                                                          ^
+   = help: remove it, or name it _c to keep it
 exit 0
 == tests/check/ok_287.nili
+tests/check/ok_287.nili:1:53: warning: unused variable 'n'
+ 1 | struct P { x: int } func f() { b = box(P { x: 1 }); n = b.x; mut m = box(P { x: 2 }); m.x = 3; }
+   |                                                     ^
+   = help: remove it, or name it _n to keep it
 exit 0
 == tests/check/ok_288.nili
+tests/check/ok_288.nili:1:73: warning: unused variable 'y'
+ 1 | func f(b: Box[int]) -> Box[int] { return b; } func g() { x = f(box(1)); y = f(x); }
+   |                                                                         ^
+   = help: remove it, or name it _y to keep it
 exit 0
 == tests/check/ok_289.nili
+tests/check/ok_289.nili:1:38: warning: unused variable 'd'
+ 1 | func f(c: bool) { b = box(1); if c { d = b; return; } e = b; }
+   |                                      ^
+   = help: remove it, or name it _d to keep it
+tests/check/ok_289.nili:1:55: warning: unused variable 'e'
+ 1 | func f(c: bool) { b = box(1); if c { d = b; return; } e = b; }
+   |                                                       ^
+   = help: remove it, or name it _e to keep it
 exit 0
 == tests/check/ok_290.nili
+tests/check/ok_290.nili:1:28: warning: unused variable 'g'
+ 1 | func f() { mut b = box(1); g = b; b = box(2); h = b; }
+   |                            ^
+   = help: remove it, or name it _g to keep it
+tests/check/ok_290.nili:1:47: warning: unused variable 'h'
+ 1 | func f() { mut b = box(1); g = b; b = box(2); h = b; }
+   |                                               ^
+   = help: remove it, or name it _h to keep it
 exit 0
 == tests/check/ok_291.nili
 exit 0
@@ -1946,6 +2010,14 @@ exit 0
 == tests/check/ok_314.nili
 exit 0
 == tests/check/ok_315.nili
+tests/check/ok_315.nili:1:68: warning: unused variable 'n'
+ 1 | func f(b: &Box[int]) -> int { return **b; } func g() { b = box(1); n = f(&b); m = f(&b); }
+   |                                                                    ^
+   = help: remove it, or name it _n to keep it
+tests/check/ok_315.nili:1:79: warning: unused variable 'm'
+ 1 | func f(b: &Box[int]) -> int { return **b; } func g() { b = box(1); n = f(&b); m = f(&b); }
+   |                                                                               ^
+   = help: remove it, or name it _m to keep it
 exit 0
 == tests/check/ok_327.nili
 exit 0
@@ -1970,38 +2042,146 @@ exit 0
 == tests/check/ok_349.nili
 exit 0
 == tests/check/ok_356.nili
+tests/check/ok_356.nili:1:30: warning: unused variable 'b'
+ 1 | func f() { s = String.new(); b = s < s && "a" >= s; }
+   |                              ^
+   = help: remove it, or name it _b to keep it
 exit 0
 == tests/check/ok_357.nili
+tests/check/ok_357.nili:1:48: warning: unused variable 'a'
+ 1 | func id[T](x: T) -> T { return x; } func f() { a: uint = id(1); b = id("x"); c = id(String.new()); }
+   |                                                ^
+   = help: remove it, or name it _a to keep it
+tests/check/ok_357.nili:1:65: warning: unused variable 'b'
+ 1 | func id[T](x: T) -> T { return x; } func f() { a: uint = id(1); b = id("x"); c = id(String.new()); }
+   |                                                                 ^
+   = help: remove it, or name it _b to keep it
+tests/check/ok_357.nili:1:78: warning: unused variable 'c'
+ 1 | func id[T](x: T) -> T { return x; } func f() { a: uint = id(1); b = id("x"); c = id(String.new()); }
+   |                                                                              ^
+   = help: remove it, or name it _c to keep it
 exit 0
 == tests/check/ok_358.nili
 exit 0
 == tests/check/ok_359.nili
+tests/check/ok_359.nili:1:34: warning: unused variable 'a'
+ 1 | enum E[T] { A, B(T) } func f() { a: E[int] = E.A; b = E.B(true); }
+   |                                  ^
+   = help: remove it, or name it _a to keep it
+tests/check/ok_359.nili:1:51: warning: unused variable 'b'
+ 1 | enum E[T] { A, B(T) } func f() { a: E[int] = E.A; b = E.B(true); }
+   |                                                   ^
+   = help: remove it, or name it _b to keep it
 exit 0
 == tests/check/ok_360.nili
+tests/check/ok_360.nili:1:57: warning: unused variable 'x'
+ 1 | func none[T]() -> Option[T] { return None; } func f() { x: Option[int] = none(); }
+   |                                                         ^
+   = help: remove it, or name it _x to keep it
 exit 0
 == tests/check/ok_373.nili
 exit 0
 == tests/check/ok_375.nili
+tests/check/ok_375.nili:1:62: warning: unused variable 'x'
+ 1 | func f() { mut v: Vec[int] = Vec.new(); v.push(1); v[0] = 2; x = v.pop(); n = len(v) + v.remove(0); }
+   |                                                              ^
+   = help: remove it, or name it _x to keep it
+tests/check/ok_375.nili:1:75: warning: unused variable 'n'
+ 1 | func f() { mut v: Vec[int] = Vec.new(); v.push(1); v[0] = 2; x = v.pop(); n = len(v) + v.remove(0); }
+   |                                                                           ^
+   = help: remove it, or name it _n to keep it
 exit 0
 == tests/check/ok_376.nili
+tests/check/ok_376.nili:1:69: warning: unused variable 'b'
+ 1 | func f(v: &mut Vec[String]) { v.push(String.new()); v[0].push("x"); b = v.contains("x"); }
+   |                                                                     ^
+   = help: remove it, or name it _b to keep it
 exit 0
 == tests/check/ok_377.nili
+tests/check/ok_377.nili:1:45: warning: unused variable 'w'
+ 1 | func f() { v: Vec[uint] = Vec.from([1, 2]); w = v.clone(); }
+   |                                             ^
+   = help: remove it, or name it _w to keep it
 exit 0
 == tests/check/ok_390.nili
+tests/check/ok_390.nili:1:26: warning: unused variable 'b'
+ 1 | func f() { a: i8 = -128; b: u8 = 255; c: u32 = u32(a) + 1; d: f32 = 1.5; e = float(d); g: i64 = 1; h: int = g; }
+   |                          ^
+   = help: remove it, or name it _b to keep it
+tests/check/ok_390.nili:1:39: warning: unused variable 'c'
+ 1 | func f() { a: i8 = -128; b: u8 = 255; c: u32 = u32(a) + 1; d: f32 = 1.5; e = float(d); g: i64 = 1; h: int = g; }
+   |                                       ^
+   = help: remove it, or name it _c to keep it
+tests/check/ok_390.nili:1:74: warning: unused variable 'e'
+ 1 | func f() { a: i8 = -128; b: u8 = 255; c: u32 = u32(a) + 1; d: f32 = 1.5; e = float(d); g: i64 = 1; h: int = g; }
+   |                                                                          ^
+   = help: remove it, or name it _e to keep it
+tests/check/ok_390.nili:1:100: warning: unused variable 'h'
+ 1 | func f() { a: i8 = -128; b: u8 = 255; c: u32 = u32(a) + 1; d: f32 = 1.5; e = float(d); g: i64 = 1; h: int = g; }
+   |                                                                                                    ^
+   = help: remove it, or name it _h to keep it
 exit 0
 == tests/check/ok_396.nili
+tests/check/ok_396.nili:1:73: warning: unused variable 'b'
+ 1 | extern func getenv(n: str) -> *u8; ikwid func f() { p = getenv("HOME"); b = is_null(p) || p == p; s = from_c(p); }
+   |                                                                         ^
+   = help: remove it, or name it _b to keep it
+tests/check/ok_396.nili:1:99: warning: unused variable 's'
+ 1 | extern func getenv(n: str) -> *u8; ikwid func f() { p = getenv("HOME"); b = is_null(p) || p == p; s = from_c(p); }
+   |                                                                                                   ^
+   = help: remove it, or name it _s to keep it
 exit 0
 == tests/check/ok_401.nili
+tests/check/ok_401.nili:1:49: warning: unused variable 'y'
+ 1 | func f(v: &Vec[int], s: &String) { for x in v { y = x + 1; } for c in s { d = c; } for b in [true] { } }
+   |                                                 ^
+   = help: remove it, or name it _y to keep it
+tests/check/ok_401.nili:1:75: warning: unused variable 'd'
+ 1 | func f(v: &Vec[int], s: &String) { for x in v { y = x + 1; } for c in s { d = c; } for b in [true] { } }
+   |                                                                           ^
+   = help: remove it, or name it _d to keep it
+tests/check/ok_401.nili:1:88: warning: unused variable 'b'
+ 1 | func f(v: &Vec[int], s: &String) { for x in v { y = x + 1; } for c in s { d = c; } for b in [true] { } }
+   |                                                                                        ^
+   = help: remove it, or name it _b to keep it
 exit 0
 == tests/check/ok_404.nili
 exit 0
 == tests/check/ok_406.nili
+tests/check/ok_406.nili:1:117: warning: unused variable 'a'
+ 1 | struct S { v: Vec[int] } impl S { func n(&self) -> int { return len(self.v); } } func f() { s = S { v: Vec.new() }; a = s.n(); b = s.n(); }
+   |                                                                                                                     ^
+   = help: remove it, or name it _a to keep it
+tests/check/ok_406.nili:1:128: warning: unused variable 'b'
+ 1 | struct S { v: Vec[int] } impl S { func n(&self) -> int { return len(self.v); } } func f() { s = S { v: Vec.new() }; a = s.n(); b = s.n(); }
+   |                                                                                                                                ^
+   = help: remove it, or name it _b to keep it
 exit 0
 == tests/check/ok_408.nili
+tests/check/ok_408.nili:1:18: warning: unused variable 'c'
+ 1 | func f(s: str) { c: Vec[char] = s.chars(); b: Vec[u8] = s.bytes(); x = s.contains("a"); t = s.clone(); }
+   |                  ^
+   = help: remove it, or name it _c to keep it
+tests/check/ok_408.nili:1:44: warning: unused variable 'b'
+ 1 | func f(s: str) { c: Vec[char] = s.chars(); b: Vec[u8] = s.bytes(); x = s.contains("a"); t = s.clone(); }
+   |                                            ^
+   = help: remove it, or name it _b to keep it
+tests/check/ok_408.nili:1:68: warning: unused variable 'x'
+ 1 | func f(s: str) { c: Vec[char] = s.chars(); b: Vec[u8] = s.bytes(); x = s.contains("a"); t = s.clone(); }
+   |                                                                    ^
+   = help: remove it, or name it _x to keep it
+tests/check/ok_408.nili:1:89: warning: unused variable 't'
+ 1 | func f(s: str) { c: Vec[char] = s.chars(); b: Vec[u8] = s.bytes(); x = s.contains("a"); t = s.clone(); }
+   |                                                                                         ^
+   = help: remove it, or name it _t to keep it
 exit 0
 == tests/check/ok_410.nili
 exit 0
 == tests/check/ok_412.nili
+tests/check/ok_412.nili:1:43: warning: unused variable 'p'
+ 1 | ikwid func f() { v: Vec[*u8] = Vec.new(); p: **u8 = v.as_ptr(); }
+   |                                           ^
+   = help: remove it, or name it _p to keep it
 exit 0
 == tests/check/ok_414.nili
 exit 0
@@ -2012,26 +2192,70 @@ exit 0
 == tests/check/ok_420.nili
 exit 0
 == tests/check/ok_423.nili
+tests/check/ok_423.nili:1:93: warning: unused variable 'b'
+ 1 | func f() { mut m: Map[String, int] = Map.new(); m.insert(String.from("a"), 1); m["a"] += 1; b = m.contains("a") && m.get("a").is_some(); r = m.remove("a"); k: Vec[String] = m.keys(); n = len(m); }
+   |                                                                                             ^
+   = help: remove it, or name it _b to keep it
+tests/check/ok_423.nili:1:138: warning: unused variable 'r'
+ 1 | func f() { mut m: Map[String, int] = Map.new(); m.insert(String.from("a"), 1); m["a"] += 1; b = m.contains("a") && m.get("a").is_some(); r = m.remove("a"); k: Vec[String] = m.keys(); n = len(m); }
+   |                                                                                                                                          ^
+   = help: remove it, or name it _r to keep it
+tests/check/ok_423.nili:1:157: warning: unused variable 'k'
+ 1 | func f() { mut m: Map[String, int] = Map.new(); m.insert(String.from("a"), 1); m["a"] += 1; b = m.contains("a") && m.get("a").is_some(); r = m.remove("a"); k: Vec[String] = m.keys(); n = len(m); }
+   |                                                                                                                                                             ^
+   = help: remove it, or name it _k to keep it
+tests/check/ok_423.nili:1:184: warning: unused variable 'n'
+ 1 | func f() { mut m: Map[String, int] = Map.new(); m.insert(String.from("a"), 1); m["a"] += 1; b = m.contains("a") && m.get("a").is_some(); r = m.remove("a"); k: Vec[String] = m.keys(); n = len(m); }
+   |                                                                                                                                                                                        ^
+   = help: remove it, or name it _n to keep it
 exit 0
 == tests/check/ok_424.nili
 exit 0
 == tests/check/ok_433.nili
+tests/check/ok_433.nili:1:24: warning: unused variable 'r'
+ 1 | func f() { p = arg(1); r = read_file(p); w: Result[int, String] = write_file(p, "x"); }
+   |                        ^
+   = help: remove it, or name it _r to keep it
+tests/check/ok_433.nili:1:42: warning: unused variable 'w'
+ 1 | func f() { p = arg(1); r = read_file(p); w: Result[int, String] = write_file(p, "x"); }
+   |                                          ^
+   = help: remove it, or name it _w to keep it
 exit 0
 == tests/check/ok_434.nili
+tests/check/ok_434.nili:1:30: warning: unused variable 'n'
+ 1 | func f() -> Option[String] { n: int = arg_count(); return read_line(); }
+   |                              ^
+   = help: remove it, or name it _n to keep it
 exit 0
 == tests/check/ok_438.nili
 exit 0
 == tests/check/ok_439.nili
+tests/check/ok_439.nili:1:56: warning: unused variable 'b'
+ 1 | func f(o: Option[Box[int]]) -> bool { a = o.is_some(); b = o.is_none(); c = o.unwrap(); return a; }
+   |                                                        ^
+   = help: remove it, or name it _b to keep it
+tests/check/ok_439.nili:1:73: warning: unused variable 'c'
+ 1 | func f(o: Option[Box[int]]) -> bool { a = o.is_some(); b = o.is_none(); c = o.unwrap(); return a; }
+   |                                                                         ^
+   = help: remove it, or name it _c to keep it
 exit 0
 == tests/check/ok_440.nili
 exit 0
 == tests/check/ok_449.nili
 exit 0
 == tests/check/ok_450.nili
+tests/check/ok_450.nili:1:40: warning: unused variable 't'
+ 1 | func f() -> String { s = String.new(); t = to_string(s); return to_string(1.5); }
+   |                                        ^
+   = help: remove it, or name it _t to keep it
 exit 0
 == tests/check/ok_460.nili
 exit 0
 == tests/check/ok_478.nili
+tests/check/ok_478.nili:1:12: warning: unused variable 'b'
+ 1 | func f() { b = String.from("x") == "x" && len(String.from("y")) == 1; }
+   |            ^
+   = help: remove it, or name it _b to keep it
 exit 0
 == tests/check/ok_481.nili
 exit 0

@@ -1,0 +1,2 @@
+{"ok":true,"errors":[],"warnings":[{"file":"warn.nili","line":3,"column":9,"message":"'kept' is never changed, it does not need mut","help":"remove the mut"},{"file":"warn.nili","line":4,"column":5,"message":"unused variable 'unused'","help":"remove it, or name it _unused to keep it"},{"file":"warn.nili","line":10,"column":5,"message":"unreachable code","help":""}]}
+exit 0

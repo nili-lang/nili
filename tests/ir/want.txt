@@ -20,6 +20,10 @@ bb0:
   ret %10
 exit 0
 == tests/ir/calls.nili
+tests/ir/calls.nili:3:30: warning: unused variable 'y'
+ 3 | func main() { print("hi\n"); y = twice(twice(1)); }
+   |                              ^
+   = help: remove it, or name it _y to keep it
 func print(str)
   slot msg: str
 bb0:
@@ -56,6 +60,9 @@ bb0:
   ret
 exit 0
 == tests/ir/code_after_return.nili
+tests/ir/code_after_return.nili:1:20: warning: unreachable code
+ 1 | func f() { return; print(1); }
+   |                    ^
 func f()
 bb0:
   ret
@@ -86,6 +93,10 @@ bb0:
   ret %2
 exit 0
 == tests/ir/drops.nili
+tests/ir/drops.nili:1:24: warning: unused variable 'c'
+ 1 | func f() { b = box(1); c = b; }
+   |                        ^
+   = help: remove it, or name it _c to keep it
 func f()
   slot b: Box[int]
   slot .tmp: bool
@@ -284,6 +295,22 @@ bb0:
   ret %3
 exit 0
 == tests/ir/negative_literals.nili
+tests/ir/negative_literals.nili:1:12: warning: unused variable 'a'
+ 1 | func f() { a = -9223372036854775808; b = -0x10; c = -2.5; d = -(1 + 2); }
+   |            ^
+   = help: remove it, or name it _a to keep it
+tests/ir/negative_literals.nili:1:38: warning: unused variable 'b'
+ 1 | func f() { a = -9223372036854775808; b = -0x10; c = -2.5; d = -(1 + 2); }
+   |                                      ^
+   = help: remove it, or name it _b to keep it
+tests/ir/negative_literals.nili:1:49: warning: unused variable 'c'
+ 1 | func f() { a = -9223372036854775808; b = -0x10; c = -2.5; d = -(1 + 2); }
+   |                                                 ^
+   = help: remove it, or name it _c to keep it
+tests/ir/negative_literals.nili:1:59: warning: unused variable 'd'
+ 1 | func f() { a = -9223372036854775808; b = -0x10; c = -2.5; d = -(1 + 2); }
+   |                                                           ^
+   = help: remove it, or name it _d to keep it
 func f()
   slot a: int
   slot b: int
@@ -315,6 +342,14 @@ bb2:
   ret %2
 exit 0
 == tests/ir/params_and_operators.nili
+tests/ir/params_and_operators.nili:2:5: warning: unused variable 'u'
+ 2 |     u: uint = 7 % 2;
+   |     ^
+   = help: remove it, or name it _u to keep it
+tests/ir/params_and_operators.nili:3:5: warning: unused variable 'c'
+ 3 |     c = -b * 2.5;
+   |     ^
+   = help: remove it, or name it _c to keep it
 func f(int, float) -> bool
   slot a: int
   slot b: float

@@ -1,2 +1,2 @@
-{"ok":false,"errors":[{"file":"bad.nili","line":2,"column":14,"message":"expected int, found str","help":""},{"file":"bad.nili","line":3,"column":12,"message":"undefined name 'y'","help":""}]}
+{"ok":false,"errors":[{"file":"bad.nili","line":2,"column":14,"message":"expected int, found str","help":""},{"file":"bad.nili","line":3,"column":12,"message":"undefined name 'y'","help":""}],"warnings":[]}
 exit 1

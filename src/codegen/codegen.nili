@@ -1871,7 +1871,6 @@ impl Codegen {
     func entry_option(mut self, entry: *u8, found: *u8, option: int, value: int) -> *u8 {
         ikwid {
             bu = self.builder;
-            t64 = self.i64_type();
             ty = self.llvm_type(option);
             slot = self.entry_alloca(ty);
             llvm.LLVMBuildStore(bu, llvm.LLVMConstNull(ty), slot);
@@ -2942,7 +2941,6 @@ impl Codegen {
 
     func build(mut self) -> bool {
         ikwid {
-            c = self.context;
             p = self.ptr_type();
             t32 = self.i32_type();
             t64 = self.i64_type();
