@@ -19,10 +19,12 @@ pub struct Parser {
     no_struct: bool,
     // the first bad token reached. it was seen before any later failure, so its message wins
     bad: int,
+    // every failure, the first is what parse returns
+    fails: Vec[Fail],
 }
 
 pub func new() -> Parser {
-    return Parser { tree: ast.new_tree(), file: -1, pos: 0, no_struct: false, bad: -1 };
+    return Parser { tree: ast.new_tree(), file: -1, pos: 0, no_struct: false, bad: -1, fails: Vec.new() };
 }
 
 func is_type_token(kind: token.Kind) -> bool {
@@ -1567,13 +1569,27 @@ impl Parser {
         return Ok(self.add_expr(ast.Expr.Lambda(decl), start));
     }
 
-    func program(mut self) -> Result[int, Fail] {
-        while !self.check(token.Kind.Eof) {
-            s = self.top_level()?;
-            self.tree.top.push(s);
-            self.tree.top_file.push(self.file);
+    // after a failure it goes on at the next line that starts at column 1, where formatted code starts a declaration
+    func program(mut self) {
+        while !self.check(token.Kind.Eof) && !self.check(token.Kind.Error) && len(self.fails) < 10 {
+            match self.top_level() {
+                Ok(s) => {
+                    self.tree.top.push(s);
+                    self.tree.top_file.push(self.file);
+                }
+                Err(f) => {
+                    if self.bad >= 0 {
+                        return;
+                    }
+                    self.fails.push(f);
+                    self.advance();
+                    while !self.check(token.Kind.Eof) && !self.check(token.Kind.Error) &&
+                          (self.tree.toks[self.pos].column != 1 || self.check(token.Kind.RightBrace)) {
+                        self.advance();
+                    }
+                }
+            }
         }
-        return Ok(len(self.tree.top));
     }
 
     // adds a file to the tree, its index
@@ -1612,16 +1628,15 @@ impl Parser {
         if self.cur() == token.Kind.Error {
             self.bad = self.pos;
         }
-        match self.program() {
-            Ok(count) => {
-                return Ok(count);
-            }
-            Err(f) => {
-                if self.bad >= 0 {
-                    return Err(Fail { at: self.bad, message: self.bad_message(self.bad) });
-                }
-                return Err(f);
-            }
+        self.fails = Vec.new();
+        self.program();
+        // the lexer stops at a bad token, so it is the last failure there is
+        if self.bad >= 0 && len(self.fails) < 10 {
+            self.fails.push(Fail { at: self.bad, message: self.bad_message(self.bad) });
         }
+        if len(self.fails) > 0 {
+            return Err(self.fails[0]);
+        }
+        return Ok(len(self.tree.top));
     }
 }

@@ -302,9 +302,11 @@ impl Loader {
         match self.parser.parse(at) {
             Ok(count) => {}
             Err(f) => {
-                t = f.at;
-                report(path, self.parser.tree.files[at].source, self.parser.tree.toks[t].line,
-                       self.parser.tree.toks[t].column, f.message, "");
+                for i in 0..len(self.parser.fails) {
+                    t = self.parser.fails[i].at;
+                    report(path, self.parser.tree.files[at].source, self.parser.tree.toks[t].line,
+                           self.parser.tree.toks[t].column, self.parser.fails[i].message, "");
+                }
                 return -1;
             }
         }

@@ -1,0 +1,14 @@
+// each broken declaration is reported, parsing goes on at the next one
+func a() -> int {
+    return 1 +;
+}
+
+func b() {
+    x = ;
+}
+
+struct C {
+    x int,
+}
+
+func main() {}

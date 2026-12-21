@@ -1,0 +1,10 @@
+tests/errors/parse_many.nili:3:15: error: expected expression
+ 3 |     return 1 +;
+   |               ^
+tests/errors/parse_many.nili:7:9: error: expected expression
+ 7 |     x = ;
+   |         ^
+tests/errors/parse_many.nili:11:7: error: expected ':' after field name
+ 11 |     x int,
+    |       ^
+exit 1
