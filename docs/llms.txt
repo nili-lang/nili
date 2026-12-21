@@ -176,7 +176,8 @@ func main() {
   or an `Option`, and a function can't return one. Write `func f(v: &Vec[int])` and call `f(&v)`.
 - Nothing can be moved out of an index, a field of a non variable, or a box. `s = v[0];` is an error for a
   `Vec[String]`: use `v[0].clone()`, `v.remove(0)` or `v.pop()`. A field of a call result can't be moved
-  either: `r = make(); x = r.field;`.
+  either: `r = make(); x = r.field;`. Moving `r.field` out of a variable leaves the other fields usable; `r`
+  as a whole is back once `r.field = ...` gives it a new value.
 - Something can't be moved inside a loop body unless it gets a new value in the same loop.
 - `for x in v` over a `Vec` of owned items lends each item to `x`; `v` can't change during the loop. Note what
   to change and do it after, or loop with an index: `for i in 0..len(v) { v[i].count += 1; }`.

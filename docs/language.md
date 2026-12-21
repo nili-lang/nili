@@ -360,7 +360,8 @@ These are the rules from [why.md](why.md) in short:
   new value.
 - A value can't be moved inside a loop body unless it gets a new value there too.
 - In an `if` or a `match`, a value counts as moved if any branch that keeps going moved it.
-- Moving `p.field` moves the whole variable `p`. The other fields are freed right there.
+- Moving `p.field` out of a variable moves only that field. The other fields stay usable, but `p` as a whole
+  can't be used until the field gets a new value with `p.field = ...`.
 - Values can't be moved out of an index, a box or a global. Use `remove` or `pop` instead.
 - `&x` and `&mut x` are only allowed as call arguments. A reference can't be kept in a variable, a struct, a
   `Vec` or an `Option`.
