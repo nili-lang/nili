@@ -38,6 +38,7 @@ struct Diag {
 }
 mut collecting = false;
 mut collected: Vec[Diag] = Vec.new();
+mut warned: Vec[Diag] = Vec.new();
 mut overlay_path = String.new();
 mut overlay_text = String.new();
 
@@ -57,9 +58,18 @@ ikwid func use_color() -> bool {
 // path:line:col: error: message, then the line itself with a caret under the column
 // help is how to fix it, empty when there is nothing to add
 func report(path: str, source: str, line: int, column: int, message: str, help: str) {
+    report_as(false, path, source, line, column, message, help);
+}
+
+func report_as(warning: bool, path: str, source: str, line: int, column: int, message: str, help: str) {
     if collecting {
-        collected.push(Diag { path: String.from(path), line: line, column: column, message: String.from(message),
-                              help: String.from(help) });
+        d = Diag { path: String.from(path), line: line, column: column, message: String.from(message),
+                   help: String.from(help) };
+        if warning {
+            warned.push(d);
+        } else {
+            collected.push(d);
+        }
         return;
     }
     color = use_color();
@@ -69,6 +79,9 @@ func report(path: str, source: str, line: int, column: int, message: str, help: 
     if color {
         bold = "\u{1b}[1m";
         red = "\u{1b}[1;31m";
+        if warning {
+            red = "\u{1b}[1;33m";
+        }
         reset = "\u{1b}[0m";
     }
     mut out = String.from(bold);
@@ -81,7 +94,11 @@ func report(path: str, source: str, line: int, column: int, message: str, help: 
     out.push(reset);
     out.push(" ");
     out.push(red);
-    out.push("error:");
+    if warning {
+        out.push("warning:");
+    } else {
+        out.push("error:");
+    }
     out.push(reset);
     out.push(" ");
     out.push(message);
@@ -564,6 +581,10 @@ func check(path: str, mode: str, out_path: str) -> int {
         Ok(tree) => {
             mut s = sema.new(tree);
             if s.check() {
+                for w in s.warnings {
+                    report_as(true, s.tree.files[w.module].path, s.tree.files[w.module].source, w.line, w.column,
+                              w.message, w.help);
+                }
                 if mode == "c" {
                     return 0;
                 }
@@ -971,6 +992,10 @@ struct Report {
 
 // the errors kept in collected, as a json list
 func errors_json() -> String {
+    return diags_json(&collected);
+}
+
+func diags_json(collected: &Vec[Diag]) -> String {
     mut out = String.from("[");
     for i in 0..len(collected) {
         if i > 0 {
@@ -1002,6 +1027,7 @@ func json_bool(b: bool) -> str {
 // a build or a check with its errors kept instead of printed
 func check_kept(path: str, mode: str, out_path: str) -> int {
     collected = Vec.new();
+    warned = Vec.new();
     collecting = true;
     status = check(path, mode, out_path);
     collecting = false;
@@ -1015,6 +1041,8 @@ func check_json(path: str) -> Report {
     text.push(json_bool(status == 0));
     text.push(",\"errors\":");
     text.push(errors_json());
+    text.push(",\"warnings\":");
+    text.push(diags_json(&warned));
     text.push("}");
     return Report { status: status, text: text };
 }

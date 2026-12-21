@@ -1,2 +1,2 @@
-{"ok":false,"errors":[{"file":"missing.nili","line":0,"column":0,"message":"cannot open missing.nili: No such file or directory","help":""}]}
+{"ok":false,"errors":[{"file":"missing.nili","line":0,"column":0,"message":"cannot open missing.nili: No such file or directory","help":""}],"warnings":[]}
 exit 1

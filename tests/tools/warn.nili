@@ -1,0 +1,15 @@
+func pick(n: int) -> int {
+    mut total = 0;
+    mut kept = n;
+    unused = 3;
+    _skipped = 4;
+    for i in 0..n {
+        total += i;
+    }
+    return total + kept;
+    print("never");
+}
+
+func main() {
+    print(pick(4));
+}

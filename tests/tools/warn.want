@@ -1,0 +1,12 @@
+warn.nili:3:9: warning: 'kept' is never changed, it does not need mut
+ 3 |     mut kept = n;
+   |         ^
+   = help: remove the mut
+warn.nili:4:5: warning: unused variable 'unused'
+ 4 |     unused = 3;
+   |     ^
+   = help: remove it, or name it _unused to keep it
+warn.nili:10:5: warning: unreachable code
+ 10 |     print("never");
+    |     ^
+exit 0
