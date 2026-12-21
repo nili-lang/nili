@@ -253,3 +253,13 @@ pub extern func LLVMDIBuilderCreateExpression(builder: *u8, ops: *u8, count: u64
 pub extern func LLVMDIBuilderCreateBasicType(builder: *u8, name: str, name_len: u64, bits: u64, encoding: u32,
                                              flags: i32) -> *u8;
 pub extern func LLVMDIScopeGetFile(scope: *u8) -> *u8;
+pub extern func LLVMDIBuilderCreateStructType(builder: *u8, scope: *u8, name: str, name_len: u64, file: *u8, line: u32,
+                                              bits: u64, align: u32, flags: i32, derived: *u8, elements: **u8,
+                                              count: u32, lang: u32, vtable: *u8, id: str, id_len: u64) -> *u8;
+pub extern func LLVMDIBuilderCreateMemberType(builder: *u8, scope: *u8, name: str, name_len: u64, file: *u8, line: u32,
+                                              bits: u64, align: u32, offset: u64, flags: i32, ty: *u8) -> *u8;
+pub extern func LLVMDIBuilderCreatePointerType(builder: *u8, pointee: *u8, bits: u64, align: u32, space: u32,
+                                               name: str, name_len: u64) -> *u8;
+pub extern func LLVMDIBuilderCreateArrayType(builder: *u8, size: u64, align: u32, ty: *u8, subscripts: **u8,
+                                             count: u32) -> *u8;
+pub extern func LLVMDIBuilderGetOrCreateSubrange(builder: *u8, low: i64, count: i64) -> *u8;

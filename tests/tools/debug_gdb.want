@@ -1,7 +1,9 @@
 3	    return m;
 n = 0
 m = 0
-9	        total += square(i);
+16	        total += square(i);
+p = {x = 2, y = true}
 total = 0
 i = 0
+$1 = "dbg"
 exit 0

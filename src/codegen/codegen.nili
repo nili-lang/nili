@@ -74,6 +74,18 @@ ikwid func init_targets() {
     llvm.LLVMInitializeRISCVAsmParser();
 }
 
+// bytes, the way llvm lays a type out
+struct Layout {
+    size: int,
+    align: int,
+}
+
+// a field of a struct in the debug info
+struct Member {
+    name: String,
+    ty: int,
+}
+
 // a pointer and a length, from a vec, a slice or a key
 struct Parts {
     ptr: *u8,
@@ -116,6 +128,9 @@ pub struct Codegen {
     di_type: *u8,
     // the function being emitted, null outside one
     di_scope: *u8,
+    // the debug type made for each nili type, and the ones being made, which a box inside them points at as void
+    di_types: Map[int, *u8],
+    di_making: Vec[int],
     // the first error, and where it is when line > 0
     error: String,
     error_line: int,
@@ -341,6 +356,8 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         di_files: Vec.new(),
         di_type: nothing,
         di_scope: nothing,
+        di_types: Map.new(),
+        di_making: Vec.new(),
         error: String.new(),
         error_line: 0,
         error_column: 0,
@@ -3133,8 +3150,207 @@ impl Codegen {
         }
     }
 
-    // dwarf's own numbers: boolean 2, float 4, signed 5, unsigned 7, utf 16
+    // the size and alignment llvm_type gets on the 64 bit targets nili builds for. the target's own layout is only
+    // set when the object is written, after the debug info is made
+    func layout(&self, t: int) -> Layout {
+        if t == type.BOOL {
+            return Layout { size: 1, align: 1 };
+        }
+        if type.is_integer(t) || type.is_float(t) || t == type.CHAR {
+            return Layout { size: type.bits(t) / 8, align: type.bits(t) / 8 };
+        }
+        if t == type.STR {
+            return Layout { size: 16, align: 8 };
+        }
+        if t == type.STRING {
+            return Layout { size: 24, align: 8 };
+        }
+        if !self.l.s.types.is_compound(t) {
+            return Layout { size: 8, align: 8 };
+        }
+        k = self.kind(t);
+        if k == type.Kind.Array {
+            inner = self.layout(self.elem(t));
+            return Layout { size: inner.size * self.l.s.types.infos[self.at(t)].length, align: inner.align };
+        }
+        if k == type.Kind.Slice {
+            return Layout { size: 16, align: 8 };
+        }
+        if k == type.Kind.Vec || k == type.Kind.Map {
+            return Layout { size: 24, align: 8 };
+        }
+        if (k != type.Kind.Struct && k != type.Kind.Enum) || self.niche(t) {
+            return Layout { size: 8, align: 8 };
+        }
+        offsets = self.offsets(t);
+        return Layout { size: offsets[len(offsets) - 2], align: offsets[len(offsets) - 1] };
+    }
+
+    // where each field of a struct or enum starts, an enum's tag first, then the size and the alignment
+    func offsets(&self, t: int) -> Vec[int] {
+        a = self.at(t);
+        mut types: Vec[int] = Vec.new();
+        if self.kind(t) == type.Kind.Enum {
+            types.push(type.INT);
+        }
+        for ft in self.l.s.types.infos[a].field_types {
+            types.push(ft);
+        }
+        packed = self.l.s.types.infos[a].is_packed;
+        mut out: Vec[int] = Vec.new();
+        mut at = 0;
+        mut most = 1;
+        for ft in types {
+            l = self.layout(ft);
+            mut align = l.align;
+            if packed {
+                align = 1;
+            }
+            at = (at + align - 1) / align * align;
+            out.push(at);
+            at += l.size;
+            most = max(most, align);
+        }
+        out.push((at + most - 1) / most * most);
+        out.push(most);
+        return out;
+    }
+
+    // a struct in the debug info. members with a type that has none are left out
+    func debug_struct(mut self, t: int, name: &String, members: &Vec[Member], offsets: &Vec[int]) -> *u8 {
+        ikwid {
+            mut elements: Vec[*u8] = Vec.new();
+            for i in 0..len(members) {
+                ty = self.debug_type(members[i].ty);
+                if is_null(ty) {
+                    continue;
+                }
+                l = self.layout(members[i].ty);
+                m = members[i].name.clone();
+                elements.push(llvm.LLVMDIBuilderCreateMemberType(self.di, self.nothing, m, u64(len(m)), self.nothing, 0,
+                                                                 u64(l.size * 8), u32(l.align * 8),
+                                                                 u64(offsets[i] * 8), 0, ty));
+            }
+            whole = self.layout(t);
+            return llvm.LLVMDIBuilderCreateStructType(self.di, self.nothing, name, u64(len(name)), self.nothing, 0,
+                                                      u64(whole.size * 8), u32(whole.align * 8), 0, self.nothing,
+                                                      elements.as_ptr(), u32(len(elements)), 0, self.nothing, "", 0);
+        }
+    }
+
+    func debug_pointer(mut self, to: int) -> *u8 {
+        ikwid {
+            return llvm.LLVMDIBuilderCreatePointerType(self.di, self.debug_type(to), 64, 64, 0, "", 0);
+        }
+    }
+
+    // ptr, len and cap, like String and Vec are laid out. items is the type ptr points at
+    func debug_seq(mut self, t: int, items: int, cap: bool) -> *u8 {
+        mut members: Vec[Member] = Vec.new();
+        mut offsets: Vec[int] = Vec.new();
+        members.push(Member { name: String.from("len"), ty: type.INT });
+        offsets.push(8);
+        if cap {
+            members.push(Member { name: String.from("cap"), ty: type.INT });
+            offsets.push(16);
+        }
+        // the pointer has no nili type of its own, so it goes in first by hand
+        mut name = self.l.s.types.name(t);
+        if t == type.STRING || t == type.STR {
+            name = String.from(self.l.s.types.name(t));
+        }
+        ikwid {
+            pointer = self.debug_pointer(items);
+            ptr_member = llvm.LLVMDIBuilderCreateMemberType(self.di, self.nothing, "ptr", 3, self.nothing, 0, 64, 64, 0,
+                                                            0, pointer);
+            mut elements: Vec[*u8] = Vec.new();
+            elements.push(ptr_member);
+            for i in 0..len(members) {
+                elements.push(llvm.LLVMDIBuilderCreateMemberType(self.di, self.nothing, members[i].name.clone(),
+                                                                 u64(len(members[i].name)), self.nothing, 0, 64, 64,
+                                                                 u64(offsets[i] * 8), 0, self.debug_type(type.INT)));
+            }
+            whole = self.layout(t);
+            return llvm.LLVMDIBuilderCreateStructType(self.di, self.nothing, name, u64(len(name)), self.nothing, 0,
+                                                      u64(whole.size * 8), 64, 0, self.nothing, elements.as_ptr(),
+                                                      u32(len(elements)), 0, self.nothing, "", 0);
+        }
+    }
+
+    // the debug type of t, made once. structs and enums show their fields, an enum its tag and the values of every
+    // variant side by side, String, str and Vec their ptr, len and cap. a map and a func value have none
     func debug_type(mut self, t: int) -> *u8 {
+        if self.di_types.contains(t) {
+            return self.di_types[t];
+        }
+        if self.di_making.contains(t) {
+            return self.nothing;
+        }
+        self.di_making.push(t);
+        made = self.make_debug_type(t);
+        self.di_making.pop();
+        self.di_types.insert(t, made);
+        return made;
+    }
+
+    func make_debug_type(mut self, t: int) -> *u8 {
+        if t == type.STRING || t == type.STR {
+            return self.debug_seq(t, type.U8, t == type.STRING);
+        }
+        if self.l.s.types.is_compound(t) {
+            k = self.kind(t);
+            a = self.at(t);
+            if k == type.Kind.Vec {
+                return self.debug_seq(t, self.elem(t), true);
+            }
+            if k == type.Kind.Slice {
+                return self.debug_seq(t, self.elem(t), false);
+            }
+            if k == type.Kind.Ptr || k == type.Kind.Box || k == type.Kind.Ref {
+                return self.debug_pointer(self.elem(t));
+            }
+            if k == type.Kind.Array {
+                inner = self.debug_type(self.elem(t));
+                if is_null(inner) {
+                    return self.nothing;
+                }
+                l = self.layout(t);
+                ikwid {
+                    range = llvm.LLVMDIBuilderGetOrCreateSubrange(self.di, 0, i64(self.l.s.types.infos[a].length));
+                    ranges = one(range);
+                    return llvm.LLVMDIBuilderCreateArrayType(self.di, u64(l.size * 8), u32(l.align * 8), inner,
+                                                             ranges.as_ptr(), 1);
+                }
+            }
+            if (k == type.Kind.Struct || k == type.Kind.Enum) && !self.niche(t) {
+                mut members: Vec[Member] = Vec.new();
+                if k == type.Kind.Enum {
+                    members.push(Member { name: String.from("tag"), ty: type.INT });
+                    for v in 0..len(self.l.s.types.infos[a].variant_names) {
+                        for i in 0..self.l.s.types.infos[a].variant_sizes[v] {
+                            mut name = self.l.s.types.infos[a].variant_names[v].clone();
+                            name.push(".");
+                            name.push(to_string(i));
+                            members.push(Member { name: name,
+                                                  ty: self.l.s.types.infos[a].field_types[self.l.s.types.infos[a].variant_starts[v] + i] });
+                        }
+                    }
+                } else {
+                    for i in 0..len(self.l.s.types.infos[a].field_types) {
+                        members.push(Member { name: self.l.s.types.infos[a].field_names[i].clone(),
+                                              ty: self.l.s.types.infos[a].field_types[i] });
+                    }
+                }
+                offsets = self.offsets(t);
+                return self.debug_struct(t, &self.l.s.types.name(t), &members, &offsets);
+            }
+            return self.nothing;
+        }
+        return self.debug_basic(t);
+    }
+
+    // dwarf's own numbers: boolean 2, float 4, signed 5, unsigned 7, unsigned char 8, utf 16
+    func debug_basic(mut self, t: int) -> *u8 {
         ikwid {
             mut encoding: u32 = 0;
             mut bits = 64;
@@ -3147,6 +3363,9 @@ impl Codegen {
             } else if type.is_float(t) {
                 encoding = 4;
                 bits = type.bits(t);
+            } else if t == type.U8 {
+                encoding = 8;
+                bits = 8;
             } else if type.is_integer(t) {
                 encoding = 7;
                 if type.is_signed(t) {

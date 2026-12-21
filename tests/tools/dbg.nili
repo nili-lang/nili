@@ -3,10 +3,17 @@ func square(n: int) -> int {
     return m;
 }
 
+struct Point {
+    x: int,
+    y: bool,
+}
+
 func main() {
+    name = String.from("dbg");
+    p = Point { x: 2, y: true };
     mut total = 0;
     for i in 0..3 {
         total += square(i);
     }
-    print(total);
+    print(total, name, p.x);
 }
