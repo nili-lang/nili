@@ -109,6 +109,13 @@ pub struct Codegen {
     is_runtime: bool,
     // 0 to 3 like cc's -O. a kernel always gets 2, its globals only get their values when the optimizer folds them
     level: int,
+    // -g: dwarf line tables and functions, so a debugger can step through the nili source
+    debug: bool,
+    di: *u8,
+    di_files: Vec[*u8],
+    di_type: *u8,
+    // the function being emitted, null outside one
+    di_scope: *u8,
     // the first error, and where it is when line > 0
     error: String,
     error_line: int,
@@ -329,6 +336,11 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         freestanding: freestanding,
         is_runtime: false,
         level: 2,
+        debug: false,
+        di: nothing,
+        di_files: Vec.new(),
+        di_type: nothing,
+        di_scope: nothing,
         error: String.new(),
         error_line: 0,
         error_column: 0,
@@ -2497,6 +2509,9 @@ impl Codegen {
 
     func emit_instr(mut self, f: int, at: ir.Instr) -> bool {
         ikwid {
+            if self.debug && at.line > 0 {
+                self.locate(at.line, at.column);
+            }
             bu = self.builder;
             a = self.operand(at.a);
             b = self.operand(at.b);
@@ -2672,6 +2687,9 @@ impl Codegen {
                     slot = llvm.LLVMBuildAlloca(self.builder, self.llvm_type(t), "");
                     self.slots.push(slot);
                     self.raise_align(slot, t, self.l.m.funcs[index].slots[s].align);
+                }
+                if self.debug {
+                    self.debug_slots(index);
                 }
             }
 
@@ -2999,13 +3017,26 @@ impl Codegen {
                 code = decode(&self.l.m.asm_texts[i]).bytes();
                 llvm.LLVMAppendModuleInlineAsm(self.module, code.as_ptr(), u64(len(code)));
             }
+            if self.debug {
+                self.start_debug();
+            }
             for i in 0..len(self.l.m.funcs) {
+                if self.debug && !self.l.m.funcs[i].is_extern {
+                    self.debug_func(i);
+                }
                 if !self.l.m.funcs[i].is_extern && !self.emit_func(i) {
                     return false;
+                }
+                if self.debug {
+                    self.di_scope = self.nothing;
+                    llvm.LLVMSetCurrentDebugLocation2(self.builder, self.nothing);
                 }
                 if self.failed() {
                     return false;
                 }
+            }
+            if self.debug {
+                llvm.LLVMDIBuilderFinalize(self.di);
             }
 
             if self.freestanding {
@@ -3030,6 +3061,121 @@ impl Codegen {
             }
             llvm.LLVMDisposeMessage(message[0]);
             return true;
+        }
+    }
+
+    // a compile unit for the main file and a file for each one it imports
+    func start_debug(mut self) {
+        ikwid {
+            self.di = llvm.LLVMCreateDIBuilder(self.module);
+            for i in 0..len(self.l.s.tree.files) {
+                path = self.l.s.tree.files[i].path.clone();
+                self.di_files.push(llvm.LLVMDIBuilderCreateFile(self.di, path, u64(len(path)), ".", 1));
+            }
+            producer = "nili";
+            llvm.LLVMDIBuilderCreateCompileUnit(self.di, llvm.DWARF_LANG_C, self.di_files[0], producer, 4,
+                                                self.optimized(), "", 0, 0, "", 0, llvm.DWARF_EMISSION_FULL,
+                                                0, 0, 0, "", 0, "", 0);
+            self.di_type = llvm.LLVMDIBuilderCreateSubroutineType(self.di, self.di_files[0], self.nothing, 0, 0);
+            version = llvm.LLVMConstInt(self.i32_type(), u64(llvm.LLVMDebugMetadataVersion()), 0);
+            llvm.LLVMAddModuleFlag(self.module, llvm.MODULE_FLAG_WARNING, "Debug Info Version", 18,
+                                   llvm.LLVMValueAsMetadata(version));
+            dwarf = llvm.LLVMConstInt(self.i32_type(), 4, 0);
+            llvm.LLVMAddModuleFlag(self.module, llvm.MODULE_FLAG_WARNING, "Dwarf Version", 13,
+                                   llvm.LLVMValueAsMetadata(dwarf));
+        }
+    }
+
+    // the function's file is the one its code comes from, set on every instruction
+    func debug_func(mut self, index: int) {
+        ikwid {
+            mut file = 0;
+            mut found = false;
+            for block in self.l.m.funcs[index].blocks {
+                for at in block.instrs {
+                    if !found && at.line > 0 {
+                        file = at.file;
+                        found = true;
+                    }
+                }
+            }
+            name = self.l.m.funcs[index].name.clone();
+            line = u32(self.l.m.funcs[index].line);
+            f = self.funcs[index];
+            mut length: Vec[u64] = Vec.new();
+            length.push(0);
+            linkage = from_c(llvm.LLVMGetValueName2(f, length.as_ptr()));
+            self.di_scope = llvm.LLVMDIBuilderCreateFunction(self.di, self.di_files[file], name, u64(len(name)), linkage,
+                                                             u64(len(linkage)), self.di_files[file], line, self.di_type,
+                                                             1, 1, line, 0, self.optimized());
+            llvm.LLVMSetSubprogram(f, self.di_scope);
+            self.locate(self.l.m.funcs[index].line, self.l.m.funcs[index].column);
+        }
+    }
+
+    // shortcut: only number, bool and char variables can be printed, each said to start at its function's line.
+    // strings and structs need dwarf types of their own, add them when someone debugs those
+    func debug_slots(mut self, index: int) {
+        ikwid {
+            line = u32(self.l.m.funcs[index].line);
+            file = llvm.LLVMDIScopeGetFile(self.di_scope);
+            where = llvm.LLVMDIBuilderCreateDebugLocation(self.context, line, 0, self.di_scope, self.nothing);
+            expr = llvm.LLVMDIBuilderCreateExpression(self.di, self.nothing, 0);
+            for s in 0..len(self.l.m.funcs[index].slots) {
+                name = self.l.m.funcs[index].slots[s].name.clone();
+                ty = self.debug_type(self.l.m.funcs[index].slots[s].ty);
+                if !is_null(ty) && !name.starts_with(".") && name != "" {
+                    v = llvm.LLVMDIBuilderCreateAutoVariable(self.di, self.di_scope, name, u64(len(name)), file, line, ty,
+                                                             1, 0, 0);
+                    llvm.LLVMDIBuilderInsertDeclareRecordAtEnd(self.di, self.slots[s], v, expr, where, self.blocks[0]);
+                }
+            }
+        }
+    }
+
+    // dwarf's own numbers: boolean 2, float 4, signed 5, unsigned 7, utf 16
+    func debug_type(mut self, t: int) -> *u8 {
+        ikwid {
+            mut encoding: u32 = 0;
+            mut bits = 64;
+            if t == type.BOOL {
+                encoding = 2;
+                bits = 8;
+            } else if t == type.CHAR {
+                encoding = 16;
+                bits = 32;
+            } else if type.is_float(t) {
+                encoding = 4;
+                bits = type.bits(t);
+            } else if type.is_integer(t) {
+                encoding = 7;
+                if type.is_signed(t) {
+                    encoding = 5;
+                }
+                bits = type.bits(t);
+            }
+            if encoding == 0 {
+                return self.nothing;
+            }
+            name = self.l.s.types.name(t);
+            return llvm.LLVMDIBuilderCreateBasicType(self.di, name, u64(len(name)), u64(bits), encoding, 0);
+        }
+    }
+
+    func optimized(&self) -> i32 {
+        if self.level > 0 {
+            return 1;
+        }
+        return 0;
+    }
+
+    func locate(mut self, line: int, column: int) {
+        ikwid {
+            if !is_null(self.di_scope) {
+                at = llvm.LLVMDIBuilderCreateDebugLocation(self.context, u32(line), u32(column), self.di_scope,
+                                                           self.nothing);
+                llvm.LLVMSetCurrentDebugLocation2(self.builder, at);
+            }
         }
     }
 

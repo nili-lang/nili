@@ -221,3 +221,35 @@ pub extern func LLVMDisposeErrorMessage(message: *u8);
 pub extern func LLVMContextSetDiagnosticHandler(context: *u8, handler: *u8, data: *u8);
 pub extern func LLVMGetDiagInfoSeverity(info: *u8) -> i32;
 pub extern func LLVMGetDiagInfoDescription(info: *u8) -> *u8;
+
+// llvm-c/DebugInfo.h, enough for line tables and functions
+pub DWARF_LANG_C: i32 = 1;
+pub DWARF_EMISSION_FULL: i32 = 1;
+pub MODULE_FLAG_WARNING: i32 = 1;
+pub extern func LLVMCreateDIBuilder(module: *u8) -> *u8;
+pub extern func LLVMDIBuilderFinalize(builder: *u8);
+pub extern func LLVMDisposeDIBuilder(builder: *u8);
+pub extern func LLVMDIBuilderCreateFile(builder: *u8, name: str, name_len: u64, dir: str, dir_len: u64) -> *u8;
+pub extern func LLVMDIBuilderCreateCompileUnit(builder: *u8, lang: i32, file: *u8, producer: str, producer_len: u64,
+                                               optimized: i32, flags: str, flags_len: u64, runtime_version: u32,
+                                               split: str, split_len: u64, kind: i32, dwo: u32, split_inlining: i32,
+                                               profiling: i32, sysroot: str, sysroot_len: u64, sdk: str,
+                                               sdk_len: u64) -> *u8;
+pub extern func LLVMDIBuilderCreateSubroutineType(builder: *u8, file: *u8, params: *u8, count: u32, flags: i32) -> *u8;
+pub extern func LLVMDIBuilderCreateFunction(builder: *u8, scope: *u8, name: str, name_len: u64, linkage: str,
+                                            linkage_len: u64, file: *u8, line: u32, ty: *u8, local: i32,
+                                            definition: i32, scope_line: u32, flags: i32, optimized: i32) -> *u8;
+pub extern func LLVMSetSubprogram(function: *u8, sub: *u8);
+pub extern func LLVMDIBuilderCreateDebugLocation(context: *u8, line: u32, column: u32, scope: *u8, inlined: *u8) -> *u8;
+pub extern func LLVMSetCurrentDebugLocation2(builder: *u8, location: *u8);
+pub extern func LLVMDebugMetadataVersion() -> u32;
+pub extern func LLVMAddModuleFlag(module: *u8, behavior: i32, key: str, key_len: u64, value: *u8);
+pub extern func LLVMValueAsMetadata(value: *u8) -> *u8;
+pub extern func LLVMDIBuilderCreateAutoVariable(builder: *u8, scope: *u8, name: str, name_len: u64, file: *u8, line: u32,
+                                                ty: *u8, preserve: i32, flags: i32, align: u32) -> *u8;
+pub extern func LLVMDIBuilderInsertDeclareRecordAtEnd(builder: *u8, storage: *u8, variable: *u8, expr: *u8,
+                                                      location: *u8, block: *u8) -> *u8;
+pub extern func LLVMDIBuilderCreateExpression(builder: *u8, ops: *u8, count: u64) -> *u8;
+pub extern func LLVMDIBuilderCreateBasicType(builder: *u8, name: str, name_len: u64, bits: u64, encoding: u32,
+                                             flags: i32) -> *u8;
+pub extern func LLVMDIScopeGetFile(scope: *u8) -> *u8;

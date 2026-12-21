@@ -17,7 +17,7 @@ func library(dirs: &Vec[str], name: str) -> String {
 }
 
 // false when it cannot, loud says why
-pub func link(object: &String, runtime: &String, out: &String, triple: &String, loud: bool) -> bool {
+pub func link(object: &String, runtime: &String, out: &String, triple: &String, loud: bool, debug: bool) -> bool {
     mut dirs: Vec[str] = Vec.new();
     mut loader = String.new();
     if lld.starts_with(triple, "x86_64") {

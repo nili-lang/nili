@@ -54,6 +54,9 @@ pub struct Lowerer {
     cur: int,
     // the file of the code being lowered, its globals are the ones its plain names mean
     file: int,
+    // where the statement being lowered starts, for instructions with no place of their own
+    stmt_line: int,
+    stmt_column: int,
     block: int,
     scope_depth: int,
     // bindings from here on belong to the current function and are dropped by return
@@ -79,6 +82,8 @@ pub func new(s: sema.Sema) -> Lowerer {
         m: ir.new_module(),
         cur: 0,
         file: 0,
+        stmt_line: 0,
+        stmt_column: 0,
         block: 0,
         scope_depth: 0,
         func_mark: 0,
@@ -406,6 +411,10 @@ impl Lowerer {
         }
         mut placed = i;
         placed.file = self.file;
+        if placed.line == 0 {
+            placed.line = self.stmt_line;
+            placed.column = self.stmt_column;
+        }
         self.m.funcs[self.cur].blocks[self.block].instrs.push(placed);
     }
 
@@ -3026,8 +3035,17 @@ impl Lowerer {
 
     func lower_stmt(mut self, s: int) {
         mark = len(self.bindings);
+        line = self.stmt_line;
+        column = self.stmt_column;
+        tok = self.s.tree.stmt_at[s];
+        if tok >= 0 && tok < len(self.s.tree.toks) {
+            self.stmt_line = self.s.tree.toks[tok].line;
+            self.stmt_column = self.s.tree.toks[tok].column;
+        }
         self.lower_stmt_only(s);
         self.drop_kept(mark);
+        self.stmt_line = line;
+        self.stmt_column = column;
     }
 
     func lower_stmt_only(mut self, s: int) {

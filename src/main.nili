@@ -27,6 +27,8 @@ mut freestanding = false;
 mut target_arch = String.new();
 // -O0 to -O3 for build, 2 when not given
 mut opt_level = 2;
+// -g for build and run: dwarf so gdb and lldb can step through the source
+mut debug_info = false;
 
 // nili lsp: errors are kept here instead of printed, and the file the editor has open is read from its text
 struct Diag {
@@ -445,11 +447,11 @@ func link_object(object_path: &String, runtime_path: &String, out_path: str) -> 
     }
     if len(link_flags) == 0 {
         triple = codegen.host_triple();
-        if host.link(object_path, runtime_path, &program, &triple, false) {
+        if host.link(object_path, runtime_path, &program, &triple, false, debug_info) {
             return 0;
         }
         if !platform.has_cc() {
-            if !host.link(object_path, runtime_path, &program, &triple, true) {
+            if !host.link(object_path, runtime_path, &program, &triple, true, debug_info) {
                 put(2, "error: cannot link the program, and there is no c compiler that could\n");
             }
             return 1;
@@ -551,7 +553,14 @@ func cached_runtime() -> String {
 
 // the object goes through cc with the runtime next to it, it only lives in the temp dir until then
 func build(g: &mut codegen.Codegen, out_path: str) -> int {
-    object_path = temp_file(".o");
+    // the dwarf of a mac program stays in its object, which lldb finds through the path the linker wrote down
+    keep = debug_info && codegen.host_triple().contains("apple");
+    mut object_path = String.from(out_path);
+    if keep {
+        object_path.push(".o");
+    } else {
+        object_path = temp_file(".o");
+    }
     if object_path == "" {
         return 1;
     }
@@ -570,7 +579,9 @@ func build(g: &mut codegen.Codegen, out_path: str) -> int {
             }
         }
     }
-    platform.delete(&object_path);
+    if !keep {
+        platform.delete(&object_path);
+    }
     return status;
 }
 
@@ -596,6 +607,7 @@ func check(path: str, mode: str, out_path: str) -> int {
                 }
                 mut g = codegen.new(l, path, freestanding && mode == "b");
                 g.level = opt_level;
+                g.debug = debug_info;
                 mut status = 0;
                 if mode == "l" {
                     if g.build() {
@@ -1910,6 +1922,10 @@ func main() -> int {
                 opt_level = level;
                 continue;
             }
+            if flag == "-g" {
+                debug_info = true;
+                continue;
+            }
             flags_ok = flags_ok && is_link_input(&flag);
             link_flags.push(flag);
         }
@@ -2032,7 +2048,7 @@ func main() -> int {
     put(2, "usage: nili check [--json] <file>, the errors without building\n");
     put(2, "       nili test [--json] <file>, runs every func test_name() in it\n");
     put(2, "       nili -t|-p|-c|-i|-l <file>\n");
-    put(2, "       nili build <file> -o <out> [-O0..-O3] [-Ldir -lname -Wl,opt -static lib.a...]\n");
+    put(2, "       nili build <file> -o <out> [-O0..-O3] [-g] [-Ldir -lname -Wl,opt -static lib.a...]\n");
     put(2, "       nili build <file> -o <out.o> --freestanding [--target x86_64|aarch64|riscv64]\n");
     put(2, "       nili run <file> [args...]\n");
     put(2, "       nili fmt [--check] <file>...\n");

@@ -23,7 +23,7 @@ func system_library() -> String {
 }
 
 // false when it cannot, loud says why
-pub func link(object: &String, runtime: &String, out: &String, triple: &String, loud: bool) -> bool {
+pub func link(object: &String, runtime: &String, out: &String, triple: &String, loud: bool, debug: bool) -> bool {
     mut arch = "arm64";
     if lld.starts_with(triple, "x86_64") {
         arch = "x86_64";

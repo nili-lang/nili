@@ -9,7 +9,7 @@ struct List { items: uint, count: int }
 extern func _ZN3lld4coff4linkEN4llvm8ArrayRefIPKcEERNS1_11raw_ostreamES7_bb(args: *List, out: *u8, err: *u8, exit_early: bool, dry: bool) -> bool;
 
 // false when it cannot, loud says why
-pub func link(object: &String, runtime: &String, out: &String, triple: &String, loud: bool) -> bool {
+pub func link(object: &String, runtime: &String, out: &String, triple: &String, loud: bool, debug: bool) -> bool {
     if !lld.starts_with(triple, "x86_64") {
         return false;
     }
@@ -23,6 +23,10 @@ pub func link(object: &String, runtime: &String, out: &String, triple: &String, 
     args.push(String.from("-alternatename:__main=nili_no_constructors"));
     // the 8 MB programs have on linux, windows gives 1 MB
     args.push(String.from("-stack:8388608"));
+    // keeps the dwarf sections, the mingw driver does the same unless told to strip
+    if debug {
+        args.push(String.from("-debug:dwarf"));
+    }
     mut out_arg = String.from("-out:");
     out_arg.push(out);
     args.push(out_arg);
