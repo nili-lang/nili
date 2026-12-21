@@ -40,6 +40,16 @@ send({'jsonrpc': '2.0', 'method': 'textDocument/didChange',
       'params': {'textDocument': {'uri': uri, 'version': 2}, 'contentChanges': [{'text': text}]}})
 assert recv()['params']['diagnostics'] == []
 
+# a program that passes shows its warnings as warnings
+warned = text.replace('    total = twice(2);', '    unused = 1;\n    total = twice(2);')
+send({'jsonrpc': '2.0', 'method': 'textDocument/didChange',
+      'params': {'textDocument': {'uri': uri, 'version': 3}, 'contentChanges': [{'text': warned}]}})
+diags = recv()['params']['diagnostics']
+assert len(diags) == 1 and diags[0]['severity'] == 2 and "unused variable 'unused'" in diags[0]['message'], diags
+send({'jsonrpc': '2.0', 'method': 'textDocument/didChange',
+      'params': {'textDocument': {'uri': uri, 'version': 4}, 'contentChanges': [{'text': text}]}})
+assert recv()['params']['diagnostics'] == []
+
 doc = {'uri': uri}
 hover = ask(2, 'textDocument/hover', {'textDocument': doc, 'position': {'line': 5, 'character': 14}})
 assert 'func twice(n: int) -> int' in hover['contents']['value'], hover

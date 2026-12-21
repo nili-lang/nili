@@ -770,7 +770,7 @@ them right away.
 well, like `x = a + -b;` and `f(a, b)`. It keeps the line breaks, comments, one blank line of a run, and how
 continuation lines line up. If the result would read as different tokens, it leaves the file alone and says so.
 
-`nili lsp` speaks the language server protocol, so an editor shows the errors as you type, the type or signature
+`nili lsp` speaks the language server protocol, so an editor shows the errors and warnings as you type, the type or signature
 of a name on hover, jumps to where a name is declared, and formats the file. Point the editor's LSP client at
 `nili lsp` for `*.nili` files. In Neovim:
 

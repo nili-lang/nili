@@ -770,6 +770,7 @@ func analyze(path: &String, text: &String) -> Result[sema.Sema, int] {
     overlay_path = path.clone();
     overlay_text = text.clone();
     collected = Vec.new();
+    warned = Vec.new();
     collecting = true;
     mut out: Result[sema.Sema, int] = Err(1);
     match load(path, false) {
@@ -780,6 +781,11 @@ func analyze(path: &String, text: &String) -> Result[sema.Sema, int] {
                     m = s.errors[i].module;
                     report(s.tree.files[m].path, s.tree.files[m].source, s.errors[i].line, s.errors[i].column,
                            s.errors[i].message, s.errors[i].help);
+                }
+            } else {
+                for w in s.warnings {
+                    report_as(true, s.tree.files[w.module].path, s.tree.files[w.module].source, w.line, w.column,
+                              w.message, w.help);
                 }
             }
             out = Ok(s);
@@ -794,36 +800,46 @@ func analyze(path: &String, text: &String) -> Result[sema.Sema, int] {
     return out;
 }
 
+// one entry of a publishDiagnostics list, severity 1 is an error and 2 a warning
+func diagnostic(items: &mut String, d: &Diag, severity: int, path: &String, text: &String) {
+    mut message = d.message.clone();
+    mut line = 0;
+    mut column = 0;
+    if d.path == path {
+        line = max(d.line - 1, 0);
+        column = lsp.editor_column(text, d.line, d.column);
+    } else {
+        message = String.from("in ");
+        message.push(d.path.clone());
+        message.push(":");
+        message.push(to_string(d.line));
+        message.push(": ");
+        message.push(d.message.clone());
+    }
+    if len(d.help) > 0 {
+        message.push("\nhelp: ");
+        message.push(d.help.clone());
+    }
+    if len(items) > 1 {
+        items.push(",");
+    }
+    items.push("{\"range\":");
+    items.push(lsp.range(line, column, column + 1));
+    items.push(",\"severity\":");
+    items.push(to_string(severity));
+    items.push(",\"source\":\"nili\",\"message\":");
+    items.push(lsp.quote(&message));
+    items.push("}");
+}
+
 func publish(uri: &String, path: &String, text: &String) {
     analyze(path, text);
     mut items = String.from("[");
-    for i in 0..len(collected) {
-        mut message = collected[i].message.clone();
-        mut line = 0;
-        mut column = 0;
-        if collected[i].path == path {
-            line = max(collected[i].line - 1, 0);
-            column = lsp.editor_column(text, collected[i].line, collected[i].column);
-        } else {
-            message = String.from("in ");
-            message.push(collected[i].path.clone());
-            message.push(":");
-            message.push(to_string(collected[i].line));
-            message.push(": ");
-            message.push(collected[i].message.clone());
-        }
-        if len(collected[i].help) > 0 {
-            message.push("\nhelp: ");
-            message.push(collected[i].help.clone());
-        }
-        if i > 0 {
-            items.push(",");
-        }
-        items.push("{\"range\":");
-        items.push(lsp.range(line, column, column + 1));
-        items.push(",\"severity\":1,\"source\":\"nili\",\"message\":");
-        items.push(lsp.quote(&message));
-        items.push("}");
+    for d in collected {
+        diagnostic(&mut items, d, 1, path, text);
+    }
+    for d in warned {
+        diagnostic(&mut items, d, 2, path, text);
     }
     items.push("]");
     mut params = String.from("{\"uri\":");
