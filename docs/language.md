@@ -719,10 +719,15 @@ and kept in `$XDG_CACHE_HOME/nili` (or `~/.cache/nili`, and `%LOCALAPPDATA%` on 
 `nili run` only link it.
 
 Errors show the line with a caret under the problem. Most of them also have a `help:` line that says how to fix
-it.
+it. A syntax error doesn't hide the next ones: the parser goes on at the next line that starts at column 1.
 
-`nili check --json` prints `{"ok":false,"errors":[{"file":..,"line":..,"column":..,"message":..,"help":..}]}`,
-with line 0 for an error that is not at a place in a file, like a file that can't be read.
+A program that passes the checks can still get warnings, which never stop a build: a local variable that is never
+used, a `mut` variable that never changes, and a statement after `return`, `break` or `continue`. A name that
+starts with `_` is never called unused. The std modules get none.
+
+`nili check --json` prints `{"ok":false,"errors":[{"file":..,"line":..,"column":..,"message":..,"help":..}],"warnings":[...]}`,
+with line 0 for an error that is not at a place in a file, like a file that can't be read. The warnings have the
+same fields as the errors.
 
 `nili caps app.nili` says which of five things the program can reach from `main`: `files` (`read_file`,
 `write_file`), `network` (`std.http`), `programs` (`os.run`, `os.shell`), `environment` (`os.env`) and
