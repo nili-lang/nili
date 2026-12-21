@@ -1,0 +1,14 @@
+// a struct with a field moved out cannot be used whole until the field is back
+struct P {
+    a: String,
+    b: String,
+}
+
+func keep(p: P) {}
+
+func main() {
+    p = P { a: String.from("x"), b: String.from("y") };
+    a = p.a;
+    print(a, p.b);
+    keep(p);
+}

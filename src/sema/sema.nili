@@ -46,6 +46,8 @@ pub struct Symbol {
     is_to_string: bool,
     // an owned value was moved out and the variable cannot be used until it is assigned again
     moved: bool,
+    // a bit per field of a struct variable that was moved out, the rest of it can still be used
+    moved_parts: int,
     // a defer reads it when the block ends, so it cannot be moved away before that
     deferred: bool,
     is_global: bool,
@@ -97,6 +99,7 @@ func symbol(name: int, ty: int) -> Symbol {
         is_math: false,
         is_to_string: false,
         moved: false,
+        moved_parts: 0,
         deferred: false,
         is_global: false,
         is_extern: false,
@@ -221,9 +224,16 @@ func note() -> Note {
 }
 
 // the moved flags of every visible variable, so branches can be checked from the same start
+// a field right under a struct variable, sym is -1 when the expression is not one
+struct Part {
+    sym: int,
+    field: int,
+}
+
 struct Moves {
     syms: Vec[int],
     moved: Vec[bool],
+    parts: Vec[int],
 }
 
 struct Use {
@@ -348,6 +358,10 @@ pub struct Sema {
     show_methods: Map[int, int],
     // how many ? were checked, check_expr marks the expressions a new one is in
     tries: int,
+    // the field check_ident is reached for, when it is the base of one: a moved part is only a problem for itself
+    part_name: int,
+    // place reached for the base of a field, the moved parts are checked by the field
+    via_part: bool,
     had_error: bool,
     // the last error made a new entry in errors, so a help can go with it
     recorded: bool,
@@ -437,6 +451,8 @@ pub func new(tree: ast.Tree) -> Sema {
         warnings: Vec.new(),
         show_methods: Map.new(),
         tries: 0,
+        part_name: -1,
+        via_part: false,
         had_error: false,
         recorded: false,
         module: 0,
@@ -5090,8 +5106,15 @@ impl Sema {
             return true;
         }
 
-        if !base_checked && !self.check_expr(scope, base, type.UNKNOWN) {
-            return false;
+        if !base_checked {
+            if self.is_ident(base) {
+                self.part_name = name;
+            }
+            ok = self.check_expr(scope, base, type.UNKNOWN);
+            self.part_name = -1;
+            if !ok {
+                return false;
+            }
         }
         // f().x the same, a field of something fresh cannot be moved out, only read or lent
         if !self.auto_deref(base) {
@@ -5173,6 +5196,11 @@ impl Sema {
         if self.symbols[sym].moved {
             self.fail_tok(name, f1("use of moved value '", self.text(name), "'"));
             return self.help(String.from("it was moved away before, give it a new value first or lend it with & where it moved"));
+        }
+        part = self.part_name;
+        self.part_name = -1;
+        if !self.part_left(sym, name, part) {
+            return false;
         }
         if self.symbols[sym].is_extern && !self.unchecked(e, f1("using extern variable '", self.text(name), "'")) {
             return false;
@@ -5349,6 +5377,63 @@ impl Sema {
         return true;
     }
 
+    // p.a for a local struct variable p, the parts partial moves keep track of
+    func direct_part(mut self, scope: int, e: int) -> Part {
+        mut part = Part { sym: -1, field: -1 };
+        if self.field_parts(e) < 0 || self.notes[e].is_variant {
+            return part;
+        }
+        base = self.field_parts(e);
+        if !self.is_ident(base) || self.notes[base].is_variant {
+            return part;
+        }
+        sym = self.lookup_ident(scope, base);
+        if sym < 0 || self.symbols[sym].is_global || self.kind(self.symbols[sym].ty) != type.Kind.Struct {
+            return part;
+        }
+        field = self.find_field(self.symbols[sym].ty, self.field_name(e));
+        // shortcut: the bits are an int, so a struct with more than 62 fields moves whole
+        if field < 0 || field > 62 {
+            return part;
+        }
+        part.sym = sym;
+        part.field = field;
+        return part;
+    }
+
+    // fails when p has parts moved out and is used whole (field -1), or the field asked for is one of them
+    func part_left(mut self, sym: int, name: int, field_name: int) -> bool {
+        parts = self.symbols[sym].moved_parts;
+        if parts == 0 {
+            return true;
+        }
+        mut field = -1;
+        if field_name >= 0 && self.kind(self.symbols[sym].ty) == type.Kind.Struct {
+            field = self.find_field(self.symbols[sym].ty, field_name);
+        }
+        if field >= 0 && field <= 62 && (parts & (1 << field)) == 0 {
+            return true;
+        }
+        a = self.at(self.symbols[sym].ty);
+        mut gone = String.new();
+        for i in 0..len(self.types.infos[a].field_names) {
+            if i <= 62 && (parts & (1 << i)) != 0 {
+                if len(gone) > 0 {
+                    gone.push(", ");
+                }
+                gone.push(self.text(name));
+                gone.push(".");
+                gone.push(self.types.infos[a].field_names[i].clone());
+            }
+        }
+        if field >= 0 {
+            self.fail_tok(name, f2("use of moved value '", self.text(name), ".", self.text(field_name), "'"));
+            return self.help(f1("it was moved away before, give ", gone, " a new value first"));
+        }
+        self.fail_tok(name, f1("'", self.text(name), "' is partly moved"));
+        return self.help(f1("", gone, " moved out, give each a new value to use the whole again"));
+    }
+
     // a variable holding an owned value can only be used again after it is assigned again
     func take(mut self, scope: int, value: int) -> bool {
         // a str parameter that goes anywhere is kept by the function
@@ -5409,7 +5494,22 @@ impl Sema {
                 }
                 if root != value && self.is_ident(root) && !self.notes[root].is_variant {
                     self.notes[value].is_move = true;
-                    return self.move_variable(scope, root);
+                    // only the field right under the variable is marked, what is under it goes with it
+                    mut top = value;
+                    while self.field_parts(top) != root {
+                        top = self.field_parts(top);
+                    }
+                    part = self.direct_part(scope, top);
+                    if part.sym < 0 {
+                        return self.move_variable(scope, root);
+                    }
+                    was = self.symbols[part.sym].moved;
+                    if !self.move_variable(scope, root) {
+                        return false;
+                    }
+                    self.symbols[part.sym].moved = was;
+                    self.symbols[part.sym].moved_parts = self.symbols[part.sym].moved_parts | (1 << part.field);
+                    return true;
                 }
             }
             // x? already took x
@@ -5620,13 +5720,14 @@ impl Sema {
     // ---- statements
 
     func save_moves(&self, scope: int) -> Moves {
-        mut moves = Moves { syms: Vec.new(), moved: Vec.new() };
+        mut moves = Moves { syms: Vec.new(), moved: Vec.new(), parts: Vec.new() };
         mut s = scope;
         while s >= 0 {
             for i in 0..len(self.scopes[s].syms) {
                 id = self.scopes[s].syms[i];
                 moves.syms.push(id);
                 moves.moved.push(self.symbols[id].moved);
+                moves.parts.push(self.symbols[id].moved_parts);
             }
             s = self.scopes[s].parent;
         }
@@ -5637,6 +5738,25 @@ impl Sema {
     func restore_moves(mut self, moves: &Moves) {
         for i in 0..len(moves.syms) {
             self.symbols[moves.syms[i]].moved = moves.moved[i];
+            self.symbols[moves.syms[i]].moved_parts = moves.parts[i];
+        }
+    }
+
+    // nothing moved yet, for the branches to add to
+    func no_moves(&self, start: &Moves) -> Moves {
+        mut moves = Moves { syms: start.syms.clone(), moved: Vec.new(), parts: Vec.new() };
+        for i in 0..len(start.syms) {
+            moves.moved.push(false);
+            moves.parts.push(0);
+        }
+        return moves;
+    }
+
+    // what a branch that went on to the end moved, added to what the others did
+    func add_moves(&self, moved: &mut Moves) {
+        for i in 0..len(moved.syms) {
+            moved.moved[i] = moved.moved[i] || self.symbols[moved.syms[i]].moved;
+            moved.parts[i] = moved.parts[i] | self.symbols[moved.syms[i]].moved_parts;
         }
     }
 
@@ -5767,6 +5887,7 @@ impl Sema {
                     return false;
                 }
                 self.symbols[existing].moved = false;
+                self.symbols[existing].moved_parts = 0;
                 self.stmt_ty[s] = self.symbols[existing].ty;
                 self.stmt_flag[s] = true;
                 return true;
@@ -5858,7 +5979,16 @@ impl Sema {
                 return self.inner_place(scope, operand, use) && self.check_deref(scope, target, operand, true);
             }
             ast.Expr.Field(base, name) => {
-                return self.inner_place(scope, base, use) && self.check_field(scope, target, true, type.UNKNOWN);
+                if self.is_ident(base) {
+                    sym = self.lookup_ident(scope, base);
+                    if sym >= 0 && !self.part_left(sym, self.ident_tok(base), name) {
+                        return false;
+                    }
+                    self.via_part = true;
+                }
+                ok = self.inner_place(scope, base, use);
+                self.via_part = false;
+                return ok && self.check_field(scope, target, true, type.UNKNOWN);
             }
             ast.Expr.Index(base, index) => {
                 if !self.inner_place(scope, base, use) || !self.check_index(scope, target, base, index, true) {
@@ -5886,6 +6016,11 @@ impl Sema {
                     return self.fail_tok(name, f1("cannot assign to type '", self.text(name), "'"));
                 }
                 if !self.not_looped(sym, name) {
+                    return false;
+                }
+                via = self.via_part;
+                self.via_part = false;
+                if !via && use != PLACE_ASSIGN && !self.part_left(sym, name, -1) {
                     return false;
                 }
                 if !self.symbols[sym].is_mutable {
@@ -5935,7 +6070,18 @@ impl Sema {
 
     // the value is checked before the target, which is also the order they run in
     func check_assign(mut self, scope: int, s: int, op: token.Kind, target: int, value: int) -> bool {
-        if !self.check_place(scope, target, PLACE_ASSIGN) {
+        // p.a = v gives a moved p.a its value back, the value is checked with p.a still gone
+        part = self.direct_part(scope, target);
+        mut parts = 0;
+        if part.sym >= 0 && op == token.Kind.Equal {
+            parts = self.symbols[part.sym].moved_parts;
+            self.symbols[part.sym].moved_parts = parts & ~(1 << part.field);
+        }
+        placed = self.check_place(scope, target, PLACE_ASSIGN);
+        if part.sym >= 0 && op == token.Kind.Equal {
+            self.symbols[part.sym].moved_parts = parts;
+        }
+        if !placed {
             return false;
         }
         mut allowed = is_numeric(self.ty(target));
@@ -5955,6 +6101,9 @@ impl Sema {
         if self.is_ident(target) {
             sym = self.lookup_ident(scope, target);
             self.symbols[sym].moved = false;
+            self.symbols[sym].moved_parts = 0;
+        } else if part.sym >= 0 && op == token.Kind.Equal {
+            self.symbols[part.sym].moved_parts = self.symbols[part.sym].moved_parts & ~(1 << part.field);
         }
         return true;
     }
@@ -6049,22 +6198,15 @@ impl Sema {
 
     // checks one branch from the saved start, then ors what it moved into moved.
     // a branch that returns ends there, so what it moved does not matter afterwards
-    func check_branch(mut self, scope: int, branch: int, current: int, start: &Moves, moved: &mut Vec[bool]) -> bool {
+    func check_branch(mut self, scope: int, branch: int, current: int, start: &Moves, moved: &mut Moves) -> bool {
         self.restore_moves(start);
         if !self.check_stmt(scope, branch, current) {
             return false;
         }
-        returns = self.stmt_returns(branch);
-        for i in 0..len(start.syms) {
-            moved[i] = moved[i] || (!returns && self.symbols[start.syms[i]].moved);
+        if !self.stmt_returns(branch) {
+            self.add_moves(moved);
         }
         return true;
-    }
-
-    func finish_branches(mut self, start: &Moves, moved: &Vec[bool]) {
-        for i in 0..len(start.syms) {
-            self.symbols[start.syms[i]].moved = moved[i];
-        }
     }
 
     // 1 or 0 for owns_memory(T) and !owns_memory(T), -2 for any other condition
@@ -6101,10 +6243,7 @@ impl Sema {
             return false;
         }
         start = self.save_moves(scope);
-        mut moved: Vec[bool] = Vec.new();
-        for i in 0..len(start.syms) {
-            moved.push(false);
-        }
+        mut moved = self.no_moves(&start);
         // no else is an empty branch that moves nothing
         if !self.check_branch(scope, then, current, &start, &mut moved) {
             return false;
@@ -6114,11 +6253,10 @@ impl Sema {
                 return false;
             }
         } else {
-            for i in 0..len(start.syms) {
-                moved[i] = moved[i] || start.moved[i];
-            }
+            self.restore_moves(&start);
+            self.add_moves(&mut moved);
         }
-        self.finish_branches(&start, &moved);
+        self.restore_moves(&moved);
         return true;
     }
 
@@ -6135,7 +6273,7 @@ impl Sema {
         }
         for i in 0..len(start.syms) {
             id = start.syms[i];
-            if self.symbols[id].moved && !start.moved[i] {
+            if (self.symbols[id].moved && !start.moved[i]) || (self.symbols[id].moved_parts & ~start.parts[i]) != 0 {
                 self.fail_stmt(body, f1("'", self.text(self.symbols[id].name), "' is moved inside a loop"));
                 return self.help(String.from("the next round would find it gone, move it after the loop or give it a new value in the loop"));
             }
@@ -6465,10 +6603,7 @@ impl Sema {
             lent.loose = true;
         }
         moves = self.save_moves(scope);
-        mut moved: Vec[bool] = Vec.new();
-        for i in 0..len(moves.syms) {
-            moved.push(false);
-        }
+        mut moved = self.no_moves(&moves);
         variant_count = len(self.types.infos[self.at(t)].variant_names);
         mut covered: Vec[bool] = Vec.new();
         for i in 0..variant_count {
@@ -6494,12 +6629,11 @@ impl Sema {
             if !ok {
                 return false;
             }
-            returns = self.stmt_returns(self.tree.arms[arm].body);
-            for k in 0..len(moves.syms) {
-                moved[k] = moved[k] || (!returns && self.symbols[moves.syms[k]].moved);
+            if !self.stmt_returns(self.tree.arms[arm].body) {
+                self.add_moves(&mut moved);
             }
         }
-        self.finish_branches(&moves, &moved);
+        self.restore_moves(&moved);
 
         if !has_wildcard {
             for v in 0..variant_count {

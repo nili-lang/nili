@@ -3493,32 +3493,19 @@ impl Lowerer {
     }
 
     // moving a field out takes the whole variable: its other owned fields go now and the variable is not dropped later
+    // the field goes and an empty value is left in its place, which the variable drops as nothing.
+    // sema keeps the field from being used until it gets a new value
     func lower_field_move(mut self, e: int) -> ir.Operand {
-        value = self.read_place(e);
-        mut part = e;
-        while self.is_field(part) {
-            base = self.field_base(part);
-            bt = self.ty(base);
-            a = self.at(bt);
-            index = self.field_index(bt, self.field_name(part));
-            for k in 0..len(self.s.types.infos[a].field_types) {
-                ft = self.s.types.infos[a].field_types[k];
-                if k == index || !self.owned(ft) {
-                    continue;
-                }
-                p = self.ptr(ft);
-                place = self.lower_place(base);
-                step = self.temp(p);
-                self.op2(ir.Op.Field, step, place, ir.int_operand(type.INT, uint(k)));
-                self.drop_at(step);
-            }
-            part = base;
-        }
-        b = self.find_var(part);
-        if b.owned {
-            self.store(b.flag, ir.bool_operand(false));
-        }
-        return value;
+        place = self.lower_place(e);
+        mut read = ir.instr(ir.Op.Read);
+        read.a = place;
+        read.dst = self.temp(self.ty(e));
+        self.emit(read);
+        mut write = ir.instr(ir.Op.Write);
+        write.a = place;
+        write.b = ir.zero(self.ty(e));
+        self.emit(write);
+        return read.dst;
     }
 
     // x? goes on with what is inside a Some or Ok, and returns a None or an Err with its error moved over

@@ -1,0 +1,13 @@
+// a moved field stays gone on the path that moved it
+struct P {
+    a: String,
+}
+
+func main() {
+    p = P { a: String.from("x") };
+    if len(p.a) > 0 {
+        a = p.a;
+        print(a);
+    }
+    print(p.a);
+}

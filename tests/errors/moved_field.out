@@ -1,0 +1,5 @@
+tests/errors/moved_field.nili:12:11: error: use of moved value 'p.a'
+ 12 |     print(p.a);
+    |           ^
+    = help: it was moved away before, give p.a a new value first
+exit 1

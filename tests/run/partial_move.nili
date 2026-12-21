@@ -1,0 +1,51 @@
+// moving a field out leaves the others usable, the field gets a new value before it is used again
+struct Inner {
+    s: String,
+    n: int,
+}
+
+struct P {
+    a: String,
+    b: Vec[String],
+    c: Inner,
+    d: Box[int],
+}
+
+func make() -> P {
+    return P { a: String.from("a"), b: Vec.from([String.from("b")]), c: Inner { s: String.from("c"), n: 1 }, d: box(4) };
+}
+
+func use(s: String) -> int {
+    return len(s);
+}
+
+func main() {
+    mut total = 0;
+    for i in 0..4 {
+        mut p = make();
+        a = p.a;
+        b = p.b;
+        total += len(a) + len(b) + p.c.n + *p.d;
+        s = p.c.s;
+        total += len(s);
+        p.a = String.from("again");
+        total += len(p.a);
+        if i % 2 == 0 {
+            x = p.a;
+            total += len(x);
+            p.a = String.from("z");
+        }
+        p.b = Vec.new();
+        p.c = Inner { s: String.from("c2"), n: 2 };
+        print_if(i, &p);
+        q = make();
+        total += use(q.a);
+    }
+    print(total);
+}
+
+func print_if(i: int, p: &P) {
+    if i == 0 {
+        print(p.a, p.d);
+    }
+}

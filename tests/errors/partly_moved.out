@@ -1,0 +1,5 @@
+tests/errors/partly_moved.nili:13:10: error: 'p' is partly moved
+ 13 |     keep(p);
+    |          ^
+    = help: p.a moved out, give each a new value to use the whole again
+exit 1
