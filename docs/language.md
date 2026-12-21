@@ -722,8 +722,10 @@ and kept in `$XDG_CACHE_HOME/nili` (or `~/.cache/nili`, and `%LOCALAPPDATA%` on 
 `nili run` only link it.
 
 `-g` adds DWARF debug info, so gdb and lldb can stop at a line of the nili source, step through it, show a
-backtrace with file and line, and print the number, `bool` and `char` variables of a function. Strings, structs
-and the rest can't be printed yet. Use it with `-O0`, at `-O2` lines and variables get optimized away. Functions
+backtrace with file and line, and print the variables of a function. A struct shows its fields, an enum its `tag`
+and the values of every variant side by side (`Rect.0`, `Rect.1`), arrays their items. `String`, `str` and `Vec`
+show `ptr`, `len` and `cap`: `print *s.ptr@s.len` gives the text or the items. Maps, func values and an `Option` of
+a box show nothing yet. Use it with `-O0`, at `-O2` lines and variables get optimized away. Functions
 are named `nili.name` in the debugger, `break app.nili:12` works too. On macOS the object file stays next to the
 program as `app.o`, lldb reads the debug info from there.
 
