@@ -2,15 +2,16 @@
 # the nili compiler is written in nili, so building it takes a nili that already runs. this fetches the released
 # one named here into build/boot and checks its sha256.
 # a newer release goes here once the compiler's own source wants something only that one can do
-version=0.3.0
+version=0.5.0
 name=nili-v$version
 case "$(uname -s)-$(uname -m)" in
-    Linux-x86_64) base=$name-linux-x86_64; file=$base.tar.gz; sum=d1ecc3c91ed4a6e158a1d31e798cede6302000cb333c1c3166e76cbd6b52232f ;;
-    Darwin-arm64) base=$name-macos-arm64; file=$base.tar.gz; sum=ff4362f88dddb5aae2355682218fc8bbf5c38b0bfdd2370e78850de4490969f4 ;;
-    *_NT-*-x86_64) base=$name-windows-x86_64; file=$base.zip; sum=5996302820ed4483d3a9e61e743ae9311370c71cb86cbb443d292a783354d188 ;;
+    Linux-x86_64) base=$name-linux-x86_64; file=$base.tar.gz; sum=c34815fe7a6ce40c420e0b707a92bbae4a871cc00cd1f5355a26e8210a82c519 ;;
+    Darwin-arm64) base=$name-macos-arm64; file=$base.tar.gz; sum=01d747886a6f0fb7154f1e1fb277cadbf4936d5184b04c574f09ac65154b32f2 ;;
+    *_NT-*-x86_64) base=$name-windows-x86_64; file=$base.zip; sum=6dc809b362fa29edee898b9e346c5e03bfade32a4aa60570030470777a6a041b ;;
     *)
-        echo "there is no nili $version release for this system to start from. build one from the v$version tag, which" >&2
-        echo "still has a compiler in c, and pass it: make NILI=/path/to/nili" >&2
+        echo "there is no nili $version release for this system to start from. build one from the v0.3.0 tag, which" >&2
+        echo "still has a compiler in c, build each tag after it with the one before up to v$version, and pass it:" >&2
+        echo "make NILI=/path/to/nili" >&2
         exit 1 ;;
 esac
 
