@@ -1,0 +1,4 @@
+tests/errors/parse_cut_func_value.nili:2:19: error: expected '}' after block
+ 2 | (func(x: t) -> t {
+   |                   ^
+exit 1

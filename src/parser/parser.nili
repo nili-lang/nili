@@ -21,10 +21,12 @@ pub struct Parser {
     bad: int,
     // every failure, the first is what parse returns
     fails: Vec[Fail],
+    // the last token of the file, eof or the bad token the lexer stopped at
+    end: int,
 }
 
 pub func new() -> Parser {
-    return Parser { tree: ast.new_tree(), file: -1, pos: 0, no_struct: false, bad: -1, fails: Vec.new() };
+    return Parser { tree: ast.new_tree(), file: -1, pos: 0, no_struct: false, bad: -1, fails: Vec.new(), end: 0 };
 }
 
 func is_type_token(kind: token.Kind) -> bool {
@@ -1583,9 +1585,13 @@ impl Parser {
                     }
                     self.fails.push(f);
                     self.advance();
-                    while !self.check(token.Kind.Eof) && !self.check(token.Kind.Error) &&
+                    while self.pos < self.end &&
                           (self.tree.toks[self.pos].column != 1 || self.check(token.Kind.RightBrace)) {
                         self.advance();
+                    }
+                    // a func value adds its name after the end, a failure in one can leave the parser there
+                    if self.pos > self.end {
+                        self.pos = self.end;
                     }
                 }
             }
@@ -1625,6 +1631,7 @@ impl Parser {
         self.bad = -1;
         self.no_struct = false;
         self.read_tokens();
+        self.end = len(self.tree.toks) - 1;
         if self.cur() == token.Kind.Error {
             self.bad = self.pos;
         }

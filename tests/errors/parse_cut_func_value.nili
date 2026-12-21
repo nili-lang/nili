@@ -1,0 +1,2 @@
+// a func value cut off at the end of the file used to leave the parser past its end, where it never stopped
+(func(x: t) -> t {
