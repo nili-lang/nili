@@ -1,1 +1,1 @@
-func f() { s = to_string([1]); }
+struct P { p: *u8 } func f(x: P) { s = to_string(x); print(s); }

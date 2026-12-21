@@ -1,1 +1,2 @@
-print([1, 2]);
+// a raw pointer has no text
+func f(p: *u8) { print([p]); }

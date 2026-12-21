@@ -1,3 +1,0 @@
-// printing a struct needs impl Show
-struct P { x: int }
-func main() { print(P { x: 1 }); }

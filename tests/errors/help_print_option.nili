@@ -1,4 +1,0 @@
-func main() -> int {
-    print(parse_float("1.5"));
-    return 0;
-}

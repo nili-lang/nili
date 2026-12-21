@@ -1,0 +1,9 @@
+P { x: 1, name: "a", tags: ["x"] }
+[1, 2, 3] Empty {}
+Rect(1, 2.5) Empty
+Node(Leaf(1), Node(Leaf(2), Leaf(3)))
+[named 1, named 2]
+got Some(4) and ["x"]
+{"k": 7} Pair { a: 'c', b: [true, false] }
+P { x: 1, name: "a", tags: ["x"] }
+exit 0

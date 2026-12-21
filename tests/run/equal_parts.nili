@@ -1,0 +1,33 @@
+// == compares enums with values, lists, boxes and structs that hold them, a tree through its boxes
+enum Shape {
+    Square(int),
+    Rect(int, String),
+    Empty,
+}
+
+enum Tree {
+    Leaf(int),
+    Node(Box[Tree], Box[Tree]),
+}
+
+struct Doc {
+    title: String,
+    pages: Vec[int],
+    kids: Vec[Doc],
+}
+
+func main() {
+    print(Shape.Rect(1, String.from("a")) == Shape.Rect(1, String.from("a")));
+    print(Shape.Rect(1, String.from("a")) == Shape.Rect(1, String.from("b")));
+    print(Shape.Square(2) != Shape.Empty, Shape.Empty == Shape.Empty);
+    a = Tree.Node(box(Tree.Leaf(1)), box(Tree.Node(box(Tree.Leaf(2)), box(Tree.Leaf(3)))));
+    b = Tree.Node(box(Tree.Leaf(1)), box(Tree.Node(box(Tree.Leaf(2)), box(Tree.Leaf(3)))));
+    c = Tree.Node(box(Tree.Leaf(1)), box(Tree.Leaf(2)));
+    print(a == b, a == c);
+    print(Vec.from([1, 2]) == Vec.from([1, 2]), Vec.from([1, 2]) == Vec.from([1, 2, 3]));
+    d1 = Doc { title: String.from("x"), pages: Vec.from([1]), kids: Vec.new() };
+    d2 = Doc { title: String.from("x"), pages: Vec.from([1]), kids: Vec.new() };
+    print(d1 == d2);
+    o: Option[String] = Some(String.from("q"));
+    print(o == Some(String.from("q")), box(3) == box(3));
+}

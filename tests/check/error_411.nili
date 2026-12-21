@@ -1,1 +1,1 @@
-enum S { A(int), B } func f(s: S) -> bool { return s == S.B; }
+enum S { A(Map[int, int]), B } func f(s: S) -> bool { return s == S.B; }

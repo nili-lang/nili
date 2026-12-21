@@ -1,5 +1,0 @@
-tests/errors/trait_print.nili:3:21: error: cannot print P
- 3 | func main() { print(P { x: 1 }); }
-   |                     ^
-   = help: add impl Show for P { func show(&self) -> String { ... } }
-exit 1

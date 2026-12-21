@@ -1,0 +1,53 @@
+// print, f strings and to_string show structs, enums, lists, arrays, maps and boxes without an impl Show
+struct P {
+    x: int,
+    name: String,
+    tags: Vec[String],
+}
+
+struct Empty {}
+
+enum Shape {
+    Square(int),
+    Rect(int, float),
+    Empty,
+}
+
+enum Tree {
+    Leaf(int),
+    Node(Box[Tree], Box[Tree]),
+}
+
+struct Named {
+    n: int,
+}
+
+impl Show for Named {
+    func show(&self) -> String {
+        return f"named {self.n}";
+    }
+}
+
+struct Pair[A, B] {
+    a: A,
+    b: B,
+}
+
+func main() {
+    mut tags: Vec[String] = Vec.new();
+    tags.push(String.from("x"));
+    a = P { x: 1, name: String.from("a"), tags: tags };
+    print(a);
+    print([1, 2, 3], Empty {});
+    print(Shape.Rect(1, 2.5), Shape.Empty);
+    t = Tree.Node(box(Tree.Leaf(1)), box(Tree.Node(box(Tree.Leaf(2)), box(Tree.Leaf(3)))));
+    print(t);
+    v = Vec.from([Named { n: 1 }, Named { n: 2 }]);
+    print(v);
+    o: Option[int] = Some(4);
+    print(f"got {o} and {a.tags}");
+    mut m: Map[String, int] = Map.new();
+    m.insert(String.from("k"), 7);
+    print(m, to_string(Pair { a: 'c', b: [true, false] }));
+    print(&a);
+}

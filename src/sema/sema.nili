@@ -342,6 +342,8 @@ pub struct Sema {
     errors: Vec[Error],
     // unused variables, needless mut and unreachable code, they never stop a build
     warnings: Vec[Error],
+    // the show method of each struct or enum with impl Show that a printed value holds, by type
+    show_methods: Map[int, int],
     had_error: bool,
     // the last error made a new entry in errors, so a help can go with it
     recorded: bool,
@@ -429,6 +431,7 @@ pub func new(tree: ast.Tree) -> Sema {
         types: type.new_types(),
         errors: Vec.new(),
         warnings: Vec.new(),
+        show_methods: Map.new(),
         had_error: false,
         recorded: false,
         module: 0,
@@ -2468,7 +2471,7 @@ impl Sema {
             }
             t = self.ty(part);
             if t != type.STR && t != type.STRING && !is_numeric(t) && t != type.BOOL && t != type.CHAR {
-                self.fail_expr(part, f1("an f string takes numbers, bool, char and text, not ", self.tname(t), ""));
+                self.fail_expr(part, f1("an f string can't show ", self.tname(t), ""));
                 k = self.kind(t);
                 if k == type.Kind.Struct || k == type.Kind.Enum {
                     return self.show_help(t);
@@ -2822,6 +2825,12 @@ impl Sema {
     // == works on what holds only such values all the way down: structs and arrays compare item by item.
     // shortcut: Vec, Map, Box and enums with values compare by hand still
     func equatable(&self, t: int) -> bool {
+        mut seen: Vec[int] = Vec.new();
+        return self.equatable_in(t, &mut seen);
+    }
+
+    // seen holds the types on the way down, a type that holds itself through a box or a Vec is fine
+    func equatable_in(&self, t: int, seen: &mut Vec[int]) -> bool {
         if t == type.VOID || t == type.FUNC || t == type.UNKNOWN {
             return false;
         }
@@ -2829,19 +2838,20 @@ impl Sema {
         if k == type.Kind.Basic || k == type.Kind.Ptr || k == type.Kind.Func {
             return true;
         }
-        if k == type.Kind.Enum {
-            return self.types.field_count(t) == 0;
+        if k == type.Kind.Array || k == type.Kind.Vec || k == type.Kind.Box {
+            return self.equatable_in(self.elem(t), seen);
         }
-        if k == type.Kind.Array {
-            return self.equatable(self.elem(t));
-        }
-        if k == type.Kind.Struct {
-            for i in 0..self.types.field_count(t) {
-                if !self.equatable(self.types.field_type(t, i)) {
-                    return false;
-                }
+        if k == type.Kind.Struct || k == type.Kind.Enum {
+            if seen.contains(t) {
+                return true;
             }
-            return true;
+            seen.push(t);
+            mut ok = true;
+            for i in 0..self.types.field_count(t) {
+                ok = ok && self.equatable_in(self.types.field_type(t, i), seen);
+            }
+            seen.pop();
+            return ok;
         }
         return false;
     }
@@ -3286,6 +3296,7 @@ impl Sema {
             if !self.unchecked(callee, "as_ptr") {
                 return false;
             }
+            self.written_through(scope, base);
             self.notes[call].ty = self.types.ptr(elem);
         }
         self.notes[callee].ty = type.FUNC;
@@ -3748,6 +3759,14 @@ impl Sema {
             _ => {
                 return -1;
             }
+        }
+    }
+
+    // a raw pointer to the place may be written through, so its variable counts as changed and its mut is needed
+    func written_through(mut self, scope: int, place: int) {
+        sym = self.root_sym(scope, place);
+        if sym >= 0 {
+            self.symbols[sym].changed = true;
         }
     }
 
@@ -5455,6 +5474,7 @@ impl Sema {
         if !placeable {
             return self.fail_expr(place, String.from("ptr_to needs a variable or a part of one"));
         }
+        self.written_through(scope, place);
         if !self.check_expr(scope, place, type.UNKNOWN) {
             return false;
         }
@@ -8088,21 +8108,54 @@ impl Sema {
         return true;
     }
 
+    // print shows everything but raw pointers and funcs, so a type gets here by holding one of those
     func show_help(mut self, t: int) -> bool {
-        if self.generic_of(t) == type.Generic.Option {
-            return self.help(String.from("match it, or print x.unwrap_or(...)"));
-        }
-        if self.generic_of(t) == type.Generic.Result {
-            return self.help(String.from("match it, and print the value or the error"));
-        }
         k = self.kind(t);
-        if k == type.Kind.Vec {
-            return self.help(String.from("print the items one at a time in a for loop"));
+        if k != type.Kind.Struct && k != type.Kind.Enum {
+            return self.help(String.from("it holds a raw pointer or a func, which have no text, show the other parts"));
         }
         if k == type.Kind.Struct || k == type.Kind.Enum {
             return self.help(f1("add impl Show for ", self.tname(t), " { func show(&self) -> String { ... } }"));
         }
         return false;
+    }
+
+    // whether print can show t: basic values, and structs, enums, arrays, lists, maps and boxes of them. a struct or
+    // enum with its own Show is shown by it, the method is kept in show_methods. seen holds the types on the way
+    // down, a type that holds itself through a box is fine
+    func showable(mut self, t: int, e: int, seen: &mut Vec[int]) -> bool {
+        k = self.kind(t);
+        if k == type.Kind.Basic {
+            return t != type.VOID && t != type.FUNC && t != type.UNKNOWN;
+        }
+        if seen.contains(t) || self.show_methods.contains(t) {
+            return true;
+        }
+        if (k == type.Kind.Struct || k == type.Kind.Enum) && self.has_impl(t, "Show") {
+            m = self.find_method_for(t, self.add_tok(token.Kind.Identifier, "show", 0, 0));
+            if m < 0 {
+                return false;
+            }
+            self.show_methods.insert(t, self.symbols[m].decl);
+            self.calls(self.symbols[m].decl, e);
+            return true;
+        }
+        seen.push(t);
+        mut ok = true;
+        if k == type.Kind.Struct || k == type.Kind.Enum {
+            for ft in self.types.infos[self.at(t)].field_types.clone() {
+                ok = ok && self.showable(ft, e, seen);
+            }
+        } else if k == type.Kind.Map {
+            ok = self.showable(self.types.infos[self.at(t)].key, e, seen) && self.showable(self.elem(t), e, seen);
+        } else if k == type.Kind.Array || k == type.Kind.Slice || k == type.Kind.Vec || k == type.Kind.Box ||
+                  k == type.Kind.Ref {
+            ok = self.showable(self.elem(t), e, seen);
+        } else {
+            ok = false;
+        }
+        seen.pop();
+        return ok;
     }
 
     // arg's node moves down one, and arg becomes Show of it. checking undoes it when the type has no Show
@@ -8121,6 +8174,13 @@ impl Sema {
         }
         k = self.kind(t);
         if (k != type.Kind.Struct && k != type.Kind.Enum) || !self.has_impl(t, "Show") {
+            // the parts are shown one by one, the compiler writes the show for it
+            mut seen: Vec[int] = Vec.new();
+            if k != type.Kind.Basic && self.showable(t, e, &mut seen) {
+                self.notes[e].ty = type.STRING;
+                self.notes[e].target = -1;
+                return true;
+            }
             self.tree.exprs[e] = self.tree.exprs[value];
             self.notes[e] = self.notes[value];
             return true;
@@ -8435,7 +8495,7 @@ impl Sema {
 
     // once per place, a generic function is checked once for every set of types. never in std
     func warn(mut self, t: int, message: String, help: String) {
-        if is_std_path(&self.tree.files[self.module].path) {
+        if is_std_path(&self.tree.files[self.module].path) || self.tree.files[self.module].path.starts_with("<") {
             return;
         }
         line = self.tree.toks[t].line;

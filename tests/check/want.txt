@@ -842,9 +842,10 @@ exit 1
 == tests/check/error_231.nili
 exit 0
 == tests/check/error_232.nili
-tests/check/error_232.nili:1:7: error: cannot print [int; 2]
- 1 | print([1, 2]);
-   |       ^
+tests/check/error_232.nili:2:24: error: cannot print [*u8; 1]
+ 2 | func f(p: *u8) { print([p]); }
+   |                        ^
+   = help: it holds a raw pointer or a func, which have no text, show the other parts
 exit 1
 == tests/check/error_233.nili
 tests/check/error_233.nili:1:9: error: len needs an array, slice, Vec, Map or string, found int
@@ -977,9 +978,9 @@ exit 1
 == tests/check/error_266.nili
 exit 0
 == tests/check/error_267.nili
-tests/check/error_267.nili:2:27: error: cannot print P
- 2 | struct P { x: int } print(P { x: 1 });
-   |                           ^
+tests/check/error_267.nili:2:42: error: cannot print P
+ 2 | struct P { p: *u8 } func f(x: P) { print(x); }
+   |                                          ^
    = help: add impl Show for P { func show(&self) -> String { ... } }
 exit 1
 == tests/check/error_268.nili
@@ -1132,9 +1133,9 @@ tests/check/error_308.nili:1:23: error: cannot box a void value
    |                       ^
 exit 1
 == tests/check/error_309.nili
-tests/check/error_309.nili:1:19: error: operator not supported for Box[int]
- 1 | b = box(1); c = b == b;
-   |                   ^
+tests/check/error_309.nili:1:45: error: operator not supported for Map[int, int]
+ 1 | func f(m: Map[int, int]) -> bool { return m == m; }
+   |                                             ^
 exit 1
 == tests/check/error_310.nili
 tests/check/error_310.nili:1:99: error: use of moved value 'p'
@@ -1514,9 +1515,9 @@ tests/check/error_409.nili:1:20: error: no method 'push' in str
    = help: did you mean 'push'?
 exit 1
 == tests/check/error_411.nili
-tests/check/error_411.nili:1:54: error: operator not supported for S
- 1 | enum S { A(int), B } func f(s: S) -> bool { return s == S.B; }
-   |                                                      ^
+tests/check/error_411.nili:1:64: error: operator not supported for S
+ 1 | enum S { A(Map[int, int]), B } func f(s: S) -> bool { return s == S.B; }
+   |                                                                ^
 exit 1
 == tests/check/error_413.nili
 tests/check/error_413.nili:1:60: error: expected *u8, found *int
@@ -1655,9 +1656,10 @@ tests/check/error_448.nili:1:8: error: expected 2 arguments, got 1
    |        ^
 exit 1
 == tests/check/error_451.nili
-tests/check/error_451.nili:1:26: error: cannot turn [int; 1] into a string
- 1 | func f() { s = to_string([1]); }
-   |                          ^
+tests/check/error_451.nili:1:50: error: cannot turn P into a string
+ 1 | struct P { p: *u8 } func f(x: P) { s = to_string(x); print(s); }
+   |                                                  ^
+   = help: add impl Show for P { func show(&self) -> String { ... } }
 exit 1
 == tests/check/error_452.nili
 tests/check/error_452.nili:1:25: error: expected 1 arguments, got 0
@@ -1726,9 +1728,9 @@ exit 0
 == tests/check/error_475.nili
 exit 0
 == tests/check/error_476.nili
-tests/check/error_476.nili:1:27: error: cannot print P
- 1 | struct P { x: int } print(P { x: 1 });
-   |                           ^
+tests/check/error_476.nili:1:43: error: an f string can't show P
+ 1 | struct P { p: *u8 } func f(x: P) { s = f"{x}"; print(s); }
+   |                                           ^
    = help: add impl Show for P { func show(&self) -> String { ... } }
 exit 1
 == tests/check/error_477.nili

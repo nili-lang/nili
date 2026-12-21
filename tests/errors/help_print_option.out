@@ -1,5 +1,0 @@
-tests/errors/help_print_option.nili:2:22: error: cannot print Option[float]
- 2 |     print(parse_float("1.5"));
-   |                      ^
-   = help: match it, or print x.unwrap_or(...)
-exit 1

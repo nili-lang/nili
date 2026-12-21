@@ -1,1 +1,1 @@
-b = box(1); c = b == b;
+func f(m: Map[int, int]) -> bool { return m == m; }

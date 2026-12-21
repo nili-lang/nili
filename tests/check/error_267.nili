@@ -1,2 +1,2 @@
-// the help names impl Show
-struct P { x: int } print(P { x: 1 });
+// the help names impl Show, the compiler can't show the pointer in it
+struct P { p: *u8 } func f(x: P) { print(x); }

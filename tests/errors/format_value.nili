@@ -1,5 +1,0 @@
-// a value an f string cannot turn into text
-func main() {
-    v: Vec[int] = Vec.new();
-    s = f"items {v}";
-}

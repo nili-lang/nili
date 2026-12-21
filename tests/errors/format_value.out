@@ -1,5 +1,0 @@
-tests/errors/format_value.nili:4:18: error: an f string takes numbers, bool, char and text, not Vec[int]
- 4 |     s = f"items {v}";
-   |                  ^
-   = help: turn it into text first, or put the parts of it you need between braces
-exit 1

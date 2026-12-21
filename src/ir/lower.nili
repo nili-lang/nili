@@ -54,6 +54,9 @@ pub struct Lowerer {
     cur: int,
     // the file of the code being lowered, its globals are the ones its plain names mean
     file: int,
+    // the show function made for a struct or enum without its own Show, by type, and the same for ==
+    show_funcs: Map[int, int],
+    eq_funcs: Map[int, int],
     // where the statement being lowered starts, for instructions with no place of their own
     stmt_line: int,
     stmt_column: int,
@@ -82,6 +85,8 @@ pub func new(s: sema.Sema) -> Lowerer {
         m: ir.new_module(),
         cur: 0,
         file: 0,
+        show_funcs: Map.new(),
+        eq_funcs: Map.new(),
         stmt_line: 0,
         stmt_column: 0,
         block: 0,
@@ -2151,6 +2156,31 @@ impl Lowerer {
 
     func equal_at(mut self, e: int, a: ir.Operand, b: ir.Operand, t: int) -> ir.Operand {
         k = self.kind(t);
+        if (k == type.Kind.Enum && self.s.types.field_count(t) > 0) || (k == type.Kind.Struct && !self.flat(t)) {
+            mut call = self.at_expr(ir.Op.Call, e);
+            call.target = self.eq_func(e, t);
+            call.dst = self.temp(type.BOOL);
+            result = call.dst;
+            mut args: Vec[ir.Operand] = Vec.new();
+            args.push(a);
+            args.push(b);
+            self.emit_args(call, &args);
+            return result;
+        }
+        if k == type.Kind.Box {
+            mut ra = ir.instr(ir.Op.Read);
+            ra.a = a;
+            ra.dst = self.temp(t);
+            self.emit(ra);
+            mut rb = ir.instr(ir.Op.Read);
+            rb.a = b;
+            rb.dst = self.temp(t);
+            self.emit(rb);
+            return self.equal_at(e, ra.dst, rb.dst, self.s.types.elem(t));
+        }
+        if k == type.Kind.Vec {
+            return self.equal_vecs(e, a, b, t);
+        }
         if k == type.Kind.Struct {
             mut all = ir.bool_operand(true);
             for i in 0..self.s.types.field_count(t) {
@@ -2221,6 +2251,518 @@ impl Lowerer {
         result = self.temp(type.BOOL);
         self.op2(ir.Op.Eq, result, ra.dst, rb.dst);
         return result;
+    }
+
+    // a value without its own Show as text: structs as Name { field: value }, enums as Variant(values), lists and
+    // arrays as [a, b], maps as {key: value}. text inside them is quoted
+    func lower_auto_show(mut self, e: int, value: int) -> ir.Operand {
+        mut t = self.ty(value);
+        is_ref = self.kind(t) == type.Kind.Ref;
+        if is_ref {
+            t = self.s.types.elem(t);
+        }
+        p = self.value_address(value);
+        out = self.hidden_slot(type.STRING);
+        self.store(out, ir.zero(type.STRING));
+        self.show_at(e, self.emit_addr(out, type.STRING), p, t, false);
+        if !is_ref {
+            self.drop_fresh_at(value, p);
+        }
+        return self.load(out, type.STRING);
+    }
+
+    func push_text(mut self, e: int, out: ir.Operand, text: str) {
+        mut args: Vec[ir.Operand] = Vec.new();
+        args.push(out);
+        args.push(self.message(text));
+        self.runtime(e, "nili_string_push", &args, type.VOID);
+    }
+
+    // pushes a String made just for this and lets it go
+    func push_owned(mut self, e: int, out: ir.Operand, text: ir.Operand) {
+        mut args: Vec[ir.Operand] = Vec.new();
+        args.push(out);
+        args.push(text);
+        self.runtime(e, "nili_string_push", &args, type.VOID);
+        slot = self.hidden_slot(type.STRING);
+        self.store(slot, text);
+        self.drop_at(self.emit_addr(slot, type.STRING));
+    }
+
+    // what is at p, of type t, pushed onto the String at out
+    func show_at(mut self, e: int, out: ir.Operand, p: ir.Operand, t: int, nested: bool) {
+        k = self.kind(t);
+        if k == type.Kind.Basic {
+            mut read = ir.instr(ir.Op.Read);
+            read.a = p;
+            read.dst = self.temp(t);
+            self.emit(read);
+            value = read.dst;
+            if t == type.STR || t == type.STRING {
+                if nested {
+                    self.push_text(e, out, "\"");
+                }
+                mut args: Vec[ir.Operand] = Vec.new();
+                args.push(out);
+                args.push(value);
+                self.runtime(e, "nili_string_push", &args, type.VOID);
+                if nested {
+                    self.push_text(e, out, "\"");
+                }
+            } else if type.is_integer(t) {
+                self.push_number(e, out, value);
+            } else {
+                if t == type.CHAR && nested {
+                    self.push_text(e, out, "'");
+                }
+                mut wide = value;
+                if wide_type(t) != t {
+                    mut widen = ir.instr(ir.Op.Convert);
+                    widen.a = value;
+                    widen.dst = self.temp(wide_type(t));
+                    self.emit(widen);
+                    wide = widen.dst;
+                }
+                mut one: Vec[ir.Operand] = Vec.new();
+                one.push(wide);
+                self.push_owned(e, out, self.runtime(e, to_string_function(wide_type(t)), &one, type.STRING));
+                if t == type.CHAR && nested {
+                    self.push_text(e, out, "'");
+                }
+            }
+            return;
+        }
+        if k == type.Kind.Struct || k == type.Kind.Enum {
+            if self.s.show_methods.contains(t) {
+                mut call = self.at_expr(ir.Op.Call, e);
+                call.target = self.ids[self.s.show_methods[t]];
+                call.dst = self.temp(type.STRING);
+                text = call.dst;
+                mut args: Vec[ir.Operand] = Vec.new();
+                args.push(p);
+                self.emit_args(call, &args);
+                self.push_owned(e, out, text);
+                return;
+            }
+            mut call = self.at_expr(ir.Op.Call, e);
+            call.target = self.show_func(e, t);
+            mut args: Vec[ir.Operand] = Vec.new();
+            args.push(p);
+            args.push(out);
+            self.emit_args(call, &args);
+            return;
+        }
+        if k == type.Kind.Box || k == type.Kind.Ref {
+            mut read = ir.instr(ir.Op.Read);
+            read.a = p;
+            read.dst = self.temp(t);
+            self.emit(read);
+            self.show_at(e, out, read.dst, self.s.types.elem(t), nested);
+            return;
+        }
+        if k == type.Kind.Map {
+            self.show_map(e, out, p, t);
+            return;
+        }
+        // an array, a Vec or a slice, item by item
+        elem = self.s.types.elem(t);
+        mut base = p;
+        mut count = ir.int_operand(type.INT, 0);
+        if k == type.Kind.Array {
+            count = ir.int_operand(type.INT, uint(self.s.types.infos[self.at(t)].length));
+        } else {
+            mut read = ir.instr(ir.Op.Read);
+            read.a = p;
+            read.dst = self.temp(t);
+            self.emit(read);
+            if k == type.Kind.Slice {
+                base = read.dst;
+            }
+            mut n = ir.instr(ir.Op.Len);
+            n.a = read.dst;
+            n.dst = self.temp(type.INT);
+            self.emit(n);
+            count = n.dst;
+        }
+        self.push_text(e, out, "[");
+        at = self.hidden_slot(type.INT);
+        self.store(at, ir.int_operand(type.INT, 0));
+        test = self.new_block();
+        body = self.new_block();
+        comma = self.new_block();
+        item = self.new_block();
+        done = self.new_block();
+        self.jmp(test);
+        self.block = test;
+        i = self.load(at, type.INT);
+        more = self.temp(type.BOOL);
+        self.op2(ir.Op.Lt, more, i, count);
+        self.br(more, body, done);
+        self.block = body;
+        first = self.temp(type.BOOL);
+        self.op2(ir.Op.Eq, first, i, ir.int_operand(type.INT, 0));
+        self.br(first, item, comma);
+        self.block = comma;
+        self.push_text(e, out, ", ");
+        self.jmp(item);
+        self.block = item;
+        mut index = self.at_expr(ir.Op.Index, e);
+        index.a = base;
+        index.b = i;
+        index.dst = self.temp(self.ptr(elem));
+        self.emit(index);
+        self.show_at(e, out, index.dst, elem, true);
+        step = self.temp(type.INT);
+        self.op2(ir.Op.Add, step, i, ir.int_operand(type.INT, 1));
+        self.store(at, step);
+        self.jmp(test);
+        self.block = done;
+        self.push_text(e, out, "]");
+    }
+
+    // {key: value, ...} in the order keys() gives
+    func show_map(mut self, e: int, out: ir.Operand, p: ir.Operand, t: int) {
+        key = self.s.types.infos[self.at(t)].key;
+        value = self.s.types.elem(t);
+        keys_type = self.s.types.vec_of(key);
+        mut keys = ir.instr(ir.Op.MapKeys);
+        keys.a = p;
+        keys.dst = self.temp(keys_type);
+        self.emit(keys);
+        keys_slot = self.hidden_slot(keys_type);
+        self.store(keys_slot, keys.dst);
+        keys_at = self.emit_addr(keys_slot, keys_type);
+        mut n = ir.instr(ir.Op.Len);
+        n.a = keys.dst;
+        n.dst = self.temp(type.INT);
+        self.emit(n);
+        self.push_text(e, out, "{");
+        at = self.hidden_slot(type.INT);
+        self.store(at, ir.int_operand(type.INT, 0));
+        test = self.new_block();
+        body = self.new_block();
+        comma = self.new_block();
+        item = self.new_block();
+        done = self.new_block();
+        self.jmp(test);
+        self.block = test;
+        i = self.load(at, type.INT);
+        more = self.temp(type.BOOL);
+        self.op2(ir.Op.Lt, more, i, n.dst);
+        self.br(more, body, done);
+        self.block = body;
+        first = self.temp(type.BOOL);
+        self.op2(ir.Op.Eq, first, i, ir.int_operand(type.INT, 0));
+        self.br(first, item, comma);
+        self.block = comma;
+        self.push_text(e, out, ", ");
+        self.jmp(item);
+        self.block = item;
+        mut index = self.at_expr(ir.Op.Index, e);
+        index.a = keys_at;
+        index.b = i;
+        index.dst = self.temp(self.ptr(key));
+        self.emit(index);
+        self.show_at(e, out, index.dst, key, true);
+        self.push_text(e, out, ": ");
+        mut read = ir.instr(ir.Op.Read);
+        read.a = index.dst;
+        read.dst = self.temp(key);
+        self.emit(read);
+        mut found = self.at_expr(ir.Op.MapAt, e);
+        found.a = p;
+        found.b = read.dst;
+        found.dst = self.temp(self.ptr(value));
+        self.emit(found);
+        self.show_at(e, out, found.dst, value, true);
+        step = self.temp(type.INT);
+        self.op2(ir.Op.Add, step, i, ir.int_operand(type.INT, 1));
+        self.store(at, step);
+        self.jmp(test);
+        self.block = done;
+        self.push_text(e, out, "}");
+        self.drop_at(keys_at);
+    }
+
+    // a function of its own for each struct and enum, so one that holds itself through a box can be shown
+    func show_func(mut self, e: int, t: int) -> int {
+        if self.show_funcs.contains(t) {
+            return self.show_funcs[t];
+        }
+        mut params: Vec[int] = Vec.new();
+        params.push(self.ptr(t));
+        params.push(self.ptr(type.STRING));
+        mut name = String.from("show.");
+        name.push(to_string(t));
+        self.m.funcs.push(ir.Function {
+            name: name,
+            is_init: false,
+            is_extern: false,
+            is_export: false,
+            return_type: type.VOID,
+            line: 0,
+            column: 0,
+            params: params,
+            slots: Vec.new(),
+            blocks: Vec.new(),
+            temp_count: 0,
+        });
+        f = len(self.m.funcs) - 1;
+        self.show_funcs.insert(t, f);
+        outer = self.cur;
+        outer_block = self.block;
+        self.cur = f;
+        self.block = self.new_block();
+        mut p = ir.operand(ir.OperandKind.Param, self.ptr(t));
+        p.index = 0;
+        mut out = ir.operand(ir.OperandKind.Param, self.ptr(type.STRING));
+        out.index = 1;
+        a = self.at(t);
+        if self.kind(t) == type.Kind.Struct {
+            self.push_text(e, out, &type_name(&self.s.types.infos[a].name));
+            count = len(self.s.types.infos[a].field_types);
+            if count == 0 {
+                self.push_text(e, out, " {}");
+            } else {
+                self.push_text(e, out, " { ");
+            }
+            for i in 0..count {
+                if i > 0 {
+                    self.push_text(e, out, ", ");
+                }
+                mut label = self.s.types.infos[a].field_names[i].clone();
+                label.push(": ");
+                self.push_text(e, out, &label);
+                ft = self.s.types.infos[a].field_types[i];
+                field = self.temp(self.ptr(ft));
+                self.op2(ir.Op.Field, field, p, ir.int_operand(type.INT, uint(i)));
+                self.show_at(e, out, field, ft, true);
+            }
+            if count > 0 {
+                self.push_text(e, out, " }");
+            }
+        } else {
+            tag_at = self.temp(self.ptr(type.INT));
+            self.op2(ir.Op.Field, tag_at, p, ir.int_operand(type.INT, 0));
+            mut read = ir.instr(ir.Op.Read);
+            read.a = tag_at;
+            read.dst = self.temp(type.INT);
+            self.emit(read);
+            tag = read.dst;
+            done = self.new_block();
+            variants = len(self.s.types.infos[a].variant_names);
+            for v in 0..variants {
+                this = self.new_block();
+                next = self.new_block();
+                same = self.temp(type.BOOL);
+                self.op2(ir.Op.Eq, same, tag, ir.int_operand(type.INT, uint(v)));
+                self.br(same, this, next);
+                self.block = this;
+                self.push_text(e, out, &self.s.types.infos[a].variant_names[v].clone());
+                size = self.s.types.infos[a].variant_sizes[v];
+                start = self.s.types.infos[a].variant_starts[v];
+                if size > 0 {
+                    self.push_text(e, out, "(");
+                }
+                for i in 0..size {
+                    if i > 0 {
+                        self.push_text(e, out, ", ");
+                    }
+                    ft = self.s.types.infos[a].field_types[start + i];
+                    field = self.temp(self.ptr(ft));
+                    self.op2(ir.Op.Field, field, p, ir.int_operand(type.INT, uint(1 + start + i)));
+                    self.show_at(e, out, field, ft, true);
+                }
+                if size > 0 {
+                    self.push_text(e, out, ")");
+                }
+                self.jmp(done);
+                self.block = next;
+            }
+            self.jmp(done);
+            self.block = done;
+        }
+        self.emit(ir.instr(ir.Op.Ret));
+        self.cur = outer;
+        self.block = outer_block;
+        return f;
+    }
+
+    // a struct of numbers, text and arrays of them compares in place, anything that may hold itself gets a function
+    func flat(&self, t: int) -> bool {
+        k = self.kind(t);
+        if k == type.Kind.Basic || k == type.Kind.Ptr || k == type.Kind.Func {
+            return true;
+        }
+        if k == type.Kind.Array {
+            return self.flat(self.s.types.elem(t));
+        }
+        if k == type.Kind.Enum {
+            return self.s.types.field_count(t) == 0;
+        }
+        if k == type.Kind.Struct {
+            for i in 0..self.s.types.field_count(t) {
+                if !self.flat(self.s.types.field_type(t, i)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    // the same length and the same items
+    func equal_vecs(mut self, e: int, a: ir.Operand, b: ir.Operand, t: int) -> ir.Operand {
+        elem = self.s.types.elem(t);
+        mut ra = ir.instr(ir.Op.Read);
+        ra.a = a;
+        ra.dst = self.temp(t);
+        self.emit(ra);
+        mut rb = ir.instr(ir.Op.Read);
+        rb.a = b;
+        rb.dst = self.temp(t);
+        self.emit(rb);
+        mut na = ir.instr(ir.Op.Len);
+        na.a = ra.dst;
+        na.dst = self.temp(type.INT);
+        self.emit(na);
+        mut nb = ir.instr(ir.Op.Len);
+        nb.a = rb.dst;
+        nb.dst = self.temp(type.INT);
+        self.emit(nb);
+        all = self.hidden_slot(type.BOOL);
+        same_length = self.temp(type.BOOL);
+        self.op2(ir.Op.Eq, same_length, na.dst, nb.dst);
+        self.store(all, same_length);
+        at = self.hidden_slot(type.INT);
+        self.store(at, ir.int_operand(type.INT, 0));
+        test = self.new_block();
+        body = self.new_block();
+        done = self.new_block();
+        self.jmp(test);
+        self.block = test;
+        i = self.load(at, type.INT);
+        more = self.temp(type.BOOL);
+        self.op2(ir.Op.Lt, more, i, na.dst);
+        go = self.temp(type.BOOL);
+        self.op2(ir.Op.And, go, more, self.load(all, type.BOOL));
+        self.br(go, body, done);
+        self.block = body;
+        mut ia = self.at_expr(ir.Op.Index, e);
+        ia.a = a;
+        ia.b = i;
+        ia.dst = self.temp(self.ptr(elem));
+        self.emit(ia);
+        mut ib = self.at_expr(ir.Op.Index, e);
+        ib.a = b;
+        ib.b = i;
+        ib.dst = self.temp(self.ptr(elem));
+        self.emit(ib);
+        self.store(all, self.equal_at(e, ia.dst, ib.dst, elem));
+        step = self.temp(type.INT);
+        self.op2(ir.Op.Add, step, i, ir.int_operand(type.INT, 1));
+        self.store(at, step);
+        self.jmp(test);
+        self.block = done;
+        return self.load(all, type.BOOL);
+    }
+
+    // eq(a, b) for a struct or an enum, made once per type
+    func eq_func(mut self, e: int, t: int) -> int {
+        if self.eq_funcs.contains(t) {
+            return self.eq_funcs[t];
+        }
+        mut params: Vec[int] = Vec.new();
+        params.push(self.ptr(t));
+        params.push(self.ptr(t));
+        mut name = String.from("eq.");
+        name.push(to_string(t));
+        self.m.funcs.push(ir.Function {
+            name: name,
+            is_init: false,
+            is_extern: false,
+            is_export: false,
+            return_type: type.BOOL,
+            line: 0,
+            column: 0,
+            params: params,
+            slots: Vec.new(),
+            blocks: Vec.new(),
+            temp_count: 0,
+        });
+        f = len(self.m.funcs) - 1;
+        self.eq_funcs.insert(t, f);
+        outer = self.cur;
+        outer_block = self.block;
+        self.cur = f;
+        self.block = self.new_block();
+        mut a = ir.operand(ir.OperandKind.Param, self.ptr(t));
+        a.index = 0;
+        mut b = ir.operand(ir.OperandKind.Param, self.ptr(t));
+        b.index = 1;
+        info = self.at(t);
+        if self.kind(t) == type.Kind.Struct {
+            mut all = ir.bool_operand(true);
+            for i in 0..self.s.types.field_count(t) {
+                ft = self.s.types.field_type(t, i);
+                fa = self.temp(self.ptr(ft));
+                self.op2(ir.Op.Field, fa, a, ir.int_operand(type.INT, uint(i)));
+                fb = self.temp(self.ptr(ft));
+                self.op2(ir.Op.Field, fb, b, ir.int_operand(type.INT, uint(i)));
+                same = self.equal_at(e, fa, fb, ft);
+                next = self.temp(type.BOOL);
+                self.op2(ir.Op.And, next, all, same);
+                all = next;
+            }
+            self.op1(ir.Op.Ret, all);
+        } else {
+            mut tag_ops: Vec[ir.Operand] = Vec.new();
+            for side in [a, b] {
+                at = self.temp(self.ptr(type.INT));
+                self.op2(ir.Op.Field, at, side, ir.int_operand(type.INT, 0));
+                mut read = ir.instr(ir.Op.Read);
+                read.a = at;
+                read.dst = self.temp(type.INT);
+                self.emit(read);
+                tag_ops.push(read.dst);
+            }
+            same_tag = self.temp(type.BOOL);
+            self.op2(ir.Op.Eq, same_tag, tag_ops[0], tag_ops[1]);
+            differ = self.new_block();
+            look = self.new_block();
+            self.br(same_tag, look, differ);
+            self.block = differ;
+            self.op1(ir.Op.Ret, ir.bool_operand(false));
+            self.block = look;
+            variants = len(self.s.types.infos[info].variant_names);
+            for v in 0..variants {
+                this = self.new_block();
+                next = self.new_block();
+                is_this = self.temp(type.BOOL);
+                self.op2(ir.Op.Eq, is_this, tag_ops[0], ir.int_operand(type.INT, uint(v)));
+                self.br(is_this, this, next);
+                self.block = this;
+                mut all = ir.bool_operand(true);
+                start = self.s.types.infos[info].variant_starts[v];
+                for i in 0..self.s.types.infos[info].variant_sizes[v] {
+                    ft = self.s.types.infos[info].field_types[start + i];
+                    fa = self.temp(self.ptr(ft));
+                    self.op2(ir.Op.Field, fa, a, ir.int_operand(type.INT, uint(1 + start + i)));
+                    fb = self.temp(self.ptr(ft));
+                    self.op2(ir.Op.Field, fb, b, ir.int_operand(type.INT, uint(1 + start + i)));
+                    same = self.equal_at(e, fa, fb, ft);
+                    both = self.temp(type.BOOL);
+                    self.op2(ir.Op.And, both, all, same);
+                    all = both;
+                }
+                self.op1(ir.Op.Ret, all);
+                self.block = next;
+            }
+            self.op1(ir.Op.Ret, ir.bool_operand(true));
+        }
+        self.cur = outer;
+        self.block = outer_block;
+        return f;
     }
 
     // a left out start is 0 and a left out end is the length
@@ -2404,7 +2946,8 @@ impl Lowerer {
                 }
                 lk = self.kind(self.ty(left));
                 if (op == token.Kind.EqualEqual || op == token.Kind.BangEqual) &&
-                   (lk == type.Kind.Struct || lk == type.Kind.Array) {
+                   (lk == type.Kind.Struct || lk == type.Kind.Array || lk == type.Kind.Vec || lk == type.Kind.Box ||
+                    (lk == type.Kind.Enum && self.s.types.field_count(self.ty(left)) > 0)) {
                     return self.lower_equal_parts(op == token.Kind.EqualEqual, e, left, right);
                 }
                 a = self.lower_expr(left);
@@ -2433,6 +2976,9 @@ impl Lowerer {
                 return self.lower_expr(value);
             }
             ast.Expr.Show(value) => {
+                if self.s.notes[e].target < 0 {
+                    return self.lower_auto_show(e, value);
+                }
                 mut args: Vec[ir.Operand] = Vec.new();
                 args.push(self.value_address(value));
                 return self.trait_call(e, &args, value, -1);
@@ -3441,5 +3987,17 @@ impl Lowerer {
         mut printer = ir.Printer { out: String.new() };
         printer.module(&self.m, &self.s.types);
         return printer.out;
+    }
+}
+
+// Pair[int, String] is shown as Pair, like it is written
+func type_name(name: &String) -> String {
+    match name.find("[") {
+        Some(at) => {
+            return name.slice(0, at);
+        }
+        None => {
+            return name.clone();
+        }
     }
 }
