@@ -24,6 +24,13 @@ struct Binding {
     change: int,
 }
 
+// an owned value made for an expression whose later part may return with ?, kept where that return drops it
+struct Held {
+    slot: ir.SlotRef,
+    flag: ir.SlotRef,
+    at: int,
+}
+
 // an item an undo keeps: the index or the address it has, the copy, and whether it was reached
 struct Site {
     undo: int,
@@ -697,6 +704,56 @@ impl Lowerer {
         if self.is_fresh(e) {
             self.drop_at(ptr);
         }
+    }
+
+    // whether a ? comes in the items after i, which may return before the rest is made
+    func try_after(&self, items: &Vec[int], i: int) -> bool {
+        for k in (i + 1)..len(items) {
+            if self.s.notes[items[k]].has_try {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // a value made fresh or moved for args[at] waits in a binding, so a ? that returns later drops it
+    func hold(mut self, item: int, args: &Vec[ir.Operand], at: int, held: &mut Vec[Held]) {
+        value = args[at];
+        if !self.owned(value.ty) || value.ty != self.ty(item) || !(self.is_fresh(item) || self.s.notes[item].is_move) {
+            return;
+        }
+        slot = self.hidden_slot(value.ty);
+        self.store(slot, value);
+        flag = self.clear_flag();
+        self.store(flag, ir.bool_operand(true));
+        mut b = no_binding();
+        b.slot = slot;
+        b.owned = true;
+        b.flag = flag;
+        self.bindings.push(b);
+        held.push(Held { slot: slot, flag: flag, at: at });
+    }
+
+    // the rest was made, so what hold kept goes on to its use
+    func give_back(mut self, held: &Vec[Held], args: &mut Vec[ir.Operand]) {
+        for h in held {
+            args[h.at] = self.load(h.slot, args[h.at].ty);
+            self.store(h.flag, ir.bool_operand(false));
+        }
+    }
+
+    // the items in order, see hold
+    func lower_items(mut self, items: &Vec[int]) -> Vec[ir.Operand] {
+        mut args: Vec[ir.Operand] = Vec.new();
+        mut held: Vec[Held] = Vec.new();
+        for i in 0..len(items) {
+            args.push(self.lower_expr(items[i]));
+            if self.try_after(items, i) {
+                self.hold(items[i], &args, i, &mut held);
+            }
+        }
+        self.give_back(&held, &mut args);
+        return args;
     }
 
     // drops the value in a binding if its flag says it is still there
@@ -1496,9 +1553,24 @@ impl Lowerer {
                 return ir.none();
             }
         }
+        mut items: Vec[int] = Vec.new();
+        if has_self {
+            items.push(self.field_base(callee));
+        }
+        for i in 0..count {
+            items.push(self.call_arg(e, i));
+        }
+        mut held: Vec[Held] = Vec.new();
+        if has_self && self.try_after(&items, 0) {
+            self.hold(items[0], &args, 0, &mut held);
+        }
         for i in 0..count {
             args.push(self.lower_expr(self.call_arg(e, i)));
+            if self.try_after(&items, len(args) - 1) {
+                self.hold(items[len(args) - 1], &args, len(args) - 1, &mut held);
+            }
         }
+        self.give_back(&held, &mut args);
 
         // the runtime turns 64 bit numbers into text, smaller ones are widened first
         if len(args) > 0 && target < 0 && self.is_ident(callee) && self.named(self.ident_name(callee), "to_string") &&
@@ -1712,6 +1784,17 @@ impl Lowerer {
     func lower_format(mut self, e: int, start: int, count: int) -> ir.Operand {
         out = self.hidden_slot(type.STRING);
         self.store(out, ir.zero(type.STRING));
+        // a ? in a part may return before the text is done, which drops it through this binding
+        mut out_flag = ir.SlotRef { index: -1, is_global: false };
+        if self.s.notes[e].has_try {
+            out_flag = self.clear_flag();
+            self.store(out_flag, ir.bool_operand(true));
+            mut b = no_binding();
+            b.slot = out;
+            b.owned = true;
+            b.flag = out_flag;
+            self.bindings.push(b);
+        }
         for i in 0..count {
             mut part = self.s.tree.lists[start + i];
             mut has_spec = false;
@@ -1797,6 +1880,9 @@ impl Lowerer {
             } else {
                 self.drop_fresh(part, value);
             }
+        }
+        if out_flag.index >= 0 {
+            self.store(out_flag, ir.bool_operand(false));
         }
         return self.load(out, type.STRING);
     }
@@ -2800,8 +2886,13 @@ impl Lowerer {
             args.push(ir.zero(self.s.types.infos[a].field_types[i]));
         }
         first = 1 + self.s.types.infos[a].variant_starts[variant];
+        mut items: Vec[int] = Vec.new();
         for i in 0..self.s.types.infos[a].variant_sizes[variant] {
-            args[first + i] = self.lower_expr(self.list(start + i));
+            items.push(self.list(start + i));
+        }
+        values = self.lower_items(&items);
+        for i in 0..len(values) {
+            args[first + i] = values[i];
         }
         mut i = ir.instr(ir.Op.Struct);
         i.dst = self.temp(t);
@@ -2815,10 +2906,13 @@ impl Lowerer {
         for i in 0..count {
             args.push(ir.none());
         }
+        mut items: Vec[int] = Vec.new();
         for i in 0..count {
-            name = self.list(start + 2 * i);
-            value = self.list(start + 2 * i + 1);
-            args[self.field_index(self.ty(e), name)] = self.lower_expr(value);
+            items.push(self.list(start + 2 * i + 1));
+        }
+        values = self.lower_items(&items);
+        for i in 0..count {
+            args[self.field_index(self.ty(e), self.list(start + 2 * i))] = values[i];
         }
         mut i = ir.instr(ir.Op.Struct);
         i.dst = self.temp(self.ty(e));
@@ -2827,10 +2921,11 @@ impl Lowerer {
     }
 
     func lower_array(mut self, e: int, start: int, count: int) -> ir.Operand {
-        mut args: Vec[ir.Operand] = Vec.new();
+        mut items: Vec[int] = Vec.new();
         for i in 0..count {
-            args.push(self.lower_expr(self.list(start + i)));
+            items.push(self.list(start + i));
         }
+        args = self.lower_items(&items);
         mut i = ir.instr(ir.Op.Array);
         i.dst = self.temp(self.ty(e));
         self.emit_args(i, &args);

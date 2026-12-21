@@ -191,6 +191,8 @@ pub struct Note {
     sym: int,
     // a call that changes what it is called on
     changes_self: bool,
+    // a ? somewhere inside, which may return before the expression is done
+    has_try: bool,
 }
 
 pub enum Helper {
@@ -215,7 +217,7 @@ func is_anonymous(name: &String) -> bool {
 func note() -> Note {
     return Note { ty: type.UNKNOWN, module_tok: -1, module_index: -1, is_variant: false, is_move: false, builtin_len: false,
                   lends: false, target: -1, resolved: type.UNKNOWN, helper: Helper.NoHelper, variant: 0, to_slice: false,
-                  packed: false, lambda: -1, sym: -1, changes_self: false };
+                  packed: false, lambda: -1, sym: -1, changes_self: false, has_try: false };
 }
 
 // the moved flags of every visible variable, so branches can be checked from the same start
@@ -344,6 +346,8 @@ pub struct Sema {
     warnings: Vec[Error],
     // the show method of each struct or enum with impl Show that a printed value holds, by type
     show_methods: Map[int, int],
+    // how many ? were checked, check_expr marks the expressions a new one is in
+    tries: int,
     had_error: bool,
     // the last error made a new entry in errors, so a help can go with it
     recorded: bool,
@@ -432,6 +436,7 @@ pub func new(tree: ast.Tree) -> Sema {
         errors: Vec.new(),
         warnings: Vec.new(),
         show_methods: Map.new(),
+        tries: 0,
         had_error: false,
         recorded: false,
         module: 0,
@@ -2358,6 +2363,7 @@ impl Sema {
                                         self.tname(error), ""));
         }
         self.notes[e].ty = self.elem(t);
+        self.tries += 1;
         self.leaves_failing();
         return self.take(scope, operand);
     }
@@ -5190,6 +5196,15 @@ impl Sema {
 
     // expected is only a hint for integer literals, callers compare the result
     func check_expr(mut self, scope: int, e: int, expected: int) -> bool {
+        before = self.tries;
+        ok = self.check_expr_at(scope, e, expected);
+        if self.tries > before {
+            self.notes[e].has_try = true;
+        }
+        return ok;
+    }
+
+    func check_expr_at(mut self, scope: int, e: int, expected: int) -> bool {
         // module.f(), module.T.new() and module.E.A, the parts that are looked at before they are checked
         self.qualify(e);
         mut inner = e;

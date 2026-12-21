@@ -1,0 +1,70 @@
+// a ? that returns in the middle of an expression drops what was already made for it, and a ? that passes
+// hands it on
+struct Two {
+    a: String,
+    b: int,
+}
+
+enum Pair {
+    Of(String, int),
+}
+
+func big() -> String {
+    mut s = String.new();
+    for i in 0..1000 {
+        s.push("x");
+    }
+    return s;
+}
+
+func fail() -> Result[int, String] {
+    return Err(String.from("no"));
+}
+
+func pass() -> Result[int, String] {
+    return Ok(3);
+}
+
+func join(a: String, b: int) -> String {
+    return a;
+}
+
+func step(n: int) -> Result[int, String] {
+    if n == 0 {
+        _s = join(big(), fail()?);
+    } else if n == 1 {
+        _t = Two { a: big(), b: fail()? };
+    } else if n == 2 {
+        _p = Pair.Of(big(), fail()?);
+    } else if n == 3 {
+        _v = [big(), to_string(fail()?)];
+    } else if n == 4 {
+        _f = f"{big()} {fail()?}";
+    } else if n == 5 {
+        moved = big();
+        _s = join(moved, fail()?);
+    } else if n == 6 {
+        s = big().clone();
+        r = join(s, pass()?);
+        return Ok(len(r));
+    } else {
+        t = Two { a: big(), b: pass()? };
+        return Ok(len(f"{t.a}{pass()?}"));
+    }
+    return Ok(0);
+}
+
+func main() {
+    mut total = 0;
+    for i in 0..16 {
+        match step(i % 8) {
+            Ok(n) => {
+                total += n;
+            }
+            Err(e) => {
+                total += 1;
+            }
+        }
+    }
+    print(total);
+}
