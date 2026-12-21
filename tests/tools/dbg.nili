@@ -1,0 +1,12 @@
+func square(n: int) -> int {
+    m = n * n;
+    return m;
+}
+
+func main() {
+    mut total = 0;
+    for i in 0..3 {
+        total += square(i);
+    }
+    print(total);
+}

@@ -1,0 +1,7 @@
+3	    return m;
+n = 0
+m = 0
+9	        total += square(i);
+total = 0
+i = 0
+exit 0
