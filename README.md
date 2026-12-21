@@ -1,107 +1,100 @@
-<img src="docs/logo/nili.svg" alt="Nili's logo, a blue seal" width="220">
+<a href="https://www.nili-lang.org"><img src="docs/logo/banner.png" alt="Nili: memory safety from a single rule. A blue seal floats in the water."></a>
 
 # Nili
 
-Nili is a small, statically typed language that compiles to native code through LLVM. It is memory safe without
-a garbage collector and without lifetimes, because **a reference only lives for the call it is passed to**.
+Nili is a small, statically typed language that compiles to native code. It is memory safe without a garbage
+collector and without lifetimes, because a reference only lives for the call it is passed to.
+
+[Website](https://www.nili-lang.org) | [Install](https://www.nili-lang.org/install) |
+[Book](https://www.nili-lang.org/book) | [Language guide](https://www.nili-lang.org/docs) |
+[Why Nili](https://www.nili-lang.org/docs/why)
 
 ```
 struct Account { owner: String, balance: int }
 
-impl Account {
-    func deposit(mut self, amount: int) { self.balance += amount; }
+func take(a: &mut Account, amount: int) -> Result[int, String] {
+    if a.balance < amount { return Err(f"{a.owner} is short"); }
+    a.balance -= amount;
+    return Ok(amount);
 }
 
-func describe(a: &Account) {
-    print(a.owner, "has", a.balance);
+func send(from: &mut Account, to: &mut Account, amount: int) -> Result[int, String] {
+    undo {
+        to.balance += amount;
+        take(from, amount)?;
+    }
+    return Ok(amount);
 }
 
 func main() {
-    mut a = Account { owner: String.from("tuna"), balance: 0 };
-    a.deposit(50);
-    describe(&a);
+    mut ada = Account { owner: String.from("ada"), balance: 100 };
+    mut linus = Account { owner: String.from("linus"), balance: 5 };
+    print(send(&mut linus, &mut ada, 50));
+    print(ada.balance, linus.balance);
 }
 ```
 
-The rest of the design follows from that one rule:
+```
+Err("linus is short")
+100 5
+```
 
-- **Single owners.** Every value that owns memory has one owner. Passing it moves it, and the owner frees it.
-- **References.** A reference is only an argument, so there is nothing to annotate and the borrow checker looks
-  at one call at a time.
-- **Packages from git.** `nili.pkg` lists `name url tag`, `nili get` fetches them and pins each tag's commit in
-  `nili.lock`, so a tag moved later is caught.
-- **What a program can touch.** `nili caps app.nili` lists whether it can reach files, the network, other
-  programs, the environment or unchecked code, with the calls that lead there, and `--deny network,programs`
-  turns that into a check a build can fail on.
-- **Crashes you can run again.** With `NILI_RECORD=crash.rec`, a program that panics leaves its inputs behind,
-  and `nili replay crash.rec app.nili` runs it on exactly those again: args, stdin, files, environment, clock
-  and what other programs gave back.
-- **Threads without data races.** `thread.map`, `thread.each` and `thread.both` spread work over the cores, and
-  the checker rejects a program where two threads could touch the same variable, with no lifetimes to write.
-- **ikwid.** Calling C and reading raw memory need an explicit `ikwid { }`, short for "I know what I'm doing".
-  Every unchecked line in a program is easy to find.
-- **Errors.** Most errors come with a `help:` line that says how to fix them.
-- **Kernels.** `nili build --freestanding` makes an object with no libc for x86_64, aarch64 or riscv64.
-  `String`, `Vec` and `Map` still work there. Raw pointers, bit operators, packed structs, aligned variables,
-  inline assembly and `extern func` entry points are there for the code that talks to hardware.
-- **Coding agents.** `nili check --json` and `nili test --json` give results a program can read, `nili mcp` is a
-  [Model Context Protocol](https://modelcontextprotocol.io) server that checks, runs and tests Nili, and
-  [docs/llms.txt](docs/llms.txt), also printed by `nili docs`, is the language on a few pages. With Claude Code:
-  `claude mcp add nili -- nili mcp`, or start with `nili new app`, which sets that up and a hook that checks each
-  file as soon as Claude Code changes it. `std.json`, `std.http` and `os.run` are there for writing agents in Nili,
-  like [examples/agent.nili](examples/agent.nili).
+Ada already had the money when `take` failed. The error left the `undo` block, so it went back.
 
-[The Nili book](docs/book/README.md) teaches the language step by step, [docs/why.md](docs/why.md) explains the
-ideas, and [docs/language.md](docs/language.md) is the full language.
+## What it is like
+
+**One owner, no annotations.** Every value that owns memory has one owner, and passing it on moves it. References
+are only arguments, so the checker looks at one call at a time and you never write a lifetime.
+
+**Threads that can't race.** `thread.map` spreads work over the cores. A program where two threads could touch the
+same variable doesn't compile.
+
+**Errors that help.** The compiler says what is wrong and, most of the time, how to fix it:
+
+```
+moved.nili:4:11: error: use of moved value 's'
+ 4 |     print(s, t);
+   |           ^
+   = help: it was moved away before, give it a new value first or lend it with & where it moved
+```
+
+**Crashes you can run again.** Run a program with `NILI_RECORD=crash.rec`, and if it panics,
+`nili replay crash.rec app.nili` runs it on the same arguments, input, files, environment and clock.
+
+**No surprises from dependencies.** `nili caps app.nili` lists whether a program can reach files, the network, other
+programs or unchecked code, and through which calls. `--deny network` makes that a check that fails.
+
+**Down to the hardware.** `nili build --freestanding` makes kernel objects for x86_64, aarch64 and riscv64. C and
+raw memory need an `ikwid { }` block, short for "I know what I'm doing", so every unchecked line is easy to find.
 
 ## Install
 
-Download the archive for your system from the [releases](https://github.com/nili-lang/nili/releases) and put
-`nili` on your `PATH`. That is all it needs, nili links programs by itself.
-
-| system | archive |
-|---|---|
-| Linux | `nili-vX-linux-x86_64.tar.gz` |
-| macOS | `nili-vX-macos-arm64.tar.gz` |
-| Windows | `nili-vX-windows-x86_64.zip` |
-
-A C compiler is only used for a program that links C libraries or objects of its own: `cc` on Linux and macOS,
-`clang` of an [MSYS2](https://www.msys2.org) CLANG64 shell on Windows. v0.3.0 and older need it for every program.
+Get the archive for Linux (x86_64), macOS (Apple silicon) or Windows (x86_64) from the
+[releases](https://github.com/nili-lang/nili/releases/latest) and put `nili` on your `PATH`. It is one file and
+needs no C compiler. The [install page](https://www.nili-lang.org/install) has a command to copy.
 
 ```
-nili build hello.nili -o hello
-./hello
+nili run hello.nili               # build and run
+nili build hello.nili -o hello    # a program to keep
+nili test hello.nili              # run its test_ functions
+nili fmt hello.nili               # format it
 ```
 
-`nili run hello.nili` does both in one step and cleans up after.
+The language server is `nili lsp`, and `nili get` fetches packages from git.
 
-On Windows the program gets `.exe` at the end of its name. It only needs Windows itself to run, reads its
-arguments and file names as UTF-8, and writes its output byte for byte, with `\n` and not `\r\n`.
+## With coding agents
+
+`nili new app` sets up a project for Claude Code that checks every file right after it is changed. For anything
+else, `nili mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server, `nili check --json` gives
+errors a program can read, and `nili docs` prints the whole language on a few [pages](docs/llms.txt).
 
 ## Build from source
 
-You need clang, LLVM 23 and the LLD 23 libraries: from your package manager on Linux (`liblld-23-dev` on Debian and
-Ubuntu, `lld` on Arch), `brew install llvm lld` on macOS, and on Windows
-`pacman -S make mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-lld mingw-w64-clang-x86_64-llvm` in an MSYS2
-CLANG64 shell.
+The compiler is written in Nili and builds itself. You need clang, LLVM 23 and LLD 23:
 
 ```
-make            # build/nili
-make test       # what the compiler says about small files, programs that run, the book, and nili building itself
+make
+make test
 ```
 
-The compiler is written in Nili, so it takes a Nili to build it. The first `make` downloads a released one, which
-[boot.sh](boot.sh) names together with its checksum. To use your own, pass `make NILI=/path/to/nili`.
-
-On macOS, pass where Homebrew has them:
-`make LLVM_CONFIG=$(brew --prefix llvm)/bin/llvm-config LLD_DIR=$(brew --prefix lld)/lib`.
-
-There is no release for other systems, like Linux on ARM. The v0.3.0 tag is the last one with a compiler in C next
-to the Nili one, and it needs only clang and LLVM: build Nili there once, then build newer ones with it.
-
-## Status
-
-The compiler is written in Nili and builds itself: a released Nili builds a first compiler from the sources, and
-that one builds `build/nili`. `make test` checks that `build/nili` builds exactly the same program again. LLVM makes
-the machine code and its linker, LLD, puts programs together. The runtime that goes into every program is Nili too,
-on top of the C library of the system.
+[docs/building.md](docs/building.md) has the packages for each system and how the first compiler gets there.
