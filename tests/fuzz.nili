@@ -1,0 +1,143 @@
+// breaks nili files at random and checks each with the compiler, which has to answer with 0 or 1, never a
+// panic or a crash. usage: fuzz <nili> <seed> <rounds> <dir> <file.nili>...
+// the cases that break it are left in dir as fuzz-<round>.nili
+import std.os;
+import std.random;
+
+// pieces that often start or end syntax, put in at random places
+PIECES = ["{", "}", "(", ")", "[", "]", ";", ",", ".", "..", "=>", "->", "&", "&mut ", "?", "\"", "'", "f\"{",
+          "match ", "func ", "struct ", "enum ", "impl ", "if ", "else ", "for ", "in ", "while ", "return ",
+          "mut ", "pub ", "import ", "defer ", "undo ", "ikwid ", "type ", "trait ", "extern ", "\n", "0x", "1e9",
+          "::", "@", "\\", "x", "_", "<", ">", "=", "\u{e7}"];
+
+func mutate(r: &mut random.Random, source: &String) -> String {
+    bytes = source.bytes();
+    n = len(bytes);
+    mut at = 0;
+    mut end = 0;
+    if n > 0 {
+        at = r.below(n);
+        end = min(n, at + r.below(40));
+    }
+    mut out: Vec[u8] = Vec.new();
+    kind = r.below(5);
+    for i in 0..at {
+        out.push(bytes[i]);
+    }
+    if kind == 0 {
+        // a piece goes in
+        for b in PIECES[r.below(len(PIECES))].bytes() {
+            out.push(b);
+        }
+        end = at;
+    } else if kind == 1 {
+        // a run of bytes is said twice
+        for i in at..end {
+            out.push(bytes[i]);
+        }
+        end = at;
+    } else if kind == 2 {
+        // one byte changes
+        if at < n {
+            out.push(u8(r.below(128)));
+            end = at + 1;
+        }
+    } else if kind == 3 {
+        // the file stops early
+        end = n;
+    }
+    // kind 4 drops at..end
+    for i in end..n {
+        out.push(bytes[i]);
+    }
+    // shortcut: a byte goes back in as the char of that number, so the files are always utf-8. raw bytes would
+    // test the lexer on broken utf-8 too, once nili can make a String from bytes
+    mut text = String.new();
+    for b in out {
+        text.push_char(char(b));
+    }
+    return text;
+}
+
+func main() -> int {
+    if arg_count() < 6 {
+        print("usage: fuzz <nili> <seed> <rounds> <dir> <file.nili>...");
+        return 2;
+    }
+    nili = arg(1);
+    seed = parse_int(arg(2)).unwrap_or(1);
+    rounds = parse_int(arg(3)).unwrap_or(100);
+    dir = arg(4);
+    mut corpus: Vec[String] = Vec.new();
+    for i in 5..arg_count() {
+        match read_file(arg(i)) {
+            Ok(text) => {
+                corpus.push(text);
+            }
+            Err(e) => {
+                print(e);
+                return 2;
+            }
+        }
+    }
+    // a compiler that hangs is stopped by timeout where there is one, it says 124 then
+    mut program = String.from(nili);
+    mut first_args: Vec[String] = Vec.new();
+    mut probe: Vec[String] = Vec.new();
+    probe.push(String.from("1"));
+    probe.push(String.from("true"));
+    if !os.is_windows() {
+        if let Ok(out) = os.run("timeout", &probe, "") {
+            if out.code == 0 {
+                program = String.from("timeout");
+                first_args.push(String.from("10"));
+                first_args.push(String.from(nili));
+            }
+        }
+    }
+    mut r = random.new(seed);
+    mut failed = 0;
+    for round in 0..rounds {
+        mut text = corpus[r.below(len(corpus))].clone();
+        // a few changes at once find more than one
+        steps = 1 + r.below(3);
+        for k in 0..steps {
+            text = mutate(&mut r, &text);
+        }
+        path = f"{dir}/case.nili";
+        match write_file(path.clone(), text.clone()) {
+            Ok(n) => {}
+            Err(e) => {
+                print(e);
+                return 2;
+            }
+        }
+        mut args: Vec[String] = Vec.new();
+        for a in first_args {
+            args.push(a.clone());
+        }
+        args.push(String.from("-c"));
+        args.push(path.clone());
+        match os.run(program, &args, "") {
+            Ok(out) => {
+                if out.code != 0 && out.code != 1 {
+                    kept = f"{dir}/fuzz-{round}.nili";
+                    write_file(kept.clone(), text).unwrap_or(0);
+                    first = out.err.split("\n")[0].clone();
+                    print(f"{kept}: exit {out.code}: {first}");
+                    failed += 1;
+                }
+            }
+            Err(e) => {
+                print(e);
+                return 2;
+            }
+        }
+    }
+    if failed > 0 {
+        print(f"{failed} of {rounds} broke the compiler");
+        return 1;
+    }
+    print(f"fuzz: {rounds} broken files, the compiler said why for each");
+    return 0;
+}
