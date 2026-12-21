@@ -8,9 +8,10 @@ are in docs/language.md, and `nili docs` prints this file.
 ## Work like this
 
 1. Write the code.
-2. Run `nili check --json file.nili`. It prints {"ok":..,"errors":[{"file","line","column","message","help"}]}.
+2. Run `nili check --json file.nili`. It prints {"ok":..,"errors":[{"file","line","column","message","help"}],"warnings":[..]}.
    It lists every error it finds, up to 10, and most have a help line that says what to change. Fix them all,
-   then check again: type errors only show up once the syntax errors are gone.
+   then check again: type errors only show up once the syntax errors are gone. Warnings (unused variable,
+   needless mut, unreachable code) don't stop a build, but fix them.
 3. Run it with `nili run file.nili args...`, or test it with `nili test file.nili`.
 4. `nili fmt file.nili` lays the file out the standard way.
 
