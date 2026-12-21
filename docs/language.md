@@ -241,6 +241,9 @@ A generic function only takes a type that implements its bounds, and says which 
 called. Four traits come with the language:
 
 - `Show`, with `func show(&self) -> String`. `print`, f strings and `to_string` show such a value through it.
+  Without it they show it as it is written: `Point { x: 1, y: 2 }`, `Rect(2, 3)`, `Some(4)`, `[1, 2]` for arrays
+  and `Vec`, `{"a": 1}` for a `Map`, and a `Box` as what is inside. Text and `char` inside get quotes. Only a
+  value that holds a raw pointer or a func can't be shown.
 - `Eq`, with `func eq(&self, other: &T) -> bool`. `==` and `!=` call it. Without it, `==` compares every field.
 - `Ord`, with `func cmp(&self, other: &T) -> int`, below zero when `self` comes first. `<`, `<=`, `>` and `>=`
   call it.
@@ -274,9 +277,9 @@ From loosest to tightest:
 - **Bits.** `&`, `|`, `^`, `<<` and `>>` work on integers of the same type, and `!x` or `~x` flips every bit of an
   integer. They bind tighter than comparisons, so `flags & MASK == 0` tests the masked bits. `>>` keeps the
   sign of a signed integer. Shifting by the width of the type or more stops the program.
-- **Comparing with `==`.** Works on numbers, `bool`, `char`, text, pointers, enums whose variants hold
-  nothing, and structs and arrays made of those, which compare field by field and item by item. `Vec`, `Map`,
-  `Box` and enums with values are compared by hand.
+- **Comparing with `==`.** Works on numbers, `bool`, `char`, text, pointers, and on structs, enums, arrays,
+  `Vec`s and `Box`es made of those, which compare field by field, value by value and item by item. Two enum
+  values are equal when they are the same variant with equal values. A `Map` is compared by hand.
 - **Text.** `String` and `str` compare with each other in any mix, `<` and `>` included.
 - **Indexes.** An index is an `int` or a `uint`.
 - **Slices.** `a[i..j]`, `a[..j]` and `a[i..]` slice an array or a slice. A slice can't be made inside a `Box`
@@ -384,7 +387,7 @@ lent on, but not kept or moved. Until the loop ends, the variable holding the it
 
 | | |
 |---|---|
-| `print(a, b, ...)` | prints basic values separated by spaces, then a newline |
+| `print(a, b, ...)` | prints its values separated by spaces, then a newline, structs and lists too |
 | `panic(message)` | stops the program, see below |
 | `len(x)` | of an array, slice, `Vec`, `Map`, `str` or `String` |
 | `box(x)` | puts `x` in a `Box` |

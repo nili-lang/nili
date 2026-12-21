@@ -162,8 +162,9 @@ func main() {
   `func f[T: Named](x: &T)`. Built in: `Show` (`func show(&self) -> String`, used by print and f strings),
   `Eq` (`==`), `Ord` (`func cmp(&self, other: &T) -> int`, for `<`), `Iter` (`func next(mut self) ->
   Option[T]`, for `for`). `bool` has no `Ord`.
-- `print(a, b)` prints basic values with spaces between them. A struct needs `impl Show` to be printed. An
-  `Option` can't be printed, match it first.
+- `print(a, b)` prints values with spaces between them, structs, enums, `Option`, arrays, `Vec` and `Map`
+  too: `Point { x: 1, y: 2 }`, `Some(3)`, `[1, 2]`. `impl Show` changes how a type looks. `==` compares
+  structs, enums with values, arrays and `Vec`s part by part.
 
 ## Ownership, the part that is different
 
@@ -283,4 +284,3 @@ func test_double() {
 | `match x { 1 => a(), }` | `match x { 1 => { a(); } }` |
 | `Some(Some(x))` as a pattern | match one level at a time |
 | `for (i, x) in ...` | `for i in 0..len(v) { x = v[i]; }` for copied items |
-| `print(option)` | match it, or `unwrap_or(...)` first |
