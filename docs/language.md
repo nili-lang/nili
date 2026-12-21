@@ -691,7 +691,7 @@ without `ikwid` is an error.
 ## The compiler
 
 ```
-nili build app.nili -o app [-O0..-O3] [-Ldir -lname -Wl,opt -static lib.a...]
+nili build app.nili -o app [-O0..-O3] [-g] [-Ldir -lname -Wl,opt -static lib.a...]
                                            build a program
 nili build k.nili -o k.o --freestanding [--target cpu]
                                            build an object for a kernel
@@ -717,6 +717,12 @@ A build optimizes like `-O2` unless told otherwise. `-O0` builds about four time
 check, so it suits trying things out. A kernel object is always built at `-O2`. The runtime is compiled once
 and kept in `$XDG_CACHE_HOME/nili` (or `~/.cache/nili`, and `%LOCALAPPDATA%` on Windows), so later builds and
 `nili run` only link it.
+
+`-g` adds DWARF debug info, so gdb and lldb can stop at a line of the nili source, step through it, show a
+backtrace with file and line, and print the number, `bool` and `char` variables of a function. Strings, structs
+and the rest can't be printed yet. Use it with `-O0`, at `-O2` lines and variables get optimized away. Functions
+are named `nili.name` in the debugger, `break app.nili:12` works too. On macOS the object file stays next to the
+program as `app.o`, lldb reads the debug info from there.
 
 Errors show the line with a caret under the problem. Most of them also have a `help:` line that says how to fix
 it. A syntax error doesn't hide the next ones: the parser goes on at the next line that starts at column 1.
