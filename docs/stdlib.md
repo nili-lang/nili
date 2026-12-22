@@ -15,7 +15,8 @@ This document records the public API inventory, ownership/error conventions, and
 | Deterministic PRNG | `std/random.nili` | Seeded `xorshift64*` generator (`new`, `from_time`, `next`, `below`, `between`, `fraction`, `coin`). |
 | Concurrency | `std/thread.nili` | `cores`, `each`, `map`, `both` over host threads with serial fallback on startup failure. |
 | Native networking (Linux) | `std/net.nili` | `resolve`, `resolve_addrs`, `SocketAddr`, owned `TcpListener`, `TcpStream`, `UdpSocket`, and `UdpDatagram` with deadlines. |
-| HTTP (legacy) | `std/http.nili` | Calls external `curl`; native TLS and HTTP remain tracked in NILI-160. |
+| Native TLS (Linux) | `std/tls.nili` | OpenSSL TLS 1.2/1.3 client and server (`TlsStream`, `TlsListener`, `connect`, `connect_with_ca`, `listen`) with certificate and hostname verification. |
+| HTTP & WebSocket (Linux) | `std/http.nili` | Native HTTP/1.1 client/server (`get`, `post`, `request`, `request_with_ca`, `read_request`, `write_response`), chunked streaming, HTTPS over `std.tls`, and RFC 6455 WebSocket (`ws_connect`, `ws_upgrade`, `ws_send`, `ws_recv`) without `curl`. |
 
 ## Ownership and borrowing conventions
 
@@ -29,9 +30,9 @@ This document records the public API inventory, ownership/error conventions, and
 - **`Option[T]`**: Absence and lookup return `None` when not found (`os.env`, `vec.index_of`, `vec.find`, `vec.min_at`, `vec.max_at`, `json.*_at`).
 - **`panic`**: Reserved for unrecoverable allocation failure (OOM), bounds violations, and invalid numeric preconditions (`Random.below(n)` with `n <= 0`).
 
-## Linux native networking
+## Linux native networking, TLS, HTTP and WebSocket
 
-`net.resolve(host: str, family: Family) -> Result[Vec[String], String]` borrows the host and returns owned numeric addresses. `net.resolve_addrs(host: str, port: u16, family: Family) -> Result[Vec[SocketAddr], String]` returns owned socket endpoints. Owned handles (`TcpListener`, `TcpStream`, `UdpSocket`) hide their file descriptors in `private` fields, enforce move semantics, and support `using` via consuming `close(self)`. All socket I/O accepts monotonic millisecond deadlines (`timeout_ms < 0` waits without a deadline, `0` returns immediately when not ready). Resolution follows the system's libc/NSS configuration and may block; socket deadlines do not bound it. Importing `std.net` requires hosted Linux; `nili caps` counts `net.resolve`, `net.tcp_listen`, `net.tcp_connect`, `net.tcp_connect_timeout`, and `net.udp_bind` as `network`.
+`net.resolve(host: str, family: Family) -> Result[Vec[String], String]` borrows the host and returns owned numeric addresses. `net.resolve_addrs(host: str, port: u16, family: Family) -> Result[Vec[SocketAddr], String]` returns owned socket endpoints. Owned handles (`TcpListener`, `TcpStream`, `UdpSocket`, `TlsListener`, `TlsStream`) hide their file descriptors and OpenSSL pointers in `private` fields, enforce move semantics, and support `using` via consuming `close(self)`. All socket and TLS I/O accepts monotonic millisecond deadlines (`timeout_ms < 0` waits without a deadline, `0` returns immediately when not ready). Resolution follows the system's libc/NSS configuration and may block; socket deadlines do not bound it. Importing `std.net` or `std.tls` requires hosted Linux; the Linux linker adds OpenSSL under `--as-needed` so non-TLS binaries gain no OpenSSL dependencies. `nili caps` counts `std.net`, `std.tls`, `http.get/post/request/request_with_ca`, and `http.ws_connect` as `network`.
 
 ## Randomness and cryptography boundary
 

@@ -1,10 +1,431 @@
 // http and https through the curl program, which linux, macos and windows 10 and later all have. the url,
-// headers and body go to curl on its stdin, never on its command line, so other users can't see a key in them
-import std.os;
+import std.net;
+import std.tls;
+import std.text;
+
+extern func SHA1(data: *u8, count: uint, out: *u8) -> *u8;
+extern func RAND_bytes(buf: *u8, num: i32) -> i32;
 
 pub struct Response {
     status: int,
     body: String,
+}
+
+pub struct Header {
+    name: String,
+    value: String,
+}
+
+pub struct Request {
+    method: String,
+    path: String,
+    query: String,
+    version: String,
+    headers: Vec[Header],
+    body: Vec[u8],
+}
+
+impl Request {
+    func header(&self, name: str) -> Option[String] {
+        want = lower_ascii(name);
+        for h in self.headers {
+            if lower_ascii(&h.name) == want {
+                return Some(h.value.clone());
+            }
+        }
+        return None;
+    }
+
+    func body_string(&self) -> Result[String, String] {
+        return text.from_bytes(&self.body);
+    }
+}
+
+pub enum WsOpcode { Text, Binary, Close, Ping, Pong }
+
+pub struct WsMessage {
+    opcode: WsOpcode,
+    payload: Vec[u8],
+}
+
+struct ParsedUrl {
+    tls: bool,
+    host: String,
+    port: u16,
+    target: String,
+}
+
+func lower_ascii(input: str) -> String {
+    mut out = String.new();
+    for b in input.bytes() {
+        if b >= u8('A') && b <= u8('Z') {
+            out.push_char(char(b + u8(32)));
+        } else {
+            out.push_char(char(b));
+        }
+    }
+    return out;
+}
+
+func has_ctl(value: str) -> bool {
+    return value.contains("\0") || value.contains("\r") || value.contains("\n");
+}
+
+func str_to_bytes(s: str) -> Vec[u8] {
+    mut out: Vec[u8] = Vec.new();
+    for b in s.bytes() {
+        out.push(b);
+    }
+    return out;
+}
+
+func append_bytes(dst: &mut Vec[u8], src: &Vec[u8]) {
+    for b in src {
+        dst.push(b);
+    }
+}
+
+func append_str(dst: &mut Vec[u8], s: str) {
+    for b in s.bytes() {
+        dst.push(b);
+    }
+}
+
+func slice_bytes(src: &Vec[u8], start: int, end: int) -> Vec[u8] {
+    mut out: Vec[u8] = Vec.new();
+    for i in start..end {
+        out.push(src[i]);
+    }
+    return out;
+}
+
+func bytes_to_string(src: &Vec[u8], start: int, end: int) -> String {
+    piece = slice_bytes(src, start, end);
+    match text.from_bytes(&piece) {
+        Ok(s) => { return s; }
+        Err(_) => {
+            mut out = String.new();
+            for b in piece {
+                out.push_char(char(b));
+            }
+            return out;
+        }
+    }
+}
+
+func find_sub(data: &Vec[u8], start: int, needle: str) -> int {
+    nb = needle.bytes();
+    nlen = len(nb);
+    if nlen == 0 || start < 0 || len(data) - start < nlen {
+        return -1;
+    }
+    limit = len(data) - nlen + 1;
+    for i in start..limit {
+        mut matched = true;
+        for j in 0..nlen {
+            if data[i + j] != nb[j] {
+                matched = false;
+                break;
+            }
+        }
+        if matched { return i; }
+    }
+    return -1;
+}
+
+func parse_hex_int(raw: str) -> Option[int] {
+    trimmed = raw.trim();
+    if trimmed == "" { return None; }
+    mut val = 0;
+    for b in trimmed.bytes() {
+        if b == u8(';') { break; }
+        mut d = -1;
+        if b >= u8('0') && b <= u8('9') { d = int(b - u8('0')); }
+        else if b >= u8('a') && b <= u8('f') { d = int(b - u8('a')) + 10; }
+        else if b >= u8('A') && b <= u8('F') { d = int(b - u8('A')) + 10; }
+        else { return None; }
+        val = val * 16 + d;
+    }
+    return Some(val);
+}
+
+func int_to_hex(n: int) -> String {
+    if n == 0 { return String.from("0"); }
+    digits = "0123456789abcdef".bytes();
+    mut value = n;
+    mut rev: Vec[u8] = Vec.new();
+    while value > 0 {
+        rev.push(digits[value % 16]);
+        value /= 16;
+    }
+    mut out = String.new();
+    mut i = len(rev) - 1;
+    while i >= 0 {
+        out.push_char(char(rev[i]));
+        i -= 1;
+    }
+    return out;
+}
+
+func parse_url(url: str) -> Result[ParsedUrl, String] {
+    if url == "" || has_ctl(url) {
+        return Err(String.from("http: invalid URL"));
+    }
+    mut is_tls = false;
+    mut rest = String.new();
+    if url.starts_with("https://") {
+        is_tls = true;
+        rest = url.slice(8, len(url));
+    } else if url.starts_with("http://") {
+        rest = url.slice(7, len(url));
+    } else {
+        return Err(String.from("http: URL must start with http:// or https://"));
+    }
+    mut path_at = -1;
+    for i in 0..len(rest) {
+        b = rest.bytes()[i];
+        if b == u8('/') || b == u8('?') {
+            path_at = i;
+            break;
+        }
+    }
+    mut authority = rest.clone();
+    mut target = String.from("/");
+    if path_at >= 0 {
+        authority = rest.slice(0, path_at);
+        part = rest.slice(path_at, len(rest));
+        if part.starts_with("?") {
+            target = f"/{part}";
+        } else {
+            target = part;
+        }
+    }
+    if authority == "" {
+        return Err(String.from("http: missing host in URL"));
+    }
+    mut host = String.new();
+    mut port = u16(if is_tls { 443 } else { 80 });
+    if authority.starts_with("[") {
+        close_at = authority.find("]");
+        match close_at {
+            Some(idx) => {
+                host = authority.slice(1, idx);
+                tail = authority.slice(idx + 1, len(authority));
+                if tail != "" {
+                    if !tail.starts_with(":") {
+                        return Err(String.from("http: invalid port in IPv6 URL"));
+                    }
+                    match parse_int(tail.slice(1, len(tail))) {
+                        Some(p) => {
+                            if p < 1 || p > 65535 { return Err(String.from("http: port out of range")); }
+                            port = u16(p);
+                        }
+                        None => { return Err(String.from("http: invalid port")); }
+                    }
+                }
+            }
+            None => { return Err(String.from("http: unclosed IPv6 literal")); }
+        }
+    } else {
+        match authority.find(":") {
+            Some(idx) => {
+                host = authority.slice(0, idx);
+                match parse_int(authority.slice(idx + 1, len(authority))) {
+                    Some(p) => {
+                        if p < 1 || p > 65535 { return Err(String.from("http: port out of range")); }
+                        port = u16(p);
+                    }
+                    None => { return Err(String.from("http: invalid port")); }
+                }
+            }
+            None => {
+                host = authority;
+            }
+        }
+    }
+    if host == "" {
+        return Err(String.from("http: missing host"));
+    }
+    return Ok(ParsedUrl { tls: is_tls, host: host, port: port, target: target });
+}
+
+func header_lookup(headers: &Vec[Header], name: str) -> Option[String] {
+    want = lower_ascii(name);
+    for h in headers {
+        if lower_ascii(&h.name) == want {
+            return Some(h.value.clone());
+        }
+    }
+    return None;
+}
+
+struct HeaderBlock {
+    first: String,
+    headers: Vec[Header],
+}
+
+func parse_header_lines(raw: str) -> HeaderBlock {
+    lines = raw.split("\r\n");
+    mut first = String.new();
+    mut headers: Vec[Header] = Vec.new();
+    for i in 0..len(lines) {
+        if i == 0 {
+            first = lines[i].clone();
+            continue;
+        }
+        line = lines[i].clone();
+        if line == "" { continue; }
+        match line.find(":") {
+            Some(idx) => {
+                name = line.slice(0, idx).trim();
+                value = line.slice(idx + 1, len(line)).trim();
+                headers.push(Header { name: name, value: value });
+            }
+            None => {}
+        }
+    }
+    return HeaderBlock { first: first, headers: headers };
+}
+
+func decode_chunked(data: &Vec[u8]) -> Result[Vec[u8], String] {
+    mut out: Vec[u8] = Vec.new();
+    mut pos = 0;
+    while true {
+        line_end = find_sub(data, pos, "\r\n");
+        if line_end < 0 {
+            return Err(String.from("http: truncated chunk size"));
+        }
+        size_line = bytes_to_string(data, pos, line_end);
+        match parse_hex_int(&size_line) {
+            Some(size) => {
+                pos = line_end + 2;
+                if size == 0 {
+                    return Ok(out);
+                }
+                if len(data) - pos < size + 2 {
+                    return Err(String.from("http: truncated chunk payload"));
+                }
+                for i in 0..size {
+                    out.push(data[pos + i]);
+                }
+                pos += size + 2;
+            }
+            None => {
+                return Err(String.from("http: invalid chunk size"));
+            }
+        }
+    }
+    return Ok(out);
+}
+
+func parse_response_bytes(raw: &Vec[u8]) -> Result[Response, String] {
+    split = find_sub(raw, 0, "\r\n\r\n");
+    if split < 0 {
+        return Err(String.from("http: incomplete response headers"));
+    }
+    head_text = bytes_to_string(raw, 0, split);
+    parsed = parse_header_lines(&head_text);
+    parts = parsed.first.words();
+    if len(parts) < 2 {
+        return Err(String.from("http: invalid status line"));
+    }
+    mut status = 0;
+    match parse_int(&parts[1]) {
+        Some(code) => { status = code; }
+        None => { return Err(String.from("http: invalid status code")); }
+    }
+    body_raw = slice_bytes(raw, split + 4, len(raw));
+    mut body_bytes = body_raw;
+    match header_lookup(&parsed.headers, "transfer-encoding") {
+        Some(te) => {
+            if lower_ascii(&te).contains("chunked") {
+                body_bytes = decode_chunked(&body_bytes)?;
+            }
+        }
+        None => {
+            match header_lookup(&parsed.headers, "content-length") {
+                Some(cl) => {
+                    match parse_int(cl.trim()) {
+                        Some(want) => {
+                            if want >= 0 && len(body_bytes) > want {
+                                body_bytes = slice_bytes(&body_bytes, 0, want);
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+    body = bytes_to_string(&body_bytes, 0, len(body_bytes));
+    return Ok(Response { status: status, body: body });
+}
+
+func build_request_bytes(method: str, target: str, host: str, port: u16, default_port: u16, headers: &Vec[String], body: str) -> Result[Vec[u8], String] {
+    if method == "" || has_ctl(method) {
+        return Err(String.from("http: invalid method"));
+    }
+    mut host_header = String.from(host);
+    if host.contains(":") {
+        host_header = f"[{host}]";
+    }
+    if port != default_port {
+        host_header = f"{host_header}:{port}";
+    }
+    mut req = f"{method} {target} HTTP/1.1\r\n";
+    mut has_host = false;
+    mut has_conn = false;
+    mut has_len = false;
+    for h in headers {
+        if has_ctl(h) {
+            return Err(String.from("http: header contains control characters"));
+        }
+        low = lower_ascii(h);
+        if low.starts_with("host:") { has_host = true; }
+        if low.starts_with("connection:") { has_conn = true; }
+        if low.starts_with("content-length:") { has_len = true; }
+    }
+    if !has_host { req.push(f"Host: {host_header}\r\n"); }
+    for h in headers {
+        req.push(h);
+        req.push("\r\n");
+    }
+    if body != "" && !has_len {
+        req.push(f"Content-Length: {len(body)}\r\n");
+    }
+    if !has_conn {
+        req.push("Connection: close\r\n");
+    }
+    req.push("\r\n");
+    if body != "" {
+        req.push(body);
+    }
+    return Ok(str_to_bytes(&req));
+}
+
+func read_all_tcp(stream: &net.TcpStream, timeout_ms: i32) -> Result[Vec[u8], String] {
+    mut out: Vec[u8] = Vec.new();
+    while true {
+        chunk = stream.read_timeout(16384, timeout_ms)?;
+        if len(chunk) == 0 {
+            break;
+        }
+        append_bytes(&mut out, &chunk);
+    }
+    return Ok(out);
+}
+
+func read_all_tls(stream: &tls.TlsStream, timeout_ms: i32) -> Result[Vec[u8], String] {
+    mut out: Vec[u8] = Vec.new();
+    while true {
+        chunk = stream.read_timeout(16384, timeout_ms)?;
+        if len(chunk) == 0 {
+            break;
+        }
+        append_bytes(&mut out, &chunk);
+    }
+    return Ok(out);
 }
 
 pub func get(url: str, headers: &Vec[String]) -> Result[Response, String] {
@@ -15,83 +436,334 @@ pub func post(url: str, headers: &Vec[String], body: str) -> Result[Response, St
     return request("POST", url, headers, body);
 }
 
-// any method. a header is "Name: value". Err is for when there was no answer at all, a 404 or 500 is a Response
 pub func request(method: str, url: str, headers: &Vec[String], body: str) -> Result[Response, String] {
-    mut config = String.from("url = ");
-    config.push(quoted(url));
-    config.push("\nrequest = ");
-    config.push(quoted(method));
-    config.push("\n");
-    for h in headers {
-        config.push("header = ");
-        config.push(quoted(h));
-        config.push("\n");
-    }
-    if body != "" {
-        // data-raw keeps a body that starts with @ as it is, data would read a file
-        config.push("data-raw = ");
-        config.push(quoted(body));
-        config.push("\n");
-    }
-    // the status comes last, on a line of its own
-    config.push("write-out = \"\\n%{http_code}\"\n");
+    return request_with_ca(method, url, headers, body, "", i32(30000));
+}
 
-    mut args: Vec[String] = Vec.new();
-    args.push(String.from("--silent"));
-    args.push(String.from("--show-error"));
-    args.push(String.from("--location"));
-    args.push(String.from("--config"));
-    args.push(String.from("-"));
-    match os.run("curl", &args, config) {
-        Ok(done) => {
-            if done.code != 0 {
-                mut message = String.new();
-                if done.code == 127 || done.code == -1 {
-                    message = String.from("std.http needs the curl program, and it is not there: ");
-                }
-                message.push(done.err.trim());
-                return Err(message);
+// Native HTTP/1.1 and HTTPS request without curl. When ca_file is empty, HTTPS uses system CAs.
+pub func request_with_ca(method: str, url: str, headers: &Vec[String], body: str, ca_file: str, timeout_ms: i32) -> Result[Response, String] {
+    parsed = parse_url(url)?;
+    default_port = u16(if parsed.tls { 443 } else { 80 });
+    req_bytes = build_request_bytes(method, &parsed.target, &parsed.host, parsed.port, default_port, headers, body)?;
+    if parsed.tls {
+        if ca_file == "" {
+            using stream = tls.connect(&parsed.host, parsed.port, timeout_ms)? {
+                stream.write_all(&req_bytes, timeout_ms)?;
+                raw = read_all_tls(&stream, timeout_ms)?;
+                return parse_response_bytes(&raw);
             }
-            bytes = done.out.bytes();
-            mut end = len(bytes) - 1;
-            while end >= 0 && bytes[end] != u8('\n') {
-                end -= 1;
-            }
-            if end < 0 {
-                return Err(String.from("curl gave no status"));
-            }
-            match parse_int(done.out.slice(end + 1, len(bytes))) {
-                Some(status) => {
-                    return Ok(Response { status: status, body: done.out.slice(0, end) });
-                }
-                None => {
-                    return Err(String.from("curl gave no status"));
-                }
+        } else {
+            using stream = tls.connect_with_ca(&parsed.host, parsed.port, ca_file, timeout_ms)? {
+                stream.write_all(&req_bytes, timeout_ms)?;
+                raw = read_all_tls(&stream, timeout_ms)?;
+                return parse_response_bytes(&raw);
             }
         }
-        Err(e) => {
-            return Err(e);
+    }
+    using stream = net.tcp_connect_timeout(&parsed.host, parsed.port, timeout_ms)? {
+        stream.write_all(&req_bytes, timeout_ms)?;
+        raw = read_all_tcp(&stream, timeout_ms)?;
+        return parse_response_bytes(&raw);
+    }
+}
+
+pub func read_request(stream: &net.TcpStream, timeout_ms: i32) -> Result[Request, String] {
+    mut buf: Vec[u8] = Vec.new();
+    mut split = -1;
+    while split < 0 {
+        chunk = stream.read_timeout(4096, timeout_ms)?;
+        if len(chunk) == 0 {
+            return Err(String.from("http: unexpected EOF reading request headers"));
+        }
+        append_bytes(&mut buf, &chunk);
+        split = find_sub(&buf, 0, "\r\n\r\n");
+        if split < 0 && len(buf) > 65536 {
+            return Err(String.from("http: request headers too large"));
+        }
+    }
+    head_text = bytes_to_string(&buf, 0, split);
+    parsed = parse_header_lines(&head_text);
+    parts = parsed.first.words();
+    headers = parsed.headers;
+    if len(parts) < 3 {
+        return Err(String.from("http: invalid request line"));
+    }
+    method = parts[0].clone();
+    full_target = parts[1].clone();
+    version = parts[2].clone();
+    mut path = full_target.clone();
+    mut query = String.new();
+    match full_target.find("?") {
+        Some(idx) => {
+            path = full_target.slice(0, idx);
+            query = full_target.slice(idx + 1, len(full_target));
+        }
+        None => {}
+    }
+    mut body = slice_bytes(&buf, split + 4, len(buf));
+    match header_lookup(&headers, "content-length") {
+        Some(cl) => {
+            match parse_int(cl.trim()) {
+                Some(want) => {
+                    if want < 0 { return Err(String.from("http: negative Content-Length")); }
+                    while len(body) < want {
+                        more = stream.read_timeout(min(want - len(body), 16384), timeout_ms)?;
+                        if len(more) == 0 {
+                            return Err(String.from("http: truncated request body"));
+                        }
+                        append_bytes(&mut body, &more);
+                    }
+                    if len(body) > want {
+                        body = slice_bytes(&body, 0, want);
+                    }
+                }
+                None => { return Err(String.from("http: invalid Content-Length")); }
+            }
+        }
+        None => {}
+    }
+    return Ok(Request { method: method, path: path, query: query, version: version, headers: headers, body: body });
+}
+
+pub func write_response(stream: &net.TcpStream, status: int, reason: str, headers: &Vec[Header], body: &Vec[u8], timeout_ms: i32) -> Result[int, String] {
+    mut out = f"HTTP/1.1 {status} {reason}\r\n";
+    mut has_len = false;
+    mut has_conn = false;
+    for h in headers {
+        if has_ctl(&h.name) || has_ctl(&h.value) {
+            return Err(String.from("http: header contains control characters"));
+        }
+        low = lower_ascii(&h.name);
+        if low == "content-length" { has_len = true; }
+        if low == "connection" { has_conn = true; }
+        out.push(f"{h.name}: {h.value}\r\n");
+    }
+    if !has_len { out.push(f"Content-Length: {len(body)}\r\n"); }
+    if !has_conn { out.push("Connection: close\r\n"); }
+    out.push("\r\n");
+    mut wire = str_to_bytes(&out);
+    append_bytes(&mut wire, body);
+    return stream.write_all(&wire, timeout_ms);
+}
+
+pub func write_chunked_start(stream: &net.TcpStream, status: int, reason: str, headers: &Vec[Header], timeout_ms: i32) -> Result[int, String] {
+    mut out = f"HTTP/1.1 {status} {reason}\r\n";
+    for h in headers {
+        if has_ctl(&h.name) || has_ctl(&h.value) {
+            return Err(String.from("http: header contains control characters"));
+        }
+        out.push(f"{h.name}: {h.value}\r\n");
+    }
+    out.push("Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n");
+    wire = str_to_bytes(&out);
+    return stream.write_all(&wire, timeout_ms);
+}
+
+pub func write_chunk(stream: &net.TcpStream, data: &Vec[u8], timeout_ms: i32) -> Result[int, String] {
+    if len(data) == 0 {
+        return Ok(0);
+    }
+    mut wire = str_to_bytes(f"{int_to_hex(len(data))}\r\n");
+    append_bytes(&mut wire, data);
+    append_str(&mut wire, "\r\n");
+    return stream.write_all(&wire, timeout_ms);
+}
+
+pub func write_chunked_end(stream: &net.TcpStream, timeout_ms: i32) -> Result[int, String] {
+    wire = str_to_bytes("0\r\n\r\n");
+    return stream.write_all(&wire, timeout_ms);
+}
+
+func base64_encode(data: &Vec[u8]) -> String {
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".bytes();
+    mut out = String.new();
+    mut i = 0;
+    n = len(data);
+    while i < n {
+        b0 = int(data[i]);
+        has1 = i + 1 < n;
+        has2 = i + 2 < n;
+        b1 = if has1 { int(data[i + 1]) } else { 0 };
+        b2 = if has2 { int(data[i + 2]) } else { 0 };
+        triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push_char(char(alphabet[(triple >> 18) & 0x3f]));
+        out.push_char(char(alphabet[(triple >> 12) & 0x3f]));
+        out.push_char(if has1 { char(alphabet[(triple >> 6) & 0x3f]) } else { '=' });
+        out.push_char(if has2 { char(alphabet[triple & 0x3f]) } else { '=' });
+        i += 3;
+    }
+    return out;
+}
+
+pub func ws_accept_key(client_key: str) -> String {
+    mut combined = String.from(client_key.trim());
+    combined.push("258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    mut digest: [u8; 20] = [0; 20];
+    ikwid {
+        SHA1(combined.as_ptr(), uint(len(combined)), ptr_to(digest[0]));
+    }
+    mut bytes: Vec[u8] = Vec.new();
+    for i in 0..20 {
+        bytes.push(digest[i]);
+    }
+    return base64_encode(&bytes);
+}
+
+pub func ws_upgrade(stream: &net.TcpStream, req: &Request, timeout_ms: i32) -> Result[int, String] {
+    match req.header("sec-websocket-key") {
+        Some(key) => {
+            accept = ws_accept_key(&key);
+            resp = f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n";
+            wire = str_to_bytes(&resp);
+            return stream.write_all(&wire, timeout_ms);
+        }
+        None => {
+            return Err(String.from("ws: missing Sec-WebSocket-Key header"));
         }
     }
 }
 
-// a value for curl's config, in double quotes with \ " and line ends escaped
-func quoted(text: str) -> String {
-    mut out = String.from("\"");
-    for c in text.chars() {
-        if c == '"' || c == '\\' {
-            out.push_char('\\');
-            out.push_char(c);
-        } else if c == '\n' {
-            out.push("\\n");
-        } else if c == '\r' {
-            out.push("\\r");
-        } else if c == '\t' {
-            out.push("\\t");
-        } else {
-            out.push_char(c);
+pub func ws_connect(host: str, port: u16, path: str, timeout_ms: i32) -> Result[net.TcpStream, String] {
+    if has_ctl(host) || has_ctl(path) {
+        return Err(String.from("ws: invalid host or path"));
+    }
+    mut key_raw: Vec[u8] = Vec.new();
+    mut rand_buf: [u8; 16] = [0; 16];
+    ikwid {
+        if RAND_bytes(ptr_to(rand_buf[0]), i32(16)) != 1 {
+            return Err(String.from("ws: RAND_bytes failed"));
         }
     }
-    out.push("\"");
-    return out;
+    for i in 0..16 { key_raw.push(rand_buf[i]); }
+    client_key = base64_encode(&key_raw);
+    expected = ws_accept_key(&client_key);
+
+    mut stream = net.tcp_connect_timeout(host, port, timeout_ms)?;
+    mut target = if path == "" { String.from("/") } else { String.from(path) };
+    mut host_hdr = if host.contains(":") { f"[{host}]:{port}" } else { f"{host}:{port}" };
+    req = f"GET {target} HTTP/1.1\r\nHost: {host_hdr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {client_key}\r\nSec-WebSocket-Version: 13\r\n\r\n";
+    req_wire = str_to_bytes(&req);
+    stream.write_all(&req_wire, timeout_ms)?;
+
+    mut buf: Vec[u8] = Vec.new();
+    mut split = -1;
+    while split < 0 {
+        chunk = stream.read_timeout(4096, timeout_ms)?;
+        if len(chunk) == 0 {
+            stream.close();
+            return Err(String.from("ws: EOF during handshake"));
+        }
+        append_bytes(&mut buf, &chunk);
+        split = find_sub(&buf, 0, "\r\n\r\n");
+    }
+    head = bytes_to_string(&buf, 0, split);
+    parsed = parse_header_lines(&head);
+    if !parsed.first.contains(" 101 ") {
+        stream.close();
+        return Err(f"ws: expected 101 Switching Protocols, got {parsed.first}");
+    }
+    match header_lookup(&parsed.headers, "sec-websocket-accept") {
+        Some(got) => {
+            if got != expected {
+                stream.close();
+                return Err(String.from("ws: invalid Sec-WebSocket-Accept"));
+            }
+        }
+        None => {
+            stream.close();
+            return Err(String.from("ws: missing Sec-WebSocket-Accept"));
+        }
+    }
+    return Ok(stream);
+}
+
+func opcode_byte(op: WsOpcode) -> u8 {
+    match op {
+        WsOpcode.Text => { return u8(0x1); }
+        WsOpcode.Binary => { return u8(0x2); }
+        WsOpcode.Close => { return u8(0x8); }
+        WsOpcode.Ping => { return u8(0x9); }
+        WsOpcode.Pong => { return u8(0xA); }
+    }
+}
+
+func byte_to_opcode(b: u8) -> Result[WsOpcode, String] {
+    if b == u8(0x1) { return Ok(WsOpcode.Text); }
+    if b == u8(0x2) { return Ok(WsOpcode.Binary); }
+    if b == u8(0x8) { return Ok(WsOpcode.Close); }
+    if b == u8(0x9) { return Ok(WsOpcode.Ping); }
+    if b == u8(0xA) { return Ok(WsOpcode.Pong); }
+    return Err(f"ws: unsupported opcode {int(b)}");
+}
+
+func read_exact(stream: &net.TcpStream, count: int, timeout_ms: i32) -> Result[Vec[u8], String] {
+    mut out: Vec[u8] = Vec.new();
+    while len(out) < count {
+        chunk = stream.read_timeout(count - len(out), timeout_ms)?;
+        if len(chunk) == 0 {
+            return Err(String.from("ws: unexpected EOF"));
+        }
+        append_bytes(&mut out, &chunk);
+    }
+    return Ok(out);
+}
+
+pub func ws_send(stream: &net.TcpStream, opcode: WsOpcode, payload: &Vec[u8], mask: bool, timeout_ms: i32) -> Result[int, String] {
+    mut frame: Vec[u8] = Vec.new();
+    frame.push(u8(0x80) | opcode_byte(opcode));
+    mask_bit = if mask { u8(0x80) } else { u8(0) };
+    plen = len(payload);
+    if plen < 126 {
+        frame.push(mask_bit | u8(plen));
+    } else if plen < 65536 {
+        frame.push(mask_bit | u8(126));
+        frame.push(u8((plen >> 8) & 0xff));
+        frame.push(u8(plen & 0xff));
+    } else {
+        frame.push(mask_bit | u8(127));
+        for shift in [56, 48, 40, 32, 24, 16, 8, 0] {
+            frame.push(u8((plen >> shift) & 0xff));
+        }
+    }
+    if mask {
+        mut mkey: [u8; 4] = [0; 4];
+        ikwid {
+            if RAND_bytes(ptr_to(mkey[0]), i32(4)) != 1 {
+                return Err(String.from("ws: RAND_bytes failed"));
+            }
+        }
+        for i in 0..4 { frame.push(mkey[i]); }
+        for i in 0..plen { frame.push(payload[i] ^ mkey[i % 4]); }
+    } else {
+        append_bytes(&mut frame, payload);
+    }
+    return stream.write_all(&frame, timeout_ms);
+}
+
+pub func ws_recv(stream: &net.TcpStream, timeout_ms: i32) -> Result[WsMessage, String] {
+    head = read_exact(stream, 2, timeout_ms)?;
+    op = byte_to_opcode(head[0] & u8(0x0f))?;
+    masked = (head[1] & u8(0x80)) != u8(0);
+    mut plen = int(head[1] & u8(0x7f));
+    if plen == 126 {
+        ext = read_exact(stream, 2, timeout_ms)?;
+        plen = (int(ext[0]) << 8) | int(ext[1]);
+    } else if plen == 127 {
+        ext = read_exact(stream, 8, timeout_ms)?;
+        plen = 0;
+        for i in 0..8 {
+            plen = (plen << 8) | int(ext[i]);
+        }
+    }
+    mut mkey: Vec[u8] = Vec.new();
+    if masked {
+        mkey = read_exact(stream, 4, timeout_ms)?;
+    }
+    mut payload = if plen > 0 { read_exact(stream, plen, timeout_ms)? } else { Vec.new() };
+    if masked {
+        for i in 0..len(payload) {
+            payload[i] = payload[i] ^ mkey[i % 4];
+        }
+    }
+    return Ok(WsMessage { opcode: op, payload: payload });
 }
