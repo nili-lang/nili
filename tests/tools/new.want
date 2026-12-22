@@ -1,4 +1,4 @@
-made demo: main.nili, AGENTS.md and CLAUDE.md for coding agents, .mcp.json for the nili mcp server,
+made demo: main.nili, AGENTS.md, CLAUDE.md and a skill for coding agents, .mcp.json for the nili mcp server,
 .claude/settings.json with a hook that checks every .nili file claude code changes
 ok   test_greeting
 1 passed, 0 failed

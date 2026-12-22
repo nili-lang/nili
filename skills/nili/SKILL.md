@@ -1,0 +1,43 @@
+---
+name: nili
+description: Write, fix, test and debug programs in the Nili language. Use for any work on .nili files or nili.pkg, when the user mentions Nili, or when a nili command reports an error or a panic.
+---
+
+# Nili
+
+Nili is a small statically typed language, and not Rust, Go or Python. Code written from memory of those will
+not build, so read the guide before you write any.
+
+## Every time
+
+1. Run `nili docs`. It prints the whole language on a few pages, for the version that is installed.
+2. Run `nili docs std` for the std modules and `nili docs json` for what std.json has. Don't call a function you
+   have not seen there or in the project.
+3. After each change run `nili check --json file.nili`. Most errors have a `help` that says what to do. Fix them
+   all and check again, type errors only show up once the syntax errors are gone.
+4. Run `nili test file.nili`, which runs each `func test_name()`. Add one for each function that does real work.
+5. Run `nili fmt file.nili`.
+
+`nili outline file.nili` lists the declarations of a file, and `nili info file.nili 12:5` gives the type of the
+name at line 12, column 5.
+
+## What goes wrong most
+
+- `&x` and `&mut x` only go straight into a call. They can't be kept in a variable, a struct or a `Vec`, and
+  can't be returned. Keep an index, or own the value.
+- `x = 1;` declares a variable that can't change, `mut x = 1;` one that can. It is never `let x = 1;`.
+- It is `len(v)` and not `v.len()`, and `f"{a}{b}"` and not `a + b` for text.
+- Every arm of a `match` has braces, and patterns do not nest.
+- Don't reach for `ikwid { }` to get past an error. It is for C and raw memory only.
+
+## When it is about
+
+- **A panic that depends on input:** build the program, run it with `NILI_RECORD=crash.rec` set, then
+  `nili replay crash.rec file.nili` gives the same panic each time.
+- **Code you did not write:** `nili caps file.nili` shows whether it can reach files, the network, other programs,
+  the environment or unchecked code, before you run it.
+- **Changes that must happen together:** `undo { }` takes them back when a `?` or a returned `Err` leaves it.
+- **C libraries:** https://www.nili-lang.org/docs/talking-to-c
+- **Kernels and other code without an os:** https://www.nili-lang.org/docs/freestanding-builds
+
+No `nili` command? https://www.nili-lang.org/install has it for Linux, macOS and Windows.

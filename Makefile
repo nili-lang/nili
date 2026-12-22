@@ -63,12 +63,12 @@ STD_SRC = $(sort $(wildcard std/*.nili))
 RUNTIME_SRC = $(sort $(wildcard runtime/*.nili))
 
 # BUILD tells compilers apart, so one never links a runtime another one left in the cache
-$(RUNTIME_TEXT): $(COMPILER_SRC) $(RUNTIME_SRC) $(STD_SRC) docs/llms.txt runtime/text.sh
+$(RUNTIME_TEXT): $(COMPILER_SRC) $(RUNTIME_SRC) $(STD_SRC) docs/llms.txt skills/nili/SKILL.md runtime/text.sh
 	{ echo '// made by make from runtime/ and std/, edit those instead'; \
 	  echo "pub BUILD = \"$$(cat $(COMPILER_SRC) | cksum)\";"; \
 	  sh runtime/text.sh runtime_source $(RUNTIME_SRC); \
 	  sh runtime/text.sh std_source $(STD_SRC); \
-	  sh runtime/text.sh doc_source docs/llms.txt; } > $(RUNTIME_TEXT)
+	  sh runtime/text.sh doc_source docs/llms.txt skills/nili/SKILL.md; } > $(RUNTIME_TEXT)
 
 # lld starts every cpu llvm knows, and llvm its plugin polly. nili has no use for those, so they get empty functions
 # and stay out of a static build

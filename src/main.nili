@@ -1010,7 +1010,6 @@ func serve() -> int {
     return 0;
 }
 
-
 // ---- nili check --json, nili test, nili mcp and nili docs: for scripts and coding agents
 
 struct Report {
@@ -1383,6 +1382,28 @@ NEW_MCP = "{\n  \"mcpServers\": {\n    \"nili\": {\n      \"command\": \"nili\",
 
 NEW_SETTINGS = "{\n  \"hooks\": {\n    \"PostToolUse\": [\n      {\n        \"matcher\": \"Edit|Write\",\n        \"hooks\": [{ \"type\": \"command\", \"command\": \"nili hook\" }]\n      }\n    ]\n  }\n}\n";
 
+// nili skill: the skill for coding agents, put where they look for one below dir. claude code only reads .claude,
+// the others all read .agents. an older one is replaced, that is how it gets updated
+func write_skill(dir: &String) -> bool {
+    mut sep = "/";
+    if platform.is_windows() {
+        sep = "\\";
+    }
+    for place in [".agents", ".claude"] {
+        folder = f"{dir}{sep}{place}{sep}skills{sep}nili";
+        file = f"{folder}{sep}SKILL.md";
+        if !platform.exists(&file) && !platform.make_dir(&folder) {
+            put(2, f"nili: cannot make the directory {folder}\n");
+            return false;
+        }
+        if let Err(e) = write_file(file, runtime_text.doc_source("SKILL.md")) {
+            put(2, f"nili: {e}\n");
+            return false;
+        }
+    }
+    return true;
+}
+
 // nili new name: a directory with a program, a guide for coding agents, the mcp server and a hook for claude code
 func new_project(name: &String) -> int {
     if platform.exists(name) || len(name) == 0 {
@@ -1410,7 +1431,10 @@ func new_project(name: &String) -> int {
             }
         }
     }
-    print(f"made {name}: main.nili, AGENTS.md and CLAUDE.md for coding agents, .mcp.json for the nili mcp server,");
+    if !write_skill(name) {
+        return 1;
+    }
+    print(f"made {name}: main.nili, AGENTS.md, CLAUDE.md and a skill for coding agents, .mcp.json for the nili mcp server,");
     print(".claude/settings.json with a hook that checks every .nili file claude code changes");
     return 0;
 }
@@ -1985,6 +2009,13 @@ func main() -> int {
     if count == 3 && mode == "new" {
         return new_project(&arg(2));
     }
+    if count == 2 && mode == "skill" {
+        if !write_skill(&String.from(".")) {
+            return 1;
+        }
+        print("wrote the nili skill to .agents/skills/nili and .claude/skills/nili");
+        return 0;
+    }
     if (count == 2 || count == 3) && mode == "get" {
         mut root = String.from(".");
         if count == 3 {
@@ -2074,6 +2105,7 @@ func main() -> int {
     put(2, "       nili outline <file>, its declarations with their line numbers\n");
     put(2, "       nili info <file> <line>:<column>, the type of the name there and where it is declared\n");
     put(2, "       nili new <name>, a project set up for coding agents\n");
+    put(2, "       nili skill, the nili skill for coding agents, put into the project you are in\n");
     put(2, "       nili replay <recording> <file>, run it again on what NILI_RECORD kept when it panicked\n");
     put(2, "       nili caps [--json] [--deny network,files,...] <file>, what outside the program it can reach\n");
     put(2, "       nili get [dir], fetch the packages dir/nili.pkg lists, a line `name url tag` each\n");
