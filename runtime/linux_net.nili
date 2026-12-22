@@ -246,3 +246,12 @@ extern func nili_net_shutdown(fd: i32, how: i32) -> i32 {
 extern func nili_net_close(fd: i32) -> i32 {
     ikwid { return net_status(close(fd)); }
 }
+
+extern func nili_net_poll(fd: i32, want_write: i32, timeout: i32) -> i32 {
+    ikwid {
+        deadline = net_deadline(timeout);
+        if deadline < 0 { return i32(deadline); }
+        events = if want_write != 0 { NET_WRITABLE } else { NET_READABLE };
+        return net_wait(fd, events, deadline);
+    }
+}

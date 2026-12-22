@@ -73,6 +73,14 @@ pub func link(object: &String, runtime: &String, out: &String, triple: &String, 
     args.push(libc);
     args.push(String.from("--as-needed"));
     args.push(libm);
+    mut libssl = library(&dirs, "libssl.so.4");
+    if libssl == "" { libssl = library(&dirs, "libssl.so.3"); }
+    if libssl == "" { libssl = library(&dirs, "libssl.so"); }
+    if libssl != "" { args.push(libssl); }
+    mut libcrypto = library(&dirs, "libcrypto.so.4");
+    if libcrypto == "" { libcrypto = library(&dirs, "libcrypto.so.3"); }
+    if libcrypto == "" { libcrypto = library(&dirs, "libcrypto.so"); }
+    if libcrypto != "" { args.push(libcrypto); }
     // threads live in libc since glibc 2.34, in libpthread before that
     pthread = library(&dirs, "libpthread.so.0");
     if pthread != "" {
