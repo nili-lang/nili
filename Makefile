@@ -8,6 +8,7 @@ EXE = $(if $(WINDOWS),.exe)
 # --as-needed (-dead_strip_dylibs on macos) drops system libs llvm lists but never uses, like z3. windows links everything in, so nili.exe
 # only needs windows itself. llvm is c++, macos and msys2 use libc++
 LLVM_LINK =
+LLVM_STATIC = $(filter --link-static,$(LLVM_LINK))
 AS_NEEDED = -Wl,--as-needed
 DEAD_STRIP = -Wl,-dead_strip_dylibs
 STATIC_FLAGS = $(if $(MACOS),$(DEAD_STRIP),$(if $(WINDOWS),-static,$(AS_NEEDED)))
@@ -18,9 +19,9 @@ ZSTD = -lzstd
 # lld links the programs nili builds
 # homebrew keeps lld apart from llvm, so there it is given
 LLD_DIR = $(shell $(LLVM_CONFIG) --libdir)
-LLD_LIBS = -L$(LLD_DIR) -llld$(if $(WINDOWS),COFF,$(if $(MACOS),MachO,ELF)) -llldCommon $(if $(LLVM_LINK)$(WINDOWS)$(MACOS),,-lz -lzstd)
+LLD_LIBS = -L$(LLD_DIR) -llld$(if $(WINDOWS),COFF,$(if $(MACOS),MachO,ELF)) -llldCommon $(if $(LLVM_STATIC)$(WINDOWS)$(MACOS),,-lz -lzstd)
 LLVM_PARTS = core target native passes analysis x86 aarch64 riscv lto dtlto option bitreader bitwriter objcarcopts textapi libdriver windowsdriver windowsmanifest debuginfopdb debuginfodwarf demangle
-LLVM_LIBS = $(LLD_LIBS) $(if $(LLVM_LINK),$(STATIC_FLAGS)) \
+LLVM_LIBS = $(LLD_LIBS) $(if $(LLVM_STATIC),$(STATIC_FLAGS)) \
 	$(patsubst -lzstd,$(ZSTD),$(filter-out -lPolly%,$(patsubst -l%.dll,-l%,$(shell $(LLVM_CONFIG) $(LLVM_LINK) --ldflags --system-libs --libs $(LLVM_PARTS))))) \
 	$(CXX_LIB)
 LLVM_BIN = $(shell $(LLVM_CONFIG) --bindir)
@@ -42,20 +43,38 @@ COMPILER_SRC = $(sort $(filter-out $(RUNTIME_TEXT) $(LINK_HOST),$(shell find src
 NILI_SRC = $(COMPILER_SRC) $(RUNTIME_TEXT) $(LINK_HOST)
 # nili drives llvm through its c api
 NILI_LIBS = $(LLVM_LIBS) $(WIN_RES)
+TOOLCHAIN = build/toolchain.conf
 
 all: $(TARGET)
+
+# Record effective inputs, not invocation time: a no-op make must not relink the compiler.
+quote = '$(subst ','"'"',$(1))'
+
+$(TOOLCHAIN): force-toolchain
+	@mkdir -p build
+	@set -e; \
+	  version=$$($(LLVM_CONFIG) --version); \
+	  bindir=$$($(LLVM_CONFIG) --bindir); \
+	  targets=$$($(LLVM_CONFIG) --targets-built); \
+	  $(LLVM_CONFIG) $(LLVM_LINK) --ldflags --system-libs --libs $(LLVM_PARTS) >/dev/null; \
+	  printf '%s\n' \
+	    $(call quote,config=$(LLVM_CONFIG)) "version=$$version" "bindir=$$bindir" "targets=$$targets" \
+	    $(call quote,link=$(LLVM_LINK)) $(call quote,libs=$(strip $(NILI_LIBS))) \
+	    $(call quote,host=$(LINK_OS)) $(call quote,boot=$(NILI)) \
+	    $(call quote,windres=$(if $(WIN_RES),$(WINDRES))) > "$@.tmp"; \
+	  if cmp -s "$@.tmp" "$@"; then rm -f "$@.tmp"; else mv -f "$@.tmp" "$@"; fi
 
 build/boot/nili$(EXE): boot.sh
 	sh boot.sh
 	touch $@
 
-$(STAGE1): $(NILI) $(NILI_SRC) $(WIN_RES)
+$(STAGE1): $(NILI) $(NILI_SRC) $(WIN_RES) $(TOOLCHAIN)
 	$(NILI) build src/main.nili -o $(STAGE1) -O0 $(NILI_LIBS)
 
 $(TARGET): $(STAGE1)
 	./$(STAGE1) build src/main.nili -o $(TARGET) $(NILI_LIBS)
 
-build/nili.res.o: win/nili.rc win/nili.manifest
+build/nili.res.o: win/nili.rc win/nili.manifest $(TOOLCHAIN)
 	mkdir -p build
 	$(WINDRES) --include-dir win win/nili.rc -O coff -o build/nili.res.o
 
@@ -72,7 +91,7 @@ $(RUNTIME_TEXT): $(COMPILER_SRC) $(RUNTIME_SRC) $(STD_SRC) docs/llms.txt skills/
 
 # lld starts every cpu llvm knows, and llvm its plugin polly. nili has no use for those, so they get empty functions
 # and stay out of a static build
-$(LINK_HOST): src/link/$(LINK_OS).nili
+$(LINK_HOST): src/link/$(LINK_OS).nili $(TOOLCHAIN)
 	{ cat src/link/$(LINK_OS).nili; \
 	  for t in $(filter-out X86 AArch64 RISCV,$(shell $(LLVM_CONFIG) --targets-built)); do \
 	      for part in TargetInfo Target TargetMC AsmParser AsmPrinter; do \
@@ -93,6 +112,6 @@ test: $(TARGET)
 
 # build/boot stays, so a build after this needs no network
 clean:
-	rm -f $(STAGE1) $(TARGET) $(RUNTIME_TEXT) $(LINK_HOST) $(WIN_RES)
+	rm -f $(STAGE1) $(TARGET) $(RUNTIME_TEXT) $(LINK_HOST) $(WIN_RES) $(TOOLCHAIN)
 
-.PHONY: all test clean
+.PHONY: all test clean force-toolchain
