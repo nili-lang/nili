@@ -1080,6 +1080,8 @@ impl Parser {
     // match value { pattern => { ... } ... }. patterns are enum variants, or values and ranges of them like
     // 1, 'a', "text", -3..=7, and | puts several in one arm
     func match_stmt(mut self, start: int) -> Result[int, Fail] {
+        entry_depth = self.depth;
+        defer self.depth = entry_depth;
         value_at = self.pos;
         value = self.header()?;
         value_end = self.pos;
@@ -1102,6 +1104,8 @@ impl Parser {
             mut alts: Vec[ast.Arm] = Vec.new();
             mut values = 0;
             if self.is_value_pattern() {
+                // Each value arm becomes an if whose else contains every later arm.
+                self.enter()?;
                 value_pattern_at = arm_at;
                 while true {
                     lows.push(self.pattern_value()?);

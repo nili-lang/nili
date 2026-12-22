@@ -132,6 +132,29 @@ awk 'BEGIN { printf "func main() { print("; for (i = 0; i < 200; ++i) printf "("
              printf "1"; for (i = 0; i < 200; ++i) printf ")"; print "); }" }' > "$tmp/paren_overflow.nili"
 depth_error paren_overflow
 
+value_match() {
+    awk -v outer="$2" -v inner="$3" 'BEGIN {
+        print "func main() { value = 200; match value {";
+        for (i = 0; i < outer; ++i) print i, "=> { print(0); }";
+        if (inner > 0) {
+            print "_ => { match value {";
+            for (i = 0; i < inner; ++i) print i, "=> { print(0); }";
+            print "_ => { print(42); } } }";
+        } else print "_ => { print(42); }";
+        print "} print(value); }";
+    }' > "$tmp/$1.nili"
+}
+value_match value_arms_limit 123 0
+if ! "$nili" build "$tmp/value_arms_limit.nili" -o "$tmp/value_arms" ||
+    [ "$("$tmp/value_arms")" != "$(printf '42\n200')" ]; then
+    echo "FAIL native value match within the nesting budget"
+    failed=1
+fi
+value_match value_arms_overflow 200 0
+depth_error value_arms_overflow
+value_match nested_value_arms_overflow 70 70
+depth_error nested_value_arms_overflow
+
 expression_depth_error() {
     input=$1
     shift
