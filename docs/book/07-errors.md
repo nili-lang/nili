@@ -202,6 +202,40 @@ It works by copying what the block may change before it changes. One item like `
 a method that takes `mut self`, like `take` here, could change anything, so all of `self` is copied. For a big
 `self` in a hot place, change the items in the block itself.
 
+## Testing
+
+A test is a function whose name starts with `test_`. It passes when it returns and fails when it panics, and
+`assert` panics when what you give it is false:
+
+```nili
+func double(x: int) -> int {
+    return x + 2;
+}
+
+func test_double() {
+    assert(double(2) == 4);
+    assert(double(5) == 10, "five");
+}
+
+func main() {
+    print(double(2));
+}
+```
+
+`nili test` runs each test on its own and leaves `main` alone. When a comparison fails, you see both sides:
+
+```
+$ nili test main.nili
+FAIL test_double
+    panic at main.nili:7:5: assert failed: double(5) == 10
+      five
+      left:  7
+      right: 10
+0 passed, 1 failed
+```
+
+`nili test main.nili double` runs only the tests with `double` in their name.
+
 ## Input and arguments
 
 `read_line()` gives the next line of input as `Some(line)`, and `None` when the input ends. `arg_count()` and

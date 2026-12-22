@@ -56,3 +56,24 @@ anything by itself.
 
 `nili build` is given only the main file. It finds the rest through the imports, so there is no project file to
 keep up to date.
+
+## Packages
+
+A package is a git repo with `.nili` files in it. Look for one in the
+[list](https://github.com/nili-lang/packages) and add it:
+
+```
+$ nili search color
+colors  Named colors and palettes for the terminal
+$ nili add colors
+colors v1.2.0 3f2c9a1e...
+```
+
+Now `import colors.palette;` is `palette.nili` of that package.
+
+`nili add` writes two files next to `main.nili`. `nili.pkg` lists the packages and their versions, and `nili.lock`
+the exact commit of each. Keep both in git. Whoever gets your program runs `nili get` once and has the same code
+as you. Run `nili add colors` again to update it.
+
+The code of a package can do what yours can. `nili caps main.nili` shows whether your program can reach files, the
+network or other programs, and through which calls.
