@@ -7,4 +7,8 @@ the replay printed the same
 6 someone kept for the replay
 error: bad.rec is not a recording of a nili program
 exit 1
+error: the program asked for its input number 1 in another way than when it was recorded, or the recording ended there
+exit 1
+error: the program asked for its input number 1 in another way than when it was recorded, or the recording ended there
+exit 1
 exit 0
