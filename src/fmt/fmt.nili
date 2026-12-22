@@ -316,11 +316,9 @@ func layout(toks: &Vec[Tok]) -> String {
 
 pub func format(source: str) -> Result[String, String] {
     toks = read(source);
-    last = toks[len(toks) - 1].kind;
-    if last == token.Kind.Error {
-        mut m = String.from("cannot read the token at line ");
-        m.push(to_string(toks[len(toks) - 1].line));
-        return Err(m);
+    last = len(toks) - 1;
+    if toks[last].kind == token.Kind.Error {
+        return Err(f"cannot read the token at line {toks[last].line}, column {toks[last].column}");
     }
     text = layout(&toks);
     // a formatter that changes the program is worse than none
