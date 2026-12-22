@@ -24,6 +24,7 @@ one, `--json` for a program.
 
 `nili mcp` is a Model Context Protocol server on stdin and stdout with the tools nili_check, nili_run,
 nili_test, nili_format, nili_docs (with an optional module), nili_outline, nili_info and nili_caps. For Claude Code: `claude mcp add nili -- nili mcp`.
+`nili skill` puts a skill that points here into a project, for most coding agents.
 
 ## A whole program
 

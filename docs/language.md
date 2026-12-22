@@ -711,6 +711,7 @@ nili docs json                             every pub function and type of std.js
 nili outline app.nili                      its declarations without bodies, with line numbers
 nili info app.nili 12:5                    the type of the name at line 12, byte 5, and where it is declared
 nili new name                              a project set up for coding agents
+nili skill                                 the skill for coding agents, put into this project
 nili get [dir]                             fetch the packages dir/nili.pkg lists, see Programs and files
 nili replay crash.rec app.nili             run it again on what NILI_RECORD kept, see Panics
 nili caps [--json] [--deny list] app.nili  what outside the program it can reach, see below
@@ -768,6 +769,11 @@ how to work with Nili, a `CLAUDE.md` that brings it in, an `.mcp.json` with the 
 `.claude/settings.json` hook. The hook runs `nili hook` after Claude Code edits or writes a file: it reads the
 tool call on stdin, and when the file is a `.nili` with errors it prints them and exits with 2, so the model sees
 them right away.
+
+`nili skill` writes a skill, a `SKILL.md` that tells a coding agent when and how to use Nili, into the project you
+are in. It goes to `.agents/skills/nili`, where Codex, OpenCode, Cursor, Gemini CLI and Copilot look, and to
+`.claude/skills/nili` for Claude Code. `nili new` puts it there too. Run it again after an update of nili to get the
+new one. It replaces the file, so notes of your own belong in `AGENTS.md`.
 
 `nili fmt` puts each line inside braces at four spaces a brace and one space between tokens where it reads
 well, like `x = a + -b;` and `f(a, b)`. It keeps the line breaks, comments, one blank line of a run, and how

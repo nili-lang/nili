@@ -84,8 +84,11 @@ The language server is `nili lsp`, and `nili get` fetches packages from git.
 
 ## With coding agents
 
-`nili new app` sets up a project for Claude Code that checks every file right after it is changed. For anything
-else, `nili mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server, `nili check --json` gives
+`nili skill` teaches the agent in your project to use Nili. It works with Codex, OpenCode, Cursor, Gemini CLI,
+Copilot and Claude Code. `nili new app` starts a project that has it, and for Claude Code also checks every file
+right after it is changed.
+
+`nili mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server, `nili check --json` gives
 errors a program can read, and `nili docs` prints the whole language on a few [pages](docs/llms.txt).
 
 ## Build from source
