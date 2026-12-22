@@ -14,7 +14,8 @@ This document records the public API inventory, ownership/error conventions, and
 | OS and paths | `std/os.nili` | `eprint`, `exit`, `env`, `env_or`, `temp_dir`, `remove_file`, `path_join`/`path_dir`/`path_base`/`path_ext`, `now_ms`, `run`, `shell`. |
 | Deterministic PRNG | `std/random.nili` | Seeded `xorshift64*` generator (`new`, `from_time`, `next`, `below`, `between`, `fraction`, `coin`). |
 | Concurrency | `std/thread.nili` | `cores`, `each`, `map`, `both` over host threads with serial fallback on startup failure. |
-| HTTP (legacy) | `std/http.nili` | Calls external `curl`; native sockets and TLS remain tracked in NILI-160. |
+| Native resolution (Linux) | `std/net.nili` | `resolve(host, Family.Any / Ipv4 / Ipv6)` returns unique numeric addresses in resolver order. |
+| HTTP (legacy) | `std/http.nili` | Calls external `curl`; public socket ownership and TLS remain tracked in NILI-160. |
 
 ## Ownership and borrowing conventions
 
@@ -27,6 +28,10 @@ This document records the public API inventory, ownership/error conventions, and
 - **`Result[T, String]`**: Fallible I/O, process launch, file removal, UTF-8 decoding, hex decoding, and JSON parsing return descriptive `Err(String)` values (`os.run`, `os.remove_file`, `text.from_bytes`, `text.from_hex`, `json.parse`, `read_file`, `write_file`).
 - **`Option[T]`**: Absence and lookup return `None` when not found (`os.env`, `vec.index_of`, `vec.find`, `vec.min_at`, `vec.max_at`, `json.*_at`).
 - **`panic`**: Reserved for unrecoverable allocation failure (OOM), bounds violations, and invalid numeric preconditions (`Random.below(n)` with `n <= 0`).
+
+## Linux hostname resolution
+
+`net.resolve(host: str, family: Family) -> Result[Vec[String], String]` borrows the host and returns owned numeric addresses. The host may be an IPv4 or IPv6 literal or a name such as `localhost`; empty names and embedded NUL are errors. Resolution follows the system's libc/NSS configuration and may block. Socket I/O deadlines do not bound it. Importing `std.net` requires hosted Linux; `nili caps` counts calls to `net.resolve` as `network`.
 
 ## Randomness and cryptography boundary
 

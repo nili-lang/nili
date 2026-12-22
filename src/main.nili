@@ -307,6 +307,10 @@ impl Loader {
         mut at = -1;
         mut source: Result[String, String] = Ok(runtime_source());
         if is_std(path) {
+            if path == "std/net.nili" && (freestanding || !codegen.host_triple().contains("linux")) {
+                complain(path, "std.net requires a hosted Linux target");
+                return -1;
+            }
             text = runtime_text.std_source(path.slice(4, len(path) - 5));
             if text == "" {
                 mut message = String.from(path);
@@ -1390,7 +1394,7 @@ func std_docs(name: &String) -> Report {
         wanted = String.new();
     }
     mut list = String.from("the std modules, nili docs <name> shows what one has:\n");
-    for m in ["c", "http", "json", "math", "os", "random", "text", "thread", "vec"] {
+    for m in ["c", "http", "json", "math", "net", "os", "random", "text", "thread", "vec"] {
         source = runtime_text.std_source(m);
         if wanted == m {
             mut text = String.from("import std.");

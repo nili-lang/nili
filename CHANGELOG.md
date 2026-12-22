@@ -36,3 +36,4 @@
 - `nili mcp` negotiates protocol version `2025-06-18`, includes `nili_caps` in `tools/list`, and returns JSON-RPC `-32602` on missing or wrongly typed tool arguments.
 - Package cache directories are keyed by repository URL hash and locked commit, and imports verify the locked checkout offline against `nili.lock` without fetching.
 - Added `std.text` helpers (`from_bytes`, `to_hex`, `from_hex`, `lines`) and `std.os` helpers (`path_join`, `path_dir`, `path_base`, `path_ext`, `temp_dir`, `env_or`, `remove_file`), documented in `docs/stdlib.md`.
+- Hosted Linux adds `std.net.resolve` for IPv4/IPv6 hostname resolution. Capability reports classify it as `network`.

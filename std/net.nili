@@ -1,0 +1,46 @@
+// Native hostname resolution on Linux.
+
+pub enum Family { Any, Ipv4, Ipv6 }
+
+extern func nili_net_resolve(host: *u8, port: u16, family: i32, kind: i32, passive: i32, out: *uint) -> i32;
+extern func nili_net_free_addresses(out: *u8);
+extern func nili_net_next_host(item: *u8, host: *u8, capacity: u32, status: *i32) -> *u8;
+extern func gai_strerror(status: i32) -> *u8;
+
+// Resolve one host through the system resolver. Numeric results are unique and
+// ordered as returned by the OS. This call can block; socket deadlines do not apply.
+pub func resolve(host: str, family: Family) -> Result[Vec[String], String] {
+    if host == "" || host.contains("\0") {
+        return Err(String.from("resolve: expected a nonempty host without NUL"));
+    }
+    mut domain: i32 = 0;
+    match family {
+        Family.Any => {}
+        Family.Ipv4 => { domain = 2; }
+        Family.Ipv6 => { domain = 10; }
+    }
+    ikwid {
+        mut name = String.from(host);
+        name.push("\0");
+        mut resolved: uint = 0;
+        status = nili_net_resolve(name.as_ptr(), 0, domain, 1, 0, ptr_to(resolved));
+        if status != 0 { return Err(f"resolve: {from_c(gai_strerror(status))}"); }
+        head: *u8 = ptr_from(resolved);
+        defer nili_net_free_addresses(head);
+        mut cursor = head;
+        mut buffer: [u8; 1025] = [0; 1025]; // NI_MAXHOST
+        mut out: Vec[String] = Vec.new();
+        while !is_null(cursor) {
+            mut code: i32 = 0;
+            cursor = nili_net_next_host(cursor, ptr_to(buffer[0]), 1025, ptr_to(code));
+            if code != 0 { return Err(f"resolve: {from_c(gai_strerror(code))}"); }
+            numeric = from_c(ptr_to(buffer[0]));
+            mut duplicate = false;
+            for prior in out {
+                if numeric == prior { duplicate = true; break; }
+            }
+            if !duplicate { out.push(numeric); }
+        }
+        return Ok(out);
+    }
+}
