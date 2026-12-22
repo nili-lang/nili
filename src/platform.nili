@@ -17,6 +17,11 @@ pub func is_windows() -> bool {
     return env("OS") == "Windows_NT";
 }
 
+// NILI_PACKAGES, empty when it is not set
+pub func packages_url() -> String {
+    return env("NILI_PACKAGES");
+}
+
 // a program needs it to be started by name
 pub func exe_suffix() -> str {
     if is_windows() {

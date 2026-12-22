@@ -61,6 +61,9 @@ case_ skill sh -c 'mkdir "$1/old" && cd "$1/old" && "$2" skill && echo old > .cl
     for d in .agents .claude ../demo/.agents ../demo/.claude; do cmp "$d/skills/nili/SKILL.md" "$3" || exit 1; done' x "$tmp" "$nili" "$(cd ../../skills/nili && pwd)/SKILL.md"
 # shortcut: the windows runner has no git, so nili get is only tested where there is one
 command -v git > /dev/null && case_ pkg sh -c 'sh pkg.sh "$1" "$2" 2>&1 | sed "s/[0-9a-f]\{40\}/<commit>/g"' x "$nili" "$tmp"
+# shortcut: file:// urls of the paths msys2 gives are only made right in pkg.sh, so windows skips this one
+command -v git > /dev/null && ! command -v cygpath > /dev/null && case_ add sh -c 'sh add.sh "$1" "$2/add.d" 2>&1 |
+    sed "s/[0-9a-f]\{40\}/<commit>/g; s#$2/add.d#<dir>#g; s#> $1#> nili#; /^fatal\|^warning\|^Please make\|^and the repo\|^$/d; s/@\(main\|master\)$/@<branch>/; s/^bare \(main\|master\)/bare <branch>/"' x "$nili" "$tmp"
 case_ replay sh replay.sh "$nili" "$tmp/replay.d"
 case_ debug sh debug.sh "$nili" "$tmp/dbg.d"
 # shortcut: only where gdb is, the macos and windows runners have none

@@ -1,0 +1,76 @@
+> nili search
+shout  Says it loudly
+words  Text with a comma
+bare   
+gone   Not there
+exit 0
+> nili search LOUD
+shout  Says it loudly
+exit 0
+> nili search nothing
+no package found
+exit 1
+> nili add shout
+shout v1 <commit>
+shout needs words
+shout v1 <commit>
+words v0.9.0 <commit>
+exit 0
+shout file://<dir>/shout v1
+words file://<dir>/words v0.9.0
+shout v1 <commit>
+words v0.9.0 <commit>
+> nili run main.nili
+HI, nili!
+exit 0
+> nili add words
+shout v1 <commit>
+words v0.10.0 <commit>
+exit 0
+> nili add words@v0.9.0
+shout v1 <commit>
+words v0.9.0 <commit>
+exit 0
+# mine
+shout file://<dir>/shout v1
+words file://<dir>/words v0.9.0
+shout v1 <commit>
+words v0.9.0 <commit>
+> nili add nope
+error: there is no package nope
+  = help: nili search lists them all. one that is not listed is added by its url
+exit 1
+> nili add bare
+error: file://<dir>/bare has no version tag like v1.0.0
+  = help: name a tag or branch yourself, nili add file://<dir>/bare@<branch>
+exit 1
+> nili add gone
+error: cannot read the versions of file://<dir>/nowhere
+exit 1
+> nili add words@v7
+error: cannot fetch words v7 from file://<dir>/words
+shout v1 <commit>
+exit 1
+> nili add words@
+error: words@ has no version after the @
+exit 1
+> nili add file://<dir>/other/words
+error: ./nili.pkg has words from file://<dir>/words, not from file://<dir>/other/words
+  = help: delete its line first to take the other one
+exit 1
+> nili add file://<dir>/Not-A-Name
+error: file://<dir>/Not-A-Name can't be a package, the last part has to be a name in a-z, 0-9 and _
+exit 1
+same
+> nili add file://<dir>/bare@<branch>
+shout v1 <commit>
+words v0.9.0 <commit>
+bare <branch> <commit>
+exit 0
+> nili search loud
+shout  Says it loudly
+exit 0
+> nili search loud
+error: cannot fetch the list of packages from file://<dir>/list
+exit 1
+exit 0

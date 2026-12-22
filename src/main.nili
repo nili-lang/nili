@@ -2264,6 +2264,34 @@ func main() -> int {
         }
         return 0;
     }
+    if count == 3 && mode == "add" {
+        problem = pkg.add(&String.from("."), &arg(2));
+        if len(problem) > 0 {
+            put(2, f"error: {problem}\n");
+            return 1;
+        }
+        return 0;
+    }
+    if (count == 2 || count == 3) && mode == "search" {
+        mut word = String.new();
+        if count == 3 {
+            word = arg(2);
+        }
+        match pkg.search(&word) {
+            Ok(text) => {
+                if len(text) == 0 {
+                    put(2, "no package found\n");
+                    return 1;
+                }
+                put(1, text);
+                return 0;
+            }
+            Err(e) => {
+                put(2, f"error: {e}\n");
+                return 1;
+            }
+        }
+    }
     if count == 4 && mode == "replay" {
         return replay(&arg(2), &arg(3));
     }
@@ -2355,6 +2383,8 @@ func main() -> int {
     put(2, "       nili skill, the nili skill for coding agents, put into the project you are in\n");
     put(2, "       nili replay <recording> <file>, run it again on what NILI_RECORD kept when it panicked\n");
     put(2, "       nili caps [--json] [--deny network,files,...] <file>, what outside the program it can reach\n");
+    put(2, "       nili add <name|url>[@version], put a package into nili.pkg and fetch it, the newest without a version\n");
+    put(2, "       nili search [word], the packages of github.com/nili-lang/packages\n");
     put(2, "       nili get [dir], fetch the packages dir/nili.pkg lists, a line `name url tag` each\n");
     put(2, "       nili --version\n");
     return 1;

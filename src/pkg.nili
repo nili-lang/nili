@@ -284,6 +284,8 @@ pub func get(root: &String) -> String {
                 args.push(String.from(a));
             }
             args.push(p.tag.clone());
+            // a url that starts with - is not an option for git
+            args.push(String.from("--"));
             args.push(p.url.clone());
             args.push(part.clone());
             out = git(args);
@@ -317,4 +319,363 @@ pub func get(root: &String) -> String {
         }
     }
     return String.new();
+}
+
+// where the list of packages is, a file list.txt with a line `name url what it is` each
+func index_url() -> String {
+    own = platform.packages_url();
+    if len(own) > 0 {
+        return own;
+    }
+    return String.from("https://github.com/nili-lang/packages");
+}
+
+// a package of the list
+pub struct Listed {
+    name: String,
+    url: String,
+    about: String,
+}
+
+// the list as it is now, or the last one that was fetched when there is no network
+pub func index() -> Result[Vec[Listed], String] {
+    url = index_url();
+    mut kept = platform.cache_dir();
+    if platform.is_windows() {
+        kept.push("/nili");
+    }
+    kept.push(f"/index-{hex_hash(&url)}");
+    part = f"{kept}.part";
+    platform.remove_dir(&part);
+    mut args: Vec[String] = Vec.new();
+    for a in ["clone", "-q", "--depth", "1", "--"] {
+        args.push(String.from(a));
+    }
+    args.push(url.clone());
+    args.push(part.clone());
+    out = git(args);
+    if out.code == 0 {
+        platform.remove_dir(&kept);
+        if !platform.move_file(&part, &kept) {
+            return Err(f"cannot move {part} to {kept}");
+        }
+    }
+    match read_file(f"{kept}/list.txt") {
+        Ok(text) => {
+            return Ok(read_index(&text));
+        }
+        Err(e) => {}
+    }
+    if out.code != 0 {
+        return Err(f"cannot fetch the list of packages from {url}\n{out.err.trim()}");
+    }
+    return Err(f"{url} has no list.txt");
+}
+
+func read_index(text: &String) -> Vec[Listed] {
+    mut out: Vec[Listed] = Vec.new();
+    for raw in text.split("\n") {
+        line = raw.trim();
+        w = words(&line);
+        if len(w) < 2 || !is_name(&w[0]) {
+            continue;
+        }
+        mut about = String.new();
+        for i in 2..len(w) {
+            if i > 2 {
+                about.push(" ");
+            }
+            about.push(w[i].clone());
+        }
+        out.push(Listed { name: w[0].clone(), url: w[1].clone(), about: about });
+    }
+    return out;
+}
+
+// the numbers of a tag like v1.2.0, none when it is no plain version
+func version(tag: &String) -> Vec[int] {
+    mut out: Vec[int] = Vec.new();
+    none: Vec[int] = Vec.new();
+    start = if tag.starts_with("v") { 1 } else { 0 };
+    for part in tag.slice(start, len(tag)).split(".") {
+        for c in part.chars() {
+            if c < '0' || c > '9' {
+                return none;
+            }
+        }
+        match parse_int(part) {
+            Some(n) => {
+                out.push(n);
+            }
+            None => {
+                return none;
+            }
+        }
+    }
+    return out;
+}
+
+func newer(a: &Vec[int], b: &Vec[int]) -> bool {
+    for i in 0..max(len(a), len(b)) {
+        x = if i < len(a) { a[i] } else { 0 };
+        y = if i < len(b) { b[i] } else { 0 };
+        if x != y {
+            return x > y;
+        }
+    }
+    return false;
+}
+
+// the newest version tag of a repo
+func newest(url: &String) -> Result[String, String] {
+    mut args: Vec[String] = Vec.new();
+    for a in ["ls-remote", "--tags", "--refs", "--"] {
+        args.push(String.from(a));
+    }
+    args.push(url.clone());
+    out = git(args);
+    if out.code != 0 {
+        return Err(f"cannot read the versions of {url}\n{out.err.trim()}");
+    }
+    mut best = String.new();
+    mut best_version: Vec[int] = Vec.new();
+    for raw in out.out.split("\n") {
+        parts = raw.trim().split("refs/tags/");
+        if len(parts) != 2 {
+            continue;
+        }
+        tag = String.from(parts[1]);
+        v = version(&tag);
+        if len(v) > 0 && (len(best) == 0 || newer(&v, &best_version)) {
+            best = tag;
+            best_version = v;
+        }
+    }
+    if len(best) == 0 {
+        return Err(f"{url} has no version tag like v1.0.0\n  = help: name a tag or branch yourself, nili add {url}@main");
+    }
+    return Ok(best);
+}
+
+// the line of nili.pkg about this package as words, none when it is not there
+func line_of(text: &String, name: &String) -> Vec[String] {
+    for raw in text.split("\n") {
+        w = words(&raw.trim());
+        if len(w) == 3 && w[0] == *name {
+            return w;
+        }
+    }
+    return Vec.new();
+}
+
+// nili.pkg with this package in it, in the place of the line that had it before
+func with_line(text: &String, name: &String, line: &String) -> String {
+    mut out = String.new();
+    mut done = false;
+    lines = text.split("\n");
+    for i in 0..len(lines) {
+        w = words(&lines[i].trim());
+        if len(w) > 0 && w[0] == *name {
+            out.push(f"{line}\n");
+            done = true;
+        } else if i < len(lines) - 1 || len(lines[i]) > 0 {
+            out.push(f"{lines[i]}\n");
+        }
+    }
+    if !done {
+        out.push(f"{line}\n");
+    }
+    return out;
+}
+
+// what the packages of root need themselves and root does not list yet, as lines of nili.pkg
+func missing(root: &String) -> Result[Vec[String], String] {
+    mut out: Vec[String] = Vec.new();
+    mut names: Vec[String] = Vec.new();
+    mut pkgs: Vec[Pkg] = Vec.new();
+    match read(root) {
+        Ok(p) => {
+            pkgs = p;
+        }
+        Err(e) => {
+            return Err(e);
+        }
+    }
+    for p in pkgs {
+        names.push(p.name.clone());
+    }
+    for p in pkgs {
+        match read(&dir(p)) {
+            Ok(needs) => {
+                for n in needs {
+                    mut known = false;
+                    for name in names {
+                        known = known || *name == n.name;
+                    }
+                    if !known {
+                        names.push(n.name.clone());
+                        out.push(f"{n.name} {n.url} {n.tag}");
+                        print(f"{p.name} needs {n.name}");
+                    }
+                }
+            }
+            Err(e) => {
+                return Err(e);
+            }
+        }
+    }
+    return Ok(out);
+}
+
+// nili add: puts a package into nili.pkg and fetches it, with what it needs. what is a name of the list or a url,
+// with @tag behind it for another version than the newest. what went wrong, and then nothing was changed
+pub func add(root: &String, what: &String) -> String {
+    mut name = what.clone();
+    mut tag = String.new();
+    // the @ of git@github.com:a/b is no version
+    at = what.split("@");
+    last = len(at) - 1;
+    if last > 0 && !at[last].contains(":") {
+        tag = at[last].clone();
+        name = what.slice(0, len(what) - len(tag) - 1);
+        if len(tag) == 0 || len(words(&tag)) != 1 {
+            return f"{what} has no version after the @";
+        }
+    }
+    mut url = String.new();
+    if name.contains("/") {
+        url = name.clone();
+        parts = url.split("/");
+        name = parts[len(parts) - 1].clone();
+        if name.ends_with(".git") {
+            name = name.slice(0, len(name) - 4);
+        }
+        if !is_name(&name) || len(words(&url)) != 1 {
+            return f"{url} can't be a package, the last part has to be a name in a-z, 0-9 and _";
+        }
+    } else {
+        match index() {
+            Ok(list) => {
+                for l in list {
+                    if l.name == name {
+                        url = l.url.clone();
+                    }
+                }
+            }
+            Err(e) => {
+                return e;
+            }
+        }
+        if len(url) == 0 {
+            return f"there is no package {name}\n  = help: nili search lists them all. one that is not listed is added by its url";
+        }
+    }
+    path = f"{root}/nili.pkg";
+    lock_path = f"{root}/nili.lock";
+    mut before = String.new();
+    had = platform.exists(&path);
+    if had {
+        match read_file(path) {
+            Ok(text) => {
+                before = text;
+            }
+            Err(e) => {
+                return e;
+            }
+        }
+    }
+    old = line_of(&before, &name);
+    if len(old) == 3 && old[1] != url {
+        return f"{path} has {name} from {old[1]}, not from {url}\n  = help: delete its line first to take the other one";
+    }
+    if len(tag) == 0 {
+        match newest(&url) {
+            Ok(t) => {
+                tag = t;
+            }
+            Err(e) => {
+                return e;
+            }
+        }
+    }
+    had_lock = platform.exists(&lock_path);
+    lock_before = read_file(lock_path).unwrap_or(String.new());
+    mut text = with_line(&before, &name, &f"{name} {url} {tag}");
+    mut problem = String.new();
+    mut more = true;
+    while more && len(problem) == 0 {
+        more = false;
+        if let Err(e) = write_file(path, text) {
+            problem = f"cannot write {path}: {e}";
+            break;
+        }
+        problem = get(root);
+        if len(problem) > 0 {
+            break;
+        }
+        match missing(root) {
+            Ok(lines) => {
+                for l in lines {
+                    text = with_line(&text, &words(l)[0], l);
+                    more = true;
+                }
+            }
+            Err(e) => {
+                problem = e;
+            }
+        }
+    }
+    if len(problem) > 0 {
+        put_back(&path, had, &before);
+        put_back(&lock_path, had_lock, &lock_before);
+    }
+    return problem;
+}
+
+func lower(text: &String) -> String {
+    mut out = String.new();
+    for c in text.chars() {
+        out.push_char(if c >= 'A' && c <= 'Z' { char(int(c) + 32) } else { c });
+    }
+    return out;
+}
+
+// a file as it was, gone when it was not there
+func put_back(path: &String, there: bool, text: &String) {
+    if there {
+        write_file(path, text);
+    } else {
+        ikwid {
+            platform.delete(path);
+        }
+    }
+}
+
+// nili search: the packages whose name or description has the word in it, all of them without one
+pub func search(word: &String) -> Result[String, String] {
+    mut found: Vec[Listed] = Vec.new();
+    mut wide = 0;
+    wanted = lower(word);
+    match index() {
+        Ok(list) => {
+            for l in list {
+                if lower(&f"{l.name} {l.about}").contains(wanted) {
+                    wide = max(wide, len(l.name));
+                    found.push(Listed { name: l.name.clone(), url: l.url.clone(), about: l.about.clone() });
+                }
+            }
+        }
+        Err(e) => {
+            return Err(e);
+        }
+    }
+    mut out = String.new();
+    for l in found {
+        out.push(l.name.clone());
+        for i in len(l.name)..wide + 2 {
+            out.push(" ");
+        }
+        out.push(f"{l.about}\n");
+    }
+    return Ok(out);
 }
