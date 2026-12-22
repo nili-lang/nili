@@ -3,6 +3,8 @@ import lexer.lexer;
 import lexer.token;
 import parser.ast;
 
+MAX_NESTING = 128;
+
 // where parsing stopped and why
 pub struct Fail {
     at: int,
@@ -17,6 +19,8 @@ pub struct Parser {
     pos: int,
     // in an if, while or for header `name {` starts the body, not a struct literal
     no_struct: bool,
+    depth: int,
+    expr_depth: Vec[int],
     // the first bad token reached. it was seen before any later failure, so its message wins
     bad: int,
     // every failure, the first is what parse returns
@@ -26,7 +30,8 @@ pub struct Parser {
 }
 
 pub func new() -> Parser {
-    return Parser { tree: ast.new_tree(), file: -1, pos: 0, no_struct: false, bad: -1, fails: Vec.new(), end: 0 };
+    return Parser { tree: ast.new_tree(), file: -1, pos: 0, no_struct: false, depth: 0, expr_depth: Vec.new(),
+                    bad: -1, fails: Vec.new(), end: 0 };
 }
 
 func is_type_token(kind: token.Kind) -> bool {
@@ -122,6 +127,15 @@ impl Parser {
         return Fail { at: self.pos, message: message };
     }
 
+    // These frames grow with source nesting, unlike the fixed binary precedence ladder.
+    func enter(mut self) -> Result[int, Fail] {
+        if self.depth >= MAX_NESTING {
+            return Err(self.fail("syntax nesting exceeds the parser limit"));
+        }
+        self.depth += 1;
+        return Ok(0);
+    }
+
     // the token it took
     func expect(mut self, kind: token.Kind, message: str) -> Result[int, Fail] {
         if !self.check(kind) {
@@ -131,10 +145,54 @@ impl Parser {
         return Ok(self.pos - 1);
     }
 
-    func add_expr(mut self, e: ast.Expr, at: int) -> int {
+    func child_depth(&self, e: int) -> int {
+        if e < 0 {
+            return 0;
+        }
+        return self.expr_depth[e];
+    }
+
+    func list_depth(&self, start: int, count: int, stride: int) -> int {
+        mut deepest = 0;
+        for i in 0..count {
+            deepest = max(deepest, self.child_depth(self.tree.lists[start + i * stride]));
+        }
+        return deepest;
+    }
+
+    // Binary and postfix parsing is iterative, but downstream expression walks are recursive.
+    func add_expr(mut self, e: ast.Expr, at: int) -> Result[int, Fail] {
+        depth = 1 + self.deepest_child(e);
+        if depth > MAX_NESTING {
+            return Err(Fail { at: at, message: "expression tree exceeds the parser depth limit" });
+        }
+        self.expr_depth.push(depth);
         self.tree.exprs.push(e);
         self.tree.expr_at.push(at);
-        return len(self.tree.exprs) - 1;
+        return Ok(len(self.tree.exprs) - 1);
+    }
+
+    func deepest_child(&self, e: ast.Expr) -> int {
+        match e {
+            ast.Expr.Literal(t) | ast.Expr.Ident(t) | ast.Expr.Lambda(t) => { return 0; }
+            ast.Expr.SizeOf(t, ty) => { return 0; }
+            ast.Expr.Unary(op, child) => { return self.child_depth(child); }
+            ast.Expr.Cast(t, child) => { return self.child_depth(child); }
+            ast.Expr.Repeat(child, count) => { return self.child_depth(child); }
+            ast.Expr.Field(child, t) | ast.Expr.Spec(child, t) => { return self.child_depth(child); }
+            ast.Expr.Deref(child) | ast.Expr.Show(child) => { return self.child_depth(child); }
+            ast.Expr.Ref(mut_ref, child) => { return self.child_depth(child); }
+            ast.Expr.Binary(op, left, right) => { return max(self.child_depth(left), self.child_depth(right)); }
+            ast.Expr.Index(left, right) => { return max(self.child_depth(left), self.child_depth(right)); }
+            ast.Expr.Slice(a, b, c) | ast.Expr.Choose(a, b, c) => {
+                return max(self.child_depth(a), max(self.child_depth(b), self.child_depth(c)));
+            }
+            ast.Expr.Call(callee, start, count) => {
+                return max(self.child_depth(callee), self.list_depth(start, count, 1));
+            }
+            ast.Expr.Array(start, count) | ast.Expr.Format(start, count) => { return self.list_depth(start, count, 1); }
+            ast.Expr.Struct(module, name, start, count) => { return self.list_depth(start + 1, count, 2); }
+        }
     }
 
     func add_stmt(mut self, s: ast.Stmt, at: int) -> int {
@@ -159,6 +217,8 @@ impl Parser {
 
     // the [arg, ...] of a generic type, after the opening bracket
     func parse_type(mut self) -> Result[int, Fail] {
+        self.enter()?;
+        defer self.depth -= 1;
         // *T is a raw pointer, it only means something to c
         if self.eat(token.Kind.Star) {
             elem = self.parse_type()?;
@@ -257,7 +317,7 @@ impl Parser {
         }
         self.expect(token.Kind.RightBrace, "expected '}' after struct fields")?;
         count = len(fields) / 2;
-        return Ok(self.add_expr(ast.Expr.Struct(module, name, self.list(fields), count), name));
+        return self.add_expr(ast.Expr.Struct(module, name, self.list(fields), count), name);
     }
 
     // `a, b, c` up to and including the closing token, first is an item already read or -1
@@ -280,7 +340,7 @@ impl Parser {
 
     func array(mut self, bracket: int) -> Result[int, Fail] {
         if self.eat(token.Kind.RightBracket) {
-            return Ok(self.add_expr(ast.Expr.Array(len(self.tree.lists), 0), bracket));
+            return self.add_expr(ast.Expr.Array(len(self.tree.lists), 0), bracket);
         }
 
         first = self.nested()?;
@@ -288,12 +348,12 @@ impl Parser {
         if self.eat(token.Kind.Semicolon) {
             count = self.expect(token.Kind.Integer, "expected repeat count")?;
             self.expect(token.Kind.RightBracket, "expected ']' after repeat count")?;
-            return Ok(self.add_expr(ast.Expr.Repeat(first, count), bracket));
+            return self.add_expr(ast.Expr.Repeat(first, count), bracket);
         }
 
         items = self.expr_list(first, token.Kind.RightBracket, "expected ']' after array items")?;
         count = len(items);
-        return Ok(self.add_expr(ast.Expr.Array(self.list(items), count), bracket));
+        return self.add_expr(ast.Expr.Array(self.list(items), count), bracket);
     }
 
     // a token made here, after the file's own tokens, read by the parser like any other
@@ -328,7 +388,7 @@ impl Parser {
                     return Err(Fail { at: at, message: "invalid escape in the text of an f string" });
                 }
                 t = self.extra_token(token.Kind.String, quoted, line, column + piece_at);
-                parts.push(self.add_expr(ast.Expr.Literal(t), t));
+                parts.push(self.add_expr(ast.Expr.Literal(t), t)?);
                 piece = String.new();
             }
             if i == end {
@@ -422,7 +482,7 @@ impl Parser {
                         return Err(Fail { at: at, message: "a format after : is [<>^][0][width][.precision][x X b o], like {x:.2} or {n:>5}" });
                     }
                     spec = self.extra_token(token.Kind.String, spec_text, line, column + colon + 1);
-                    value = self.add_expr(ast.Expr.Spec(value, spec), spec);
+                    value = self.add_expr(ast.Expr.Spec(value, spec), spec)?;
                 }
                 parts.push(value);
                 i = j + 1;
@@ -436,7 +496,7 @@ impl Parser {
             }
         }
         count = len(parts);
-        return Ok(self.add_expr(ast.Expr.Format(self.list(parts), count), at));
+        return self.add_expr(ast.Expr.Format(self.list(parts), count), at);
     }
 
     // the expression between one pair of braces, its tokens put after everything else and read on their own
@@ -485,7 +545,7 @@ impl Parser {
         if kind == token.Kind.Integer || kind == token.Kind.Float || kind == token.Kind.String ||
            kind == token.Kind.Char || kind == token.Kind.KwTrue || kind == token.Kind.KwFalse {
             self.advance();
-            return Ok(self.add_expr(ast.Expr.Literal(at), at));
+            return self.add_expr(ast.Expr.Literal(at), at);
         }
 
         if kind == token.Kind.Identifier && self.next_kind() == token.Kind.LeftBrace && !self.no_struct {
@@ -501,11 +561,11 @@ impl Parser {
             self.advance();
             ty = self.parse_type()?;
             self.expect(token.Kind.RightParen, "expected ')' after the type")?;
-            return Ok(self.add_expr(ast.Expr.SizeOf(at, ty), at));
+            return self.add_expr(ast.Expr.SizeOf(at, ty), at);
         }
 
         if self.eat(token.Kind.Identifier) {
-            return Ok(self.add_expr(ast.Expr.Ident(at), at));
+            return self.add_expr(ast.Expr.Ident(at), at);
         }
 
         // a type name used like a call converts its argument, e.g. float(n)
@@ -515,7 +575,7 @@ impl Parser {
             self.expect(token.Kind.LeftParen, "expected '(' after type name in expression")?;
             value = self.expression()?;
             self.expect(token.Kind.RightParen, "expected ')' after conversion")?;
-            return Ok(self.add_expr(ast.Expr.Cast(at, value), at));
+            return self.add_expr(ast.Expr.Cast(at, value), at);
         }
 
         if self.eat(token.Kind.LeftBracket) {
@@ -547,10 +607,10 @@ impl Parser {
         }
         if is_slice {
             self.expect(token.Kind.RightBracket, "expected ']' after slice range")?;
-            return Ok(self.add_expr(ast.Expr.Slice(base, start, end), bracket));
+            return self.add_expr(ast.Expr.Slice(base, start, end), bracket);
         }
         self.expect(token.Kind.RightBracket, "expected ']' after index")?;
-        return Ok(self.add_expr(ast.Expr.Index(base, start), bracket));
+        return self.add_expr(ast.Expr.Index(base, start), bracket);
     }
 
     // the identifier token of a plain name, -1 for anything else
@@ -573,11 +633,11 @@ impl Parser {
             if self.eat(token.Kind.LeftParen) {
                 args = self.expr_list(-1, token.Kind.RightParen, "expected ')' after arguments")?;
                 count = len(args);
-                e = self.add_expr(ast.Expr.Call(e, self.list(args), count), at);
+                e = self.add_expr(ast.Expr.Call(e, self.list(args), count), at)?;
             } else if self.eat(token.Kind.LeftBracket) {
                 e = self.index(e, at)?;
             } else if self.eat(token.Kind.Question) {
-                e = self.add_expr(ast.Expr.Unary(token.Kind.Question, e), at);
+                e = self.add_expr(ast.Expr.Unary(token.Kind.Question, e), at)?;
             } else if self.eat(token.Kind.Dot) {
                 name = self.expect(token.Kind.Identifier, "expected field name after '.'")?;
                 // module.Name { ... } is a struct literal from an imported file
@@ -585,7 +645,7 @@ impl Parser {
                 if module >= 0 && self.check(token.Kind.LeftBrace) && !self.no_struct {
                     e = self.struct_literal(module, name)?;
                 } else {
-                    e = self.add_expr(ast.Expr.Field(e, name), at);
+                    e = self.add_expr(ast.Expr.Field(e, name), at)?;
                 }
             } else {
                 return Ok(e);
@@ -595,20 +655,22 @@ impl Parser {
     }
 
     func unary(mut self) -> Result[int, Fail] {
+        self.enter()?;
+        defer self.depth -= 1;
         at = self.pos;
         if self.eat(token.Kind.Star) {
             operand = self.unary()?;
-            return Ok(self.add_expr(ast.Expr.Deref(operand), at));
+            return self.add_expr(ast.Expr.Deref(operand), at);
         }
         if self.eat(token.Kind.Amp) {
             is_mut = self.eat(token.Kind.KwMut);
             operand = self.unary()?;
-            return Ok(self.add_expr(ast.Expr.Ref(is_mut, operand), at));
+            return self.add_expr(ast.Expr.Ref(is_mut, operand), at);
         }
         op = self.cur();
         if self.eat(token.Kind.Minus) || self.eat(token.Kind.Bang) {
             operand = self.unary()?;
-            return Ok(self.add_expr(ast.Expr.Unary(op, operand), at));
+            return self.add_expr(ast.Expr.Unary(op, operand), at);
         }
         return self.call();
     }
@@ -624,7 +686,7 @@ impl Parser {
             op = self.cur();
             self.advance();
             right = self.binary(level - 1)?;
-            left = self.add_expr(ast.Expr.Binary(op, left, right), at);
+            left = self.add_expr(ast.Expr.Binary(op, left, right), at)?;
         }
         return Ok(left);
     }
@@ -943,6 +1005,8 @@ impl Parser {
 
     // if c { a } else { b } where a value goes, each side one expression. else if goes on as another one
     func choose(mut self, at: int) -> Result[int, Fail] {
+        self.enter()?;
+        defer self.depth -= 1;
         cond = self.header()?;
         self.expect(token.Kind.LeftBrace, "expected '{' after if condition")?;
         a = self.nested()?;
@@ -956,7 +1020,7 @@ impl Parser {
             b = self.nested()?;
             self.expect(token.Kind.RightBrace, "expected '}' after the value, an if value holds one expression")?;
         }
-        return Ok(self.add_expr(ast.Expr.Choose(cond, a, b), at));
+        return self.add_expr(ast.Expr.Choose(cond, a, b), at);
     }
 
     // a number, char, text or bool written in a pattern, a minus in front for negative numbers
@@ -973,14 +1037,14 @@ impl Parser {
                 return Err(self.fail("expected a number after '-' in a pattern"));
             }
             self.advance();
-            number = self.add_expr(ast.Expr.Literal(at + 1), at + 1);
-            return Ok(self.add_expr(ast.Expr.Unary(token.Kind.Minus, number), at));
+            number = self.add_expr(ast.Expr.Literal(at + 1), at + 1)?;
+            return self.add_expr(ast.Expr.Unary(token.Kind.Minus, number), at);
         }
         if !self.is_value_pattern() {
             return Err(self.fail("expected a value in the pattern"));
         }
         self.advance();
-        return Ok(self.add_expr(ast.Expr.Literal(at), at));
+        return self.add_expr(ast.Expr.Literal(at), at);
     }
 
     // what reading again gives the same value: no calls, no ?, nothing that makes something new
@@ -1126,20 +1190,20 @@ impl Parser {
                 at = self.tree.expr_at[low];
                 mut one = -1;
                 if highs[alt] < 0 {
-                    one = self.add_expr(ast.Expr.Binary(token.Kind.EqualEqual, self.subject(plain, hidden, value_at, value_end)?, low), at);
+                    one = self.add_expr(ast.Expr.Binary(token.Kind.EqualEqual, self.subject(plain, hidden, value_at, value_end)?, low), at)?;
                 } else {
                     mut upper = token.Kind.Less;
                     if inclusive[alt] {
                         upper = token.Kind.LessEqual;
                     }
-                    above = self.add_expr(ast.Expr.Binary(token.Kind.GreaterEqual, self.subject(plain, hidden, value_at, value_end)?, low), at);
-                    below = self.add_expr(ast.Expr.Binary(upper, self.subject(plain, hidden, value_at, value_end)?, highs[alt]), at);
-                    one = self.add_expr(ast.Expr.Binary(token.Kind.AndAnd, above, below), at);
+                    above = self.add_expr(ast.Expr.Binary(token.Kind.GreaterEqual, self.subject(plain, hidden, value_at, value_end)?, low), at)?;
+                    below = self.add_expr(ast.Expr.Binary(upper, self.subject(plain, hidden, value_at, value_end)?, highs[alt]), at)?;
+                    one = self.add_expr(ast.Expr.Binary(token.Kind.AndAnd, above, below), at)?;
                 }
                 if test < 0 {
                     test = one;
                 } else {
-                    test = self.add_expr(ast.Expr.Binary(token.Kind.PipePipe, one, test), at);
+                    test = self.add_expr(ast.Expr.Binary(token.Kind.PipePipe, one, test), at)?;
                 }
             }
             chain = self.add_stmt(ast.Stmt.If(test, bodies[arm], chain), self.tree.expr_at[test]);
@@ -1152,7 +1216,7 @@ impl Parser {
     // the value a test looks at: the hidden variable, or the plain place parsed once more
     func subject(mut self, plain: bool, hidden: int, value_at: int, value_end: int) -> Result[int, Fail] {
         if !plain {
-            return Ok(self.add_expr(ast.Expr.Ident(hidden), hidden));
+            return self.add_expr(ast.Expr.Ident(hidden), hidden);
         }
         saved = self.pos;
         self.pos = value_at;
@@ -1232,6 +1296,8 @@ impl Parser {
     }
 
     func if_stmt(mut self, start: int) -> Result[int, Fail] {
+        self.enter()?;
+        defer self.depth -= 1;
         if self.is_let() {
             return self.if_let(start);
         }
@@ -1264,7 +1330,7 @@ impl Parser {
             matched = self.let_match(value, arm, self.block_of(stop), start);
             yes = self.extra_token(token.Kind.KwTrue, String.from("true"), self.tree.toks[start].line,
                                    self.tree.toks[start].column);
-            always = self.add_expr(ast.Expr.Literal(yes), yes);
+            always = self.add_expr(ast.Expr.Literal(yes), yes)?;
             mut body: Vec[int] = Vec.new();
             body.push(matched);
             return Ok(self.add_stmt(ast.Stmt.While(always, self.block_of(body)), start));
@@ -1335,11 +1401,11 @@ impl Parser {
         name = self.extra_token(token.Kind.Identifier, text.clone(), line, column);
         yes = self.extra_token(token.Kind.KwTrue, String.from("true"), line, column);
         no = self.extra_token(token.Kind.KwFalse, String.from("false"), line, column);
-        flag = self.add_stmt(ast.Stmt.Var(false, true, name, -1, self.add_expr(ast.Expr.Literal(yes), yes), -1), start);
-        first = self.add_expr(ast.Expr.Ident(name), name);
-        test = self.add_expr(ast.Expr.Binary(token.Kind.PipePipe, first, cond), start);
-        target = self.add_expr(ast.Expr.Ident(name), name);
-        clear = self.add_stmt(ast.Stmt.Assign(token.Kind.Equal, target, self.add_expr(ast.Expr.Literal(no), no)), start);
+        flag = self.add_stmt(ast.Stmt.Var(false, true, name, -1, self.add_expr(ast.Expr.Literal(yes), yes)?, -1), start);
+        first = self.add_expr(ast.Expr.Ident(name), name)?;
+        test = self.add_expr(ast.Expr.Binary(token.Kind.PipePipe, first, cond), start)?;
+        target = self.add_expr(ast.Expr.Ident(name), name)?;
+        clear = self.add_stmt(ast.Stmt.Assign(token.Kind.Equal, target, self.add_expr(ast.Expr.Literal(no), no)?), start);
         mut inner: Vec[int] = Vec.new();
         inner.push(clear);
         inner.push(body);
@@ -1351,6 +1417,8 @@ impl Parser {
     }
 
     func statement(mut self) -> Result[int, Fail] {
+        self.enter()?;
+        defer self.depth -= 1;
         start = self.pos;
         if self.is_word_then("trait", token.Kind.Identifier) {
             return self.trait_decl(start);
@@ -1568,12 +1636,22 @@ impl Parser {
         };
         self.tree.funcs.push(f);
         decl = self.add_stmt(ast.Stmt.Func(len(self.tree.funcs) - 1), start);
-        return Ok(self.add_expr(ast.Expr.Lambda(decl), start));
+        return self.add_expr(ast.Expr.Lambda(decl), start);
     }
 
-    // after a failure it goes on at the next line that starts at column 1, where formatted code starts a declaration
+    func starts_declaration(&self) -> bool {
+        k = self.cur();
+        return k == token.Kind.KwFunc || k == token.Kind.KwPub || k == token.Kind.KwImport ||
+               k == token.Kind.KwExtern || k == token.Kind.KwStruct || k == token.Kind.KwEnum ||
+               k == token.Kind.KwImpl || k == token.Kind.KwMut ||
+               (k == token.Kind.KwIkwid && self.next_kind() == token.Kind.KwFunc) ||
+               self.is_word_then("trait", token.Kind.Identifier) || self.is_alias();
+    }
+
+    // after a failure it goes on at a line that starts at column 1
     func program(mut self) {
         while !self.check(token.Kind.Eof) && !self.check(token.Kind.Error) && len(self.fails) < 10 {
+            first = self.pos;
             match self.top_level() {
                 Ok(s) => {
                     self.tree.top.push(s);
@@ -1584,14 +1662,18 @@ impl Parser {
                         return;
                     }
                     self.fails.push(f);
-                    self.advance();
+                    // A missing token may have left the cursor on the next declaration. Retain it
+                    // only if the failed attempt already consumed input, so recovery always progresses.
+                    if self.pos > self.end {
+                        // An f string or func value may have moved to synthetic tokens.
+                        self.pos = self.end;
+                    } else if self.pos < self.end &&
+                              (self.pos <= first || self.tree.toks[self.pos].column != 1 || !self.starts_declaration()) {
+                        self.advance();
+                    }
                     while self.pos < self.end &&
                           (self.tree.toks[self.pos].column != 1 || self.check(token.Kind.RightBrace)) {
                         self.advance();
-                    }
-                    // a func value adds its name after the end, a failure in one can leave the parser there
-                    if self.pos > self.end {
-                        self.pos = self.end;
                     }
                 }
             }

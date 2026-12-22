@@ -39,6 +39,11 @@ to the main file. A package that needs another one has it listed in the program'
 
 ## Lexical structure
 
+A raw NUL byte is not permitted in source, even in a comment. Use `\0` to write it in a literal.
+The parser limits recursive syntax to 128 active nesting frames; nested expressions, types and statements share
+that budget. An expression tree may also have at most 128 nodes on any path, including left-associative
+operator or postfix chains. Exceeding either limit is a source error. A run of comments does not count as nesting.
+
 - **Comments.** `//` starts a comment that runs to the end of the line.
 - **Names.** Letters, digits and `_`, not starting with a digit.
 - **Keywords.** `func ikwid mut if else return true false while break continue for in struct impl enum match

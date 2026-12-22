@@ -301,13 +301,20 @@ impl Lexer {
             }
             if c == '\\' {
                 self.advance();
+                if self.peek() == '\0' || self.peek() == '\n' {
+                    return self.make(token.Kind.Error, start, line, column);
+                }
                 // the braces of \u{263a} belong to the escape
                 if self.peek() == 'u' && self.peek_at(1) == '{' {
                     while self.peek() != '}' && self.peek() != '"' && self.peek() != '\n' && self.peek() != '\0' {
                         self.advance();
                     }
+                    if !self.eat('}') {
+                        return self.make(token.Kind.Error, start, line, column);
+                    }
+                } else {
+                    self.advance();
                 }
-                self.advance();
             } else if (c == '{' && self.peek_at(1) == '{') || (c == '}' && self.peek_at(1) == '}') {
                 self.advance();
                 self.advance();
@@ -337,11 +344,11 @@ impl Lexer {
             if c == '"' || c == '\'' {
                 self.advance();
                 while self.peek() != c {
-                    if self.peek() == '\0' || self.peek() == '\n' {
-                        return false;
-                    }
                     if self.peek() == '\\' {
                         self.advance();
+                    }
+                    if self.peek() == '\0' || self.peek() == '\n' {
+                        return false;
                     }
                     self.advance();
                 }
@@ -368,15 +375,26 @@ impl Lexer {
     }
 
     func next(mut self) -> token.Token {
-        while self.peek() == ' ' || self.peek() == '\t' || self.peek() == '\r' || self.peek() == '\n' {
-            self.advance();
+        while true {
+            c = self.peek();
+            if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+                self.advance();
+            } else if c == '/' && self.peek_at(1) == '/' {
+                self.advance();
+                self.advance();
+                while self.peek() != '\n' && self.peek() != '\0' {
+                    self.advance();
+                }
+            } else {
+                break;
+            }
         }
 
         start = self.pos;
         line = self.line;
         column = self.column;
         c = self.peek();
-        if c == '\0' {
+        if c == '\0' && start == len(self.cs) {
             return self.make(token.Kind.Eof, start, line, column);
         }
         if c == 'f' && self.peek_at(1) == '"' {
@@ -411,12 +429,6 @@ impl Lexer {
         } else if c == '*' {
             kind = self.either('=', token.Kind.StarEqual, token.Kind.Star);
         } else if c == '/' {
-            if self.eat('/') {
-                while self.peek() != '\n' && self.peek() != '\0' {
-                    self.advance();
-                }
-                return self.next();
-            }
             kind = self.either('=', token.Kind.SlashEqual, token.Kind.Slash);
         } else if c == '%' {
             kind = self.either('=', token.Kind.PercentEqual, token.Kind.Percent);
