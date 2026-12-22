@@ -395,6 +395,9 @@ func runtime_source() -> String {
         name = String.from("macos");
     }
     text.push(runtime_text.runtime_source(name));
+    if name == "linux" {
+        text.push(runtime_text.runtime_source("linux_net"));
+    }
     if name != "windows" {
         text.push(runtime_text.runtime_source("posix_process"));
     }

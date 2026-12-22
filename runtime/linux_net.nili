@@ -1,0 +1,207 @@
+// Linux hosted networking. Only the Linux runtime embeds these libc bindings.
+// Except for the resolver's EAI_* status, failed operations return negative errno.
+extern func socket(domain: i32, kind: i32, protocol: i32) -> i32;
+extern func bind(fd: i32, address: *u8, size: u32) -> i32;
+extern func listen(fd: i32, backlog: i32) -> i32;
+extern func connect(fd: i32, address: *u8, size: u32) -> i32;
+extern func accept4(fd: i32, address: *u8, size: *u32, flags: i32) -> i32;
+extern func getsockname(fd: i32, address: *u8, size: *u32) -> i32;
+extern func getsockopt(fd: i32, level: i32, name: i32, value: *i32, size: *u32) -> i32;
+extern func shutdown(fd: i32, how: i32) -> i32;
+extern func close(fd: i32) -> i32;
+extern func recvfrom(fd: i32, bytes: *u8, length: uint, flags: i32, address: *u8, size: *u32) -> int;
+extern func sendto(fd: i32, bytes: *u8, length: uint, flags: i32, address: *u8, size: u32) -> int;
+extern func poll(watch: *NetPoll, count: uint, milliseconds: i32) -> i32;
+extern func getaddrinfo(host: *u8, service: *u8, hints: *NetAddrInfo, result: *uint) -> i32;
+extern func freeaddrinfo(result: *u8);
+extern func getnameinfo(address: *u8, size: u32, host: *u8, capacity: u32, service: *u8, service_size: u32, flags: i32) -> i32;
+
+struct NetPoll { fd: i32, events: i16, returned: i16 }
+struct NetAddrInfo {
+    flags: i32,
+    family: i32,
+    kind: i32,
+    protocol: i32,
+    size: u32,
+    address: *u8,
+    canonical: *u8,
+    next: *u8,
+}
+
+// Linux socket and poll constants for the supported Linux architectures.
+NET_SOCKET_FLAGS = i32(0x80800); // SOCK_CLOEXEC | SOCK_NONBLOCK
+NET_INTERRUPTED = i32(4);
+NET_WOULD_BLOCK = i32(11);
+NET_CONNECTING = i32(115);
+NET_TIMED_OUT = i32(110);
+NET_READABLE = i16(1);
+NET_WRITABLE = i16(4);
+
+ikwid func net_status(status: i32) -> i32 {
+    if status < 0 { return 0 - last_error(); }
+    return status;
+}
+
+ikwid func net_now() -> int {
+    mut stamp = Time { seconds: 0, nanoseconds: 0 };
+    if clock_gettime(1, ptr_to(stamp)) != 0 { // CLOCK_MONOTONIC
+        return 0 - int(last_error());
+    }
+    return stamp.seconds * 1000 + stamp.nanoseconds / 1000000;
+}
+
+// Zero is the sentinel for no deadline. Negative results are errors.
+ikwid func net_deadline(milliseconds: i32) -> int {
+    if milliseconds <= 0 { return 0; }
+    now = net_now();
+    if now < 0 { return now; }
+    return now + int(milliseconds) + 1;
+}
+
+// The original deadline survives EINTR and partial readiness. POLLERR/POLLHUP also
+// wake the operation, which reports the underlying failure or EOF itself.
+ikwid func net_wait(fd: i32, events: i16, deadline: int) -> i32 {
+    mut watch = NetPoll { fd: fd, events: events, returned: 0 };
+    mut ready: i32 = -1;
+    while ready < 0 {
+        mut delay: i32 = -1;
+        if deadline != 0 {
+            now = net_now();
+            if now < 0 { return i32(now); }
+            if now >= deadline { return 0 - NET_TIMED_OUT; }
+            delay = i32(min(deadline - now, 2147483647));
+        }
+        ready = poll(ptr_to(watch), 1, delay);
+        if ready < 0 {
+            error = last_error();
+            if error != NET_INTERRUPTED { return 0 - error; }
+        }
+    }
+    return if ready == 0 { 0 - NET_TIMED_OUT } else { 0 };
+}
+
+// The caller frees the resolved list once via nili_net_free_addresses.
+// Host resolution follows libc NSS and has no socket deadline.
+extern func nili_net_resolve(host: *u8, port: u16, family: i32, kind: i32, passive: i32, out: *uint) -> i32 {
+    ikwid {
+        hints = NetAddrInfo { flags: 0x400 | passive, family: family, kind: kind, protocol: 0, size: 0,
+                              address: ptr_from(0), canonical: ptr_from(0), next: ptr_from(0) }; // AI_NUMERICSERV | AI_PASSIVE
+        mut service: [u8; 6] = [0; 6];
+        mut at = 5;
+        mut value = int(port);
+        while true {
+            at -= 1;
+            service[at] = u8(48 + value % 10);
+            value /= 10;
+            if value == 0 { break; }
+        }
+        return getaddrinfo(host, ptr_to(service[at]), ptr_to(hints), out);
+    }
+}
+
+extern func nili_net_free_addresses(out: *u8) {
+    ikwid { freeaddrinfo(out); }
+}
+
+// Returns a libc EAI_* code on failure. IPv6 scope IDs are preserved in the numeric host text.
+extern func nili_net_numeric_host(address: *u8, size: u32, host: *u8, capacity: u32) -> i32 {
+    ikwid { return getnameinfo(address, size, host, capacity, ptr_from(0), 0, 1); } // NI_NUMERICHOST
+}
+
+extern func nili_net_socket(family: i32, kind: i32, protocol: i32) -> i32 {
+    ikwid { return net_status(socket(family, kind | NET_SOCKET_FLAGS, protocol)); }
+}
+
+extern func nili_net_bind(fd: i32, address: *u8, size: u32) -> i32 {
+    ikwid { return net_status(bind(fd, address, size)); }
+}
+
+extern func nili_net_listen(fd: i32, backlog: i32) -> i32 {
+    ikwid { return net_status(listen(fd, backlog)); }
+}
+
+extern func nili_net_local(fd: i32, address: *u8, size: *u32) -> i32 {
+    ikwid { return net_status(getsockname(fd, address, size)); }
+}
+
+// The caller closes the fd on failure, including when a connect attempt times out.
+extern func nili_net_connect(fd: i32, address: *u8, size: u32, timeout: i32) -> i32 {
+    ikwid {
+        if connect(fd, address, size) == 0 { return 0; }
+        error = last_error();
+        if error != NET_CONNECTING && error != NET_INTERRUPTED { return 0 - error; }
+        if timeout == 0 { return 0 - NET_TIMED_OUT; }
+        deadline = net_deadline(timeout);
+        if deadline < 0 { return i32(deadline); }
+        ready = net_wait(fd, NET_WRITABLE, deadline);
+        if ready < 0 { return ready; }
+        mut pending: i32 = 0;
+        mut length: u32 = 4;
+        if getsockopt(fd, 1, 4, ptr_to(pending), ptr_to(length)) < 0 { // SOL_SOCKET, SO_ERROR
+            return 0 - last_error();
+        }
+        return 0 - pending;
+    }
+}
+
+extern func nili_net_accept(fd: i32, address: *u8, size: *u32, timeout: i32) -> i32 {
+    ikwid {
+        deadline = net_deadline(timeout);
+        if deadline < 0 { return i32(deadline); }
+        mut accepted = accept4(fd, address, size, NET_SOCKET_FLAGS);
+        while accepted < 0 {
+            error = last_error();
+            if error != NET_INTERRUPTED && error != NET_WOULD_BLOCK { return 0 - error; }
+            if timeout == 0 { return 0 - NET_TIMED_OUT; }
+            ready = net_wait(fd, NET_READABLE, deadline);
+            if ready < 0 { return ready; }
+            accepted = accept4(fd, address, size, NET_SOCKET_FLAGS);
+        }
+        return accepted;
+    }
+}
+
+// A successful stream write may be partial; a datagram is sent as one packet.
+extern func nili_net_send(fd: i32, bytes: *u8, length: uint, address: *u8, size: u32, timeout: i32) -> int {
+    ikwid {
+        deadline = net_deadline(timeout);
+        if deadline < 0 { return deadline; }
+        mut sent = sendto(fd, bytes, length, 0x4000, address, size); // MSG_NOSIGNAL
+        while sent < 0 {
+            error = last_error();
+            if error != NET_INTERRUPTED && error != NET_WOULD_BLOCK { return 0 - int(error); }
+            if timeout == 0 { return 0 - int(NET_TIMED_OUT); }
+            ready = net_wait(fd, NET_WRITABLE, deadline);
+            if ready < 0 { return int(ready); }
+            sent = sendto(fd, bytes, length, 0x4000, address, size);
+        }
+        return sent;
+    }
+}
+
+// Stream EOF is zero. For datagrams, zero can instead be an empty packet.
+extern func nili_net_recv(fd: i32, bytes: *u8, length: uint, address: *u8, size: *u32, timeout: i32) -> int {
+    ikwid {
+        deadline = net_deadline(timeout);
+        if deadline < 0 { return deadline; }
+        mut count = recvfrom(fd, bytes, length, 0, address, size);
+        while count < 0 {
+            error = last_error();
+            if error != NET_INTERRUPTED && error != NET_WOULD_BLOCK { return 0 - int(error); }
+            if timeout == 0 { return 0 - int(NET_TIMED_OUT); }
+            ready = net_wait(fd, NET_READABLE, deadline);
+            if ready < 0 { return int(ready); }
+            count = recvfrom(fd, bytes, length, 0, address, size);
+        }
+        return count;
+    }
+}
+
+extern func nili_net_shutdown(fd: i32, how: i32) -> i32 {
+    ikwid { return net_status(shutdown(fd, how)); }
+}
+
+// On Linux the descriptor is released even when close returns EINTR. Never retry.
+extern func nili_net_close(fd: i32) -> i32 {
+    ikwid { return net_status(close(fd)); }
+}
