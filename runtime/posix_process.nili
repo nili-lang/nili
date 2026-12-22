@@ -1,0 +1,53 @@
+// POSIX child setup is done by libc, never in an interpreter or in a forked Nili process.
+extern func posix_spawn_file_actions_init(actions: *u8) -> i32;
+extern func posix_spawn_file_actions_destroy(actions: *u8) -> i32;
+extern func posix_spawn_file_actions_addopen(actions: *u8, fd: i32, path: *u8, flags: i32, mode: u32) -> i32;
+extern func posix_spawnp(pid: *i32, executable: *u8, actions: *u8, attr: *u8, argv: *uint, env: *uint) -> i32;
+extern func waitpid(pid: i32, status: *i32, options: i32) -> i32;
+
+extern func nili_is_windows() -> bool {
+    return false;
+}
+
+// Return a child PID or the negative errno of a failed operation.
+ikwid func spawn_child(executable: *u8, argv: *uint, input: *u8, output: *u8, errors: *u8) -> i32 {
+    // posix_spawn_file_actions_t: 80 bytes on 64-bit glibc, one pointer on macOS.
+    mut storage: [u64; 10] = [0; 10];
+    actions: *u8 = ptr_from(uint(ptr_to(storage[0])));
+    init = posix_spawn_file_actions_init(actions);
+    if init != 0 {
+        return 0 - init;
+    }
+    defer posix_spawn_file_actions_destroy(actions);
+
+    paths = [input, output, errors];
+    for fd in 0..3 {
+        // O_RDONLY for stdin; O_WRONLY for fresh capture files that already exist.
+        added = posix_spawn_file_actions_addopen(actions, i32(fd), paths[fd], i32(min(fd, 1)), 0);
+        if added != 0 {
+            return 0 - added;
+        }
+    }
+    mut pid: i32 = 0;
+    launched = posix_spawnp(ptr_to(pid), executable, actions, ptr_from(0), argv, child_environment());
+    if launched != 0 {
+        return 0 - launched;
+    }
+    return pid;
+}
+
+// Return a wait status or the negative errno of a failed operation.
+ikwid func run_child(executable: *u8, argv: *uint, input: *u8, output: *u8, errors: *u8) -> i32 {
+    pid = spawn_child(executable, argv, input, output, errors);
+    if pid < 0 {
+        return pid;
+    }
+    mut status: i32 = 0;
+    while waitpid(pid, ptr_to(status), 0) < 0 {
+        error = last_error();
+        if error != 4 { // EINTR
+            return 0 - error;
+        }
+    }
+    return status;
+}

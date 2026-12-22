@@ -26,9 +26,8 @@ pub ikwid func shell(command: str) -> int {
 }
 
 pub func is_windows() -> bool {
-    match env("OS") {
-        Some(name) => { return name == "Windows_NT"; }
-        None => { return false; }
+    ikwid {
+        return c.nili_is_windows();
     }
 }
 
@@ -58,41 +57,64 @@ pub struct Output {
 // runs a program with its arguments, each reaches it as it is. input is its stdin, what it writes to stdout and
 // stderr comes back. code is its exit code, and a program that is not there gives one that is not 0, err says why
 pub ikwid func run(program: str, args: &Vec[String], input: str) -> Result[Output, String] {
-    windows = is_windows();
-    mut paths: Vec[String] = Vec.new();
-    paths.push(temp_file(input));
-    paths.push(temp_file(""));
-    paths.push(temp_file(""));
-    if paths[0] == "" || paths[1] == "" || paths[2] == "" {
+    if program.contains("\0") {
+        return Err(String.from("a process name cannot contain NUL"));
+    }
+    for arg in args {
+        if arg.contains("\0") {
+            return Err(String.from("a process argument cannot contain NUL"));
+        }
+    }
+    paths = [temp_file(input), temp_file(""), temp_file("")];
+    defer {
         for i in 0..3 {
             delete(&paths[i]);
         }
+    }
+    if paths[0] == "" || paths[1] == "" || paths[2] == "" {
         return Err(String.from("cannot make a temp file"));
     }
-    mut line = quote(program, windows);
-    for a in args {
-        line.push(" ");
-        line.push(quote(a, windows));
+
+    windows = is_windows();
+    mut text = String.new();
+    mut argv: Vec[uint] = Vec.new();
+    if windows {
+        text = quote_windows(program);
+        for arg in args {
+            text.push(" ");
+            text.push(quote_windows(arg));
+        }
+        text.push("\0");
+    } else {
+        // Build offsets first, then turn them into pointers once the backing text stops growing.
+        argv.push(0);
+        text.push(program);
+        text.push("\0");
+        for arg in args {
+            argv.push(uint(len(text)));
+            text.push(arg);
+            text.push("\0");
+        }
+        base = uint(text.as_ptr());
+        for i in 0..len(argv) {
+            argv[i] += base;
+        }
+        argv.push(0);
     }
-    // windows starts the program itself, a posix shell is told where the streams go
-    if !windows {
-        line.push(" <");
-        line.push(quote(&paths[0], false));
-        line.push(" >");
-        line.push(quote(&paths[1], false));
-        line.push(" 2>");
-        line.push(quote(&paths[2], false));
-    }
-    status = int(c.nili_run(line, paths[0], paths[1], paths[2]));
-    out = read_file(paths[1]).unwrap_or(String.new());
-    err = read_file(paths[2]).unwrap_or(String.new());
-    for i in 0..3 {
-        delete(&paths[i]);
-    }
-    if windows && status == -1 {
+    status = int(c.nili_run(text.as_ptr(), ptr_from(uint(argv.as_ptr())), paths[0], paths[1], paths[2]));
+    out = read_file(paths[1])?;
+    err = read_file(paths[2])?;
+    if (windows && status == -1) || (!windows && status < 0) {
         mut message = String.from("cannot start ");
         message.push(program);
-        return Ok(Output { code: -1, out: out, err: message });
+        mut code = -1;
+        if !windows {
+            error = 0 - status;
+            code = if error == 2 { 127 } else { 126 };
+            message.push(": ");
+            message.push(from_c(c.strerror(i32(error))));
+        }
+        return Ok(Output { code: code, out: out, err: message });
     }
     return Ok(Output { code: exit_code(status), out: out, err: err });
 }
@@ -120,8 +142,6 @@ func temp_dir() -> String {
     return String.from("/tmp");
 }
 
-mut temp_count: u64 = 0;
-
 // a new temp file that only this user can read, with text in it. its path, empty when none could be made
 ikwid func temp_file(text: str) -> String {
     dir = temp_dir();
@@ -130,10 +150,9 @@ ikwid func temp_file(text: str) -> String {
     spot.push(0);
     seed = u64(c.nili_now_ms()) ^ uint(spot.as_ptr());
     for tries in 0..100 {
-        temp_count += 1;
         mut path = dir.clone();
         path.push("/nili-");
-        path.push(to_string(wrapping_add(seed, wrapping_mul(temp_count, 2654435761))));
+        path.push(to_string(wrapping_add(seed, wrapping_mul(u64(tries), 2654435761))));
         file = c.nili_create_private(path);
         if !is_null(file) {
             bytes = text.bytes();
@@ -149,24 +168,6 @@ ikwid func temp_file(text: str) -> String {
         }
     }
     return String.new();
-}
-
-// one argument for the shell, which reads it back as it was
-func quote(arg: str, windows: bool) -> String {
-    if windows {
-        return quote_windows(arg);
-    }
-    // posix shells take anything between single quotes, a quote itself ends them for a moment
-    mut out = String.from("'");
-    for ch in arg.chars() {
-        if ch == '\'' {
-            out.push("'\\''");
-        } else {
-            out.push_char(ch);
-        }
-    }
-    out.push("'");
-    return out;
 }
 
 // the way windows programs split their command line again, backslashes are doubled only in front of a quote

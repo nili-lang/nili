@@ -1,0 +1,60 @@
+import std.os;
+
+func require(ok: bool, message: str) {
+    if !ok {
+        panic(message);
+    }
+}
+
+func main() {
+    if arg_count() == 3 && arg(1) == "record" {
+        empty: Vec[String] = Vec.new();
+        done = os.run(arg(2), &empty, "recorded input\n").unwrap();
+        print(done.code);
+        print(done.out.trim());
+        print(done.err.trim());
+        panic("save process replay");
+    }
+    mut args: Vec[String] = Vec.new();
+    args.push(String.new());
+    args.push(String.from("Türkçe 雪"));
+    args.push(String.from("'\" $HOME $(printf expanded); * \\"));
+    args.push(String.from("end"));
+    expected = "line one\n[]\n[Türkçe 雪]\n['\" $HOME $(printf expanded); * \\]\n[end]\n";
+    for path in [String.from(arg(1)), String.from("nili-process-argv-child")] {
+        result = os.run(path, &args, "line one\n").unwrap();
+        require(result.code == 7, "wrong child exit code");
+        require(result.out == expected, "argv or stdin changed in transit");
+        require(result.err == "child stderr\n", "stderr was not captured separately");
+    }
+
+    empty: Vec[String] = Vec.new();
+    missing = os.run(arg(2), &empty, "").unwrap();
+    require(missing.code == 127 && missing.out == "" && missing.err.starts_with("cannot start"),
+            "wrong missing executable result");
+    text = os.run(arg(3), &empty, "").unwrap();
+    require(text.code == 126 && text.out == "" && text.err.starts_with("cannot start"),
+            "executable text without a shebang ran through a shell");
+
+    args.clear();
+    args.push(String.from("signal"));
+    killed = os.run(arg(1), &args, "").unwrap();
+    require(killed.code == 143, "SIGTERM status was lost");
+    args.clear();
+    args.push(String.from("unlink-capture"));
+    match os.run(arg(1), &args, "") {
+        Ok(done) => { panic("missing stdout capture was reported as success"); }
+        Err(error) => { require(error.contains("cannot open"), "wrong capture failure"); }
+    }
+    args.clear();
+    args.push(String.from("prefix\0suffix"));
+    match os.run(arg(1), &args, "") {
+        Ok(done) => { panic("NUL in argument was silently truncated"); }
+        Err(error) => { require(error == "a process argument cannot contain NUL", "wrong argument error"); }
+    }
+    match os.run("bad\0name", &empty, "") {
+        Ok(done) => { panic("NUL in program name was silently truncated"); }
+        Err(error) => { require(error == "a process name cannot contain NUL", "wrong program error"); }
+    }
+    require(os.shell("exit 3") == 3, "explicit shell changed");
+}

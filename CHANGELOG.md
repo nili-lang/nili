@@ -29,3 +29,4 @@
 - Oversized `String`, `Vec` and `Map` allocations report `out of memory` before capacity arithmetic overflows. Replay rejects negative or out-of-range argument counts before allocation.
 - Replay rejects malformed records with the input number and keeps each worker's payload attached to its selected record.
 - POSIX worker startup frees its attributes on success or failure and falls back to serial work when thread setup fails.
+- `std.os.run` starts POSIX executables without a shell, reports capture-file errors and rejects NUL bytes in program names and arguments. `std.os.shell` still interprets shell syntax.
