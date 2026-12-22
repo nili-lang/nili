@@ -1,1 +1,1 @@
-func f(xs: []int) -> int { s = xs[1..]; return len(s) + s[0]; }
+func g(xs: []int) -> int { return len(xs) + xs[0]; } func f(xs: []int) -> int { return g(xs[1..]); }

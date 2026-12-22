@@ -1,0 +1,13 @@
+// a loop over a slice of a global lends it, so nothing it calls can change that
+mut NAMES: [String; 1] = [String.from("a")];
+
+func change() {
+    NAMES[0] = String.from("b");
+}
+
+func main() {
+    for s in NAMES[..] {
+        change();
+        print(s);
+    }
+}

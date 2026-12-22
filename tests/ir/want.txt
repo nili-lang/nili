@@ -430,22 +430,27 @@ bb2:
   ret
 exit 0
 == tests/ir/slices.nili
+func g([]int) -> int
+  slot xs: []int
+bb0:
+  store xs, arg0
+  %0: []int = load xs
+  %1: int = len %0
+  %2: []int = load xs
+  %3: *int = index %2, 0
+  %4: int = read %3
+  %5: int = add %1, %4
+  ret %5
+
 func f([]int) -> int
   slot xs: []int
-  slot s: []int
 bb0:
   store xs, arg0
   %0: []int = load xs
   %1: int = len %0
   %2: []int = slice %0, 1, %1
-  store s, %2
-  %3: []int = load s
-  %4: int = len %3
-  %5: []int = load s
-  %6: *int = index %5, 0
-  %7: int = read %6
-  %8: int = add %4, %7
-  ret %8
+  %3: int = call @g(%2)
+  ret %3
 exit 0
 == tests/ir/structs.nili
 func f(int) -> int

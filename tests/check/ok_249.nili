@@ -1,1 +1,1 @@
-struct Node { kids: []Node, id: int } leaves: [Node; 0] = []; n = Node { kids: leaves[..], id: 1 };
+struct Node { kids: Vec[Node], id: int } n = Node { kids: Vec.new(), id: 1 };

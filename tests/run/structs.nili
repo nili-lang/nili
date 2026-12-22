@@ -7,7 +7,7 @@ struct Player {
     name: str,
     pos: Point,
     scores: [int; 3],
-    tags: []str,
+    tags: [str; 2],
 }
 
 struct Empty {}
@@ -34,7 +34,7 @@ origin = Point { y: 0, x: 0 };
 tag_list = ["fast", "brave"];
 
 func main() -> int {
-    mut ada = Player { name: "ada", pos: Point { x: 3, y: 4 }, scores: [0; 3], tags: tag_list[..] };
+    mut ada = Player { name: "ada", pos: Point { x: 3, y: 4 }, scores: [0; 3], tags: tag_list };
     ada.scores[1] = 7;
     ada.scores[2] += 5;
     later = moved(ada, 10);

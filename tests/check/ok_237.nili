@@ -1,1 +1,1 @@
-x = [1, 2, 3]; s: []int = x[..]; t = s[1..]; n: int = len(t) + t[0];
+func f(s: []int) -> int { return len(s[1..]) + s[1..][0]; } x = [1, 2, 3]; n: int = f(x[..]);

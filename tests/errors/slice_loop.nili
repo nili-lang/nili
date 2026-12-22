@@ -1,0 +1,27 @@
+// the array stays as it is while a loop goes over a slice of it, also one in a map
+func own() {
+    mut a = [String.from("a")];
+    for s in a[..][0..] {
+        a[0] = String.from("b");
+        print(s);
+    }
+}
+
+func in_map(m: &mut Map[int, [int; 3]]) {
+    for x in m[1][..] {
+        m.clear();
+        print(x);
+    }
+}
+
+func both(xs: []String, a: &mut [String; 1]) {
+    a[0] = String.from("b");
+    print(xs[0]);
+}
+
+func twice() {
+    mut a = [String.from("a")];
+    both(a[..][0..], &mut a);
+}
+
+func main() {}

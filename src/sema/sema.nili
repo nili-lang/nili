@@ -3083,6 +3083,9 @@ impl Sema {
             } else if !self.check_value(scope, args[i], field) {
                 return false;
             }
+            if !self.not_kept_ref(args[i]) {
+                return false;
+            }
         }
         self.notes[e].is_variant = true;
         self.notes[e].variant = v;
@@ -3758,6 +3761,18 @@ impl Sema {
     }
 
     // the variable a place lives in, -1 for anything else
+    // what a slice, or a slice of one, looks at. e itself when it is no slice
+    func sliced(&self, e: int) -> int {
+        match self.tree.exprs[e] {
+            ast.Expr.Slice(base, start, end) => {
+                return self.sliced(base);
+            }
+            _ => {
+                return e;
+            }
+        }
+    }
+
     func place_root(&self, e: int) -> int {
         match self.tree.exprs[e] {
             ast.Expr.Ident(t) => {
@@ -3930,7 +3945,7 @@ impl Sema {
                 place = operand;
             }
             ast.Expr.Slice(base, start, end) => {
-                place = base;
+                place = self.sliced(base);
             }
             _ => {
                 if by_address {
@@ -4929,14 +4944,14 @@ impl Sema {
             mut next = -1;
             match self.tree.exprs[step] {
                 ast.Expr.Index(b, i) => {
-                    if self.kind(self.ty(b)) == type.Kind.Vec {
-                        return self.fail_expr(e, String.from("cannot slice inside a Box or Vec, it may move or be freed"));
+                    if self.kind(self.ty(b)) == type.Kind.Vec || self.kind(self.ty(b)) == type.Kind.Map {
+                        return self.fail_expr(e, String.from("cannot slice inside a Box, Vec or Map, it may move or be freed"));
                     }
                     next = b;
                 }
                 ast.Expr.Deref(o) => {
                     if self.kind(self.ty(o)) == type.Kind.Box {
-                        return self.fail_expr(e, String.from("cannot slice inside a Box or Vec, it may move or be freed"));
+                        return self.fail_expr(e, String.from("cannot slice inside a Box, Vec or Map, it may move or be freed"));
                     }
                     next = o;
                 }
@@ -5050,6 +5065,9 @@ impl Sema {
                     return false;
                 }
             } else if !self.check_value(scope, value, field_type) {
+                return false;
+            }
+            if !self.not_kept_ref(value) {
                 return false;
             }
         }
@@ -5534,17 +5552,18 @@ impl Sema {
         return self.help(String.from("only a whole variable can be moved, keep a copy with .clone() instead"));
     }
 
-    // arrays and options can be built around a reference, structs never hold one
+    // arrays and options can be built around a reference, structs never hold one. a slice points into an array it
+    // does not own, so it is one too
     func holds_ref(&self, t: int) -> bool {
         if !self.types.is_compound(t) {
             return false;
         }
         a = self.at(t);
         k = self.types.infos[a].kind;
-        if k == type.Kind.Ref {
+        if k == type.Kind.Ref || k == type.Kind.Slice {
             return true;
         }
-        if k == type.Kind.Array || k == type.Kind.Vec || k == type.Kind.Map ||
+        if k == type.Kind.Array || k == type.Kind.Vec || k == type.Kind.Map || k == type.Kind.Box ||
            (k == type.Kind.Enum && self.types.infos[a].generic != type.Generic.NoGeneric) {
             return self.holds_ref(self.types.infos[a].elem) || self.holds_ref(self.types.infos[a].error) ||
                    self.holds_ref(self.types.infos[a].key);
@@ -5556,6 +5575,10 @@ impl Sema {
     func not_kept_ref(mut self, value: int) -> bool {
         if !self.holds_ref(self.ty(value)) {
             return true;
+        }
+        if self.kind(self.ty(value)) == type.Kind.Slice {
+            self.fail_expr(value, f1("slices can only be passed to functions, cannot keep ", self.tname(self.ty(value)), ""));
+            return self.help(String.from("the array may be gone before the slice is, slice it where it is needed or copy the items into a Vec"));
         }
         self.fail_expr(value, f1("references can only be passed to functions, cannot keep ",
                                         self.tname(self.ty(value)), ""));
@@ -6095,7 +6118,7 @@ impl Sema {
             }
             return false;
         }
-        if !self.check_value(scope, value, self.ty(target)) {
+        if !self.check_value(scope, value, self.ty(target)) || !self.not_kept_ref(value) {
             return false;
         }
         if self.is_ident(target) {
@@ -6187,7 +6210,7 @@ impl Sema {
         if value < 0 {
             return self.fail_stmt(s, String.from("expected return value"));
         }
-        if !self.check_value(scope, value, current) {
+        if !self.check_value(scope, value, current) || !self.not_kept_ref(value) {
             return false;
         }
         if self.failing(value) != 0 {
@@ -6331,6 +6354,11 @@ impl Sema {
         block = self.new_scope(scope);
         mut items = start;
         mut ok = true;
+        // the loop is all that sees its slice, so it can keep one while the array stays as it is
+        from = self.sliced(start);
+        if from != start && self.place_root(from) >= 0 {
+            self.notes[start].lends = true;
+        }
 
         // a fresh value is kept in a variable first, after that it is a place like any other
         if !self.is_place_expr(items) {
@@ -6373,7 +6401,10 @@ impl Sema {
         }
         mut held = -1;
         if lends {
-            root = self.place_root(items);
+            mut root = self.place_root(items);
+            if from != start {
+                root = self.place_root(from);
+            }
             if root >= 0 {
                 held = self.lookup(block, self.ident_tok(root));
             }
@@ -6409,7 +6440,7 @@ impl Sema {
                 lent = self.symbols[held].is_global;
             }
             if lent {
-                self.body_loans.push(Loan { sym: held, place: items, loose: true });
+                self.body_loans.push(Loan { sym: held, place: from, loose: true });
             }
             ok = self.check_stmt(block, loop, current);
             if lent {

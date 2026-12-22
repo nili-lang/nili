@@ -1,0 +1,13 @@
+// a generic function can't hand a slice back either
+func through[T](x: T) -> T {
+    return x;
+}
+
+func from_generic() -> int {
+    a = [1, 2, 3];
+    return through(a[..])[0];
+}
+
+func main() {
+    print(from_generic());
+}

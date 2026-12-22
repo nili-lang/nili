@@ -883,14 +883,15 @@ tests/check/error_242.nili:1:18: error: index must be int or uint, found float
    |                  ^
 exit 1
 == tests/check/error_243.nili
-tests/check/error_243.nili:1:26: error: cannot assign through a slice, slices are read only
- 1 | x = [1]; mut s = x[..]; s[0] = 2;
-   |                          ^
+tests/check/error_243.nili:1:20: error: cannot assign to immutable 's'
+ 1 | func f(s: []int) { s[0] = 2; }
+   |                    ^
+   = help: it cannot change, copy it into a mut variable first
 exit 1
 == tests/check/error_244.nili
-tests/check/error_244.nili:1:27: error: operator not supported for []int
- 1 | x = [1]; s = x[..]; y = s == s;
-   |                           ^
+tests/check/error_244.nili:1:37: error: operator not supported for []int
+ 1 | func f(s: []int) -> bool { return s == s; }
+   |                                     ^
 exit 1
 == tests/check/error_245.nili
 exit 0
@@ -984,9 +985,10 @@ tests/check/error_267.nili:2:42: error: cannot print P
    = help: add impl Show for P { func show(&self) -> String { ... } }
 exit 1
 == tests/check/error_268.nili
-tests/check/error_268.nili:1:55: error: cannot assign through a slice, slices are read only
- 1 | struct P { x: int } s = [P { x: 1 }][..]; mut t = s; t[0].x = 2;
-   |                                                       ^
+tests/check/error_268.nili:1:38: error: cannot assign to immutable 't'
+ 1 | struct P { x: int } func f(t: []P) { t[0].x = 2; }
+   |                                      ^
+   = help: it cannot change, copy it into a mut variable first
 exit 1
 == tests/check/error_275.nili
 tests/check/error_275.nili:1:5: error: cannot infer the type of None, write the Option type out
@@ -1419,12 +1421,12 @@ tests/check/error_385.nili:1:36: error: cannot slice Vec[int]
    |                                    ^
 exit 1
 == tests/check/error_386.nili
-tests/check/error_386.nili:1:41: error: cannot slice inside a Box or Vec, it may move or be freed
+tests/check/error_386.nili:1:41: error: cannot slice inside a Box, Vec or Map, it may move or be freed
  1 | func f() { v = Vec.from([[1]]); s = v[0][..]; }
    |                                         ^
 exit 1
 == tests/check/error_387.nili
-tests/check/error_387.nili:1:31: error: cannot slice inside a Box or Vec, it may move or be freed
+tests/check/error_387.nili:1:31: error: cannot slice inside a Box, Vec or Map, it may move or be freed
  1 | func f() { b = box([1]); s = b[..]; }
    |                               ^
 exit 1

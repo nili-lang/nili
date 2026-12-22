@@ -1,0 +1,25 @@
+tests/errors/slice_kept.nili:17:13: error: slices can only be passed to functions, cannot keep []int
+ 17 |     return a[..];
+    |             ^
+    = help: the array may be gone before the slice is, slice it where it is needed or copy the items into a Vec
+tests/errors/slice_kept.nili:22:10: error: slices can only be passed to functions, cannot keep []int
+ 22 |     s = a[1..];
+    |          ^
+    = help: the array may be gone before the slice is, slice it where it is needed or copy the items into a Vec
+tests/errors/slice_kept.nili:27:26: error: slices can only be passed to functions, cannot keep []int
+ 27 |     print(View { items: a[..] }.items[0]);
+    |                          ^
+    = help: the array may be gone before the slice is, slice it where it is needed or copy the items into a Vec
+tests/errors/slice_kept.nili:32:25: error: slices can only be passed to functions, cannot keep []int
+ 32 |     print(Any { value: a[..] }.value[0]);
+    |                         ^
+    = help: the array may be gone before the slice is, slice it where it is needed or copy the items into a Vec
+tests/errors/slice_kept.nili:37:20: error: slices can only be passed to functions, cannot keep []int
+ 37 |     e = Part.Some(a[..]);
+    |                    ^
+    = help: the array may be gone before the slice is, slice it where it is needed or copy the items into a Vec
+tests/errors/slice_kept.nili:42:13: error: slices can only be passed to functions, cannot keep []int
+ 42 |     v.push(a[..]);
+    |             ^
+    = help: the array may be gone before the slice is, slice it where it is needed or copy the items into a Vec
+exit 1

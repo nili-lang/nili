@@ -1,0 +1,45 @@
+// a slice points into an array it does not own, so nothing may hold on to one
+struct View {
+    items: []int,
+}
+
+struct Any[T] {
+    value: T,
+}
+
+enum Part {
+    Some([]int),
+    Empty,
+}
+
+func returned() -> []int {
+    a = [1, 2, 3];
+    return a[..];
+}
+
+func in_variable() {
+    a = [1, 2, 3];
+    s = a[1..];
+}
+
+func in_struct() {
+    a = [1, 2, 3];
+    print(View { items: a[..] }.items[0]);
+}
+
+func in_generic() {
+    a = [1, 2, 3];
+    print(Any { value: a[..] }.value[0]);
+}
+
+func in_enum() {
+    a = [1, 2, 3];
+    e = Part.Some(a[..]);
+}
+
+func in_vec(v: &mut Vec[[]int]) {
+    a = [1, 2, 3];
+    v.push(a[..]);
+}
+
+func main() {}

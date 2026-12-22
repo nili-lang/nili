@@ -1,5 +1,8 @@
+func third(s: []int) {
+    print(s[2]);
+}
+
 func main() {
     xs = [1, 2, 3, 4];
-    s = xs[1..3];
-    print(s[2]);
+    third(xs[1..3]);
 }

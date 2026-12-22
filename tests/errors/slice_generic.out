@@ -1,0 +1,5 @@
+tests/errors/slice_generic.nili:3:12: error: slices can only be passed to functions, cannot keep []int
+ 3 |     return x;
+   |            ^
+   = help: the array may be gone before the slice is, slice it where it is needed or copy the items into a Vec
+exit 1

@@ -1,0 +1,12 @@
+tests/errors/slice_loop.nili:5:9: error: cannot change or move 'a' while a for loop goes over its items
+ 5 |         a[0] = String.from("b");
+   |         ^
+   = help: the loop lends each item, note what to change and do it after the loop
+tests/errors/slice_loop.nili:11:18: error: cannot slice inside a Box, Vec or Map, it may move or be freed
+ 11 |     for x in m[1][..] {
+    |                  ^
+tests/errors/slice_loop.nili:24:22: error: cannot borrow 'a' as mutable while it is also borrowed
+ 24 |     both(a[..][0..], &mut a);
+    |                      ^
+    = help: one call can change 'a' or look at it, not both, copy what it reads into a variable first
+exit 1
