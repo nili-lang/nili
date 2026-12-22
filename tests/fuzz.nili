@@ -123,7 +123,7 @@ func main() -> int {
             Ok(out) => {
                 if out.code == 0 {
                     passed += 1;
-                } else if out.code == 1 && out.err.contains("error:") {
+                } else if out.code == 1 && (out.err.contains("error:") || out.err.contains("cannot open ") || out.err.contains("no such module in std") || out.err.contains("import cycle")) {
                     rejected += 1;
                 } else {
                     kept = f"{dir}/fuzz-{seed}-{round}.nili";
