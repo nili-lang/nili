@@ -617,6 +617,10 @@ func checked_program(path: str, builds: bool) -> Result[sema.Sema, int] {
 // -c checks the program and prints every error sema found, -i prints the ir of a program that passes.
 // mode is c (check), i (ir), l (llvm ir) or b (build out_path)
 func check(path: str, mode: str, out_path: str) -> int {
+    return check_entry(path, mode, out_path, "main");
+}
+
+func check_entry(path: str, mode: str, out_path: str, entry: str) -> int {
     match checked_program(path, mode == "b") {
         Ok(s) => {
             if mode == "c" {
@@ -636,6 +640,9 @@ func check(path: str, mode: str, out_path: str) -> int {
             mut g = codegen.new(l, path, freestanding && mode == "b");
             g.level = opt_level;
             g.debug = debug_info;
+            if entry != "main" {
+                g.entry_name = String.from(entry);
+            }
             mut status = 0;
             if mode == "l" {
                 if g.build() {
@@ -733,9 +740,13 @@ func is_link_input(arg: &String) -> bool {
 func format_files(count: int) -> int {
     mut check = false;
     mut first = 2;
-    if arg(2) == "--check" {
+    if count > 2 && arg(2) == "--check" {
         check = true;
         first = 3;
+    }
+    if first >= count {
+        put(2, "nili fmt: expected at least one file\n");
+        return 2;
     }
     mut status = 0;
     for i in first..count {
@@ -1100,46 +1111,59 @@ func check_status_json(status: int) -> Report {
     return Report { status: status, text: text };
 }
 
-// the tests of a file: every func test_name() that starts a line.
-// shortcut: found in the text rather than the tree, which is right as long as nili only has line comments
-func test_names(source: &String) -> Vec[String] {
-    mut names: Vec[String] = Vec.new();
-    for line in source.split("\n") {
-        if line.starts_with("func test_") {
-            match line.find("(") {
-                Some(at) => {
-                    if at + 1 < len(line) && line.slice(at, at + 2) == "()" {
-                        names.push(line.slice(5, at));
-                    }
-                }
-                None => {}
-            }
-        }
-    }
-    return names;
+struct TestPlan {
+    names: Vec[String],
+    entry: String,
+    source: String,
 }
 
-// the file with a main that runs the test named by its first argument. a main of its own is renamed, so a
-// program can keep its tests next to it. nothing moves, so errors keep their lines
-func test_source(source: &String, names: &Vec[String]) -> String {
-    mut text = String.new();
-    mut rest = source.clone();
-    if rest.starts_with("func main(") {
-        text.push("func nili_test_main(");
-        rest = rest.slice(10, len(rest));
-    }
-    match rest.find("\nfunc main(") {
-        Some(at) => {
-            text.push(rest.slice(0, at));
-            text.push("\nfunc nili_test_main(");
-            text.push(rest.slice(at + 11, len(rest)));
+func test_plan(path: str, source: String) -> Result[TestPlan, int] {
+    mut input = parser.new();
+    file = input.add_file(path, source);
+    if let Err(_) = input.parse(file) {
+        for f in input.fails {
+            t = f.at;
+            report(path, input.tree.files[file].source, input.tree.toks[t].line, input.tree.toks[t].column, f.message, "");
         }
-        None => {
-            text.push(rest);
+        return Err(1);
+    }
+    mut plan = TestPlan { names: Vec.new(), entry: String.from("nili_test_entry"), source: String.new() };
+    for stmt in input.tree.top {
+        match input.tree.stmts[stmt] {
+            ast.Stmt.Func(f) => {
+                fun = input.tree.funcs[f];
+                name = input.tree.toks[fun.name].text.clone();
+                if fun.body >= 0 && !fun.is_extern && !fun.is_ikwid && fun.param_count == 0 &&
+                   fun.type_param_count == 0 && name.starts_with("test_") {
+                    plan.names.push(name);
+                }
+            }
+            _ => {}
         }
     }
-    text.push("\nfunc main() -> int {\n    name = arg(1);\n");
-    for name in names {
+    if len(plan.names) == 0 {
+        return Ok(plan);
+    }
+    // The driver has a separate entry point to leave existing main calls and source locations alone.
+    mut identifiers: Map[String, bool] = Map.new();
+    for t in input.tree.toks {
+        if t.kind == token.Kind.Identifier && t.text.starts_with("nili_test_entry") {
+            identifiers.insert(t.text.clone(), true);
+        }
+    }
+    while identifiers.contains(plan.entry) {
+        plan.entry.push("_");
+    }
+    plan.source = test_source(&input.tree.files[file].source, &plan);
+    return Ok(plan);
+}
+
+func test_source(source: &String, plan: &TestPlan) -> String {
+    mut text = source.clone();
+    text.push("\nfunc ");
+    text.push(plan.entry);
+    text.push("() -> int {\n    name = arg(1);\n");
+    for name in plan.names {
         text.push("    if name == \"");
         text.push(name);
         text.push("\" {\n        ");
@@ -1176,10 +1200,25 @@ func run_tests(path: str, as_json: bool) -> Report {
             return tests_failed(path, e, as_json);
         }
     }
-    names = test_names(&source);
-    if len(names) == 0 {
+    if as_json {
+        collected = Vec.new();
+        warned = Vec.new();
+        collecting = true;
+    }
+    discovery = test_plan(path, source);
+    collecting = false;
+    mut plan = TestPlan { names: Vec.new(), entry: String.new(), source: String.new() };
+    match discovery {
+        Ok(found) => {
+            plan = found;
+        }
+        Err(status) => {
+            return tests_failed(path, "", as_json);
+        }
+    }
+    if len(plan.names) == 0 {
         mut message = String.from(path);
-        message.push(": no tests, a test is a func test_name() with no parameters at the start of a line");
+        message.push(": no tests, a test is a top-level func test_name() with no parameters");
         return tests_failed(path, message, as_json);
     }
 
@@ -1189,13 +1228,14 @@ func run_tests(path: str, as_json: bool) -> Report {
         return tests_failed(path, "cannot make a file in the temp directory", as_json);
     }
     overlay_path = String.from(path);
-    overlay_text = test_source(&source, &names);
-    mut built = 0;
+    overlay_text = plan.source;
     if as_json {
-        built = check_kept(path, "b", exe.clone());
-    } else {
-        built = check(path, "b", exe.clone());
+        collected = Vec.new();
+        warned = Vec.new();
+        collecting = true;
     }
+    built = check_entry(path, "b", &exe, &plan.entry);
+    collecting = false;
     overlay_path = String.new();
     overlay_text = String.new();
     if built != 0 {
@@ -1206,7 +1246,7 @@ func run_tests(path: str, as_json: bool) -> Report {
     mut items = String.new();
     mut human = String.new();
     mut failed = 0;
-    for name in names {
+    for name in plan.names {
         mut argv: Vec[String] = Vec.new();
         argv.push(exe.clone());
         argv.push(name.clone());
@@ -1240,7 +1280,7 @@ func run_tests(path: str, as_json: bool) -> Report {
         }
     }
     platform.delete(&exe);
-    human.push(to_string(len(names) - failed));
+    human.push(to_string(len(plan.names) - failed));
     human.push(" passed, ");
     human.push(to_string(failed));
     human.push(" failed\n");
@@ -1940,12 +1980,40 @@ func mcp() -> int {
     return 0;
 }
 
+func build_options(count: int) -> bool {
+    if count > 5 && arg(5) == "--freestanding" {
+        freestanding = true;
+        if count == 6 {
+            return true;
+        }
+        if count == 8 && arg(6) == "--target" {
+            target_arch = arg(7);
+            return true;
+        }
+        return false;
+    }
+    for i in 5..count {
+        flag = arg(i);
+        match flag {
+            "-g" => { debug_info = true; }
+            "-O0" => { opt_level = 0; }
+            "-O1" => { opt_level = 1; }
+            "-O2" => { opt_level = 2; }
+            "-O3" => { opt_level = 3; }
+            _ => {
+                if !is_link_input(&flag) {
+                    return false;
+                }
+                link_flags.push(flag);
+            }
+        }
+    }
+    return true;
+}
+
 func main() -> int {
     count = arg_count();
-    mut mode = String.new();
-    if count > 1 {
-        mode = arg(1);
-    }
+    mode = if count > 1 { arg(1) } else { String.new() };
     if count == 2 && mode == "--version" {
         print("nili", VERSION);
         return 0;
@@ -1969,43 +2037,13 @@ func main() -> int {
         return check(arg(2), mode.slice(1, 2), "");
     }
 
-    // nili build file -o out -Ldir -lfoo -lbar, only link inputs so cc never gets anything else from here.
-    // nili build file -o out.o --freestanding [--target cpu] makes an object for a kernel instead
-    freestanding = (count == 6 || (count == 8 && arg(6) == "--target")) && arg(5) == "--freestanding";
-    if freestanding && count == 8 {
-        target_arch = arg(7);
-    }
-    mut flags_ok = true;
-    if !freestanding {
-        for i in 5..count {
-            flag = arg(i);
-            mut level = -1;
-            for n in 0..4 {
-                mut name = String.from("-O");
-                name.push(to_string(n));
-                if flag == name {
-                    level = n;
-                }
-            }
-            if level >= 0 {
-                opt_level = level;
-                continue;
-            }
-            if flag == "-g" {
-                debug_info = true;
-                continue;
-            }
-            flags_ok = flags_ok && is_link_input(&flag);
-            link_flags.push(flag);
-        }
-    }
-    if count >= 5 && flags_ok && mode == "build" && arg(3) == "-o" {
+    if mode == "build" && count >= 5 && arg(3) == "-o" && build_options(count) {
         return check(arg(2), "b", arg(4));
     }
     if count >= 3 && mode == "run" {
         return run(count);
     }
-    if count >= 3 && mode == "fmt" {
+    if mode == "fmt" {
         return format_files(count);
     }
     if count == 2 && mode == "lsp" {

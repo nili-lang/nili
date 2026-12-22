@@ -767,8 +767,9 @@ program reaches one of those, so a script or an agent can hold a program to it, 
 files count. A function stored as a func value counts as called wherever a func value is called. The answer is
 what the code can reach, not what one run does.
 
-`nili test` builds the file with a `main` of its own and runs each `func test_name()` that starts a line, every
-one in a program of its own, so a panic fails only that test. A `main` the file has is kept under another name.
+`nili test` discovers top-level `func test_name()` definitions without parameters or type parameters, regardless
+of indentation or line breaks. It builds a separate entry point without renaming the file's `main` and runs each
+test in a process of its own, so a panic fails only that test.
 It prints `ok` or `FAIL` for each test, with the output of the ones that failed, and exits with 1 when one did.
 A test that runs longer than 10 seconds is stopped and fails, `NILI_TIME_LIMIT=60` gives it a minute and `0` no
 limit. On windows the limit counts cpu time, so a test that only waits is not stopped there.
