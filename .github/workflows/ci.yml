@@ -27,6 +27,7 @@ jobs:
           rm -f build/nili
           make LLVM_CONFIG=llvm-config-23 LLVM_LINK=--link-static
           sh tests/run.sh build/nili
+          ./build/nili run tests/llvm_nan.nili
           ./build/nili --version
           # only libraries every linux has, the release must run without llvm or z3 installed
           ldd build/nili
@@ -76,6 +77,7 @@ jobs:
           rm -f build/nili build/nili-stage1
           make LLVM_CONFIG=$LLVM_CONFIG LLD_DIR=$lld LLVM_LINK=--link-static ZSTD=$(brew --prefix zstd)/lib/libzstd.a
           sh tests/run.sh build/nili
+          ./build/nili run tests/llvm_nan.nili
           ./build/nili --version
           # only what every mac has, the release must run without homebrew
           otool -L build/nili
@@ -118,6 +120,7 @@ jobs:
           rm -f build/nili.exe
           make LLVM_LINK=--link-static
           sh tests/run.sh build/nili.exe
+          ./build/nili.exe run tests/llvm_nan.nili
           ./build/nili.exe --version
           # only windows itself, the release must run without msys2 dlls
           ! ldd build/nili.exe | grep -iv '/c/windows/'

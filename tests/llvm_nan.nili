@@ -1,0 +1,14 @@
+// llvm 23.1.7 makes 0 / 0 a 0 instead of a nan. ci runs this on the compilers it releases, make test does not, so
+// nili still builds and tests with that llvm
+func none_of(n: int) -> float {
+    return 2.0 * (0.0 / float(n));
+}
+
+func main() -> int {
+    x = none_of(arg_count() - 1);
+    if x == x {
+        print("this llvm folds 0 / 0 to", x, "and needs an update to 23.1.8");
+        return 1;
+    }
+    return 0;
+}
