@@ -28,7 +28,11 @@ fn only_the_looks(nili: &Path, dir: &Path, program: &Node) {
 }
 
 fn either(g: &mut Source) -> Node {
-    if g.bool() { program(g) } else { risky::program(g) }
+    if g.bool() {
+        program(g)
+    } else {
+        risky::program(g)
+    }
 }
 
 #[test]

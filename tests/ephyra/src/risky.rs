@@ -112,15 +112,15 @@ struct Gen<'a> {
 }
 
 pub fn program(g: &mut Source) -> Node {
-    let mut gen = Gen { g, vars: vec![], funcs: vec![], names: 0, result: None, fails: false, inside: 0 };
-    gen.program()
+    let mut make = Gen { g, vars: vec![], funcs: vec![], names: 0, result: None, fails: false, inside: 0 };
+    make.program()
 }
 
 /// calls a function that changes what it can reach inside an undo and then fails. main prints everything before and
 /// after, and "undone" when it did fail
 pub fn undone(g: &mut Source) -> Node {
-    let mut gen = Gen { g, vars: vec![], funcs: vec![], names: 0, result: None, fails: false, inside: 0 };
-    gen.undone()
+    let mut make = Gen { g, vars: vec![], funcs: vec![], names: 0, result: None, fails: false, inside: 0 };
+    make.undone()
 }
 
 impl Gen<'_> {
@@ -174,17 +174,17 @@ impl Gen<'_> {
     fn fresh(&mut self, ty: &T) -> std::vec::Vec<Part> {
         self.names += 1;
         let n = self.names;
-        let list = |gen: &mut Self, start: &str, t: &T, end: &str| {
+        let list = |make: &mut Self, start: &str, t: &T, end: &str| {
             let mut parts = vec![text(start)];
-            parts.extend(gen.fresh(t));
+            parts.extend(make.fresh(t));
             parts.push(text(", "));
-            parts.extend(gen.fresh(t));
+            parts.extend(make.fresh(t));
             parts.push(text(end));
             parts
         };
-        let around = |gen: &mut Self, start: &str, t: &T, end: &str| {
+        let around = |make: &mut Self, start: &str, t: &T, end: &str| {
             let mut parts = vec![text(start)];
-            parts.extend(gen.value(t, 1));
+            parts.extend(make.value(t, 1));
             parts.push(text(end));
             parts
         };
@@ -256,7 +256,8 @@ impl Gen<'_> {
                 7 | 8 => match ty {
                     Slice(t) => {
                         let whole = t.clone();
-                        if let Some((p, ..)) = self.place(|t| *t == Array(whole.clone()) || *t == Slice(whole.clone())) {
+                        if let Some((p, ..)) = self.place(|t| *t == Array(whole.clone()) || *t == Slice(whole.clone()))
+                        {
                             return vec![text(format!("{p}{}", self.g.pick(&["[..]", "[1..]", "[..][..1]"])))];
                         }
                     }
@@ -281,7 +282,11 @@ impl Gen<'_> {
                 9 => {
                     let item = Box::new(ty.clone());
                     if let Some((p, t, _)) = self.place(|t| *t == Vec(item.clone()) || *t == Maybe(item.clone())) {
-                        return vec![text(if matches!(t, Vec(_)) { format!("{p}.remove(0)") } else { format!("{p}.unwrap()") })];
+                        return vec![text(if matches!(t, Vec(_)) {
+                            format!("{p}.remove(0)")
+                        } else {
+                            format!("{p}.unwrap()")
+                        })];
                     }
                 }
                 _ => {}
@@ -292,7 +297,6 @@ impl Gen<'_> {
 
     fn value_kid(&mut self, ty: &T) -> Part {
         let parts = self.value(ty, 2);
-        // an int for a type the shrinker does not know, so it only looks inside
         Part::Kid(Node { ty: None, parts })
     }
 
@@ -336,8 +340,13 @@ impl Gen<'_> {
 
     fn block(&mut self, depth: usize, vars: &[(&str, T, bool)]) -> Part {
         let known = self.vars.len();
-        self.vars.extend(vars.iter().map(|(name, ty, lent)| Var { name: name.to_string(), ty: ty.clone(), lent: *lent }));
-        let mut nodes: std::vec::Vec<Node> = vars.iter().filter(|_| self.g.bool()).map(|(name, ..)| show(name)).collect();
+        self.vars.extend(vars.iter().map(|(name, ty, lent)| Var {
+            name: name.to_string(),
+            ty: ty.clone(),
+            lent: *lent,
+        }));
+        let mut nodes: std::vec::Vec<Node> =
+            vars.iter().filter(|_| self.g.bool()).map(|(name, ..)| show(name)).collect();
         nodes.extend((0..self.g.int(1..=3)).map(|_| self.stmt(depth)).collect::<std::vec::Vec<_>>());
         nodes.extend(vars.iter().map(|(name, ..)| show(name)));
         self.vars.truncate(known);
@@ -379,7 +388,9 @@ impl Gen<'_> {
                 None => self.declare(),
             },
             15..=18 if depth > 0 => {
-                let Some((p, ty, _)) = self.place(|t| matches!(t, Vec(_) | Array(_) | Slice(_))) else { return self.declare() };
+                let Some((p, ty, _)) = self.place(|t| matches!(t, Vec(_) | Array(_) | Slice(_))) else {
+                    return self.declare();
+                };
                 let (Vec(item) | Array(item) | Slice(item)) = ty.clone() else { unreachable!() };
                 let x = self.name("x");
                 let body = self.block(depth - 1, &[(&x, *item, true)]);
@@ -402,7 +413,13 @@ impl Gen<'_> {
                 let y = self.name("x");
                 let a = self.block(depth - 1, &[(&x, Text, lend == "&")]);
                 let b = self.block(depth - 1, &[(&y, of(Vec, Text), lend == "&")]);
-                stmt(vec![text(format!("match {lend}{p} {{ E.A({x}) => {{")), a, text(format!("}} E.B({y}) => {{")), b, text("} _ => {} }")])
+                stmt(vec![
+                    text(format!("match {lend}{p} {{ E.A({x}) => {{")),
+                    a,
+                    text(format!("}} E.B({y}) => {{")),
+                    b,
+                    text("} _ => {} }"),
+                ])
             }
             22 if depth > 0 => {
                 let i = self.name("n");
@@ -420,7 +437,13 @@ impl Gen<'_> {
             }
             25 if depth > 0 => {
                 let (a, b) = (self.block(depth - 1, &[]), self.block(depth - 1, &[]));
-                stmt(vec![text(format!("if len(\"ab\") > {} {{", self.g.int(1..=2))), a, text("} else {"), b, text("}")])
+                stmt(vec![
+                    text(format!("if len(\"ab\") > {} {{", self.g.int(1..=2))),
+                    a,
+                    text("} else {"),
+                    b,
+                    text("}"),
+                ])
             }
             26 if depth > 0 && self.fails => {
                 let Part::Block(mut nodes) = self.block(depth - 1, &[]) else { unreachable!() };
@@ -480,7 +503,8 @@ impl Gen<'_> {
         }
         for _ in 0..self.g.int(1..=3) {
             let ty = self.any();
-            let how = if matches!(ty, View | Slice(_) | Int) { "" } else { *self.g.pick(&["", "&", "&", "&mut ", "&mut "]) };
+            let how =
+                if matches!(ty, View | Slice(_) | Int) { "" } else { *self.g.pick(&["", "&", "&", "&mut ", "&mut "]) };
             let param = self.name("p");
             list.push(format!("{param}: {how}{}", ty.name()));
             self.vars.push(Var { name: param, ty: ty.clone(), lent: !how.is_empty() });
@@ -501,22 +525,31 @@ impl Gen<'_> {
         body.push(back);
         self.vars.truncate(globals);
         let (start, end) = if method { ("impl S { ", "} }") } else { ("", "}") };
-        self.funcs.push(Func { name: name.clone(), method, params, result: if self.fails { None } else { Some(result) } });
+        self.funcs.push(Func {
+            name: name.clone(),
+            method,
+            params,
+            result: if self.fails { None } else { Some(result) },
+        });
         self.fails = false;
-        stmt(vec![text(format!("{start}func {name}({}) -> {returns} {{", list.join(", "))), Part::Block(body), text(end)])
+        stmt(vec![
+            text(format!("{start}func {name}({}) -> {returns} {{", list.join(", "))),
+            Part::Block(body),
+            text(end),
+        ])
     }
 
     fn undone(&mut self) -> Node {
         let mut top = vec![stmt(vec![text(PRELUDE)])];
-        let declare = |gen: &mut Self, ty: T, kind: &str| {
-            let name = gen.name(kind);
+        let declare = |make: &mut Self, ty: T, kind: &str| {
+            let name = make.name(kind);
             let mut parts = vec![text(format!("mut {name}: {} = ", ty.name()))];
-            parts.extend(gen.fresh(&ty));
+            parts.extend(make.fresh(&ty));
             parts.push(text(";"));
             (Var { name, ty, lent: false }, stmt(parts))
         };
-        let owned = |gen: &mut Self| loop {
-            let ty = gen.any();
+        let owned = |make: &mut Self| loop {
+            let ty = make.any();
             if !matches!(ty, View | Slice(_)) {
                 break ty;
             }

@@ -1,39 +1,10 @@
 //! what the checker lets through may not touch memory that is gone, free it twice or leak it. needs clang
 use ephyra::{classify, signature};
-use nili_ephyra::run::{check_all, nili, run};
+use nili_ephyra::run::{accepted, check_all, nili, run};
 use nili_ephyra::{risky, Node};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-/// takes out the lines the checker refuses until it takes the rest, None when that ends nowhere
-fn accepted(nili: &Path, dir: &Path, program: &Node) -> Option<Node> {
-    let mut p = program.clone();
-    for _ in 0..25 {
-        fs::write(dir.join("a.nili"), p.to_string()).unwrap();
-        let mut check = Command::new(nili);
-        check.current_dir(dir).args(["check", "a.nili"]).env("NO_COLOR", "1");
-        let (said, code) = run(&mut check, &dir.join("said")).expect("nili check does not end");
-        assert!(matches!(code, Some(0 | 1)), "nili check crashed: {said}\n{p}");
-        if code == Some(0) {
-            return Some(p);
-        }
-        let lines: Vec<usize> = said
-            .lines()
-            .filter(|l| l.contains(": error: "))
-            .filter_map(|l| l.strip_prefix("a.nili:")?.split(':').next()?.parse().ok())
-            .collect();
-        let rest = p.without(&lines);
-        if rest == p {
-            if std::env::var_os("SHOW_REFUSED").is_some() {
-                eprintln!("{said}");
-            }
-            return None;
-        }
-        p = rest;
-    }
-    None
-}
 
 /// the program that was left and what it printed
 fn safe_when_accepted(nili: &Path, runtime: &Path, dir: &Path, program: &Node) -> Option<(Node, String)> {

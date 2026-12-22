@@ -33,7 +33,33 @@ pub fn nili() -> PathBuf {
     nili.canonicalize().expect("build nili first, or say where it is with NILI=path")
 }
 
-/// as many at a time as half the cores, each with its own directory. EPHYRA_BUDGET_MS says for how long
+/// takes out the lines the checker refuses until it takes the rest, None when that ends nowhere
+pub fn accepted(nili: &Path, dir: &Path, program: &Node) -> Option<Node> {
+    let mut p = program.clone();
+    for _ in 0..25 {
+        fs::write(dir.join("a.nili"), p.to_string()).unwrap();
+        let mut check = Command::new(nili);
+        check.current_dir(dir).args(["check", "a.nili"]).env("NO_COLOR", "1");
+        let (said, code) = run(&mut check, &dir.join("said")).expect("nili check does not end");
+        assert!(matches!(code, Some(0 | 1)), "nili check crashed: {said}\n{p}");
+        if code == Some(0) {
+            return Some(p);
+        }
+        let lines: Vec<usize> = said
+            .lines()
+            .filter(|l| l.contains(": error: "))
+            .filter_map(|l| l.strip_prefix("a.nili:")?.split(':').next()?.parse().ok())
+            .collect();
+        let rest = p.without(&lines);
+        if rest == p {
+            return None;
+        }
+        p = rest;
+    }
+    None
+}
+
+/// as many at a time as half the cores, each with its own directory. 20 seconds, or what EPHYRA_BUDGET_MS says
 pub fn check_all(name: &str, program: fn(&mut Source) -> Node, property: impl Fn(&Path, &Node) + Sync) {
     let jobs = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2));
     let property = &property;
@@ -43,7 +69,7 @@ pub fn check_all(name: &str, program: fn(&mut Source) -> Node, property: impl Fn
                 s.spawn(move || {
                     let dir = std::env::temp_dir().join(format!("nili-ephyra-{}-{name}-{job}", std::process::id()));
                     fs::create_dir_all(&dir).unwrap();
-                    let config = Config::default().name(format!("{name}_{job}"));
+                    let config = Config { budget_ms: Some(20_000), ..Config::default() }.name(format!("{name}_{job}"));
                     let programs = (move |g: &mut Source| program(g)).with_shrink(shrink);
                     let report = check(&config, programs, |p: Node| property(&dir, &p));
                     fs::remove_dir_all(&dir).unwrap();

@@ -1,7 +1,7 @@
 //! -O0 and -O2 have to make programs that do the same: what they print, how they end and where they panic
 use ephyra::{classify, signature};
-use nili_ephyra::run::{check_all, nili, run};
-use nili_ephyra::{program, Node};
+use nili_ephyra::run::{accepted, check_all, nili, run};
+use nili_ephyra::{program, risky, Node};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -38,4 +38,15 @@ fn same_at_both_levels(nili: &Path, dir: &Path, program: &Node) {
 fn levels_agree() {
     let nili = nili();
     check_all("levels_agree", program, |dir, p| same_at_both_levels(&nili, dir, p));
+}
+
+/// the ones with slices, maps, boxes and closures, without what the checker refuses
+#[test]
+fn levels_agree_on_what_is_left() {
+    let nili = nili();
+    check_all("levels_agree_on_what_is_left", risky::program, |dir, p| {
+        if let Some(p) = accepted(&nili, dir, p) {
+            same_at_both_levels(&nili, dir, &p);
+        }
+    });
 }
