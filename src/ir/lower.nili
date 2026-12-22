@@ -1499,6 +1499,9 @@ impl Lowerer {
                 self.op2(ir.Op.Eq, dst, a, ir.zero(self.ty(arg)));
                 return dst;
             }
+            if self.named(name, "assert") {
+                return self.lower_assert(e, callee, count);
+            }
             if self.named(name, "box") {
                 mut b = self.at_expr(ir.Op.Box, callee);
                 b.a = self.lower_expr(self.call_arg(e, 0));
@@ -2027,7 +2030,9 @@ impl Lowerer {
         call.dst = self.temp(self.s.symbols[self.s.func_sym[self.func_of(target)]].return_type);
         dst = call.dst;
         self.emit_args(call, args);
-        self.drop_fresh_at(a, args[0]);
+        if a >= 0 {
+            self.drop_fresh_at(a, args[0]);
+        }
         if b >= 0 {
             self.drop_fresh_at(b, args[1]);
         }
@@ -2039,7 +2044,10 @@ impl Lowerer {
         mut args: Vec[ir.Operand] = Vec.new();
         args.push(self.value_address(left));
         args.push(self.value_address(right));
-        got = self.trait_call(e, &args, left, right);
+        return self.trait_result(op, self.trait_call(e, &args, left, right));
+    }
+
+    func trait_result(mut self, op: token.Kind, got: ir.Operand) -> ir.Operand {
         dst = self.temp(type.BOOL);
         if got.ty == type.BOOL {
             self.op2(binary_op(op), dst, got, ir.int_operand(type.BOOL, 1));
@@ -2047,6 +2055,142 @@ impl Lowerer {
             self.op2(binary_op(op), dst, got, ir.int_operand(type.INT, 0));
         }
         return dst;
+    }
+
+    // where one side of an assert is, still there when it fails and its value is shown
+    func asserted(mut self, e: int) -> ir.Operand {
+        if self.kind(self.ty(e)) == type.Kind.Ref {
+            return self.lower_expr(e);
+        }
+        if self.owned(self.ty(e)) {
+            if self.is_fresh(e) {
+                return self.keep_fresh(e);
+            }
+            return self.lower_address(e);
+        }
+        value = self.lower_expr(e);
+        slot = self.hidden_slot(self.ty(e));
+        self.store(slot, value);
+        return self.emit_addr(slot, self.ty(e));
+    }
+
+    // the condition of an assert the way it is written, on one line
+    func assert_text(&self, callee: int) -> String {
+        mut text = String.new();
+        mut at = self.ident_name(callee) + 2;
+        mut depth = 0;
+        mut line = 0;
+        mut end = 0;
+        while at < len(self.s.tree.toks) {
+            kind = self.s.tree.toks[at].kind;
+            if depth == 0 && (kind == token.Kind.RightParen || kind == token.Kind.Comma) {
+                break;
+            }
+            if kind == token.Kind.LeftParen || kind == token.Kind.LeftBracket || kind == token.Kind.LeftBrace {
+                depth += 1;
+            } else if kind == token.Kind.RightParen || kind == token.Kind.RightBracket || kind == token.Kind.RightBrace {
+                depth -= 1;
+            }
+            if text != "" && (self.s.tree.toks[at].line != line || self.s.tree.toks[at].column > end) {
+                text.push(" ");
+            }
+            text.push(self.s.tree.toks[at].text);
+            line = self.s.tree.toks[at].line;
+            end = self.s.tree.toks[at].column + len(self.s.tree.toks[at].text);
+            at += 1;
+        }
+        return text;
+    }
+
+    // panics when the condition is false. the message is only made then
+    func lower_assert(mut self, e: int, callee: int, count: int) -> ir.Operand {
+        cond = self.call_arg(e, 0);
+        mut a = ir.none();
+        mut b = ir.none();
+        mut lt = type.BOOL;
+        mut rt = type.BOOL;
+        mut ok = ir.none();
+        match self.s.tree.exprs[cond] {
+            ast.Expr.Binary(op, left, right) => {
+                if self.s.notes[e].shows {
+                    a = self.asserted(left);
+                    b = self.asserted(right);
+                    lt = self.ty(left);
+                    rt = self.ty(right);
+                    ok = self.compare_at(cond, op, a, b, lt, rt);
+                }
+            }
+            _ => {}
+        }
+        shows = self.s.notes[e].shows;
+        if !shows {
+            ok = self.lower_expr(cond);
+        }
+        bad = self.new_block();
+        done = self.new_block();
+        self.br(ok, done, bad);
+        self.block = bad;
+        slot = self.hidden_slot(type.STRING);
+        self.store(slot, ir.zero(type.STRING));
+        out = self.emit_addr(slot, type.STRING);
+        self.push_text(e, out, "assert failed: ");
+        self.push_text(e, out, self.assert_text(callee));
+        if count == 2 {
+            self.push_text(e, out, "\n  ");
+            mut args: Vec[ir.Operand] = Vec.new();
+            args.push(out);
+            args.push(self.lower_expr(self.call_arg(e, 1)));
+            self.runtime(e, "nili_string_push", &args, type.VOID);
+        }
+        if shows {
+            self.push_text(e, out, "\n  left:  ");
+            self.show_side(e, out, a, lt);
+            self.push_text(e, out, "\n  right: ");
+            self.show_side(e, out, b, rt);
+        }
+        mut panics = self.at_expr(ir.Op.Call, callee);
+        panics.is_builtin = true;
+        panics.builtin = ir.Builtin.Panic;
+        mut args: Vec[ir.Operand] = Vec.new();
+        args.push(self.load(slot, type.STRING));
+        self.emit_args(panics, &args);
+        self.jmp(done);
+        self.block = done;
+        return ir.none();
+    }
+
+    func show_side(mut self, e: int, out: ir.Operand, p: ir.Operand, t: int) {
+        if self.kind(t) == type.Kind.Ref {
+            self.show_at(e, out, p, self.s.types.elem(t), true);
+        } else {
+            self.show_at(e, out, p, t, true);
+        }
+    }
+
+    // left op right of a comparison, both read where they are
+    func compare_at(mut self, e: int, op: token.Kind, a: ir.Operand, b: ir.Operand, lt: int, rt: int) -> ir.Operand {
+        equality = op == token.Kind.EqualEqual || op == token.Kind.BangEqual;
+        dst = self.temp(type.BOOL);
+        if self.s.notes[e].target < 0 && equality && lt == rt {
+            self.op2(binary_op(op), dst, self.equal_at(e, a, b, lt), ir.bool_operand(true));
+            return dst;
+        }
+        if self.s.notes[e].target < 0 {
+            mut ra = ir.instr(ir.Op.Read);
+            ra.a = a;
+            ra.dst = self.temp(lt);
+            self.emit(ra);
+            mut rb = ir.instr(ir.Op.Read);
+            rb.a = b;
+            rb.dst = self.temp(rt);
+            self.emit(rb);
+            self.op2(binary_op(op), dst, ra.dst, rb.dst);
+            return dst;
+        }
+        mut args: Vec[ir.Operand] = Vec.new();
+        args.push(a);
+        args.push(b);
+        return self.trait_result(op, self.trait_call(e, &args, -1, -1));
     }
 
     // the number of a plain enum value: its tag, or the number the enum gave that variant
@@ -2222,7 +2366,7 @@ impl Lowerer {
         return call.dst;
     }
 
-// structs and arrays compare through their addresses, field by field and item by item
+    // structs and arrays compare through their addresses, field by field and item by item
     func lower_equal_parts(mut self, equal: bool, e: int, left: int, right: int) -> ir.Operand {
         t = self.ty(left);
         a = self.lower_address(left);

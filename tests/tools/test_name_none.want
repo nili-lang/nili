@@ -1,0 +1,2 @@
+no test has 'nope' in its name
+exit 1

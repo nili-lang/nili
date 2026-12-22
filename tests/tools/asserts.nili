@@ -1,0 +1,35 @@
+struct P { name: String, age: int }
+enum Shape { Dot, Circle(float) }
+struct V { n: int }
+impl Eq for V { func eq(&self, other: &V) -> bool { return self.n == other.n; } }
+impl Ord for V { func cmp(&self, other: &V) -> int { return self.n - other.n; } }
+impl Show for V { func show(&self) -> String { return f"<{self.n}>"; } }
+mut calls = 0;
+func next() -> int { calls += 1; return calls; }
+func name(s: str) -> String { return f"hello {s}"; }
+func twice(x: &P) { assert(x.age == 3, f"age of {x.name}"); }
+func gen[T: Eq + Show](a: &T, b: &T) { assert(a == b); }
+func maybe(n: int) -> Option[int] { if n > 0 { return Some(n); } return None; }
+func q() -> Result[int, String] { assert(maybe(1).is_some()); return Ok(1); }
+
+func test_int() { x = 3; assert(x + 1 == 5); }
+func test_once() { assert(next() == 1); assert(next() == 3, "counts"); }
+func test_text() { assert(name("a") == "hello b"); }
+func test_string() { a = String.from("x\ny"); b = String.from("z"); assert(a == b); }
+func test_struct() { p = P { name: String.from("ann"), age: 3 }; assert(p == P { name: String.from("bob"), age: 3 }); }
+func test_vec() { mut v = Vec.from([1, 2]); v.push(3); assert(v == Vec.from([1, 2])); }
+func test_option() { assert(maybe(0) == Some(1)); }
+func test_none() { assert(maybe(4) == None); }
+func test_less() { a = V { n: 3 }; assert(a < V { n: 2 }); }
+func test_ne() { assert(V { n: 3 } != V { n: 3 }); }
+func test_enum() { assert(Shape.Circle(1.5) == Shape.Dot); }
+func test_ref() { twice(&P { name: String.from("ann"), age: 4 }); }
+func test_gen() { gen(&V { n: 1 }, &V { n: 2 }); }
+func test_bool() { x = false; assert(x); }
+func test_and() { assert(true && 1 > 2, "both"); }
+func test_char() { assert('a' == 'b'); }
+func test_wide() { x: u8 = 7; assert(x == 8); }
+func test_float() { assert(0.1 + 0.2 == 0.3); }
+func test_lines() { assert(max(1,
+      2) == 3, "two lines"); }
+func test_long() { v = Vec.from([1]); for i in 0..3 { assert(v[0] == i + 1); } }

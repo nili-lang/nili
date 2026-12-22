@@ -175,6 +175,8 @@ pub struct Note {
     is_move: bool,
     // the len a for loop made for itself, a variable named len cannot hide it
     builtin_len: bool,
+    // for lowering: an assert that shows both sides of its comparison
+    shows: bool,
     // the &items[for.index] a for loop over owned items lends to its variable
     lends: bool,
     // for lowering: the function stmt a call goes to or uint(f) names, -1 for builtins
@@ -218,7 +220,7 @@ func is_anonymous(name: &String) -> bool {
 }
 
 func note() -> Note {
-    return Note { ty: type.UNKNOWN, module_tok: -1, module_index: -1, is_variant: false, is_move: false, builtin_len: false,
+    return Note { ty: type.UNKNOWN, module_tok: -1, module_index: -1, is_variant: false, is_move: false, builtin_len: false, shows: false,
                   lends: false, target: -1, resolved: type.UNKNOWN, helper: Helper.NoHelper, variant: 0, to_slice: false,
                   packed: false, lambda: -1, sym: -1, changes_self: false, has_try: false };
 }
@@ -4638,6 +4640,10 @@ impl Sema {
             return true;
         }
 
+        if s.decl < 0 && callee_name >= 0 && self.is_word(callee_name, "assert") {
+            return self.check_assert(scope, e, &args);
+        }
+
         // ptr_from(address) makes the pointer the result goes to, like `p: *u16 = ptr_from(0xb8000);`
         if s.decl < 0 && callee_name >= 0 && self.is_word(callee_name, "ptr_from") {
             if len(args) != 1 {
@@ -4779,6 +4785,34 @@ impl Sema {
         if s.decl < 0 && (self.is_word(s.name, "read_file") || self.is_word(s.name, "write_file")) {
             self.uses_cap(0, self.text(s.name), e, -1);
         }
+        return true;
+    }
+
+    // assert(cond) or assert(cond, message). a comparison that fails shows both sides when print could
+    func check_assert(mut self, scope: int, e: int, args: &Vec[int]) -> bool {
+        if len(args) != 1 && len(args) != 2 {
+            self.fail_expr(e, f1("expected 1 or 2 arguments, got ", to_string(len(args)), ""));
+            return self.help(String.from("assert takes a condition and maybe a message, like `assert(a == b, \"why\");`"));
+        }
+        if !self.check_value(scope, args[0], type.BOOL) {
+            return false;
+        }
+        if len(args) == 2 && !self.check_text(scope, args[1], type.STR) {
+            return false;
+        }
+        match self.tree.exprs[args[0]] {
+            ast.Expr.Binary(op, left, right) => {
+                if op != token.Kind.AndAnd && op != token.Kind.PipePipe {
+                    mut seen: Vec[int] = Vec.new();
+                    self.notes[e].shows = self.showable(self.ty(left), e, &mut seen) && self.showable(self.ty(right), e, &mut seen);
+                }
+            }
+            _ => {}
+        }
+        if !self.check_borrows(scope, e, false) {
+            return false;
+        }
+        self.notes[e].ty = type.VOID;
         return true;
     }
 
@@ -8127,7 +8161,8 @@ impl Sema {
         if overrides && self.is_word(name, "panic") {
             self.panic_overridden = true;
         }
-        if !overrides && is_builtin {
+        // assert came late, a program with its own keeps it
+        if !overrides && is_builtin && !self.is_word(name, "assert") {
             return self.fail_tok(name, f1("'", self.text(name), "' is a builtin, use ikwid func to override"));
         }
         if self.tree.funcs[f].is_extern && self.is_template(s) {
@@ -8759,6 +8794,7 @@ impl Sema {
         text.push(type.STR);
         self.add_builtin("print", true, &none, type.VOID);
         self.add_builtin("panic", false, &text, type.VOID);
+        self.add_builtin("assert", false, &none, type.VOID);
         self.add_builtin("len", false, &none, type.INT);
         self.add_builtin("box", false, &none, type.UNKNOWN);
         self.add_string();

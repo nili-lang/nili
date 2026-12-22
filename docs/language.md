@@ -398,6 +398,7 @@ lent on, but not kept or moved. Until the loop ends, the variable holding the it
 |---|---|
 | `print(a, b, ...)` | prints its values separated by spaces, then a newline, structs and lists too |
 | `panic(message)` | stops the program, see below |
+| `assert(cond)` | panics when `cond` is false, `assert(cond, message)` says why, see below |
 | `len(x)` | of an array, slice, `Vec`, `Map`, `str` or `String` |
 | `box(x)` | puts `x` in a `Box` |
 | `abs(x)`, `min(a, b)`, `max(a, b)` | on any number type |
@@ -526,7 +527,7 @@ vec.sort_by(&mut people, func(a: &Person, b: &Person) -> bool { return a.age < b
 
 These stop the program with exit code 101, and print a message with the place it happened:
 
-- `panic(...)`
+- `panic(...)`, and an `assert` that is false
 - integer overflow, division or remainder by zero, and shifting by the width of the type or more
 - an index or slice out of bounds
 - a missing map key
@@ -720,7 +721,7 @@ nili build k.nili -o k.o --freestanding [--target cpu]
                                            build an object for a kernel
 nili run app.nili [args...]                build it, run it with the args and give back its exit code
 nili check [--json] app.nili               only check it, -c does the same
-nili test [--json] app.nili                run every func test_name() in it
+nili test [--json] app.nili [name]         run every func test_name() in it, or those with name in theirs
 nili -t | -p | -i | -l app.nili            show the tokens, the tree, the ir or the llvm ir
 nili fmt [--check] files...                lay the files out, or only say which ones are not
 nili lsp                                   a language server for editors, on stdin and stdout
@@ -773,10 +774,24 @@ what the code can reach, not what one run does.
 
 `nili test` discovers top-level `func test_name()` definitions without parameters or type parameters, regardless
 of indentation or line breaks. It builds a separate entry point without renaming the file's `main` and runs each
-test in a process of its own, so a panic fails only that test.
+test in a process of its own, so a panic fails only that test. `nili test app.nili parse` runs only the tests with
+`parse` in their name.
 It prints `ok` or `FAIL` for each test, with the output of the ones that failed, and exits with 1 when one did.
 A test that runs longer than 10 seconds is stopped and fails, `NILI_TIME_LIMIT=60` gives it a minute and `0` no
 limit. On windows the limit counts cpu time, so a test that only waits is not stopped there.
+`assert` says what it checked, and when that was a comparison, the value on each side:
+
+```
+FAIL test_add
+    panic at app.nili:6:5: assert failed: add(2, 2) == 5
+      left:  4
+      right: 5
+```
+
+The message in `assert(cond, message)` is only made when `cond` is false. Both sides are worked out once. A value
+that `print` can't show is left out. A program with an `assert` function of its own keeps it. In a freestanding
+build `assert` puts its text together on the heap.
+
 `--json` gives `{"ok":..,"errors":[..],"tests":[{"name":..,"ok":..,"code":..,"stdout":..,"stderr":..}]}`.
 
 `nili mcp` speaks the Model Context Protocol on stdin and stdout, one JSON message a line. Its tools are

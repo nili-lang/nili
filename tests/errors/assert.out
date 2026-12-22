@@ -1,0 +1,12 @@
+tests/errors/assert.nili:2:11: error: expected 1 or 2 arguments, got 0
+ 2 |     assert();
+   |           ^
+   = help: assert takes a condition and maybe a message, like `assert(a == b, "why");`
+tests/errors/assert.nili:3:12: error: expected bool, found int
+ 3 |     assert(1);
+   |            ^
+tests/errors/assert.nili:4:18: error: expected str, found int
+ 4 |     assert(true, 5);
+   |                  ^
+   = help: to_string(...) turns it into a String
+exit 1

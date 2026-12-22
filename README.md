@@ -76,7 +76,7 @@ needs no C compiler. The [install page](https://www.nili-lang.org/install) has a
 ```
 nili run hello.nili               # build and run
 nili build hello.nili -o hello    # a program to keep
-nili test hello.nili              # run its test_ functions
+nili test hello.nili              # run its test_ functions, add a name to run some
 nili fmt hello.nili               # format it
 ```
 

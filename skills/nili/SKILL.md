@@ -15,7 +15,8 @@ not build, so read the guide before you write any.
    have not seen there or in the project.
 3. After each change run `nili check --json file.nili`. Most errors have a `help` that says what to do. Fix them
    all and check again, type errors only show up once the syntax errors are gone.
-4. Run `nili test file.nili`, which runs each `func test_name()`. Add one for each function that does real work.
+4. Run `nili test file.nili`, which runs each `func test_name()`. Add one for each function that does real work, with
+   `assert(a == b)`, which shows both values when it fails. `nili test file.nili name` runs only some.
 5. Run `nili fmt file.nili`.
 
 `nili outline file.nili` lists the declarations of a file, and `nili info file.nili 12:5` gives the type of the

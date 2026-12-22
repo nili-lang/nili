@@ -1,5 +1,5 @@
 usage: nili check [--json] <file>, the errors without building
-       nili test [--json] <file>, runs every func test_name() in it
+       nili test [--json] <file> [name], runs every func test_name() in it, or those with name in theirs
        nili -t|-p|-c|-i|-l <file>
        nili build <file> -o <out> [-O0..-O3] [-g] [-Ldir -lname -Wl,opt -static lib.a...]
        nili build <file> -o <out.o> --freestanding [--target x86_64|aarch64|riscv64]

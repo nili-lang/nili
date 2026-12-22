@@ -1,0 +1,83 @@
+FAIL test_int
+    panic at asserts.nili:15:26: assert failed: x + 1 == 5
+      left:  4
+      right: 5
+FAIL test_once
+    panic at asserts.nili:16:41: assert failed: next() == 3
+      counts
+      left:  2
+      right: 3
+FAIL test_text
+    panic at asserts.nili:17:20: assert failed: name("a") == "hello b"
+      left:  "hello a"
+      right: "hello b"
+FAIL test_string
+    panic at asserts.nili:18:69: assert failed: a == b
+      left:  "x
+    y"
+      right: "z"
+FAIL test_struct
+    panic at asserts.nili:19:66: assert failed: p == P { name: String.from("bob"), age: 3 }
+      left:  P { name: "ann", age: 3 }
+      right: P { name: "bob", age: 3 }
+FAIL test_vec
+    panic at asserts.nili:20:56: assert failed: v == Vec.from([1, 2])
+      left:  [1, 2, 3]
+      right: [1, 2]
+FAIL test_option
+    panic at asserts.nili:21:22: assert failed: maybe(0) == Some(1)
+      left:  None
+      right: Some(1)
+FAIL test_none
+    panic at asserts.nili:22:20: assert failed: maybe(4) == None
+      left:  Some(4)
+      right: None
+FAIL test_less
+    panic at asserts.nili:23:36: assert failed: a < V { n: 2 }
+      left:  <3>
+      right: <2>
+FAIL test_ne
+    panic at asserts.nili:24:18: assert failed: V { n: 3 } != V { n: 3 }
+      left:  <3>
+      right: <3>
+FAIL test_enum
+    panic at asserts.nili:25:20: assert failed: Shape.Circle(1.5) == Shape.Dot
+      left:  Circle(1.5)
+      right: Dot
+FAIL test_ref
+    panic at asserts.nili:10:21: assert failed: x.age == 3
+      age of ann
+      left:  4
+      right: 3
+FAIL test_gen
+    panic at asserts.nili:11:40: assert failed: a == b
+      left:  <1>
+      right: <2>
+FAIL test_bool
+    panic at asserts.nili:28:31: assert failed: x
+FAIL test_and
+    panic at asserts.nili:29:19: assert failed: true && 1 > 2
+      both
+FAIL test_char
+    panic at asserts.nili:30:20: assert failed: 'a' == 'b'
+      left:  'a'
+      right: 'b'
+FAIL test_wide
+    panic at asserts.nili:31:31: assert failed: x == 8
+      left:  7
+      right: 8
+FAIL test_float
+    panic at asserts.nili:32:21: assert failed: 0.1 + 0.2 == 0.3
+      left:  0.30000000000000004
+      right: 0.3
+FAIL test_lines
+    panic at asserts.nili:33:21: assert failed: max(1, 2) == 3
+      two lines
+      left:  2
+      right: 3
+FAIL test_long
+    panic at asserts.nili:35:55: assert failed: v[0] == i + 1
+      left:  1
+      right: 2
+0 passed, 20 failed
+exit 1

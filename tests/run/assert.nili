@@ -1,0 +1,43 @@
+// a true assert does nothing, works out each side once and lets go of what it made
+struct P { name: String, age: int }
+mut calls = 0;
+
+func next() -> int {
+    calls += 1;
+    return calls;
+}
+
+func hello(name: str) -> String {
+    return f"hello {name}";
+}
+
+func parse(text: str) -> Result[int, String] {
+    n = parse_int(text);
+    assert(n.is_some() || text == "x", "only x is no number");
+    assert(next() > 0);
+    if let Some(v) = n {
+        return Ok(v);
+    }
+    return Err(String.from("no number"));
+}
+
+func both() -> Result[int, String] {
+    assert(parse("5")? == 5, f"never made, {next()}");
+    assert(parse("x")? == 5);
+    return Ok(1);
+}
+
+func main() {
+    mut s = String.from("k");
+    defer assert(s == "kk");
+    assert(s == "k");
+    s.push("k");
+    p = P { name: String.from("ann"), age: 3 };
+    for i in 0..3 {
+        assert(p == P { name: String.from("ann"), age: 3 }, hello("never"));
+        assert(hello("a") == hello("a") && i < 3);
+    }
+    assert([1, 2] == [1, 2]);
+    assert(Some(p.name.clone()) != None);
+    print(both(), calls, p, s);
+}

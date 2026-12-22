@@ -39,6 +39,10 @@ case_ warn env NO_COLOR=1 "$nili" check warn.nili
 case_ warn_json "$nili" check --json warn.nili
 case_ test "$nili" test tests.nili
 case_ test_json "$nili" test --json tests.nili
+case_ asserts "$nili" test asserts.nili
+case_ test_name "$nili" test tests.nili add
+case_ test_name_json "$nili" test --json tests.nili add
+case_ test_name_none "$nili" test tests.nili nope
 case_ mcp mcp
 case_ hang env NILI_TIME_LIMIT=1 "$nili" test hang.nili
 case_ hang_json env NILI_TIME_LIMIT=1 "$nili" test --json hang.nili

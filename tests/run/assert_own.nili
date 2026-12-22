@@ -1,0 +1,8 @@
+// assert came after 0.5, a program with its own keeps it
+func assert(x: int, why: str) {
+    print("mine", x, why);
+}
+
+func main() {
+    assert(3, "three");
+}

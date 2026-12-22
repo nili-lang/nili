@@ -198,7 +198,7 @@ func main() {
 
 ## Builtins
 
-`print(...)`, `panic(s)`, `len(x)`, `box(x)`, `abs min max`, `to_string(x)`, `parse_int(s)`, `parse_float(s)`,
+`print(...)`, `panic(s)`, `assert(cond)` or `assert(cond, "why")`, `len(x)`, `box(x)`, `abs min max`, `to_string(x)`, `parse_int(s)`, `parse_float(s)`,
 `read_line() -> Option[String]` (stdin without the newline, None at the end), `read_file(path) ->
 Result[String, String]`, `write_file(path, text) -> Result[int, String]`, `arg_count()`, `arg(i)` (`arg(0)` is
 the program), `wrapping_add wrapping_sub wrapping_mul`.
@@ -256,6 +256,8 @@ func main() -> int {
 
 `nili test file.nili` builds the file and runs every `func test_name()` that starts a line, each in a program
 of its own, so a panic fails only that test. A `main` in the file is fine. `--json` gives the results as json.
+`nili test file.nili double` runs only the tests with `double` in their name. Use `assert(a == b)`, not an `if` with
+a `panic`: it shows the code and both values when it fails.
 A test, or a program `nili_run` starts, is stopped after 10 seconds and fails with "stopped after 10s".
 
 ```nili
@@ -264,9 +266,7 @@ func double(x: int) -> int {
 }
 
 func test_double() {
-    if double(4) != 8 {
-        panic("double(4) is not 8");
-    }
+    assert(double(4) == 8);
 }
 ```
 

@@ -11,6 +11,7 @@ import link.host;
 import fmt.fmt;
 import lsp.lsp;
 import std.json;
+import std.vec;
 import platform;
 import pkg;
 
@@ -1253,8 +1254,9 @@ func indented(text: &String) -> String {
 }
 
 // nili test: each test runs as a program of its own, so a panic fails only that test. with as_json the report
-// is {"ok":..,"errors":[..],"tests":[{"name":..,"ok":..,"code":..,"stdout":..,"stderr":..}]}, else it is for people
-func run_tests(path: str, as_json: bool) -> Report {
+// is {"ok":..,"errors":[..],"tests":[{"name":..,"ok":..,"code":..,"stdout":..,"stderr":..}]}, else it is for people.
+// only is a part of the names of the tests to run, empty for all
+func run_tests(path: str, only: str, as_json: bool) -> Report {
     mut source = String.new();
     match read_file(path) {
         Ok(text) => {
@@ -1284,6 +1286,10 @@ func run_tests(path: str, as_json: bool) -> Report {
         mut message = String.from(path);
         message.push(": no tests, a test is a top-level func test_name() with no parameters");
         return tests_failed(path, message, as_json);
+    }
+    vec.retain(&mut plan.names, func(name: &String) -> bool { return name.contains(only); });
+    if len(plan.names) == 0 {
+        return tests_failed(path, f"no test has '{only}' in its name", as_json);
     }
 
     dir = platform.temp_dir();
@@ -1504,9 +1510,9 @@ func info(path: &String, line: int, column: int) -> Report {
 
 // ---- nili new and nili hook: a project a coding agent can work in
 
-NEW_MAIN = "// nili run main.nili runs it, nili test main.nili runs the test_ functions\n\nfunc greeting(name: str) -> String {\n    return f\"hello, {name}\";\n}\n\nfunc main() {\n    print(greeting(\"world\"));\n}\n\nfunc test_greeting() {\n    if greeting(\"nili\") != \"hello, nili\" {\n        panic(\"greeting is wrong\");\n    }\n}\n";
+NEW_MAIN = "// nili run main.nili runs it, nili test main.nili runs the test_ functions\n\nfunc greeting(name: str) -> String {\n    return f\"hello, {name}\";\n}\n\nfunc main() {\n    print(greeting(\"world\"));\n}\n\nfunc test_greeting() {\n    assert(greeting(\"nili\") == \"hello, nili\");\n}\n";
 
-NEW_AGENTS = "# Working on this project\n\nThis project is written in Nili, a small statically typed language. Run `nili docs` and read the guide before\nwriting any: Nili is not Rust, Go or Python, and code written from memory of those will not build.\n\n- `nili check --json file.nili` gives every error with a help line. Check after each change.\n- `nili test file.nili` runs each `func test_name()`. Add a test for each function that does real work.\n- `nili docs json` shows what std.json really has, and the same for every std module. `nili docs std` lists\n  them. Don't call a function you have not seen there or in this project.\n- `nili outline file.nili` lists a file's declarations, `nili info file.nili 12:5` the type of a name.\n- `nili fmt file.nili` lays a file out the standard way.\n\nThe `nili` MCP server in .mcp.json has the same tools, and the hook in .claude/settings.json checks each .nili\nfile right after it is changed.\n";
+NEW_AGENTS = "# Working on this project\n\nThis project is written in Nili, a small statically typed language. Run `nili docs` and read the guide before\nwriting any: Nili is not Rust, Go or Python, and code written from memory of those will not build.\n\n- `nili check --json file.nili` gives every error with a help line. Check after each change.\n- `nili test file.nili` runs each `func test_name()`, `nili test file.nili name` only some. Add a\n  test for each function that does real work: `assert(a == b)` shows both sides when it fails.\n- `nili docs json` shows what std.json really has, and the same for every std module. `nili docs std` lists\n  them. Don't call a function you have not seen there or in this project.\n- `nili outline file.nili` lists a file's declarations, `nili info file.nili 12:5` the type of a name.\n- `nili fmt file.nili` lays a file out the standard way.\n\nThe `nili` MCP server in .mcp.json has the same tools, and the hook in .claude/settings.json checks each .nili\nfile right after it is changed.\n";
 
 NEW_MCP = "{\n  \"mcpServers\": {\n    \"nili\": {\n      \"command\": \"nili\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}\n";
 
@@ -1886,7 +1892,7 @@ func outline(source: &String, only_pub: bool) -> String {
 }
 
 MCP_VERSION = "2025-06-18";
-MCP_TOOLS = "{\"tools\":[{\"name\":\"nili_check\",\"description\":\"Type checks a Nili program without building it. Returns JSON: ok, and errors with file, line, column, message and help. Paths are relative to where the server runs.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"the main .nili file\"}},\"required\":[\"path\"]}},{\"name\":\"nili_run\",\"description\":\"Builds a Nili program and runs it. Returns JSON: ok, code, stdout and stderr, or the errors when it does not build. A program is stopped after 10 seconds, NILI_TIME_LIMIT in the server's environment changes that.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"args\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"input\":{\"type\":\"string\",\"description\":\"stdin\"}},\"required\":[\"path\"]}},{\"name\":\"nili_test\",\"description\":\"Runs every func test_name() in a file, each as its own program, so a panic fails one test. Returns JSON: ok, build errors, and per test name, ok, code, stdout and stderr.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"nili_format\",\"description\":\"Formats a .nili file in place.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"nili_docs\",\"description\":\"Without module: the Nili language guide, with syntax, ownership rules, the standard library and the errors people hit most. Read it before writing Nili. With module, like json or std.os: every pub function, type and method of that std module with its real signature and comment, so nothing has to be guessed. module std lists the modules.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"module\":{\"type\":\"string\"}}}},{\"name\":\"nili_outline\",\"description\":\"The declarations of a .nili file without function bodies: imports, constants, structs and enums with their fields, function and method signatures, each line with its line number.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"nili_info\",\"description\":\"What the name at a line and column of a .nili file is: the type of a variable or expression, or the signature of a function, and where it is declared. Line and column count from 1, the column in bytes, as in nili_check errors.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"line\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991},\"column\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991}},\"required\":[\"path\",\"line\",\"column\"]}},{\"name\":\"nili_caps\",\"description\":\"What outside the program a Nili program can reach from startup and main: files, network, programs, environment and unchecked (ikwid) code, each with the chain of calls that leads there. Returns JSON: ok, and caps with what, denied, calls, file, line and column. deny, like network,programs, makes ok false when the program reaches one of them.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"deny\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}";
+MCP_TOOLS = "{\"tools\":[{\"name\":\"nili_check\",\"description\":\"Type checks a Nili program without building it. Returns JSON: ok, and errors with file, line, column, message and help. Paths are relative to where the server runs.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"the main .nili file\"}},\"required\":[\"path\"]}},{\"name\":\"nili_run\",\"description\":\"Builds a Nili program and runs it. Returns JSON: ok, code, stdout and stderr, or the errors when it does not build. A program is stopped after 10 seconds, NILI_TIME_LIMIT in the server's environment changes that.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"args\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"input\":{\"type\":\"string\",\"description\":\"stdin\"}},\"required\":[\"path\"]}},{\"name\":\"nili_test\",\"description\":\"Runs every func test_name() in a file, each as its own program, so a panic fails one test. name runs only the tests with it in their name. Returns JSON: ok, build errors, and per test name, ok, code, stdout and stderr.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"nili_format\",\"description\":\"Formats a .nili file in place.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"nili_docs\",\"description\":\"Without module: the Nili language guide, with syntax, ownership rules, the standard library and the errors people hit most. Read it before writing Nili. With module, like json or std.os: every pub function, type and method of that std module with its real signature and comment, so nothing has to be guessed. module std lists the modules.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"module\":{\"type\":\"string\"}}}},{\"name\":\"nili_outline\",\"description\":\"The declarations of a .nili file without function bodies: imports, constants, structs and enums with their fields, function and method signatures, each line with its line number.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"nili_info\",\"description\":\"What the name at a line and column of a .nili file is: the type of a variable or expression, or the signature of a function, and where it is declared. Line and column count from 1, the column in bytes, as in nili_check errors.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"line\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991},\"column\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991}},\"required\":[\"path\",\"line\",\"column\"]}},{\"name\":\"nili_caps\",\"description\":\"What outside the program a Nili program can reach from startup and main: files, network, programs, environment and unchecked (ikwid) code, each with the chain of calls that leads there. Returns JSON: ok, and caps with what, denied, calls, file, line and column. deny, like network,programs, makes ok false when the program reaches one of them.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"deny\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}";
 
 func mcp_coordinate(raw: &String) -> int {
     n = parse_float(raw).unwrap_or(0.0);
@@ -1990,7 +1996,7 @@ func call_tool(name: &String, args: &String) -> ToolAnswer {
         return ToolAnswer { text: report.text, error: false };
     }
     if name == "nili_test" {
-        report = run_tests(path, true);
+        report = run_tests(path, lsp.as_string(&lsp.field(args, "name")), true);
         return ToolAnswer { text: report.text, error: false };
     }
     if name == "nili_run" {
@@ -2302,7 +2308,7 @@ func main() -> int {
             }
         }
     }
-    // check and test take --json first, then the file
+    // check takes --json first, then the file
     as_json = count == 4 && arg(2) == "--json";
     if (count == 3 || as_json) && mode == "check" {
         if !as_json {
@@ -2312,18 +2318,29 @@ func main() -> int {
         print(report.text);
         return report.status;
     }
-    if (count == 3 || as_json) && mode == "test" {
-        report = run_tests(arg(count - 1), as_json);
-        if as_json {
-            print(report.text);
-        } else {
-            put(1, report.text);
+    if mode == "test" {
+        tests_json = count > 2 && arg(2) == "--json";
+        mut file = 2;
+        if tests_json {
+            file = 3;
         }
-        return report.status;
+        if count == file + 1 || count == file + 2 {
+            mut only = String.new();
+            if count == file + 2 {
+                only = arg(file + 1);
+            }
+            report = run_tests(arg(file), only, tests_json);
+            if tests_json {
+                print(report.text);
+            } else {
+                put(1, report.text);
+            }
+            return report.status;
+        }
     }
 
     put(2, "usage: nili check [--json] <file>, the errors without building\n");
-    put(2, "       nili test [--json] <file>, runs every func test_name() in it\n");
+    put(2, "       nili test [--json] <file> [name], runs every func test_name() in it, or those with name in theirs\n");
     put(2, "       nili -t|-p|-c|-i|-l <file>\n");
     put(2, "       nili build <file> -o <out> [-O0..-O3] [-g] [-Ldir -lname -Wl,opt -static lib.a...]\n");
     put(2, "       nili build <file> -o <out.o> --freestanding [--target x86_64|aarch64|riscv64]\n");
