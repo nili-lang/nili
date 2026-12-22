@@ -6,5 +6,6 @@ func fib(n: int) -> int {
 }
 
 func main() {
-    print(fib(35));
+    n = if arg_count() > 1 { parse_int(arg(1)).unwrap_or(35) } else { 35 };
+    print(fib(n));
 }

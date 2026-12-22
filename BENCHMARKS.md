@@ -1,8 +1,10 @@
 # Benchmarks
 
-## Existing harness
+## Linux execution harness
 
-`python3 bench/run.py [name ...]` builds Nili/C/Rust versions of `fib`, `sieve`, `sum`, `push`, `strings`, `map`, `sort`, `nbody`, `trees`, and `matmul`. It compares stdout, then uses Hyperfine for wall time, peak RSS and instructions. Current options are Nili default O2, C `-O2`, Rust `-C opt-level=3`; do not call these identical optimization settings. Harness portability/exit checking is tracked by NILI-140.
+`RUNS=7 python3 bench/run.py --fib-n 25 fib` builds and measures the same input in Nili, C and Rust. Without workload names it selects `fib`, `sieve`, `sum`, `push`, `strings`, `map`, `sort`, `nbody`, `trees`, and `matmul`. The runner uses a temporary output directory unless `BENCH_OUT` is set; `NILI` selects a different compiler. All builds request optimization level 2, but that does not make the optimization passes or language semantics identical.
+
+The runner checks each exit status and byte-compares stdout against C, including during measurement. It reports median elapsed time, Linux `wait4` peak RSS (or `-` if unavailable), and exact binary sizes. Timing includes launching the child; `wait4` can include the pre-exec memory footprint. Instructions are not measured. `python3 bench/test_run.py` checks a scaled equivalent Fibonacci workload, a real nonzero process and a real output mismatch.
 
 ## Measurement protocol
 
@@ -49,3 +51,15 @@ Linux x86-64, LLVM/LLD 23.1.7, Nili 0.5.0. Standalone Python, one warmup per wor
 | Execute hello | 0.99 | 9.71 |
 
 Hello output and exit status matched the fixture; size remained 77,960 bytes. `wait4` RSS includes the timing child's pre-exec footprint; do not interpret the changed sub-millisecond execution and RSS numbers as codegen regressions or gains.
+
+## NILI-140 Linux runner smoke
+
+`RUNS=7 python3 bench/run.py --fib-n 25 fib`; Linux x86-64, Nili 0.5.0 / LLVM 23.1.7, GCC 16.2.1 and Rust 1.100.1. One warmup per executable; all programs accepted the same input and matched C stdout and exit status.
+
+| Language | Median ms | `wait4` peak MiB | Binary bytes |
+|---|---:|---:|---:|
+| Nili | 0.755 | 18.44 | 79,744 |
+| C | 0.628 | 18.44 | 16,056 |
+| Rust | 0.762 | 18.44 | 4,496,264 |
+
+This checks the runner, not a language performance ranking. These short samples include substantial process startup overhead, RSS did not distinguish the executables, and the binaries were not stripped.
