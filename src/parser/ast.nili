@@ -179,14 +179,19 @@ pub struct Arm {
     body: int,
 }
 
+pub struct StructField {
+    name: int,
+    ty: int,
+    is_private: bool,
+}
+
 pub enum Stmt {
     // is pub, is mut, name token, type, value
     // is pub, is mut, name, type, value, align number token or -1
     Var(bool, bool, int, int, int, int),
     // into funcs
     Func(int),
-    // is pub, name token, type params start, count, then name token and type pairs: start, count of pairs
-    // is pub, name, type params start, count, fields start, count, packed
+    // is pub, name, type params start, count, start in struct_fields, count, packed
     Struct(bool, int, int, int, int, int, bool),
     // name token, type params start, count, method stmts start, count
     Impl(int, int, int, int, int),
@@ -197,6 +202,8 @@ pub enum Stmt {
     // value, arms start, count
     Match(int, int, int),
     Defer(int),
+    // name, optional type, initializer, block
+    Using(int, int, int, int),
     // ikwid { ... }, the unchecked things are allowed inside
     Ikwid(int),
     // undo { }, what its block changed goes back when the block fails
@@ -239,6 +246,7 @@ pub struct Tree {
     stmts: Vec[Stmt],
     stmt_at: Vec[int],
     funcs: Vec[Func],
+    struct_fields: Vec[StructField],
     variants: Vec[Variant],
     arms: Vec[Arm],
     lists: Vec[int],
@@ -267,6 +275,7 @@ pub func new_tree() -> Tree {
         stmts: Vec.new(),
         stmt_at: Vec.new(),
         funcs: Vec.new(),
+        struct_fields: Vec.new(),
         variants: Vec.new(),
         arms: Vec.new(),
         lists: Vec.new(),
@@ -706,10 +715,14 @@ impl Printer {
                 }
                 self.out.push("\n");
                 for i in 0..count {
+                    field = t.struct_fields[start + i];
                     self.indent(depth + 1);
-                    self.tok(t, t.lists[start + 2 * i]);
+                    if field.is_private {
+                        self.out.push("private ");
+                    }
+                    self.tok(t, field.name);
                     self.out.push(": ");
-                    self.type_node(t, t.lists[start + 2 * i + 1]);
+                    self.type_node(t, field.ty);
                     self.out.push("\n");
                 }
             }
@@ -754,6 +767,17 @@ impl Printer {
             }
             Stmt.Defer(body) => {
                 self.out.push("defer\n");
+                self.stmt(t, body, depth + 1);
+            }
+            Stmt.Using(name, type_at, value, body) => {
+                self.out.push("using ");
+                self.tok(t, name);
+                if type_at >= 0 {
+                    self.out.push(": ");
+                    self.type_node(t, type_at);
+                }
+                self.out.push("\n");
+                self.expr(t, value, depth + 1);
                 self.stmt(t, body, depth + 1);
             }
             Stmt.Ikwid(body) => {

@@ -854,7 +854,7 @@ impl Parser {
         return Ok(self.add_stmt(ast.Stmt.Trait(false, name, self.list(methods), count), start));
     }
 
-    // struct Name { field: type, ... }
+    // struct Name { field: type, private field: type, ... }
     func struct_decl(mut self, start: int) -> Result[int, Fail] {
         name = self.expect(token.Kind.Identifier, "expected struct name")?;
         tps = self.type_params()?;
@@ -864,11 +864,17 @@ impl Parser {
             self.advance();
         }
         self.expect(token.Kind.LeftBrace, "expected '{' after struct name")?;
-        mut fields: Vec[int] = Vec.new();
+        fields = len(self.tree.struct_fields);
         while !self.check(token.Kind.RightBrace) {
-            fields.push(self.expect(token.Kind.Identifier, "expected field name")?);
+            // `private: T` still declares a visible field named `private`.
+            is_private = self.is_word_then("private", token.Kind.Identifier);
+            if is_private {
+                self.advance();
+            }
+            field = self.expect(token.Kind.Identifier, "expected field name")?;
             self.expect(token.Kind.Colon, "expected ':' after field name")?;
-            fields.push(self.parse_type()?);
+            ty = self.parse_type()?;
+            self.tree.struct_fields.push(ast.StructField { name: field, ty: ty, is_private: is_private });
             if !self.eat(token.Kind.Comma) {
                 break;
             }
@@ -876,8 +882,8 @@ impl Parser {
         self.expect(token.Kind.RightBrace, "expected '}' after struct fields")?;
         tp_count = len(tps);
         tp = self.list(tps);
-        count = len(fields) / 2;
-        return Ok(self.add_stmt(ast.Stmt.Struct(false, name, tp, tp_count, self.list(fields), count, is_packed), start));
+        count = len(self.tree.struct_fields) - fields;
+        return Ok(self.add_stmt(ast.Stmt.Struct(false, name, tp, tp_count, fields, count, is_packed), start));
     }
 
     func func_decl(mut self, is_ikwid: bool, is_method: bool, start: int) -> Result[int, Fail] {
@@ -1420,10 +1426,28 @@ impl Parser {
         return Ok(self.block_of(outer));
     }
 
+    // using name [: Type] = value { body }
+    func using_stmt(mut self, start: int) -> Result[int, Fail] {
+        self.advance();
+        name = self.expect(token.Kind.Identifier, "expected a name after 'using'")?;
+        mut type_at = -1;
+        if self.eat(token.Kind.Colon) {
+            type_at = self.parse_type()?;
+        }
+        self.expect(token.Kind.Equal, "expected '=' in using binding")?;
+        value = self.header()?;
+        self.expect(token.Kind.LeftBrace, "expected '{' after using initializer")?;
+        body = self.block()?;
+        return Ok(self.add_stmt(ast.Stmt.Using(name, type_at, value, body), start));
+    }
+
     func statement(mut self) -> Result[int, Fail] {
         self.enter()?;
         defer self.depth -= 1;
         start = self.pos;
+        if self.is_word_then("using", token.Kind.Identifier) {
+            return self.using_stmt(start);
+        }
         if self.is_word_then("trait", token.Kind.Identifier) {
             return self.trait_decl(start);
         }

@@ -790,6 +790,7 @@ impl Lowerer {
         }
         self.truncate(index);
         self.lower_stmt(saved[0].deferred);
+        self.drop_from(index);
         self.truncate(index);
         for i in 0..len(saved) {
             self.bindings.push(saved[i]);
@@ -2607,14 +2608,16 @@ impl Lowerer {
         if self.kind(t) == type.Kind.Struct {
             self.push_text(e, out, &type_name(&self.s.types.infos[a].name));
             count = len(self.s.types.infos[a].field_types);
-            if count == 0 {
-                self.push_text(e, out, " {}");
-            } else {
-                self.push_text(e, out, " { ");
-            }
+            mut shown = false;
             for i in 0..count {
-                if i > 0 {
+                if self.s.field_is_private(t, i) {
+                    continue;
+                }
+                if shown {
                     self.push_text(e, out, ", ");
+                } else {
+                    self.push_text(e, out, " { ");
+                    shown = true;
                 }
                 mut label = self.s.types.infos[a].field_names[i].clone();
                 label.push(": ");
@@ -2624,8 +2627,10 @@ impl Lowerer {
                 self.op2(ir.Op.Field, field, p, ir.int_operand(type.INT, uint(i)));
                 self.show_at(e, out, field, ft, true);
             }
-            if count > 0 {
+            if shown {
                 self.push_text(e, out, " }");
+            } else {
+                self.push_text(e, out, " {}");
             }
         } else {
             tag_at = self.temp(self.ptr(type.INT));

@@ -9,5 +9,5 @@ MODIFIED_FILES: Capability analysis, formatter, CLI, native entry selection, MCP
 TESTS_PASSED: Integrated Linux x86-64 `make all` and full `make test`, including `std_net.sh`, freestanding and three bootstrap generations. In a temporary archive of `60f4dd3`, overlaying `src/parser/{ast,parser}.nili`, `src/sema/{sema,type}.nili`, `src/ir/lower.nili`, and the field/using test scripts sufficed for the Linux field, using/defer, runtime socket, resolver and public socket tests.  
 TESTS_FAILED: Clean archive `60f4dd3` builds both compiler stages and passes raw socket tests, but importing `std.net` rejects `private` fields. The integrated Linux worktree passed full `make test`, including `std_net.sh`.  
 TESTS_NOT_RUN: Native macOS/Windows, packaged release artifacts, sanitizer, real VS Code, full cross-language benchmark matrix.  
-BLOCKERS: The public socket commit needs the recovered compiler changes for a clean checkout. Native Windows and macOS acceptance remains separate.  
+BLOCKERS: Main has not absorbed the local integration branch. Native Windows and macOS acceptance remains separate.  
 RESUME_COMMANDS: `git status --short`; `make all`; `sh tests/linux_net.sh build/nili`; `sh tests/net_resolve.sh build/nili`; `sh tests/std_net.sh build/nili`; `make test`.
