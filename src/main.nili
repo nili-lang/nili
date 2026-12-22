@@ -291,6 +291,19 @@ impl Loader {
             }
         }
 
+        file_path = String.from(path);
+        for k in 0..len(self.pkgs) {
+            mut inside = self.pkg_dirs[k].clone();
+            inside.push("/");
+            if file_path.starts_with(inside) {
+                problem = pkg.verify_checkout(&self.pkgs[k]);
+                if len(problem) > 0 {
+                    complain(path, problem);
+                    return -1;
+                }
+            }
+        }
+
         mut at = -1;
         mut source: Result[String, String] = Ok(runtime_source());
         if is_std(path) {

@@ -6,6 +6,7 @@ pub struct Pkg {
     name: String,
     url: String,
     tag: String,
+    commit: String,
 }
 
 func is_name(text: &String) -> bool {
@@ -48,6 +49,9 @@ pub func read(root: &String) -> Result[Vec[Pkg], String] {
             return Err(e);
         }
     }
+    mut lock_path = root.clone();
+    lock_path.push("/nili.lock");
+    locked = read_lock(&lock_path);
     mut number = 0;
     for raw in text.split("\n") {
         number += 1;
@@ -64,13 +68,57 @@ pub func read(root: &String) -> Result[Vec[Pkg], String] {
                 return Err(f"{path}:{number}: {w[0]} is listed twice");
             }
         }
-        out.push(Pkg { name: w[0].clone(), url: w[1].clone(), tag: w[2].clone() });
+        mut commit = String.new();
+        for i in 0..len(locked) {
+            if locked[i][0] == w[0] && locked[i][1] == w[2] {
+                commit = locked[i][2].clone();
+            }
+        }
+        out.push(Pkg { name: w[0].clone(), url: w[1].clone(), tag: w[2].clone(), commit: commit });
     }
     return Ok(out);
 }
 
-// where a package is kept: the cache, then its name and its tag, a / in the tag made a -
-pub func dir(p: &Pkg) -> String {
+func hex_hash(text: &String) -> String {
+    mut h: u64 = 0xcbf29ce484222325;
+    for b in text.bytes() {
+        h = wrapping_mul(h ^ u64(b), 0x100000001b3);
+    }
+    hex = "0123456789abcdef";
+    mut out = String.new();
+    for i in 0..16 {
+        shift = u64((15 - i) * 4);
+        digit = int((h >> shift) & u64(15));
+        out.push(hex.slice(digit, digit + 1));
+    }
+    return out;
+}
+
+func tag_slug(tag: &String) -> String {
+    mut out = String.new();
+    for c in tag.chars() {
+        if c == '/' || c == '\\' || c == ':' {
+            out.push("-");
+        } else {
+            out.push_char(c);
+        }
+    }
+    return out;
+}
+
+func is_commit_hex(text: &String) -> bool {
+    if len(text) != 40 {
+        return false;
+    }
+    for c in text.chars() {
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+func dir_base(p: &Pkg) -> String {
     mut out = platform.cache_dir();
     // on windows that is %LOCALAPPDATA% itself
     if platform.is_windows() {
@@ -79,12 +127,20 @@ pub func dir(p: &Pkg) -> String {
     out.push("/pkg/");
     out.push(p.name.clone());
     out.push("/");
-    for c in p.tag.chars() {
-        if c == '/' || c == '\\' || c == ':' {
-            out.push("-");
-        } else {
-            out.push_char(c);
-        }
+    out.push(tag_slug(&p.tag));
+    out.push("-");
+    out.push(hex_hash(&p.url));
+    return out;
+}
+
+// where a package is kept: the cache, then its name, tag, url hash and locked commit
+pub func dir(p: &Pkg) -> String {
+    mut out = dir_base(p);
+    out.push("-");
+    if len(p.commit) > 0 {
+        out.push(p.commit.clone());
+    } else {
+        out.push("unlocked");
     }
     return out;
 }
@@ -115,11 +171,14 @@ func read_lock(path: &String) -> Vec[Vec[String]] {
     return out;
 }
 
-// whether a package was fetched: a file only a finished clone has, a directory can't be asked on every os
+// whether a package was fetched: a locked commit with a finished checkout
 pub func fetched(p: &Pkg) -> bool {
-    mut head = dir(p);
-    head.push("/.git/HEAD");
-    return platform.exists(&head);
+    if len(p.commit) == 0 {
+        return false;
+    }
+    mut head_file = dir(p);
+    head_file.push("/.git/HEAD");
+    return platform.exists(&head_file);
 }
 
 // the commit a checkout is at, empty when it is none
@@ -136,12 +195,54 @@ func head(d: &String) -> String {
     return out.out.trim();
 }
 
+// reads the commit a checkout is at offline from .git/HEAD, falling back to git rev-parse
+func checkout_head(d: &String) -> String {
+    head_path = f"{d}/.git/HEAD";
+    match read_file(head_path) {
+        Ok(text) => {
+            trimmed = text.trim();
+            if is_commit_hex(&trimmed) {
+                return trimmed;
+            }
+            if trimmed.starts_with("ref: ") {
+                ref_name = trimmed.slice(5, len(trimmed));
+                ref_path = f"{d}/.git/{ref_name}";
+                match read_file(ref_path) {
+                    Ok(ref_text) => {
+                        commit = ref_text.trim();
+                        if is_commit_hex(&commit) {
+                            return commit;
+                        }
+                    }
+                    Err(e) => {}
+                }
+            }
+        }
+        Err(e) => {}
+    }
+    return head(d);
+}
+
 func moved(p: &Pkg, commit: &String, locked: &String) -> String {
     return f"{p.name} {p.tag} is commit {commit}, nili.lock has {locked}\n  = help: the tag was moved. if that is fine, delete the line from nili.lock and run nili get again";
 }
 
-// shortcut: a build takes what is in the cache, only nili get compares it with nili.lock. a project that
-// accepted a moved tag changes it for every project with the same name and tag, check at build time if that bites
+// verifies a locked checkout offline without fetching
+pub func verify_checkout(p: &Pkg) -> String {
+    if len(p.commit) == 0 || !fetched(p) {
+        return f"package {p.name} {p.tag} is not fetched yet, run nili get";
+    }
+    d = dir(p);
+    actual = checkout_head(&d);
+    if len(actual) == 0 {
+        return f"{d} is not a git checkout, delete it and run nili get again";
+    }
+    if actual != p.commit {
+        return moved(p, &actual, &p.commit);
+    }
+    return String.new();
+}
+
 // nili get: fetches what nili.pkg lists, says each with its commit and writes nili.lock. what went wrong, empty when
 // everything is there and as locked
 pub func get(root: &String) -> String {
@@ -159,23 +260,23 @@ pub func get(root: &String) -> String {
     }
     mut lock_path = root.clone();
     lock_path.push("/nili.lock");
-    locked = read_lock(&lock_path);
     mut lock = String.new();
     for p in pkgs {
-        mut locked_commit = String.new();
-        for i in 0..len(locked) {
-            if locked[i][0] == p.name && locked[i][1] == p.tag {
-                locked_commit = locked[i][2].clone();
-            }
-        }
-        d = dir(p);
+        locked_commit = p.commit.clone();
         mut commit = String.new();
         if fetched(p) {
-            commit = head(&d);
+            d = dir(p);
+            commit = checkout_head(&d);
+            if len(commit) == 0 {
+                return f"{d} is not a git checkout, delete it and run nili get again";
+            }
+            if commit != locked_commit {
+                return moved(p, &commit, &locked_commit);
+            }
         } else {
             // cloned next to its place and only moved there once it is the locked commit, so neither a clone cut
             // short nor a moved tag is ever built
-            mut part = d.clone();
+            mut part = dir_base(p);
             part.push(".part");
             platform.remove_dir(&part);
             mut args: Vec[String] = Vec.new();
@@ -190,19 +291,21 @@ pub func get(root: &String) -> String {
                 return f"cannot fetch {p.name} {p.tag} from {p.url}\n{out.err.trim()}";
             }
             commit = head(&part);
+            if len(commit) == 0 {
+                platform.remove_dir(&part);
+                return f"{part} is not a git checkout, delete it and run nili get again";
+            }
             if len(locked_commit) > 0 && commit != locked_commit {
                 platform.remove_dir(&part);
                 return moved(p, &commit, &locked_commit);
             }
-            if !platform.move_file(&part, &d) {
+            pinned = Pkg { name: p.name.clone(), url: p.url.clone(), tag: p.tag.clone(), commit: commit.clone() };
+            d = dir(&pinned);
+            if fetched(&pinned) && checkout_head(&d) == commit {
+                platform.remove_dir(&part);
+            } else if !platform.move_file(&part, &d) {
                 return f"cannot move {part} to {d}, if a directory is there already, delete it";
             }
-        }
-        if len(commit) == 0 {
-            return f"{d} is not a git checkout, delete it and run nili get again";
-        }
-        if len(locked_commit) > 0 && commit != locked_commit {
-            return moved(p, &commit, &locked_commit);
         }
         print(p.name, p.tag, commit);
         lock.push(f"{p.name} {p.tag} {commit}\n");
