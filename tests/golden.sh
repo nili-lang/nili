@@ -113,28 +113,28 @@ depth_error() {
     fi
 }
 
-nested_input unary_limit 124 'func main() { print(' '!' '' 'true); }'
+nested_input unary_limit 252 'func main() { print(' '!' '' 'true); }'
 if ! "$nili" -p "$tmp/unary_limit.nili" > "$tmp/depth.ast"; then
     echo "FAIL unary syntax at the nesting limit"
     failed=1
 fi
-nested_input unary_overflow 125 'func main() { print(' '!' '' 'true); }'
+nested_input unary_overflow 253 'func main() { print(' '!' '' 'true); }'
 depth_error unary_overflow
-nested_input type_overflow 200 'type Deep = ' '*' '' 'int;'
+nested_input type_overflow 400 'type Deep = ' '*' '' 'int;'
 depth_error type_overflow
-nested_input block_overflow 200 'func main() {' '{' '}' '}'
+nested_input block_overflow 400 'func main() {' '{' '}' '}'
 depth_error block_overflow
-nested_input conditional_overflow 200 'func main() { ' 'if true {} else ' '' '{} }'
+nested_input conditional_overflow 400 'func main() { ' 'if true {} else ' '' '{} }'
 depth_error conditional_overflow
-nested_input choice_overflow 200 'func main() { print(' 'if true { 1 } else ' '' '{ 0 }); }'
+nested_input choice_overflow 400 'func main() { print(' 'if true { 1 } else ' '' '{ 0 }); }'
 depth_error choice_overflow
-awk 'BEGIN { printf "func main() { print("; for (i = 0; i < 200; ++i) printf "(";
-             printf "1"; for (i = 0; i < 200; ++i) printf ")"; print "); }" }' > "$tmp/paren_overflow.nili"
+awk 'BEGIN { printf "func main() { print("; for (i = 0; i < 400; ++i) printf "(";
+             printf "1"; for (i = 0; i < 400; ++i) printf ")"; print "); }" }' > "$tmp/paren_overflow.nili"
 depth_error paren_overflow
 
 value_match() {
     awk -v outer="$2" -v inner="$3" 'BEGIN {
-        print "func main() { value = 200; match value {";
+        print "func main() { value = 1000; match value {";
         for (i = 0; i < outer; ++i) print i, "=> { print(0); }";
         if (inner > 0) {
             print "_ => { match value {";
@@ -144,15 +144,15 @@ value_match() {
         print "} print(value); }";
     }' > "$tmp/$1.nili"
 }
-value_match value_arms_limit 123 0
+value_match value_arms_limit 251 0
 if ! "$nili" build "$tmp/value_arms_limit.nili" -o "$tmp/value_arms" ||
-    [ "$("$tmp/value_arms")" != "$(printf '42\n200')" ]; then
+    [ "$("$tmp/value_arms")" != "$(printf '42\n1000')" ]; then
     echo "FAIL native value match within the nesting budget"
     failed=1
 fi
-value_match value_arms_overflow 200 0
+value_match value_arms_overflow 400 0
 depth_error value_arms_overflow
-value_match nested_value_arms_overflow 70 70
+value_match nested_value_arms_overflow 140 140
 depth_error nested_value_arms_overflow
 
 expression_depth_error() {
@@ -172,14 +172,14 @@ expression_depth_error() {
     fi
 }
 
-nested_input infix_limit 126 'func main() { print(1' ' + 1' '' '); }'
-if ! "$nili" build "$tmp/infix_limit.nili" -o "$tmp/infix" || [ "$("$tmp/infix")" != 127 ]; then
+nested_input infix_limit 254 'func main() { print(1' ' + 1' '' '); }'
+if ! "$nili" build "$tmp/infix_limit.nili" -o "$tmp/infix" || [ "$("$tmp/infix")" != 255 ]; then
     echo "FAIL native infix at the expression depth limit"
     failed=1
 fi
-nested_input infix_overflow 128 'func main() { print(1' ' + 1' '' '); }'
-nested_input postfix_overflow 128 'func main() { print(a' '.b' '' '); }'
-nested_input mixed_overflow 126 'func main() { print(a[0]' '.b' '' ' + 1); }'
+nested_input infix_overflow 256 'func main() { print(1' ' + 1' '' '); }'
+nested_input postfix_overflow 256 'func main() { print(a' '.b' '' '); }'
+nested_input mixed_overflow 254 'func main() { print(a[0]' '.b' '' ' + 1); }'
 for input in infix_overflow postfix_overflow mixed_overflow; do
     for mode in -p check -i build; do
         expression_depth_error "$input" "$mode"
@@ -187,7 +187,7 @@ for input in infix_overflow postfix_overflow mixed_overflow; do
 done
 
 awk 'BEGIN { print "func main() {";
-             for (i = 0; i < 256; ++i) print "print(1);";
+             for (i = 0; i < 512; ++i) print "print(1);";
              print "}" }' > "$tmp/wide.nili"
 if ! "$nili" check "$tmp/wide.nili" > "$tmp/wide.diag" 2>&1; then
     echo "FAIL a wide body should not consume expression depth"

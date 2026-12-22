@@ -212,14 +212,16 @@ Packages: `nili.pkg` next to the main file lists `name url tag` a line, `nili ge
   `reverse(&mut v)`, `map(&v, f) -> Vec[U]`, `retain(&mut v, keep)`, `find(&v, test) -> Option[int]`, `any`,
   `all`, `count`, `fold(&v, start, step)`. The functions get `&T`:
   `vec.sort_by(&mut people, func(a: &Person, b: &Person) -> bool { return a.age < b.age; });`
-- `std.text`: `join(&parts, sep)`, `repeat(s, n)`, `pad_left(s, width)`, `pad_right(s, width)`.
+- `std.text`: `join(&parts, sep)`, `repeat(s, n)`, `pad_left(s, width)`, `pad_right(s, width)`,
+  `lines(s)`, `from_bytes(&bytes) -> Result[String, String]`, `to_hex(&bytes)`, `from_hex(s) -> Result[Vec[u8], String]`.
 - `std.math`: `PI TAU E sqrt cbrt pow exp ln log2 log10 sin cos tan asin acos atan atan2 floor ceil round trunc
   fmod hypot is_nan radians degrees` on float, `gcd ipow` on int.
 - `std.random`: `r = random.new(seed)` or `random.from_time()`, `r.next() r.below(n) r.between(lo, hi)
   r.fraction() r.coin()`. Not for secrets.
 - `std.os`: `eprint(s)`, `exit(code)`, `env(name) -> Option[String]`, `now_ms()`, `shell(command) -> int` (the
   exit code), `is_windows()`, and `run(program, &args, input) -> Result[Output, String]` with `Output { code,
-  out, err }`. `run` passes each argument as it is, without a shell reading it.
+  out, err }`. `run` passes each argument as it is, without a shell reading it. Also `env_or(name, fallback)`,
+  `temp_dir()`, `remove_file(path) -> Result[bool, String]`, `path_join(a, b)`, `path_dir`, `path_base`, `path_ext`.
 - `std.json`: `parse(text) -> Result[Json, String]`, `write(&v) -> String` (compact, keys sorted),
   `quote(text)`, and reading by path: `text_at(&v, "choices.0.message")`, `number_at`, `int_at`, `bool_at`,
   `count_at`, `keys_at`, `has`, `write_at`. `Json` is `Null | Bool(bool) | Number(float) | Text(String) |
