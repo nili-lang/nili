@@ -1,0 +1,356 @@
+// nili.toml: what a project is called, where it starts, how it is linked and the packages it needs. commands
+// without a file work on the nearest one from here upwards.
+// shortcut: reads the part of toml these keys need, and says so at anything else. use a whole parser when a key
+// needs more
+import platform;
+
+pub struct Need {
+    name: String,
+    url: String,
+    version: String,
+}
+
+pub struct Project {
+    name: String,
+    version: String,
+    main: String,
+    link: Vec[String],
+    packages: Vec[Need],
+}
+
+pub func join(dir: str, path: str) -> String {
+    if dir == "." || path.starts_with("/") {
+        return String.from(path);
+    }
+    return f"{dir}/{path}";
+}
+
+// the directory above, empty at the top
+func above(dir: &String) -> String {
+    if dir == "." {
+        return String.from("..");
+    }
+    if dir == "" || dir.ends_with(":") {
+        return String.new();
+    }
+    if dir == ".." || dir.ends_with("/..") {
+        return f"{dir}/..";
+    }
+    parts = dir.split("/");
+    if len(parts) == 1 {
+        return String.from(".");
+    }
+    return dir.slice(0, len(dir) - len(parts[len(parts) - 1]) - 1);
+}
+
+// the nearest directory with a nili.toml, from dir upwards. empty when there is none
+pub func find(dir: str) -> String {
+    mut at = String.from(dir);
+    // above the top .. is the top again, so this ends by counting
+    for i in 0..32 {
+        if at == "" {
+            break;
+        }
+        if platform.exists(&f"{at}/nili.toml") {
+            return at;
+        }
+        at = above(&at);
+    }
+    return String.new();
+}
+
+pub func read(root: &String) -> Result[Project, String] {
+    path = join(root, "nili.toml");
+    match read_file(path) {
+        Ok(text) => {
+            mut r = Reader { bytes: text.bytes(), at: 0, line: 1 };
+            match r.project(&text) {
+                Ok(p) => {
+                    return Ok(p);
+                }
+                Err(e) => {
+                    return Err(f"{path}:{r.line}: {e}");
+                }
+            }
+        }
+        Err(e) => {
+            return Err(e);
+        }
+    }
+}
+
+func is_key_byte(c: u8) -> bool {
+    return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == u8('_') || c == u8('-');
+}
+
+// a name that is safe as a file name everywhere
+pub func is_name(text: &String) -> bool {
+    for c in text.bytes() {
+        if !is_key_byte(c) {
+            return false;
+        }
+    }
+    return len(text) > 0 && !text.starts_with("-");
+}
+
+func no_space(text: &String) -> bool {
+    return len(text) > 0 && !text.contains(" ") && !text.contains("\t") && !text.contains("\n");
+}
+
+struct Reader {
+    bytes: Vec[u8],
+    at: int,
+    line: int,
+}
+
+impl Reader {
+    // the next byte, 0 at the end
+    func peek(&self) -> u8 {
+        return if self.at < len(self.bytes) { self.bytes[self.at] } else { 0 };
+    }
+
+    func spaces(mut self) {
+        while self.peek() == u8(' ') || self.peek() == u8('\t') || self.peek() == u8('\r') {
+            self.at += 1;
+        }
+    }
+
+    // spaces, comments and new lines
+    func blank(mut self) {
+        while true {
+            self.spaces();
+            if self.peek() == u8('#') {
+                while self.at < len(self.bytes) && self.peek() != u8('\n') {
+                    self.at += 1;
+                }
+            }
+            if self.peek() != u8('\n') {
+                return;
+            }
+            self.at += 1;
+            self.line += 1;
+        }
+    }
+
+    // whether the next byte is c, and past it then
+    func take(mut self, c: char) -> bool {
+        self.spaces();
+        if self.at < len(self.bytes) && self.peek() == u8(c) {
+            self.at += 1;
+            return true;
+        }
+        return false;
+    }
+
+    func key(mut self, text: &String) -> Result[String, String] {
+        self.spaces();
+        start = self.at;
+        while is_key_byte(self.peek()) {
+            self.at += 1;
+        }
+        if start == self.at {
+            return Err(String.from("expected a name"));
+        }
+        return Ok(text.slice(start, self.at));
+    }
+
+    // "text", or 'text' where a \ is only a \
+    func quoted(mut self, text: &String) -> Result[String, String] {
+        self.spaces();
+        quote = self.peek();
+        if quote != u8('"') && quote != u8('\'') {
+            return Err(String.from("expected a text in quotes"));
+        }
+        self.at += 1;
+        mut out = String.new();
+        mut start = self.at;
+        while self.peek() != quote {
+            c = self.peek();
+            if self.at >= len(self.bytes) || c == u8('\n') {
+                return Err(String.from("the text has no closing quote"));
+            }
+            if c == u8('\\') && quote == u8('"') {
+                out.push(text.slice(start, self.at));
+                self.at += 1;
+                next = self.peek();
+                if next != u8('\\') && next != u8('"') {
+                    return Err(String.from("only \\\\ and \\\" can follow a \\ here, or use '...'"));
+                }
+                start = self.at;
+            }
+            self.at += 1;
+        }
+        out.push(text.slice(start, self.at));
+        self.at += 1;
+        return Ok(out);
+    }
+
+    func list(mut self, text: &String) -> Result[Vec[String], String] {
+        mut out: Vec[String] = Vec.new();
+        if !self.take('[') {
+            return Err(String.from("expected a list, like [\"-lm\"]"));
+        }
+        self.blank();
+        while !self.take(']') {
+            out.push(self.quoted(text)?);
+            self.blank();
+            if !self.take(',') && self.peek() != u8(']') {
+                return Err(String.from("expected , or ]"));
+            }
+            self.blank();
+        }
+        return Ok(out);
+    }
+
+    // { url = "...", version = "..." }
+    func need(mut self, text: &String, name: &String) -> Result[Need, String] {
+        why = f"a package is {name} = {{ url = \"...\", version = \"v1.0.0\" }}";
+        for c in name.bytes() {
+            if (c >= 65 && c <= 90) || c == u8('-') {
+                return Err(f"{name} can't be the name of a package, it is in a-z, 0-9 and _");
+            }
+        }
+        mut out = Need { name: name.clone(), url: String.new(), version: String.new() };
+        if !self.take('{') {
+            return Err(why);
+        }
+        mut more = true;
+        while more {
+            key = self.key(text)?;
+            if !self.take('=') || (key != "url" && key != "version") {
+                return Err(why);
+            }
+            value = self.quoted(text)?;
+            if key == "url" && out.url == "" {
+                out.url = value;
+            } else if key == "version" && out.version == "" {
+                out.version = value;
+            } else {
+                return Err(f"{key} is there twice");
+            }
+            more = self.take(',');
+        }
+        if !self.take('}') || !no_space(&out.url) || !no_space(&out.version) {
+            return Err(why);
+        }
+        return Ok(out);
+    }
+
+    func project(mut self, text: &String) -> Result[Project, String] {
+        mut p = Project { name: String.new(), version: String.new(), main: String.from("main.nili"), link: Vec.new(),
+                          packages: Vec.new() };
+        mut in_packages = false;
+        mut seen: Map[String, bool] = Map.new();
+        self.blank();
+        while self.at < len(self.bytes) {
+            mut key = String.new();
+            if self.take('[') {
+                key = self.key(text)?;
+                if key != "packages" || !self.take(']') {
+                    return Err(String.from("the only section is [packages]"));
+                }
+                key = String.from("[packages]");
+                in_packages = true;
+            } else {
+                key = self.key(text)?;
+                if !self.take('=') {
+                    return Err(f"expected = after {key}");
+                }
+                if in_packages {
+                    p.packages.push(self.need(text, &key)?);
+                    key = f"packages.{key}";
+                } else if key == "name" {
+                    p.name = self.quoted(text)?;
+                    if !is_name(&p.name) {
+                        return Err(String.from("the name is in letters, digits, _ and -"));
+                    }
+                } else if key == "version" {
+                    p.version = self.quoted(text)?;
+                } else if key == "main" {
+                    p.main = self.quoted(text)?;
+                    if !p.main.ends_with(".nili") {
+                        return Err(String.from("main is the .nili file the program starts in"));
+                    }
+                } else if key == "link" {
+                    p.link = self.list(text)?;
+                } else {
+                    return Err(f"there is no {key}, only name, version, main, link and the section [packages]");
+                }
+            }
+            if seen.contains(key) {
+                return Err(f"{key} is there twice");
+            }
+            seen.insert(key, true);
+            self.spaces();
+            if self.at < len(self.bytes) && self.peek() != u8('\n') && self.peek() != u8('#') {
+                return Err(String.from("expected the end of the line"));
+            }
+            self.blank();
+        }
+        return Ok(p);
+    }
+}
+
+func quote(text: &String) -> String {
+    mut out = String.from("\"");
+    for c in text.chars() {
+        if c == '"' || c == '\\' {
+            out.push("\\");
+        }
+        out.push_char(c);
+    }
+    out.push("\"");
+    return out;
+}
+
+// the text of a nili.toml with this package in it, in the place of the line that had it before. the rest stays
+pub func with_package(text: &String, name: &String, url: &String, version: &String) -> String {
+    line = f"{name} = {{ url = {quote(url)}, version = {quote(version)} }}";
+    lines = text.split("\n");
+    mut inside = false;
+    // the last line of the section that says something, and the line of the package itself
+    mut last = -1;
+    mut old = -1;
+    for i in 0..len(lines) {
+        t = lines[i].trim();
+        if t.starts_with("[") {
+            inside = true;
+        }
+        if inside && t != "" {
+            last = i;
+            if t.starts_with(name) && t.slice(len(name), len(t)).trim().starts_with("=") {
+                old = i;
+            }
+        }
+    }
+    mut out = String.new();
+    for i in 0..len(lines) {
+        if i == old {
+            out.push(line);
+            // a comment behind it
+            if let Some(end) = lines[i].find("}") {
+                out.push(lines[i].slice(end + 1, len(lines[i])));
+            }
+        } else {
+            out.push(lines[i]);
+        }
+        if i == last && old < 0 {
+            out.push(f"\n{line}");
+        }
+        if i < len(lines) - 1 {
+            out.push("\n");
+        }
+    }
+    if last < 0 {
+        if out != "" && !out.ends_with("\n") {
+            out.push("\n");
+        }
+        if out != "" {
+            out.push("\n");
+        }
+        out.push(f"[packages]\n{line}\n");
+    } else if !out.ends_with("\n") {
+        out.push("\n");
+    }
+    return out;
+}

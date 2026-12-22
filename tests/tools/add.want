@@ -16,11 +16,12 @@ shout needs words
 shout v1 <commit>
 words v0.9.0 <commit>
 exit 0
-shout file://<dir>/shout v1
-words file://<dir>/words v0.9.0
+[packages]
+shout = { url = "file://<dir>/shout", version = "v1" }
+words = { url = "file://<dir>/words", version = "v0.9.0" }
 shout v1 <commit>
 words v0.9.0 <commit>
-> nili run main.nili
+> nili run
 HI, nili!
 exit 0
 > nili add words
@@ -32,8 +33,10 @@ shout v1 <commit>
 words v0.9.0 <commit>
 exit 0
 # mine
-shout file://<dir>/shout v1
-words file://<dir>/words v0.9.0
+name = "app"
+[packages]
+shout = { url = "file://<dir>/shout", version = "v1" }
+words = { url = "file://<dir>/words", version = "v0.9.0" } # old
 shout v1 <commit>
 words v0.9.0 <commit>
 > nili add nope
@@ -55,7 +58,7 @@ exit 1
 error: words@ has no version after the @
 exit 1
 > nili add file://<dir>/other/words
-error: ./nili.pkg has words from file://<dir>/words, not from file://<dir>/other/words
+error: ./nili.toml has words from file://<dir>/words, not from file://<dir>/other/words
   = help: delete its line first to take the other one
 exit 1
 > nili add file://<dir>/Not-A-Name
@@ -67,6 +70,21 @@ shout v1 <commit>
 words v0.9.0 <commit>
 bare <branch> <commit>
 exit 0
+> nili add shout
+words v0.9.0 <commit>
+shout v1 <commit>
+exit 0
+# mine
+words file://<dir>/words v0.9.0
+shout file://<dir>/shout v1
+words v0.9.0 <commit>
+shout v1 <commit>
+> nili run main.nili
+HI, nili!
+exit 0
+main.nili
+nili.lock
+nili.pkg
 > nili search loud
 shout  Says it loudly
 exit 0

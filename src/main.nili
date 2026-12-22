@@ -14,6 +14,7 @@ import std.json;
 import std.vec;
 import platform;
 import pkg;
+import project;
 
 extern func write(fd: i32, data: *u8, size: u64) -> i64;
 extern func isatty(fd: i32) -> i32;
@@ -23,6 +24,8 @@ extern func getenv(name: str) -> *u8;
 RUNTIME_PATH = "<runtime>";
 // the link inputs after build, cc gets them as they are
 mut link_flags: Vec[String] = Vec.new();
+// the link inputs of the nili.toml the file belongs to, they come first
+mut project_flags: Vec[String] = Vec.new();
 // build --freestanding writes the object itself and links nothing
 mut freestanding = false;
 // --target after --freestanding, empty for this machine's cpu
@@ -422,11 +425,101 @@ func runtime_source() -> String {
     return text;
 }
 
+// a link input of a nili.toml as it is from here, the paths in it start at the project
+func from_project(root: &String, flag: &String) -> String {
+    if flag.starts_with("-L") {
+        return f"-L{project.join(root, flag.slice(2, len(flag)))}";
+    }
+    if flag.starts_with("-") {
+        return flag.clone();
+    }
+    return project.join(root, flag);
+}
+
+// the file a command works on when it is given none: main of the nearest nili.toml, or a main.nili that is here.
+// a nili.toml with a mistake in it is told by the load that comes next
+func project_main() -> Result[String, String] {
+    root = project.find(".");
+    if root == "" {
+        if platform.exists(&String.from("main.nili")) {
+            return Ok(String.from("main.nili"));
+        }
+        return Err(String.from("there is no nili.toml here or above and no main.nili here\n  = help: name a file, or make a project with nili new name"));
+    }
+    match project.read(&root) {
+        Ok(p) => {
+            return Ok(project.join(root, p.main));
+        }
+        Err(e) => {
+            return Ok(project.join(root, "main.nili"));
+        }
+    }
+}
+
+// nili build without a file: the program of the project, in the build directory next to its nili.toml unless out
+// says where
+func build_project(path: &String, given: &String) -> int {
+    mut out = given.clone();
+    mut name = String.from("main");
+    if out == "" {
+        found = project.find(".");
+        mut root = String.from(".");
+        if found != "" {
+            root = found;
+            if let Ok(p) = project.read(&root) {
+                if p.name != "" {
+                    name = p.name.clone();
+                }
+            }
+        }
+        dir = project.join(root, "build");
+        // make_dir complains about one that is there on windows, so see first if it takes a file
+        probe = platform.create_new(&dir, "");
+        if probe != "" {
+            platform.delete(&probe);
+        } else if !platform.make_dir(&dir) {
+            put(2, f"error: cannot make the directory {dir}\n");
+            return 1;
+        }
+        out = f"{dir}/{name}";
+    }
+    status = check(path, "b", out);
+    if status == 0 {
+        print("built", out);
+    }
+    return status;
+}
+
 // the tree of the file and of everything it imports, or why there is none
 func load(path: str, builds: bool) -> Result[ast.Tree, int] {
-    root = dir_of(path);
+    mut root = dir_of(path);
+    mut listed = root.clone();
+    project_flags = Vec.new();
+    // a nili.pkg next to the file is of an older project, that one only looks there
+    if platform.exists(&f"{root}/nili.toml") || !platform.exists(&f"{root}/nili.pkg") {
+        found = project.find(root);
+        if found != "" {
+            match project.read(&found) {
+                Ok(p) => {
+                    listed = found.clone();
+                    root = dir_of(project.join(found, p.main));
+                    for flag in p.link {
+                        if !is_link_input(flag) {
+                            complain(path, f"{project.join(found, "nili.toml")}: {flag} in link is no -L, -l, -Wl, -static, .a or .o");
+                            return Err(1);
+                        }
+                        project_flags.push(from_project(&found, flag));
+                    }
+                }
+                Err(e) => {
+                    complain(path, e);
+                    return Err(1);
+                }
+            }
+        }
+    }
     mut pkgs: Vec[pkg.Pkg] = Vec.new();
-    match pkg.read(&root) {
+    match pkg.read(&listed) {
         Ok(p) => {
             pkgs = p;
         }
@@ -479,7 +572,7 @@ func link_object(object_path: &String, runtime_path: &String, out_path: str) -> 
     if len(out_path) < len(suffix) || out_path.slice(len(out_path) - len(suffix), len(out_path)) != suffix {
         program.push(suffix);
     }
-    if len(link_flags) == 0 {
+    if len(link_flags) + len(project_flags) == 0 {
         triple = codegen.host_triple();
         if host.link(object_path, runtime_path, &program, &triple, false, debug_info) {
             return 0;
@@ -498,6 +591,9 @@ func link_object(object_path: &String, runtime_path: &String, out_path: str) -> 
     argv.push(runtime_path.clone());
     argv.push(String.from("-o"));
     argv.push(program);
+    for flag in project_flags {
+        argv.push(flag.clone());
+    }
     for i in 0..len(link_flags) {
         argv.push(link_flags[i].clone());
     }
@@ -709,6 +805,15 @@ func check_entry(path: str, mode: str, out_path: str, entry: str) -> int {
 
 // nili run file args: builds a program next to the others in the temp dir, runs it with the args and its
 // exit code, then deletes it
+// where nili get and nili add work: here when there is an old nili.pkg, else at the nearest nili.toml, or here
+func packages_root() -> String {
+    found = project.find(".");
+    if found == "" || platform.exists(&String.from("nili.pkg")) {
+        return String.from(".");
+    }
+    return found;
+}
+
 // nili replay rec app.nili: builds the program and runs it on the inputs NILI_RECORD kept, the arguments too
 func replay(recording: &String, path: &String) -> int {
     dir = platform.temp_dir();
@@ -729,21 +834,21 @@ func replay(recording: &String, path: &String) -> int {
     return status;
 }
 
-func run(count: int) -> int {
+func run(path: &String, first: int) -> int {
     dir = platform.temp_dir();
     exe = platform.create_new(&dir, platform.exe_suffix());
     if exe == "" {
         put(2, "error: cannot make a file in the temp directory\n");
         return 1;
     }
-    built = check(arg(2), "b", exe.clone());
+    built = check(path, "b", exe.clone());
     if built != 0 {
         platform.delete(&exe);
         return built;
     }
     mut argv: Vec[String] = Vec.new();
     argv.push(exe.clone());
-    for i in 3..count {
+    for i in first..arg_count() {
         argv.push(arg(i));
     }
     status = platform.run_status(&argv);
@@ -1256,14 +1361,118 @@ func indented(text: &String) -> String {
 // nili test: each test runs as a program of its own, so a panic fails only that test. with as_json the report
 // is {"ok":..,"errors":[..],"tests":[{"name":..,"ok":..,"code":..,"stdout":..,"stderr":..}]}, else it is for people.
 // only is a part of the names of the tests to run, empty for all
-func run_tests(path: str, only: str, as_json: bool) -> Report {
+func run_tests(paths: &Vec[String], only: str, as_json: bool) -> Report {
+    many = len(paths) > 1;
+    mut items = String.new();
+    mut human = String.new();
+    mut passed = 0;
+    mut failed = 0;
+    for path in paths {
+        if many && !has_tests(path, only) {
+            continue;
+        }
+        t = test_file(path, only, as_json, many);
+        if t.broken {
+            return t.why;
+        }
+        if many {
+            human.push(f"{path}\n");
+            if items != "" {
+                items.push(",");
+            }
+        }
+        human.push(t.human);
+        items.push(t.items);
+        passed += t.passed;
+        failed += t.failed;
+    }
+    if passed + failed == 0 {
+        if only == "" {
+            return tests_failed(paths[0], "no tests in this project, a test is a top-level func test_name() with no parameters", as_json);
+        }
+        return tests_failed(paths[0], f"no test has '{only}' in its name", as_json);
+    }
+    human.push(f"{passed} passed, {failed} failed\n");
+    status = if failed > 0 { 1 } else { 0 };
+    if !as_json {
+        return Report { status: status, text: human };
+    }
+    mut text = String.from("{\"ok\":");
+    text.push(json_bool(failed == 0));
+    text.push(",\"errors\":[],\"tests\":[");
+    text.push(items);
+    text.push("]}");
+    return Report { status: status, text: text };
+}
+
+// the files nili test looks at without a file: those of the project main imports, and tests.nili next to main
+func project_files(path: &String) -> Vec[String] {
+    mut out = Vec.from([path.clone()]);
+    collecting = true;
+    if let Ok(tree) = load(path, false) {
+        root = dir_of(path);
+        cache = platform.cache_dir();
+        for i in 1..len(tree.files) {
+            file = tree.files[i].path.clone();
+            if !is_std(file) && !file.starts_with(cache) {
+                out.push(if root == "." { file.slice(2, len(file)) } else { file });
+            }
+        }
+        more = project.join(root, "tests.nili");
+        if platform.exists(&more) && !vec.contains(&out, &more) {
+            out.push(more);
+        }
+    }
+    collecting = false;
+    collected = Vec.new();
+    warned = Vec.new();
+    return out;
+}
+
+// quietly, a file with a mistake in it counts so that its mistake is told
+func has_tests(path: &String, only: str) -> bool {
+    collecting = true;
+    mut out = true;
+    if let Ok(source) = read_file(path) {
+        if let Ok(plan) = test_plan(path, source) {
+            out = vec.any(&plan.names, func(name: &String) -> bool { return name.contains(only); });
+        }
+    }
+    collecting = false;
+    collected = Vec.new();
+    return out;
+}
+
+// what the tests of one file did. broken when none ran, why is the whole report then
+struct Tested {
+    broken: bool,
+    why: Report,
+    human: String,
+    items: String,
+    passed: int,
+    failed: int,
+}
+
+func not_tested(why: Report) -> Tested {
+    return Tested { broken: true, why: why, human: String.new(), items: String.new(), passed: 0, failed: 0 };
+}
+
+// with_file puts the file into each test of the json
+func test_file(path: str, only: str, as_json: bool, with_file: bool) -> Tested {
     mut source = String.new();
     match read_file(path) {
         Ok(text) => {
             source = text;
         }
         Err(e) => {
-            return tests_failed(path, e, as_json);
+            // the name of the file may only be a guess, when nili.toml has a mistake in it
+            root = project.find(dir_of(path));
+            if root != "" {
+                if let Err(why) = project.read(&root) {
+                    return not_tested(tests_failed(path, why, as_json));
+                }
+            }
+            return not_tested(tests_failed(path, e, as_json));
         }
     }
     if as_json {
@@ -1279,23 +1488,23 @@ func run_tests(path: str, only: str, as_json: bool) -> Report {
             plan = found;
         }
         Err(status) => {
-            return tests_failed(path, "", as_json);
+            return not_tested(tests_failed(path, "", as_json));
         }
     }
     if len(plan.names) == 0 {
         mut message = String.from(path);
         message.push(": no tests, a test is a top-level func test_name() with no parameters");
-        return tests_failed(path, message, as_json);
+        return not_tested(tests_failed(path, message, as_json));
     }
     vec.retain(&mut plan.names, func(name: &String) -> bool { return name.contains(only); });
     if len(plan.names) == 0 {
-        return tests_failed(path, f"no test has '{only}' in its name", as_json);
+        return not_tested(tests_failed(path, f"no test has '{only}' in its name", as_json));
     }
 
     dir = platform.temp_dir();
     exe = platform.create_new(&dir, platform.exe_suffix());
     if exe == "" {
-        return tests_failed(path, "cannot make a file in the temp directory", as_json);
+        return not_tested(tests_failed(path, "cannot make a file in the temp directory", as_json));
     }
     overlay_path = String.from(path);
     overlay_text = plan.source;
@@ -1310,7 +1519,7 @@ func run_tests(path: str, only: str, as_json: bool) -> Report {
     overlay_text = String.new();
     if built != 0 {
         platform.delete(&exe);
-        return tests_failed(path, "", as_json);
+        return not_tested(tests_failed(path, "", as_json));
     }
 
     mut items = String.new();
@@ -1327,6 +1536,9 @@ func run_tests(path: str, only: str, as_json: bool) -> Report {
         }
         items.push("{\"name\":");
         items.push(lsp.quote(name));
+        if with_file {
+            items.push(f",\"file\":{lsp.quote(&String.from(path))}");
+        }
         items.push(",\"ok\":");
         items.push(json_bool(ok));
         items.push(",\"code\":");
@@ -1350,23 +1562,8 @@ func run_tests(path: str, only: str, as_json: bool) -> Report {
         }
     }
     platform.delete(&exe);
-    human.push(to_string(len(plan.names) - failed));
-    human.push(" passed, ");
-    human.push(to_string(failed));
-    human.push(" failed\n");
-    mut status = 0;
-    if failed > 0 {
-        status = 1;
-    }
-    if !as_json {
-        return Report { status: status, text: human };
-    }
-    mut text = String.from("{\"ok\":");
-    text.push(json_bool(failed == 0));
-    text.push(",\"errors\":[],\"tests\":[");
-    text.push(items);
-    text.push("]}");
-    return Report { status: status, text: text };
+    return Tested { broken: false, why: Report { status: 0, text: String.new() }, human: human, items: items,
+                    passed: len(plan.names) - failed, failed: failed };
 }
 
 // no test ran. message is why, empty when the build said it already
@@ -1510,9 +1707,9 @@ func info(path: &String, line: int, column: int) -> Report {
 
 // ---- nili new and nili hook: a project a coding agent can work in
 
-NEW_MAIN = "// nili run main.nili runs it, nili test main.nili runs the test_ functions\n\nfunc greeting(name: str) -> String {\n    return f\"hello, {name}\";\n}\n\nfunc main() {\n    print(greeting(\"world\"));\n}\n\nfunc test_greeting() {\n    assert(greeting(\"nili\") == \"hello, nili\");\n}\n";
+NEW_MAIN = "// nili run runs it, nili test runs the test_ functions\n\nfunc greeting(name: str) -> String {\n    return f\"hello, {name}\";\n}\n\nfunc main() {\n    print(greeting(\"world\"));\n}\n\nfunc test_greeting() {\n    assert(greeting(\"nili\") == \"hello, nili\");\n}\n";
 
-NEW_AGENTS = "# Working on this project\n\nThis project is written in Nili, a small statically typed language. Run `nili docs` and read the guide before\nwriting any: Nili is not Rust, Go or Python, and code written from memory of those will not build.\n\n- `nili check --json file.nili` gives every error with a help line. Check after each change.\n- `nili test file.nili` runs each `func test_name()`, `nili test file.nili name` only some. Add a\n  test for each function that does real work: `assert(a == b)` shows both sides when it fails.\n- `nili docs json` shows what std.json really has, and the same for every std module. `nili docs std` lists\n  them. Don't call a function you have not seen there or in this project.\n- `nili outline file.nili` lists a file's declarations, `nili info file.nili 12:5` the type of a name.\n- `nili fmt file.nili` lays a file out the standard way.\n\nThe `nili` MCP server in .mcp.json has the same tools, and the hook in .claude/settings.json checks each .nili\nfile right after it is changed.\n";
+NEW_AGENTS = "# Working on this project\n\nThis project is written in Nili, a small statically typed language. Run `nili docs` and read the guide before\nwriting any: Nili is not Rust, Go or Python, and code written from memory of those will not build.\n\n- `nili check --json file.nili` gives every error with a help line. Check after each change.\n- `nili run` runs the project, `nili build` builds it into build/. nili.toml says what it is called and lists its packages.\n- `nili test` runs each `func test_name()`, `nili test name` only some. Add a\n  test for each function that does real work: `assert(a == b)` shows both sides when it fails.\n- `nili docs json` shows what std.json really has, and the same for every std module. `nili docs std` lists\n  them. Don't call a function you have not seen there or in this project.\n- `nili outline file.nili` lists a file's declarations, `nili info file.nili 12:5` the type of a name.\n- `nili fmt file.nili` lays a file out the standard way.\n\nThe `nili` MCP server in .mcp.json has the same tools, and the hook in .claude/settings.json checks each .nili\nfile right after it is changed.\n";
 
 NEW_MCP = "{\n  \"mcpServers\": {\n    \"nili\": {\n      \"command\": \"nili\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}\n";
 
@@ -1556,10 +1753,19 @@ func new_project(name: &String) -> int {
         return 1;
     }
     files = [f"{name}{sep}main.nili", f"{name}{sep}AGENTS.md", f"{name}{sep}CLAUDE.md", f"{name}{sep}.mcp.json",
-             f"{settings_dir}{sep}settings.json"];
-    texts = [NEW_MAIN, NEW_AGENTS, "@AGENTS.md\n", NEW_MCP, NEW_SETTINGS];
+             f"{settings_dir}{sep}settings.json", f"{name}{sep}nili.toml", f"{name}{sep}.gitignore"];
+    // the last part of a path is the name, when it can be one
+    parts = name.split(sep);
+    called = parts[len(parts) - 1].clone();
+    mut manifest = String.new();
+    if project.is_name(&called) {
+        manifest.push(f"name = \"{called}\"\n");
+    }
+    manifest.push("version = \"0.1.0\"\n");
+    texts = [NEW_MAIN, NEW_AGENTS, "@AGENTS.md\n", NEW_MCP, NEW_SETTINGS, "", "build/\n"];
     for i in 0..len(files) {
-        match write_file(files[i], texts[i]) {
+        text = if texts[i] == "" { manifest.clone() } else { String.from(texts[i]) };
+        match write_file(files[i], text) {
             Ok(n) => {}
             Err(e) => {
                 put(2, f"nili: {e}\n");
@@ -1570,7 +1776,7 @@ func new_project(name: &String) -> int {
     if !write_skill(name) {
         return 1;
     }
-    print(f"made {name}: main.nili, AGENTS.md, CLAUDE.md and a skill for coding agents, .mcp.json for the nili mcp server,");
+    print(f"made {name}: nili.toml, main.nili, AGENTS.md, CLAUDE.md and a skill for coding agents, .mcp.json for the nili mcp server,");
     print(".claude/settings.json with a hook that checks every .nili file claude code changes");
     return 0;
 }
@@ -1996,7 +2202,7 @@ func call_tool(name: &String, args: &String) -> ToolAnswer {
         return ToolAnswer { text: report.text, error: false };
     }
     if name == "nili_test" {
-        report = run_tests(path, lsp.as_string(&lsp.field(args, "name")), true);
+        report = run_tests(&Vec.from([path.clone()]), lsp.as_string(&lsp.field(args, "name")), true);
         return ToolAnswer { text: report.text, error: false };
     }
     if name == "nili_run" {
@@ -2149,8 +2355,9 @@ func mcp_session(catalog: &json.Json) -> int {
     return 0;
 }
 
-func build_options(count: int) -> bool {
-    if count > 5 && arg(5) == "--freestanding" {
+// the options from first on, leaving out the two at skip
+func build_options(count: int, first: int, skip: int) -> bool {
+    if first == 5 && count > 5 && arg(5) == "--freestanding" {
         freestanding = true;
         if count == 6 {
             return true;
@@ -2161,7 +2368,10 @@ func build_options(count: int) -> bool {
         }
         return false;
     }
-    for i in 5..count {
+    for i in first..count {
+        if i == skip || i == skip + 1 {
+            continue;
+        }
         flag = arg(i);
         match flag {
             "-g" => { debug_info = true; }
@@ -2206,11 +2416,46 @@ func main() -> int {
         return check(arg(2), mode.slice(1, 2), "");
     }
 
-    if mode == "build" && count >= 5 && arg(3) == "-o" && build_options(count) {
+    if mode == "build" && count >= 5 && arg(3) == "-o" && !arg(2).starts_with("-") && build_options(count, 5, count) {
         return check(arg(2), "b", arg(4));
     }
-    if count >= 3 && mode == "run" {
-        return run(count);
+    if count >= 3 && mode == "run" && arg(2) != "--" {
+        return run(&arg(2), 3);
+    }
+    // the same without a file, for the project we are in
+    whole = (mode == "run" || (mode == "check" && (count == 2 || (count == 3 && arg(2) == "--json"))) ||
+             (mode == "build" && (count == 2 || arg(2).starts_with("-"))));
+    if whole {
+        mut given = String.new();
+        mut skip = count;
+        for i in 2..count - 1 {
+            if mode == "build" && arg(i) == "-o" {
+                given = arg(i + 1);
+                skip = i;
+            }
+        }
+        if mode != "build" || build_options(count, 2, skip) {
+            match project_main() {
+                Ok(path) => {
+                    if mode == "run" {
+                        return run(&path, 3);
+                    }
+                    if mode == "build" {
+                        return build_project(&path, &given);
+                    }
+                    if count == 2 {
+                        return check(path, "c", "");
+                    }
+                    report = check_json(path);
+                    print(report.text);
+                    return report.status;
+                }
+                Err(e) => {
+                    put(2, f"error: {e}\n");
+                    return 1;
+                }
+            }
+        }
     }
     if mode == "fmt" {
         return format_files(count);
@@ -2253,10 +2498,7 @@ func main() -> int {
         return 0;
     }
     if (count == 2 || count == 3) && mode == "get" {
-        mut root = String.from(".");
-        if count == 3 {
-            root = arg(2);
-        }
+        root = if count == 3 { arg(2) } else { packages_root() };
         problem = pkg.get(&root);
         if len(problem) > 0 {
             put(2, f"error: {problem}\n");
@@ -2265,7 +2507,7 @@ func main() -> int {
         return 0;
     }
     if count == 3 && mode == "add" {
-        problem = pkg.add(&String.from("."), &arg(2));
+        problem = pkg.add(&packages_root(), &arg(2));
         if len(problem) > 0 {
             put(2, f"error: {problem}\n");
             return 1;
@@ -2348,16 +2590,27 @@ func main() -> int {
     }
     if mode == "test" {
         tests_json = count > 2 && arg(2) == "--json";
-        mut file = 2;
-        if tests_json {
-            file = 3;
-        }
-        if count == file + 1 || count == file + 2 {
-            mut only = String.new();
-            if count == file + 2 {
-                only = arg(file + 1);
+        first = if tests_json { 3 } else { 2 };
+        // a file and a part of a name, either can be left out
+        has_file = count > first && (arg(first).ends_with(".nili") || platform.exists(&arg(first)));
+        name_at = if has_file { first + 1 } else { first };
+        if count == name_at || count == name_at + 1 {
+            only = if count > name_at { arg(name_at) } else { String.new() };
+            mut paths: Vec[String] = Vec.new();
+            if has_file {
+                paths.push(arg(first));
+            } else {
+                match project_main() {
+                    Ok(path) => {
+                        paths = project_files(&path);
+                    }
+                    Err(e) => {
+                        put(2, f"error: {e}\n");
+                        return 1;
+                    }
+                }
             }
-            report = run_tests(arg(file), only, tests_json);
+            report = run_tests(&paths, only, tests_json);
             if tests_json {
                 print(report.text);
             } else {
@@ -2373,6 +2626,8 @@ func main() -> int {
     put(2, "       nili build <file> -o <out> [-O0..-O3] [-g] [-Ldir -lname -Wl,opt -static lib.a...]\n");
     put(2, "       nili build <file> -o <out.o> --freestanding [--target x86_64|aarch64|riscv64]\n");
     put(2, "       nili run <file> [args...]\n");
+    put(2, "       nili run|build|test|check, without a file they work on the project: main in nili.toml, or main.nili\n");
+    put(2, "       nili run -- <args...>, the project with arguments. nili build puts it into build/, or -o <out>\n");
     put(2, "       nili fmt [--check] <file>...\n");
     put(2, "       nili lsp, a language server on stdin and stdout\n");
     put(2, "       nili mcp, a model context protocol server on stdin and stdout, for coding agents\n");
@@ -2383,9 +2638,9 @@ func main() -> int {
     put(2, "       nili skill, the nili skill for coding agents, put into the project you are in\n");
     put(2, "       nili replay <recording> <file>, run it again on what NILI_RECORD kept when it panicked\n");
     put(2, "       nili caps [--json] [--deny network,files,...] <file>, what outside the program it can reach\n");
-    put(2, "       nili add <name|url>[@version], put a package into nili.pkg and fetch it, the newest without a version\n");
+    put(2, "       nili add <name|url>[@version], put a package into nili.toml and fetch it, the newest without a version\n");
     put(2, "       nili search [word], the packages of github.com/nili-lang/packages\n");
-    put(2, "       nili get [dir], fetch the packages dir/nili.pkg lists, a line `name url tag` each\n");
+    put(2, "       nili get [dir], fetch the packages dir/nili.toml lists\n");
     put(2, "       nili --version\n");
     return 1;
 }

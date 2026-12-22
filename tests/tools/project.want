@@ -1,0 +1,105 @@
+name = "demo"
+version = "0.1.0"
+build/
+> nili run
+hello, world
+exit 0
+> nili build
+built build/demo
+exit 0
+> ./build/demo
+hello, world
+exit 0
+> nili build
+built build/demo
+exit 0
+> nili test
+ok   test_greeting
+1 passed, 0 failed
+exit 0
+> nili check --json
+{"ok":true,"errors":[],"warnings":[]}
+exit 0
+> nili run -- x y
+2 3
+exit 0
+> nili test
+../src/a.nili
+ok   test_two
+../src/util/b.nili
+FAIL test_one
+    panic at ../src/util/b.nili:2:19: assert failed: one() == 2
+      left:  1
+      right: 2
+../src/tests.nili
+ok   test_out
+2 passed, 1 failed
+exit 1
+> nili test --json two
+{"ok":true,"errors":[],"tests":[{"name":"test_two","file":"../src/a.nili","ok":true,"code":0,"stdout":"","stderr":""}]}
+exit 0
+> nili test nope
+no test has 'nope' in its name
+exit 1
+> nili check
+exit 0
+> nili check ../src/a.nili
+exit 0
+> nili build -O0 -o ../out
+built ../out
+exit 0
+> ../out
+2 1
+exit 0
+> nili run
+nili.toml:1: there is no nme, only name, version, main, link and the section [packages]
+exit 1
+> nili run
+nili.toml:1: the name is in letters, digits, _ and -
+exit 1
+> nili run
+nili.toml: -x in link is no -L, -l, -Wl, -static, .a or .o
+exit 1
+> nili run
+nili.toml:1: the text has no closing quote
+exit 1
+> nili run
+nili.toml:1: expected a text in quotes
+exit 1
+> nili run
+nili.toml:1: expected = after name
+exit 1
+> nili run
+nili.toml:1: expected the end of the line
+exit 1
+> nili run
+nili.toml:1: the only section is [packages]
+exit 1
+> nili run
+nili.toml:2: name is there twice
+exit 1
+> nili run
+nili.toml:2: a package is a = { url = "...", version = "v1.0.0" }
+exit 1
+> nili run
+nili.toml:2: A can't be the name of a package, it is in a-z, 0-9 and _
+exit 1
+> nili run
+nili.toml:1: main is the .nili file the program starts in
+exit 1
+> nili test --json
+{"ok":false,"errors":[{"file":"main.nili","line":0,"column":0,"message":"nili.toml:1: main is the .nili file the program starts in","help":""}],"tests":[]}
+exit 1
+> nili run
+. has both nili.toml and nili.pkg
+  = help: put the packages into nili.toml and delete nili.pkg
+exit 1
+> nili run
+error: there is no nili.toml here or above and no main.nili here
+  = help: name a file, or make a project with nili new name
+exit 1
+> nili test
+error: there is no nili.toml here or above and no main.nili here
+  = help: name a file, or make a project with nili new name
+exit 1
+exit 0

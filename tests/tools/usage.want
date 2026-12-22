@@ -4,6 +4,8 @@ usage: nili check [--json] <file>, the errors without building
        nili build <file> -o <out> [-O0..-O3] [-g] [-Ldir -lname -Wl,opt -static lib.a...]
        nili build <file> -o <out.o> --freestanding [--target x86_64|aarch64|riscv64]
        nili run <file> [args...]
+       nili run|build|test|check, without a file they work on the project: main in nili.toml, or main.nili
+       nili run -- <args...>, the project with arguments. nili build puts it into build/, or -o <out>
        nili fmt [--check] <file>...
        nili lsp, a language server on stdin and stdout
        nili mcp, a model context protocol server on stdin and stdout, for coding agents
@@ -14,8 +16,8 @@ usage: nili check [--json] <file>, the errors without building
        nili skill, the nili skill for coding agents, put into the project you are in
        nili replay <recording> <file>, run it again on what NILI_RECORD kept when it panicked
        nili caps [--json] [--deny network,files,...] <file>, what outside the program it can reach
-       nili add <name|url>[@version], put a package into nili.pkg and fetch it, the newest without a version
+       nili add <name|url>[@version], put a package into nili.toml and fetch it, the newest without a version
        nili search [word], the packages of github.com/nili-lang/packages
-       nili get [dir], fetch the packages dir/nili.pkg lists, a line `name url tag` each
+       nili get [dir], fetch the packages dir/nili.toml lists
        nili --version
 exit 1

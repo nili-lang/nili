@@ -38,15 +38,15 @@ say "$nili" search LOUD
 say "$nili" search nothing
 # what a package needs comes with it
 say "$nili" add shout
-cat nili.pkg nili.lock
-say "$nili" run main.nili
+cat nili.toml nili.lock
+say "$nili" run
 # again takes the newest, and the rest of the file stays
-printf '# mine\n%s\n' "$(cat nili.pkg)" > nili.pkg
+printf '# mine\nname = "app"\n\n%s # old\n' "$(cat nili.toml)" > nili.toml
 say "$nili" add words
 say "$nili" add words@v0.9.0
-cat nili.pkg nili.lock
+cat nili.toml nili.lock
 # nothing changes when it goes wrong
-cp nili.pkg pkg.old && cp nili.lock lock.old
+cp nili.toml pkg.old && cp nili.lock lock.old
 say "$nili" add nope
 say "$nili" add bare
 say "$nili" add gone
@@ -54,10 +54,18 @@ say "$nili" add words@v7
 say "$nili" add words@
 say "$nili" add "$here/other/words"
 say "$nili" add "$here/Not-A-Name"
-cmp nili.pkg pkg.old && cmp nili.lock lock.old && echo same
+cmp nili.toml pkg.old && cmp nili.lock lock.old && echo same
 (mkdir ../fresh && cd ../fresh && "$nili" add words@v7 2> /dev/null; ls)
 # a url, a branch, and the list from before when there is no network
 say "$nili" add "$here/bare@$(cd ../bare && git branch --show-current)"
+# an older project keeps its nili.pkg
+mkdir ../older && cp main.nili ../older/ && cd ../older
+printf '# mine\nwords %s v0.9.0\n' "$here/words" > nili.pkg
+say "$nili" add shout
+cat nili.pkg nili.lock
+say "$nili" run main.nili
+ls
+cd ../app
 mv ../list ../away
 say "$nili" search loud
 rm -rf ../cache
