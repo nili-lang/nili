@@ -43,3 +43,118 @@ pub func pad_left(text: str, width: int) -> String {
     out.push(text);
     return out;
 }
+
+// validates UTF-8 strictly and returns an owned String
+pub func from_bytes(bytes: &Vec[u8]) -> Result[String, String] {
+    n = len(bytes);
+    mut out = String.new();
+    mut i = 0;
+    while i < n {
+        b0 = int(bytes[i]);
+        if b0 < 0x80 {
+            out.push_char(char(b0));
+            i += 1;
+        } else if b0 >= 0xC2 && b0 <= 0xDF {
+            if i + 1 >= n || (int(bytes[i + 1]) & 0xC0) != 0x80 {
+                return Err(f"invalid UTF-8 at byte {i}");
+            }
+            cp = ((b0 & 0x1F) << 6) | (int(bytes[i + 1]) & 0x3F);
+            out.push_char(char(cp));
+            i += 2;
+        } else if b0 >= 0xE0 && b0 <= 0xEF {
+            if i + 2 >= n || (int(bytes[i + 1]) & 0xC0) != 0x80 || (int(bytes[i + 2]) & 0xC0) != 0x80 {
+                return Err(f"invalid UTF-8 at byte {i}");
+            }
+            cp = ((b0 & 0x0F) << 12) | ((int(bytes[i + 1]) & 0x3F) << 6) | (int(bytes[i + 2]) & 0x3F);
+            if cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF) {
+                return Err(f"invalid UTF-8 at byte {i}");
+            }
+            out.push_char(char(cp));
+            i += 3;
+        } else if b0 >= 0xF0 && b0 <= 0xF4 {
+            if i + 3 >= n || (int(bytes[i + 1]) & 0xC0) != 0x80 || (int(bytes[i + 2]) & 0xC0) != 0x80 || (int(bytes[i + 3]) & 0xC0) != 0x80 {
+                return Err(f"invalid UTF-8 at byte {i}");
+            }
+            cp = ((b0 & 0x07) << 18) | ((int(bytes[i + 1]) & 0x3F) << 12) | ((int(bytes[i + 2]) & 0x3F) << 6) | (int(bytes[i + 3]) & 0x3F);
+            if cp < 0x10000 || cp > 0x10FFFF {
+                return Err(f"invalid UTF-8 at byte {i}");
+            }
+            out.push_char(char(cp));
+            i += 4;
+        } else {
+            return Err(f"invalid UTF-8 at byte {i}");
+        }
+    }
+    return Ok(out);
+}
+
+// lowercase hexadecimal encoding of bytes
+pub func to_hex(bytes: &Vec[u8]) -> String {
+    hex = "0123456789abcdef";
+    mut out = String.new();
+    for i in 0..len(bytes) {
+        v = int(bytes[i]);
+        hi = (v >> 4) & 0xF;
+        lo = v & 0xF;
+        out.push(hex.slice(hi, hi + 1));
+        out.push(hex.slice(lo, lo + 1));
+    }
+    return out;
+}
+
+func hex_nibble(b: u8) -> int {
+    if b >= u8('0') && b <= u8('9') {
+        return int(b) - int(u8('0'));
+    }
+    if b >= u8('a') && b <= u8('f') {
+        return int(b) - int(u8('a')) + 10;
+    }
+    if b >= u8('A') && b <= u8('F') {
+        return int(b) - int(u8('A')) + 10;
+    }
+    return -1;
+}
+
+// decodes an even-length hexadecimal string into owned bytes
+pub func from_hex(text: str) -> Result[Vec[u8], String] {
+    bs = text.bytes();
+    if len(bs) % 2 != 0 {
+        return Err(String.from("hex input must have an even length"));
+    }
+    mut out: Vec[u8] = Vec.new();
+    mut i = 0;
+    while i < len(bs) {
+        hi = hex_nibble(bs[i]);
+        if hi < 0 {
+            return Err(f"invalid hex digit at byte {i}");
+        }
+        lo = hex_nibble(bs[i + 1]);
+        if lo < 0 {
+            return Err(f"invalid hex digit at byte {i + 1}");
+        }
+        out.push(u8((hi << 4) | lo));
+        i += 2;
+    }
+    return Ok(out);
+}
+
+// splits text into owned lines, stripping a trailing newline and one trailing carriage return per line
+pub func lines(text: str) -> Vec[String] {
+    mut out: Vec[String] = Vec.new();
+    if len(text) == 0 {
+        return out;
+    }
+    parts = text.split("\n");
+    mut count = len(parts);
+    if count > 0 && text.ends_with("\n") && parts[count - 1] == "" {
+        count -= 1;
+    }
+    for i in 0..count {
+        if parts[i].ends_with("\r") {
+            out.push(String.from(parts[i].slice(0, len(parts[i]) - 1)));
+        } else {
+            out.push(parts[i].clone());
+        }
+    }
+    return out;
+}

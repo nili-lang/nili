@@ -1,0 +1,93 @@
+import std.json;
+import std.os;
+import std.random;
+import std.text;
+import std.thread;
+import std.vec;
+
+func check_text() {
+    parts = Vec.from([String.from("a"), String.from("b"), String.from("c")]);
+    print(text.join(&parts, ","));
+    print(text.repeat("xy", 3));
+    print(f"[{text.pad_left("hi", 4)}|{text.pad_right("hi", 4)}]");
+
+    ls = text.lines("one\r\ntwo\nthree\n");
+    print(len(ls), ls[0], ls[1], ls[2]);
+    print(len(text.lines("")));
+
+    sample = text.from_hex("6869c3a9").unwrap();
+    print(text.to_hex(&sample));
+    print(text.from_bytes(&sample).unwrap());
+    print(text.from_hex("abc").is_err());
+    print(text.from_hex("0g").is_err());
+
+    // invalid continuation, overlong 2-byte, overlong 3-byte, surrogate, truncated 2-byte
+    bad_cont = Vec.from([u8(0xC3), u8(0x28)]);
+    over_2 = Vec.from([u8(0xC0), u8(0xAF)]);
+    over_3 = Vec.from([u8(0xE0), u8(0x80), u8(0xAF)]);
+    surrogate = Vec.from([u8(0xED), u8(0xA0), u8(0x80)]);
+    trunc = Vec.from([u8(0xE2), u8(0x82)]);
+    print(
+        text.from_bytes(&bad_cont).is_err(),
+        text.from_bytes(&over_2).is_err(),
+        text.from_bytes(&over_3).is_err(),
+        text.from_bytes(&surrogate).is_err(),
+        text.from_bytes(&trunc).is_err(),
+    );
+}
+
+func check_os(dir: str) {
+    print(os.path_join("a/b/", "c.nili"));
+    print(os.path_join("/", "etc"));
+    print(os.path_join("a", "/abs"));
+    print(os.path_dir("/a/b/c.nili"));
+    print(os.path_dir("single.nili"));
+    print(os.path_base("/a/b/c.nili"));
+    print(os.path_base("/"));
+    print(os.path_ext("/a/b/c.nili"));
+    print(os.path_ext(".hidden") == "");
+    print(os.env_or("NILI_TEST_MISSING_ENV_151", "fallback"));
+    print(len(os.temp_dir()) > 0);
+
+    file_path = os.path_join(dir, "std_boundary_test.txt");
+    _ = write_file(&file_path, "ok").unwrap();
+    print(read_file(&file_path).unwrap());
+    print(os.remove_file(&file_path).unwrap());
+    print(os.remove_file(&file_path).is_err());
+    print(os.remove_file("bad\0name").is_err());
+}
+
+func check_vec() {
+    mut nums = Vec.from([3, 1, 4, 1, 5]);
+    vec.sort(&mut nums);
+    print(vec.contains(&nums, &4), vec.index_of(&nums, &3).unwrap());
+    vec.reverse(&mut nums);
+    vec.retain(&mut nums, func(x: &int) -> bool { return *x >= 3; });
+    doubled = vec.map(&nums, func(x: &int) -> int { return *x * 2; });
+    total = vec.fold(&doubled, 0, func(acc: int, x: &int) -> int { return acc + *x; });
+    print(total);
+}
+
+func check_json() {
+    doc = json.parse("{\"name\":\"nili\",\"items\":[1,2]}").unwrap();
+    print(json.text_at(&doc, "name").unwrap(), json.count_at(&doc, "items").unwrap());
+    print(len(json.write(&doc)) > 0);
+    print(json.parse("{").is_err());
+}
+
+func check_random_and_thread() {
+    mut a = random.new(42);
+    mut b = random.new(42);
+    print(a.next() == b.next(), a.below(100) == b.below(100));
+    print(thread.cores() >= 1);
+    squared = thread.map(4, func(i: int) -> int { return i * i; });
+    print(squared[0], squared[1], squared[2], squared[3]);
+}
+
+func main() {
+    check_text();
+    check_os(arg(1));
+    check_vec();
+    check_json();
+    check_random_and_thread();
+}
