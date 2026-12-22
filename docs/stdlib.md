@@ -40,6 +40,8 @@ For HTTP servers, create one `http.request_reader()` per connection and call `re
 
 An owned `http.Stream` is either `Stream.Tcp` or `Stream.Tls`; closing it closes the underlying socket. Use `RequestReader.read_stream` and the stream's `write_response` or `write_chunked_*` methods to share an HTTP/1.1 handler across transports. Chunked responses manage their own framing headers and close the connection after the zero-length terminal chunk.
 
+For server WebSockets on either transport, validate the HTTP request with `http.ws_handshake` and send the accepted upgrade with `Stream.ws_upgrade`. Do not upgrade if `RequestReader.has_read_ahead()` is true: the client must wait for the `101` response before sending frames. After upgrade, `Stream.ws_recv` assembles fragmented messages, requires client masks, answers Ping and validates text and Close payloads. It caps each incoming message at 8 MiB. `Stream.ws_send` emits unmasked server frames. The caller should echo an incoming Close and close the stream; the legacy TCP helpers remain available.
+
 ## Randomness and cryptography boundary
 
 - `std.random` is strictly a **deterministic non-cryptographic PRNG** (`xorshift64*`) suitable for games, simulations, and reproducible tests. It must not be used for keys, tokens, nonces, or secrets.
