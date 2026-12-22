@@ -27,3 +27,4 @@
 - With no C link driver, the compiler reports the built-in linker's failed prerequisite or unresolved symbol.
 - Changing the compiler's LLVM/LLD link configuration rebuilds its stages without `make clean`; missing static LLVM archives are reported before replacing a compiled stage.
 - Oversized `String`, `Vec` and `Map` allocations report `out of memory` before capacity arithmetic overflows. Replay rejects negative or out-of-range argument counts before allocation.
+- Replay rejects malformed records with the input number and keeps each worker's payload attached to its selected record.

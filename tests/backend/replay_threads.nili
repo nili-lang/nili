@@ -1,0 +1,18 @@
+import std.c;
+
+extern func replay_prepare();
+extern func replay_first(arg: *u8) -> *u8;
+extern func replay_second(arg: *u8) -> *u8;
+extern func replay_show();
+
+ikwid func main() {
+    replay_prepare();
+    first = c.nili_thread_start(ptr_from(uint(replay_first)), ptr_from(0));
+    second = c.nili_thread_start(ptr_from(uint(replay_second)), ptr_from(0));
+    if first == 0 || second == 0 {
+        panic("could not start replay worker");
+    }
+    c.nili_thread_join(first);
+    c.nili_thread_join(second);
+    replay_show();
+}

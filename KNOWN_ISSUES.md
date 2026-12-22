@@ -4,7 +4,8 @@
 |---|---|---|
 | NILI-104 | Scope of evidence | Covered nested moves, capture and rollback cases passed. Static checks and the finite test matrix are not a proof of memory safety. |
 | NILI-115 | Toolchain availability | The system Arch LLVM lacks static archives. Static link was verified separately with matched Debian LLVM/LLD 23.1.7 in a private prefix. The other release hosts are not verified. |
-| NILI-121/122/123/124 | Source findings | Concurrent replay and malformed record framing, environment/deadline consistency and thread resource lifetime have outstanding work. |
+| NILI-121 | Current replay boundary | Payloads stay attached to their selected records. Replay does not reproduce worker scheduling or guarantee a global request order. |
+| NILI-122/123/124 | Source findings | Environment/deadline consistency and thread resource lifetime have outstanding work. |
 | NILI-130 | Current boundary | Capability reporting is not a sandbox; `run`, `build` and `test` do not apply it as runtime policy. |
 | NILI-150 | Source finding | A project’s locked package identity is not checked when choosing all cached import sources. |
 | NILI-160 | Current limit | `std.http` requires external `curl`; it is not a native networking stack. |

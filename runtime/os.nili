@@ -24,8 +24,6 @@ mut record_path: *u8 = ptr_from(0);
 mut tape = Text { ptr: ptr_from(0), len: 0, cap: 0 };
 mut tape_at = 0;
 mut tape_inputs = 0;
-mut next_start = 0;
-mut next_count = 0;
 
 ikwid func c_length(text: *u8) -> int {
     mut count = 0;
@@ -275,9 +273,10 @@ extern func nili_read_line(file: *u8, line: u32, column: u32, out: *OptionText) 
         empty(text);
         fflush(standard_output());
         if replaying {
-            if tape_next(76, 78) == 76 {
+            input = tape_next(76, 78);
+            if input.kind == 76 {
                 out.tag.write(1);
-                nili_string_push(file, line, column, text, tape.ptr.offset(next_start), next_count);
+                nili_string_push(file, line, column, text, input.bytes, input.count);
             }
             return;
         }
@@ -324,11 +323,12 @@ extern func nili_read_file(file: *u8, line: u32, column: u32, out: *ResultText, 
         empty(ok);
         empty(err);
         if replaying {
-            if tape_next(70, 69) == 70 {
-                nili_string_push(file, line, column, ok, tape.ptr.offset(next_start), next_count);
+            input = tape_next(70, 69);
+            if input.kind == 70 {
+                nili_string_push(file, line, column, ok, input.bytes, input.count);
             } else {
                 out.tag.write(1);
-                nili_string_push(file, line, column, err, tape.ptr.offset(next_start), next_count);
+                nili_string_push(file, line, column, err, input.bytes, input.count);
             }
             return;
         }
@@ -465,66 +465,73 @@ ikwid func tape_add_int(kind: u8, value: int) {
     free(digits.ptr);
 }
 
-ikwid func replay_lost() {
+ikwid func replay_lost(input: int) {
     fflush(standard_output());
     say("error: the program asked for its input number ");
-    say_number(u64(tape_inputs), false);
+    say_number(u64(input), false);
     say(" in another way than when it was recorded, or the recording ended there\n");
     exit(1);
 }
 
-// the next input, which must be of kind a or b. next_start and next_count say where its bytes are
-ikwid func tape_next(a: u8, b: u8) -> u8 {
+struct TapeInput { kind: u8, bytes: *u8, count: int, number: int }
+
+// Select one record under the lock. The loaded tape is immutable, so the returned span
+// stays valid after unlocking and does not depend on another worker's next input.
+ikwid func tape_next(a: u8, b: u8) -> TapeInput {
     if threads_started {
         lock_print();
     }
     tape_inputs += 1;
+    number = tape_inputs;
     if tape_at >= tape.len {
-        replay_lost();
+        replay_lost(number);
     }
     kind = byte_at(tape.ptr, tape_at);
     if kind != a && kind != b {
-        replay_lost();
+        replay_lost(number);
     }
-    mut i = tape_at + 1;
+    digits = tape_at + 1;
+    mut i = digits;
     mut count = 0;
-    while i < tape.len && byte_at(tape.ptr, i) != 58 {
-        count = count * 10 + int(byte_at(tape.ptr, i)) - 48;
+    while i < tape.len {
+        c = byte_at(tape.ptr, i);
+        if c == 58 {
+            break;
+        }
+        if c < 48 || c > 57 {
+            replay_lost(number);
+        }
+        digit = int(c) - 48;
+        if count > (max_capacity() - digit) / 10 {
+            replay_lost(number);
+        }
+        count = count * 10 + digit;
         i += 1;
     }
-    next_start = i + 1;
-    next_count = count;
-    tape_at = next_start + count;
-    if tape_at > tape.len {
-        replay_lost();
+    if i == digits || i == tape.len || count > tape.len - i - 1 {
+        replay_lost(number);
     }
+    start = i + 1;
+    tape_at = start + count;
     if threads_started {
         unlock_print();
     }
-    return kind;
+    return TapeInput { kind: kind, bytes: tape.ptr.offset(start), count: count, number: number };
 }
 
 ikwid func tape_int(kind: u8) -> int {
-    tape_next(kind, kind);
-    mut value = 0;
-    mut negative = false;
-    for i in 0..next_count {
-        c = byte_at(tape.ptr, next_start + i);
-        if c == 45 {
-            negative = true;
-        } else {
-            value = value * 10 + int(c) - 48;
-        }
+    input = tape_next(kind, kind);
+    mut number = OptionInt { tag: 0, value: 0 };
+    nili_parse_int("replay\0".as_ptr(), 0, 0, ptr_to(number), input.bytes, input.count);
+    if number.tag == 0 {
+        replay_lost(input.number);
     }
-    if negative {
-        return 0 - value;
-    }
-    return value;
+    return number.value;
 }
 
-// a nul ended copy of the bytes of the last input, which the program may keep
-ikwid func tape_c_text() -> *u8 {
-    return nili_c_text("replay\0".as_ptr(), 0, 0, tape.ptr.offset(next_start), next_count);
+// A NUL-terminated copy for the caller to keep.
+ikwid func tape_c_text(input: TapeInput) -> *u8 {
+    return nili_c_text("replay\0".as_ptr(), 0, 0, input.bytes, input.count);
 }
 
 ikwid func tape_save() {
@@ -589,7 +596,7 @@ ikwid func tape_args() {
     if replaying {
         count = tape_int(67);
         if count < 0 || count > 2147483647 {
-            replay_lost();
+            replay_lost(tape_inputs);
         }
         arg_bytes = malloc(uint(count + 1) * 8);
         if is_null(arg_bytes) {
@@ -597,8 +604,7 @@ ikwid func tape_args() {
         }
         values: *uint = ptr_from(uint(arg_bytes));
         for i in 0..count {
-            tape_next(65, 65);
-            values.offset(i).write(uint(tape_c_text()));
+            values.offset(i).write(uint(tape_c_text(tape_next(65, 65))));
         }
         values.offset(count).write(0);
         arg_count = i32(count);
@@ -624,10 +630,11 @@ extern func nili_now_ms() -> int {
 extern func nili_env(name: *u8) -> *u8 {
     ikwid {
         if replaying {
-            if tape_next(86, 85) == 85 {
+            input = tape_next(86, 85);
+            if input.kind == 85 {
                 return ptr_from(0);
             }
-            return tape_c_text();
+            return tape_c_text(input);
         }
         value = getenv(name);
         if recording {
