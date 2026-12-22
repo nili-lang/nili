@@ -7,6 +7,8 @@ extern func connect(fd: i32, address: *u8, size: u32) -> i32;
 extern func accept4(fd: i32, address: *u8, size: *u32, flags: i32) -> i32;
 extern func getsockname(fd: i32, address: *u8, size: *u32) -> i32;
 extern func getsockopt(fd: i32, level: i32, name: i32, value: *i32, size: *u32) -> i32;
+extern func setsockopt(fd: i32, level: i32, name: i32, value: *i32, size: u32) -> i32;
+extern func getpeername(fd: i32, address: *u8, size: *u32) -> i32;
 extern func shutdown(fd: i32, how: i32) -> i32;
 extern func close(fd: i32) -> i32;
 extern func recvfrom(fd: i32, bytes: *u8, length: uint, flags: i32, address: *u8, size: *u32) -> int;
@@ -122,6 +124,17 @@ extern func nili_net_listen(fd: i32, backlog: i32) -> i32 {
 
 extern func nili_net_local(fd: i32, address: *u8, size: *u32) -> i32 {
     ikwid { return net_status(getsockname(fd, address, size)); }
+}
+
+extern func nili_net_peer(fd: i32, address: *u8, size: *u32) -> i32 {
+    ikwid { return net_status(getpeername(fd, address, size)); }
+}
+
+extern func nili_net_reuse_addr(fd: i32) -> i32 {
+    ikwid {
+        one: i32 = 1;
+        return net_status(setsockopt(fd, 1, 2, ptr_to(one), 4)); // SOL_SOCKET, SO_REUSEADDR
+    }
 }
 
 // The caller closes the fd on failure, including when a connect attempt times out.
