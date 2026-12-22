@@ -40,6 +40,7 @@ A fix comes with a test that failed before it. A test is a program and what it s
 - `tests/run` has programs that run. `name.nili` has its output in `name.out`.
 - `tests/errors` has programs that must not compile. `name.out` has the exact error.
 - `tests/tools` is for the commands, the cases are in `tests/tools.sh`.
+- `tests/ephyra` makes random programs and compares `-O0` with `-O2`. It needs cargo and is not part of `make test`.
 
 Every program in the book is built by `make test` too, so an example there has to work.
 

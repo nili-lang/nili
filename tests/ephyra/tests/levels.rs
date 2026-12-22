@@ -1,0 +1,52 @@
+//! -O0 and -O2 have to make programs that do the same: what they print, how they end and where they panic
+use ephyra::{classify, signature};
+use nili_ephyra::run::{accepted, check_all, nili, run};
+use nili_ephyra::{program, risky, Node};
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+fn same_at_both_levels(nili: &Path, dir: &Path, program: &Node) {
+    let source = dir.join("a.nili");
+    fs::write(&source, program.to_string()).unwrap();
+    let mut results = vec![];
+    for level in ["-O0", "-O2"] {
+        let exe = dir.join(format!("a{level}.exe"));
+        let mut build = Command::new(nili);
+        build.arg("build").arg(&source).arg("-o").arg(&exe).arg(level).env("NO_COLOR", "1");
+        let (said, code) =
+            run(&mut build, &dir.join("out")).unwrap_or_else(|| panic!("nili build {level} does not end"));
+        assert!(matches!(code, Some(0 | 1)), "nili build {level} crashed: {said}");
+        if code == Some(1) {
+            // the generator broke a rule. by message, so that shrinking keeps to the same rule
+            let why = said.lines().next().unwrap_or("").rsplit("error: ").next().unwrap();
+            signature(format!("does not build: {}", why.replace(|c: char| c.is_ascii_digit(), "")));
+            panic!("the program does not build: {said}");
+        }
+        results.push(
+            run(&mut Command::new(&exe), &dir.join("out"))
+                .unwrap_or_else(|| panic!("the {level} program does not end")),
+        );
+    }
+    let code = results[0].1;
+    classify(code == Some(101), "panics");
+    assert!(matches!(code, Some(0 | 101)), "the program crashed: {:?}", results[0]);
+    assert_eq!(results[0], results[1], "-O0 and -O2 differ");
+}
+
+#[test]
+fn levels_agree() {
+    let nili = nili();
+    check_all("levels_agree", program, |dir, p| same_at_both_levels(&nili, dir, p));
+}
+
+/// the ones with slices, maps, boxes and closures, without what the checker refuses
+#[test]
+fn levels_agree_on_what_is_left() {
+    let nili = nili();
+    check_all("levels_agree_on_what_is_left", risky::program, |dir, p| {
+        if let Some(p) = accepted(&nili, dir, p) {
+            same_at_both_levels(&nili, dir, &p);
+        }
+    });
+}
