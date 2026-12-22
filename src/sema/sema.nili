@@ -236,6 +236,12 @@ struct Moves {
     parts: Vec[int],
 }
 
+// a loop being checked: what was moved where it starts, and what a break can leave moved behind it
+struct Loop {
+    start: Moves,
+    after: Moves,
+}
+
 struct Use {
     root: int,
     kind: int,
@@ -372,6 +378,7 @@ pub struct Sema {
     // a func(...) { } written as a value is being checked, it has no locals from around it
     in_anonymous: bool,
     loop_depth: int,
+    loops: Vec[Loop],
     // inside a defer the loops outside it do not count, and nothing may leave or move
     defer_depth: int,
     // inside ikwid { } or an ikwid func, where extern calls and raw memory are allowed
@@ -459,6 +466,7 @@ pub func new(tree: ast.Tree) -> Sema {
         return_type: type.UNKNOWN,
         in_anonymous: false,
         loop_depth: 0,
+        loops: Vec.new(),
         defer_depth: 0,
         ikwid_depth: 0,
         panic_overridden: false,
@@ -6326,25 +6334,62 @@ impl Sema {
         return true;
     }
 
-    // a value moved in a loop would be gone on the next round
-    func check_loop_body(mut self, scope: int, body: int, current: int) -> bool {
-        start = self.save_moves(scope);
+    func is_true(&self, e: int) -> bool {
+        match self.tree.exprs[e] {
+            ast.Expr.Literal(tok) => {
+                return self.tree.toks[tok].kind == token.Kind.KwTrue;
+            }
+            _ => {
+                return false;
+            }
+        }
+    }
+
+    // start is what was moved before the condition, that is looked at again on every round.
+    // a loop that is not forever may run zero times, so what it gives a new value can still be gone after it
+    func check_loop_body(mut self, scope: int, body: int, start: Moves, forever: bool, current: int) -> bool {
+        mut after = self.no_moves(&start);
+        if !forever {
+            self.add_moves(&mut after);
+        }
+        self.loops.push(Loop { start: start, after: after });
         self.loop_depth += 1;
         self.repeats += 1;
-        ok = self.check_stmt(scope, body, current);
+        ok = self.check_stmt(scope, body, current) && self.check_next_round(body);
         self.repeats -= 1;
         self.loop_depth -= 1;
-        if !ok {
-            return false;
+        if let Some(done) = self.loops.pop() {
+            if ok {
+                self.restore_moves(&done.after);
+            }
         }
-        for i in 0..len(start.syms) {
-            id = start.syms[i];
-            if (self.symbols[id].moved && !start.moved[i]) || (self.symbols[id].moved_parts & ~start.parts[i]) != 0 {
-                self.fail_stmt(body, f1("'", self.text(self.symbols[id].name), "' is moved inside a loop"));
+        return ok;
+    }
+
+    // a value moved in a loop would be gone on the next round, s is the body or a continue
+    func check_next_round(mut self, s: int) -> bool {
+        n = len(self.loops) - 1;
+        for i in 0..len(self.loops[n].start.syms) {
+            id = self.loops[n].start.syms[i];
+            if (self.symbols[id].moved && !self.loops[n].start.moved[i]) ||
+               (self.symbols[id].moved_parts & ~self.loops[n].start.parts[i]) != 0 {
+                self.fail_stmt(s, f1("'", self.text(self.symbols[id].name), "' is moved inside a loop"));
                 return self.help(String.from("the next round would find it gone, move it after the loop or give it a new value in the loop"));
             }
         }
         return true;
+    }
+
+    // what is moved at a break is still moved after the loop
+    func note_break(mut self) {
+        n = len(self.loops) - 1;
+        for i in 0..len(self.loops[n].after.syms) {
+            id = self.loops[n].after.syms[i];
+            if self.symbols[id].moved {
+                self.loops[n].after.moved[i] = true;
+            }
+            self.loops[n].after.parts[i] = self.loops[n].after.parts[i] | self.symbols[id].moved_parts;
+        }
     }
 
     // only a place can be read twice without making a second value
@@ -6565,7 +6610,7 @@ impl Sema {
         if self.scope_add_symbol(loop_scope, sym) < 0 {
             return false;
         }
-        return self.check_loop_body(loop_scope, body, current);
+        return self.check_loop_body(loop_scope, body, self.save_moves(loop_scope), false, current);
     }
 
     // one arm, its bindings live in a scope of their own around the body
@@ -7506,8 +7551,10 @@ impl Sema {
                 return self.check_if(scope, cond, then, other, current);
             }
             ast.Stmt.While(cond, body) => {
+                before = self.save_moves(scope);
                 self.repeats += 1;
-                ok = self.check_value(scope, cond, type.BOOL) && self.check_loop_body(scope, body, current);
+                ok = self.check_value(scope, cond, type.BOOL) &&
+                     self.check_loop_body(scope, body, before, self.is_true(cond), current);
                 self.repeats -= 1;
                 return ok;
             }
@@ -7515,10 +7562,14 @@ impl Sema {
                 return self.check_for(scope, s, var, start, end, body, current);
             }
             ast.Stmt.Break => {
-                return self.check_jump(s, "break");
+                if !self.check_jump(s, "break") {
+                    return false;
+                }
+                self.note_break();
+                return true;
             }
             ast.Stmt.Continue => {
-                return self.check_jump(s, "continue");
+                return self.check_jump(s, "continue") && self.check_next_round(s);
             }
             ast.Stmt.Assign(op, target, value) => {
                 return self.check_assign(scope, s, op, target, value);

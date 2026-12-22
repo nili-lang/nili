@@ -1,0 +1,21 @@
+tests/errors/moved_loop.nili:9:20: error: 's' is moved inside a loop
+ 9 |         if i < 2 { continue; }
+   |                    ^
+   = help: the next round would find it gone, move it after the loop or give it a new value in the loop
+tests/errors/moved_loop.nili:21:9: error: use of moved value 's'
+ 21 |     eat(s);
+    |         ^
+    = help: it was moved away before, give it a new value first or lend it with & where it moved
+tests/errors/moved_loop.nili:28:9: error: use of moved value 's'
+ 28 |     eat(s);
+    |         ^
+    = help: it was moved away before, give it a new value first or lend it with & where it moved
+tests/errors/moved_loop.nili:38:11: error: 'p' is partly moved
+ 38 |     print(p);
+    |           ^
+    = help: p.a moved out, give each a new value to use the whole again
+tests/errors/moved_loop.nili:46:21: error: 's' is moved inside a loop
+ 46 |         if i == 1 { continue; }
+    |                     ^
+    = help: the next round would find it gone, move it after the loop or give it a new value in the loop
+exit 1

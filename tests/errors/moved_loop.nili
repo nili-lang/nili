@@ -1,0 +1,57 @@
+func eat(v: String) -> bool { print(v); return true; }
+func new() -> String { return String.from("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"); }
+struct P { a: String, b: String }
+
+func again() {
+    mut s = new();
+    for i in 0..3 {
+        eat(s);
+        if i < 2 { continue; }
+        s = new();
+    }
+}
+
+func left() {
+    mut s = new();
+    for i in 0..3 {
+        eat(s);
+        if i == 1 { break; }
+        s = new();
+    }
+    eat(s);
+}
+
+func never(n: int) {
+    mut s = new();
+    eat(s);
+    for i in 0..n { s = new(); }
+    eat(s);
+}
+
+func part(n: int) {
+    mut p = P { a: new(), b: new() };
+    eat(p.a);
+    while true {
+        if n == 1 { break; }
+        p.a = new();
+    }
+    print(p);
+}
+
+func asked() {
+    mut s = new();
+    mut i = 0;
+    while eat(s) {
+        i += 1;
+        if i == 1 { continue; }
+        s = new();
+    }
+}
+
+func main() {
+    again();
+    left();
+    never(0);
+    part(1);
+    asked();
+}

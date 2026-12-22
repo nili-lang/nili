@@ -1,0 +1,39 @@
+func eat(v: String) -> bool { print(v); return true; }
+func new() -> String { return String.from("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"); }
+struct P { a: String, b: String }
+
+func main() {
+    mut s = new();
+    for i in 0..3 {
+        eat(s);
+        s = new();
+        if i == 0 { continue; }
+        if i == 1 { break; }
+    }
+    eat(s);
+
+    // the only way out is behind the new value
+    while true {
+        s = new();
+        break;
+    }
+    eat(s);
+
+    mut p = P { a: new(), b: new() };
+    for i in 0..2 {
+        eat(p.a);
+        p.a = new();
+        if i == 0 { continue; }
+    }
+    print(p);
+
+    s = new();
+    mut i = 0;
+    while eat(s) {
+        s = new();
+        i += 1;
+        if i > 1 { break; }
+    }
+    s = new();
+    print(s);
+}
