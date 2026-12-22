@@ -44,6 +44,17 @@ mut collected: Vec[Diag] = Vec.new();
 mut warned: Vec[Diag] = Vec.new();
 mut overlay_path = String.new();
 mut overlay_text = String.new();
+mut overlay_paths: Vec[String] = Vec.new();
+mut overlay_texts: Vec[String] = Vec.new();
+
+func find_overlay(path: str) -> int {
+    for i in 0..len(overlay_paths) {
+        if overlay_paths[i] == path {
+            return i;
+        }
+    }
+    return -1;
+}
 
 // text as it is, print would add a newline. the bytes live until write is done, so this is safe to call
 ikwid func put(fd: int, text: str) {
@@ -318,7 +329,12 @@ impl Loader {
         } else if path == overlay_path {
             source = Ok(overlay_text.clone());
         } else if path != RUNTIME_PATH {
-            source = read_file(path);
+            ov = find_overlay(&path);
+            if ov >= 0 {
+                source = Ok(overlay_texts[ov].clone());
+            } else {
+                source = read_file(path);
+            }
         }
         match source {
             Ok(source) => {
@@ -950,7 +966,7 @@ func serve() -> int {
         }
 
         if method == "initialize" {
-            mut caps = String.from("{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":true},");
+            mut caps = String.from("{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":true},");
             caps.push("\"hoverProvider\":true,\"definitionProvider\":true,\"documentFormattingProvider\":true},");
             caps.push("\"serverInfo\":{\"name\":\"nili\",\"version\":\"");
             caps.push(VERSION);
@@ -960,6 +976,8 @@ func serve() -> int {
             null = String.from("null");
             lsp.reply(&id, &null);
         } else if method == "exit" {
+            overlay_paths = Vec.new();
+            overlay_texts = Vec.new();
             return 0;
         } else if method == "textDocument/didOpen" || method == "textDocument/didChange" {
             mut text_raw = lsp.field(&doc, "text");
@@ -969,22 +987,54 @@ func serve() -> int {
                 text_raw = lsp.field(&change, "text");
             }
             text = lsp.as_string(&text_raw);
+            mut cur = at;
             if at < 0 {
+                cur = len(uris);
                 uris.push(uri.clone());
                 texts.push(text.clone());
+                overlay_paths.push(path.clone());
+                overlay_texts.push(text.clone());
             } else {
                 texts[at] = text.clone();
+                ov = find_overlay(&path);
+                if ov >= 0 {
+                    overlay_texts[ov] = text.clone();
+                } else {
+                    overlay_paths.push(path.clone());
+                    overlay_texts.push(text.clone());
+                }
             }
             publish(&uri, &path, &text);
+            for i in 0..len(uris) {
+                if i != cur {
+                    other_path = lsp.uri_path(&uris[i]);
+                    publish(&uris[i], &other_path, &texts[i]);
+                }
+            }
         } else if method == "textDocument/didSave" && at >= 0 {
             publish(&uri, &path, &texts[at]);
+            for i in 0..len(uris) {
+                if i != at {
+                    other_path = lsp.uri_path(&uris[i]);
+                    publish(&uris[i], &other_path, &texts[i]);
+                }
+            }
         } else if method == "textDocument/didClose" && at >= 0 {
             uris.remove(at);
             texts.remove(at);
+            ov = find_overlay(&path);
+            if ov >= 0 {
+                overlay_paths.remove(ov);
+                overlay_texts.remove(ov);
+            }
             mut params = String.from("{\"uri\":");
             params.push(lsp.quote(&uri));
             params.push(",\"diagnostics\":[]}");
             lsp.notify("textDocument/publishDiagnostics", &params);
+            for i in 0..len(uris) {
+                other_path = lsp.uri_path(&uris[i]);
+                publish(&uris[i], &other_path, &texts[i]);
+            }
         } else if method == "textDocument/formatting" && at >= 0 {
             mut edits = String.from("[]");
             match fmt.format(texts[at]) {
