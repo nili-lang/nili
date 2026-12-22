@@ -80,6 +80,8 @@ nili test hello.nili              # run its test_ functions, add a name to run s
 nili fmt hello.nili               # format it
 ```
 
+`nili new hello` makes a project with a `nili.toml`. Inside it `nili run`, `nili build` and `nili test` need no file.
+
 The language server is `nili lsp`, and `nili add` fetches [packages](https://github.com/nili-lang/packages) from git.
 
 ## With coding agents

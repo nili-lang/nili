@@ -12,7 +12,8 @@ are in docs/language.md, and `nili docs` prints this file.
    It lists every error it finds, up to 10, and most have a help line that says what to change. Fix them all,
    then check again: type errors only show up once the syntax errors are gone. Warnings (unused variable,
    needless mut, unreachable code) don't stop a build, but fix them.
-3. Run it with `nili run file.nili args...`, or test it with `nili test file.nili`.
+3. Run it with `nili run file.nili args...`, or test it with `nili test file.nili`. In a directory with a `nili.toml`
+   leave the file out.
 4. `nili fmt file.nili` lays the file out the standard way.
 
 Don't guess what a std module has: `nili docs json` prints every pub function and type of std.json with its
@@ -203,9 +204,13 @@ func main() {
 Result[String, String]`, `write_file(path, text) -> Result[int, String]`, `arg_count()`, `arg(i)` (`arg(0)` is
 the program), `wrapping_add wrapping_sub wrapping_mul`.
 
-Packages: `nili.pkg` next to the main file lists `name url tag` a line, `nili get` fetches them and writes
-`nili.lock`, then `import name.module;` uses `module.nili` of that package. `nili search [word]` shows the listed
-packages, `nili add name` or `nili add url` writes the line for you and fetches the newest version.
+Projects: `nili.toml` has `name = "x"`, `version`, `main = "main.nili"`, `link = ["-lm"]` and a section `[packages]` with
+`colors = { url = "https://...", version = "v1.2.0" }`, all of it optional. In a project `nili run`, `nili run -- args`,
+`nili build` (into build/name), `nili test`, `nili test name` and `nili check` need no file, also from a directory below.
+
+Packages: `nili search [word]` shows the listed ones, `nili add name` or `nili add url` puts one into `nili.toml` and
+fetches its newest version, then `import name.module;` uses `module.nili` of it. `nili get` fetches what is already in
+`nili.toml`. Older projects list them in `nili.pkg`, a line `name url tag` each.
 
 ## Standard library, `import std.name;` and call `name.function`
 

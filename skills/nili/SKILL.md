@@ -1,6 +1,6 @@
 ---
 name: nili
-description: Write, fix, test and debug programs in the Nili language. Use for any work on .nili files or nili.pkg, when the user mentions Nili, or when a nili command reports an error or a panic.
+description: Write, fix, test and debug programs in the Nili language. Use for any work on .nili files or nili.toml, when the user mentions Nili, or when a nili command reports an error or a panic.
 ---
 
 # Nili

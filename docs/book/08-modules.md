@@ -57,6 +57,18 @@ anything by itself.
 `nili build` is given only the main file. It finds the rest through the imports, so there is no project file to
 keep up to date.
 
+## A project
+
+`nili new hello` makes a directory with a `nili.toml` in it:
+
+```
+name = "hello"
+version = "0.1.0"
+```
+
+Inside it you don't name a file any more. `nili run` runs `main.nili`, `nili run -- a b` gives it arguments,
+`nili build` makes the program `build/hello`, and `nili test` runs the tests of all your files.
+
 ## Packages
 
 A package is a git repo with `.nili` files in it. Look for one in the
@@ -71,8 +83,7 @@ colors v1.2.0 3f2c9a1e...
 
 Now `import colors.palette;` is `palette.nili` of that package.
 
-`nili add` writes two files next to `main.nili`. `nili.pkg` lists the packages and their versions, and `nili.lock`
-the exact commit of each. Keep both in git. Whoever gets your program runs `nili get` once and has the same code
+`nili add` writes the package and its version into `nili.toml`, and the exact commit of it into `nili.lock`. Keep both in git. Whoever gets your program runs `nili get` once and has the same code
 as you. Run `nili add colors` again to update it.
 
 The code of a package can do what yours can. `nili caps main.nili` shows whether your program can reach files, the
