@@ -28,3 +28,4 @@
 - Changing the compiler's LLVM/LLD link configuration rebuilds its stages without `make clean`; missing static LLVM archives are reported before replacing a compiled stage.
 - Oversized `String`, `Vec` and `Map` allocations report `out of memory` before capacity arithmetic overflows. Replay rejects negative or out-of-range argument counts before allocation.
 - Replay rejects malformed records with the input number and keeps each worker's payload attached to its selected record.
+- POSIX worker startup frees its attributes on success or failure and falls back to serial work when thread setup fails.
