@@ -113,6 +113,7 @@ test: $(TARGET)
 	sh tests/process_argv.sh $(TARGET)
 	sh tests/fuzz.sh $(TARGET)
 ifeq ($(LINK_OS),linux)
+	sh tests/fuzz_watchdog.sh $(TARGET)
 	python3 tests/grammar.py $(TARGET)
 endif
 	sh tests/book.sh $(TARGET)
