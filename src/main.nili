@@ -381,6 +381,9 @@ func runtime_source() -> String {
         name = String.from("macos");
     }
     text.push(runtime_text.runtime_source(name));
+    if name != "windows" {
+        text.push(runtime_text.runtime_source("posix_process"));
+    }
     // the start of a program is assembly, so it is per cpu. empty where there is none
     name.push("_");
     name.push(triple.split("-")[0]);

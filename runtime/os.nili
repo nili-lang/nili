@@ -401,16 +401,15 @@ extern func nili_write_file(file: *u8, line: u32, column: u32, out: *ResultInt, 
     }
 }
 
-// for std.os: runs a program with its three streams in files. on posix line goes to the shell and already names
-// the files, on windows it is only the program and its arguments. a wait status on posix, the exit code on windows
-extern func nili_run(line: *u8, input: *u8, output: *u8, errors: *u8) -> i32 {
+// POSIX takes the executable and argv, Windows takes a quoted command line. Neither starts a shell.
+extern func nili_run(command: *u8, argv: *uint, input: *u8, output: *u8, errors: *u8) -> i32 {
     ikwid {
         if replaying {
             return i32(tape_int(82));
         }
         fflush(standard_output());
         fflush(standard_error());
-        status = run_line(line, input, output, errors);
+        status = run_child(command, argv, input, output, errors);
         if recording {
             tape_add_int(82, int(status));
         }
