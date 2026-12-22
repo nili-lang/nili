@@ -777,8 +777,11 @@ limit. On windows the limit counts cpu time, so a test that only waits is not st
 
 `nili mcp` speaks the Model Context Protocol on stdin and stdout, one JSON message a line. Its tools are
 `nili_check`, `nili_run` (with `args` and `input`), `nili_test`, `nili_format`, `nili_docs` (with an optional
-`module`), `nili_outline` and `nili_info` (with `line` and `column`), and paths are
-relative to the directory it runs in. The programs it runs have the same time limit as tests.
+`module`), `nili_outline`, `nili_info` (with `line` and `column`), and `nili_caps` (with an optional `deny`).
+Paths are relative to the directory it runs in. The programs it runs have the same time limit as tests.
+The server offers protocol version `2025-06-18`, including when the requested version is unsupported.
+`tools/list` advertises required fields and their types; invalid arguments return JSON-RPC error `-32602`,
+not a tool execution result.
 
 `nili new name` makes a directory with a `main.nili` and a test in it, an `AGENTS.md` that tells a coding agent
 how to work with Nili, a `CLAUDE.md` that brings it in, an `.mcp.json` with the `nili mcp` server and a

@@ -10,6 +10,7 @@ import codegen.runtime_text;
 import link.host;
 import fmt.fmt;
 import lsp.lsp;
+import std.json;
 import platform;
 import pkg;
 
@@ -1821,7 +1822,64 @@ func outline(source: &String, only_pub: bool) -> String {
     return out;
 }
 
-MCP_TOOLS = "{\"tools\":[{\"name\":\"nili_check\",\"description\":\"Type checks a Nili program without building it. Returns JSON: ok, and errors with file, line, column, message and help. Paths are relative to where the server runs.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"the main .nili file\"}},\"required\":[\"path\"]}},{\"name\":\"nili_run\",\"description\":\"Builds a Nili program and runs it. Returns JSON: ok, code, stdout and stderr, or the errors when it does not build. A program is stopped after 10 seconds, NILI_TIME_LIMIT in the server's environment changes that.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"args\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"input\":{\"type\":\"string\",\"description\":\"stdin\"}},\"required\":[\"path\"]}},{\"name\":\"nili_test\",\"description\":\"Runs every func test_name() in a file, each as its own program, so a panic fails one test. Returns JSON: ok, build errors, and per test name, ok, code, stdout and stderr.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"nili_format\",\"description\":\"Formats a .nili file in place.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"nili_docs\",\"description\":\"Without module: the Nili language guide, with syntax, ownership rules, the standard library and the errors people hit most. Read it before writing Nili. With module, like json or std.os: every pub function, type and method of that std module with its real signature and comment, so nothing has to be guessed. module std lists the modules.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"module\":{\"type\":\"string\"}}}},{\"name\":\"nili_outline\",\"description\":\"The declarations of a .nili file without function bodies: imports, constants, structs and enums with their fields, function and method signatures, each line with its line number.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"nili_info\",\"description\":\"What the name at a line and column of a .nili file is: the type of a variable or expression, or the signature of a function, and where it is declared. Line and column count from 1, the column in bytes, as in nili_check errors.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"line\":{\"type\":\"integer\"},\"column\":{\"type\":\"integer\"}},\"required\":[\"path\",\"line\",\"column\"]}},{\"name\":\"nili_caps\",\"description\":\"What outside the program a Nili program can reach from main: files, network, programs, environment and unchecked (ikwid) code, each with the chain of calls that leads there. Returns JSON: ok, and caps with what, denied, calls, file, line and column. deny, like network,programs, makes ok false when the program reaches one of them.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"deny\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}";
+MCP_VERSION = "2025-06-18";
+MCP_TOOLS = "{\"tools\":[{\"name\":\"nili_check\",\"description\":\"Type checks a Nili program without building it. Returns JSON: ok, and errors with file, line, column, message and help. Paths are relative to where the server runs.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"the main .nili file\"}},\"required\":[\"path\"]}},{\"name\":\"nili_run\",\"description\":\"Builds a Nili program and runs it. Returns JSON: ok, code, stdout and stderr, or the errors when it does not build. A program is stopped after 10 seconds, NILI_TIME_LIMIT in the server's environment changes that.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"args\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"input\":{\"type\":\"string\",\"description\":\"stdin\"}},\"required\":[\"path\"]}},{\"name\":\"nili_test\",\"description\":\"Runs every func test_name() in a file, each as its own program, so a panic fails one test. Returns JSON: ok, build errors, and per test name, ok, code, stdout and stderr.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"nili_format\",\"description\":\"Formats a .nili file in place.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"nili_docs\",\"description\":\"Without module: the Nili language guide, with syntax, ownership rules, the standard library and the errors people hit most. Read it before writing Nili. With module, like json or std.os: every pub function, type and method of that std module with its real signature and comment, so nothing has to be guessed. module std lists the modules.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"module\":{\"type\":\"string\"}}}},{\"name\":\"nili_outline\",\"description\":\"The declarations of a .nili file without function bodies: imports, constants, structs and enums with their fields, function and method signatures, each line with its line number.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"nili_info\",\"description\":\"What the name at a line and column of a .nili file is: the type of a variable or expression, or the signature of a function, and where it is declared. Line and column count from 1, the column in bytes, as in nili_check errors.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"line\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991},\"column\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991}},\"required\":[\"path\",\"line\",\"column\"]}},{\"name\":\"nili_caps\",\"description\":\"What outside the program a Nili program can reach from startup and main: files, network, programs, environment and unchecked (ikwid) code, each with the chain of calls that leads there. Returns JSON: ok, and caps with what, denied, calls, file, line and column. deny, like network,programs, makes ok false when the program reaches one of them.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"deny\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}";
+
+func mcp_coordinate(raw: &String) -> int {
+    n = parse_float(raw).unwrap_or(0.0);
+    if n >= 1.0 && n <= 9007199254740991.0 && n == float(int(n)) {
+        return int(n);
+    }
+    return 0;
+}
+
+// Calls use the required fields and types advertised by tools/list. The request has already passed JSON parsing.
+func mcp_arg_error(catalog: &json.Json, name: &String, args: &String) -> String {
+    if args != "" && !args.starts_with("{") {
+        return String.from("arguments must be an object");
+    }
+    for i in 0..json.count_at(catalog, "tools").unwrap_or(0) {
+        if json.text_at(catalog, f"tools.{i}.name").unwrap_or(String.new()) != name {
+            continue;
+        }
+        schema = f"tools.{i}.inputSchema";
+        for j in 0..json.count_at(catalog, f"{schema}.required").unwrap_or(0) {
+            key = json.text_at(catalog, f"{schema}.required.{j}").unwrap_or(String.new());
+            if lsp.field(args, key) == "" {
+                return f"missing argument '{key}'";
+            }
+        }
+        for key in json.keys_at(catalog, f"{schema}.properties") {
+            value = lsp.field(args, key);
+            if value == "" {
+                continue;
+            }
+            kind = json.text_at(catalog, f"{schema}.properties.{key}.type").unwrap_or(String.new());
+            if kind == "string" && value.starts_with("\"") {
+                continue;
+            }
+            if kind == "integer" && mcp_coordinate(&value) != 0 {
+                continue;
+            }
+            if kind == "array" && value.starts_with("[") {
+                mut all_text = true;
+                for item in lsp.items(&value) {
+                    if !item.starts_with("\"") {
+                        all_text = false;
+                        break;
+                    }
+                }
+                if all_text {
+                    continue;
+                }
+                return f"argument '{key}' must contain only strings";
+            }
+            return f"argument '{key}' must be a valid {kind}";
+        }
+        return String.new();
+    }
+    return f"unknown tool '{name}'";
+}
 
 // one tool call, the text it answers with. error is set when the call itself went wrong
 struct ToolAnswer {
@@ -1844,7 +1902,7 @@ func call_tool(name: &String, args: &String) -> ToolAnswer {
         return ToolAnswer { text: String.from("path is missing"), error: true };
     }
     if name == "nili_info" {
-        report = info(&path, lsp.as_int(&lsp.field(args, "line")), lsp.as_int(&lsp.field(args, "column")));
+        report = info(&path, mcp_coordinate(&lsp.field(args, "line")), mcp_coordinate(&lsp.field(args, "column")));
         failed = report.status != 0;
         return ToolAnswer { text: report.text, error: failed };
     }
@@ -1907,9 +1965,7 @@ func call_tool(name: &String, args: &String) -> ToolAnswer {
             }
         }
     }
-    mut text = String.from("no tool named ");
-    text.push(name.clone());
-    return ToolAnswer { text: text, error: true };
+    return ToolAnswer { text: f"no implementation for tool '{name}'", error: true };
 }
 
 // one json-rpc message per line, as mcp has it on stdin and stdout. print is flushed when read_line waits
@@ -1935,24 +1991,57 @@ func mcp_error(id: &String, code: int, message: str) {
 
 // nili mcp: a model context protocol server, so an agent can check, run and test nili and read its guide
 func mcp() -> int {
+    match json.parse(MCP_TOOLS) {
+        Ok(catalog) => {
+            return mcp_session(&catalog);
+        }
+        Err(e) => {
+            put(2, e);
+            return 1;
+        }
+    }
+}
+
+func mcp_session(catalog: &json.Json) -> int {
+    null_id = String.from("null");
     while true {
         match read_line() {
             Some(line) => {
+                if let Err(_) = json.parse(line) {
+                    mcp_error(&null_id, -32700, "invalid JSON");
+                    continue;
+                }
                 id = lsp.field(&line, "id");
-                // a notification has no id and gets no answer
-                if len(id) == 0 {
+                // Keep the exact JSON id, including digits not representable as a float.
+                first = if id == "" { u8(0) } else { id.bytes()[0] };
+                if id != "" && first != u8('"') && first != u8('-') && (first < u8('0') || first > u8('9')) {
+                    mcp_error(&null_id, -32600, "invalid request id");
                     continue;
                 }
                 method = lsp.as_string(&lsp.field(&line, "method"));
+                if lsp.as_string(&lsp.field(&line, "jsonrpc")) != "2.0" || method == "" {
+                    if id == "" {
+                        mcp_error(&null_id, -32600, "invalid request");
+                    } else {
+                        mcp_error(&id, -32600, "invalid request");
+                    }
+                    continue;
+                }
+                // A valid notification has no id and gets no answer.
+                if id == "" {
+                    continue;
+                }
                 params = lsp.field(&line, "params");
                 if method == "initialize" {
-                    mut version = lsp.field(&params, "protocolVersion");
-                    if len(version) == 0 {
-                        version = String.from("\"2025-06-18\"");
+                    version = lsp.field(&params, "protocolVersion");
+                    if !version.starts_with("\"") || version == "\"\"" {
+                        mcp_error(&id, -32602, "protocolVersion must be a nonempty string");
+                        continue;
                     }
-                    mut result = String.from("{\"protocolVersion\":");
-                    result.push(version);
-                    result.push(",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"nili\",\"version\":\"");
+                    // This is the only supported version: offer it for both matching and unknown versions.
+                    mut result = String.from("{\"protocolVersion\":\"");
+                    result.push(MCP_VERSION);
+                    result.push("\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"nili\",\"version\":\"");
                     result.push(VERSION);
                     result.push("\"},\"instructions\":\"Nili is a small compiled language. Call nili_docs before writing Nili, then nili_check after every change and fix what it reports; its help lines say how.\"}");
                     mcp_answer(&id, &result);
@@ -1961,7 +2050,18 @@ func mcp() -> int {
                 } else if method == "tools/list" {
                     mcp_answer(&id, &String.from(MCP_TOOLS));
                 } else if method == "tools/call" {
-                    answer = call_tool(&lsp.as_string(&lsp.field(&params, "name")), &lsp.field(&params, "arguments"));
+                    name = lsp.as_string(&lsp.field(&params, "name"));
+                    if name == "" {
+                        mcp_error(&id, -32602, "name must be a nonempty string");
+                        continue;
+                    }
+                    args = lsp.field(&params, "arguments");
+                    invalid = mcp_arg_error(catalog, &name, &args);
+                    if invalid != "" {
+                        mcp_error(&id, -32602, invalid);
+                        continue;
+                    }
+                    answer = call_tool(&name, &args);
                     mut result = String.from("{\"content\":[{\"type\":\"text\",\"text\":");
                     result.push(lsp.quote(&answer.text));
                     result.push("}],\"isError\":");
