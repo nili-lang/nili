@@ -58,7 +58,6 @@ pub extern func LLVMVoidTypeInContext(context: *u8) -> *u8;
 pub extern func LLVMPointerTypeInContext(context: *u8, space: u32) -> *u8;
 pub extern func LLVMArrayType2(elem: *u8, count: u64) -> *u8;
 pub extern func LLVMStructCreateNamed(context: *u8, name: str) -> *u8;
-pub extern func LLVMGetTypeByName2(context: *u8, name: str) -> *u8;
 pub extern func LLVMStructSetBody(ty: *u8, fields: **u8, count: u32, packed: i32);
 pub extern func LLVMStructTypeInContext(context: *u8, fields: **u8, count: u32, packed: i32) -> *u8;
 pub extern func LLVMFunctionType(ret: *u8, params: **u8, count: u32, vararg: i32) -> *u8;
@@ -102,6 +101,8 @@ pub extern func LLVMSetVolatile(value: *u8, volatile: i32);
 pub extern func LLVMGetModuleDataLayout(module: *u8) -> *u8;
 pub extern func LLVMAppendModuleInlineAsm(module: *u8, code: *u8, length: u64);
 pub extern func LLVMABIAlignmentOfType(layout: *u8, ty: *u8) -> u32;
+pub extern func LLVMABISizeOfType(layout: *u8, ty: *u8) -> u64;
+pub extern func LLVMOffsetOfElement(layout: *u8, ty: *u8, index: u32) -> u64;
 
 // functions and attributes
 pub extern func LLVMAddFunction(module: *u8, name: str, ty: *u8) -> *u8;
