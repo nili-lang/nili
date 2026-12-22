@@ -524,10 +524,7 @@ ikwid func tape_int(kind: u8) -> int {
 
 // a nul ended copy of the bytes of the last input, which the program may keep
 ikwid func tape_c_text() -> *u8 {
-    copy = malloc(uint(next_count + 1));
-    memcpy(copy, tape.ptr.offset(next_start), uint(next_count));
-    copy.offset(next_count).write(0);
-    return copy;
+    return nili_c_text("replay\0".as_ptr(), 0, 0, tape.ptr.offset(next_start), next_count);
 }
 
 ikwid func tape_save() {
@@ -591,11 +588,19 @@ ikwid func tape_args() {
     }
     if replaying {
         count = tape_int(67);
-        values: *uint = ptr_from(uint(malloc(uint(count * 8 + 8))));
+        if count < 0 || count > 2147483647 {
+            replay_lost();
+        }
+        arg_bytes = malloc(uint(count + 1) * 8);
+        if is_null(arg_bytes) {
+            out_of_memory("replay\0".as_ptr(), 0, 0);
+        }
+        values: *uint = ptr_from(uint(arg_bytes));
         for i in 0..count {
             tape_next(65, 65);
             values.offset(i).write(uint(tape_c_text()));
         }
+        values.offset(count).write(0);
         arg_count = i32(count);
         arg_values = values;
     }
