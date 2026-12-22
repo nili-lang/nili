@@ -125,7 +125,114 @@ ikwid func delete(path: &String) {
     }
 }
 
-func temp_dir() -> String {
+// the variable from the environment, fallback when it is not set
+pub ikwid func env_or(name: str, fallback: str) -> String {
+    match env(name) {
+        Some(value) => {
+            return value;
+        }
+        None => {
+            return String.from(fallback);
+        }
+    }
+}
+
+// removes a file path, rejecting NUL bytes
+pub ikwid func remove_file(path: str) -> Result[bool, String] {
+    if path.contains("\0") {
+        return Err(String.from("a file path cannot contain NUL"));
+    }
+    if c.nili_delete(path) == 0 {
+        return Ok(true);
+    }
+    return Err(f"cannot remove {path}");
+}
+
+// joins two path segments with a single slash
+pub func path_join(base: str, part: str) -> String {
+    if len(part) == 0 {
+        return String.from(base);
+    }
+    if len(base) == 0 || part.starts_with("/") {
+        return String.from(part);
+    }
+    bytes = base.bytes();
+    mut end = len(bytes);
+    while end > 1 && bytes[end - 1] == u8('/') {
+        end -= 1;
+    }
+    mut out = String.from(base.slice(0, end));
+    if !out.ends_with("/") {
+        out.push("/");
+    }
+    out.push(part);
+    return out;
+}
+
+// directory component of a POSIX-style path
+pub func path_dir(path: str) -> String {
+    bytes = path.bytes();
+    mut end = len(bytes);
+    while end > 1 && bytes[end - 1] == u8('/') {
+        end -= 1;
+    }
+    if end == 0 {
+        return String.from(".");
+    }
+    if end == 1 && bytes[0] == u8('/') {
+        return String.from("/");
+    }
+    mut slash = end - 1;
+    while slash >= 0 && bytes[slash] != u8('/') {
+        slash -= 1;
+    }
+    if slash < 0 {
+        return String.from(".");
+    }
+    while slash > 0 && bytes[slash - 1] == u8('/') {
+        slash -= 1;
+    }
+    if slash == 0 {
+        return String.from("/");
+    }
+    return String.from(path.slice(0, slash));
+}
+
+// final component of a POSIX-style path
+pub func path_base(path: str) -> String {
+    bytes = path.bytes();
+    mut end = len(bytes);
+    if end == 0 {
+        return String.new();
+    }
+    while end > 1 && bytes[end - 1] == u8('/') {
+        end -= 1;
+    }
+    if end == 1 && bytes[0] == u8('/') {
+        return String.from("/");
+    }
+    mut start = end;
+    while start > 0 && bytes[start - 1] != u8('/') {
+        start -= 1;
+    }
+    return String.from(path.slice(start, end));
+}
+
+// file extension including its leading dot, empty when absent or leading dotfile
+pub func path_ext(path: str) -> String {
+    base = path_base(path);
+    bytes = base.bytes();
+    mut i = len(bytes) - 1;
+    while i > 0 {
+        if bytes[i] == u8('.') {
+            return String.from(base.slice(i, len(bytes)));
+        }
+        i -= 1;
+    }
+    return String.new();
+}
+
+pub func temp_dir() -> String {
     for name in ["TMPDIR", "TEMP", "TMP"] {
         match env(name) {
             Some(dir) => {
