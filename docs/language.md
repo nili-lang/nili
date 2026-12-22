@@ -550,6 +550,12 @@ a panic writes nothing. If the replayed program asks for its inputs in another o
 that reads one more line, or hits a malformed record, replay stops and names the input. Worker calls keep the
 payload of the record they selected, but replay does not reproduce thread scheduling or guarantee request order.
 
+`std.os.run(program, args, input)` starts an executable without a shell, preserving argument boundaries.
+It returns stdout and stderr separately, or an error if the capture files cannot be prepared or read.
+An embedded NUL in the program name or an argument is an error. On POSIX, an executable that could not
+be found reports status 127; another start failure reports 126. Use `std.os.shell` to interpret shell syntax.
+A recording of process calls should be replayed with the same compiler version that created it.
+
 ## Talking to C
 
 ```

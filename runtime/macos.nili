@@ -52,9 +52,10 @@ func clock_ms() -> int {
     return now.seconds * 1000 + now.nanoseconds / 1000000;
 }
 
-// the shell runs line, which already sends the three streams to their files. a wait status
-ikwid func run_line(line: *u8, input: *u8, output: *u8, errors: *u8) -> i32 {
-    return system(line);
+extern func _NSGetEnviron() -> **uint;
+
+ikwid func child_environment() -> *uint {
+    return _NSGetEnviron().read();
 }
 
 // before anything is written, so a secret in it is never readable by others
