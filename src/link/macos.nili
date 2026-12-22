@@ -2,6 +2,7 @@
 // bring a list of what is in it, so nili writes a short list of its own. make copies the file of its os to host.nili
 import link.lld;
 import platform;
+import std.os;
 
 extern func _ZN3lld5macho4linkEN4llvm8ArrayRefIPKcEERNS1_11raw_ostreamES7_bb(args: *u8, count: int, out: *u8, err: *u8, exit_early: bool, dry: bool) -> bool;
 
@@ -33,6 +34,9 @@ pub func link(object: &String, runtime: &String, out: &String, triple: &String, 
     match write_file(library, system_library()) {
         Ok(n) => {}
         Err(e) => {
+            if loud {
+                os.eprint(f"error: cannot write the macOS system library stub: {e}");
+            }
             return false;
         }
     }

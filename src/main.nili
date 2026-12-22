@@ -451,9 +451,11 @@ func link_object(object_path: &String, runtime_path: &String, out_path: str) -> 
             return 0;
         }
         if !platform.has_cc() {
-            if !host.link(object_path, runtime_path, &program, &triple, true, debug_info) {
-                put(2, "error: cannot link the program, and there is no c compiler that could\n");
+            // No C link driver can report the error, so show the built-in linker's diagnostics.
+            if host.link(object_path, runtime_path, &program, &triple, true, debug_info) {
+                return 0;
             }
+            put(2, "error: cannot link the program; no C link driver was found\n");
             return 1;
         }
     }
