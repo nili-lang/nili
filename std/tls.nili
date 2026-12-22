@@ -37,6 +37,7 @@ extern func nili_net_poll(fd: i32, want_write: i32, timeout: i32) -> i32;
 extern func nili_net_close(fd: i32) -> i32;
 extern func gai_strerror(status: i32) -> *u8;
 extern func strerror(code: i32) -> *u8;
+extern func signal(sig: i32, handler: uint) -> uint;
 
 AF_UNSPEC = i32(0);
 SOCK_STREAM = i32(1);
@@ -167,6 +168,7 @@ func connect_internal(host: str, port: u16, ca_file: str, use_default_ca: bool, 
     }
     fd = dial_tcp(host, port, timeout_ms, "tls connect")?;
     ikwid {
+        signal(i32(13), uint(1)); // SIGPIPE -> SIG_IGN
         ctx = SSL_CTX_new(TLS_client_method());
         if is_null(ctx) {
             nili_net_close(fd);
@@ -428,6 +430,7 @@ pub func listen(host: str, port: u16, cert_file: str, key_file: str) -> Result[T
         return Err(String.from("tls listen: expected nonempty host, cert, and key paths without NUL"));
     }
     ikwid {
+        signal(i32(13), uint(1)); // SIGPIPE -> SIG_IGN
         ctx = SSL_CTX_new(TLS_server_method());
         if is_null(ctx) {
             return Err(ssl_error("tls listen"));
