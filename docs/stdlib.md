@@ -38,6 +38,8 @@ For HTTP servers, create one `http.request_reader()` per connection and call `re
 
 `TlsListener.accept_with_deadlines(accept_ms, handshake_ms)` bounds the TCP accept and peer handshake separately. `AcceptError.Peer` means the failed peer has been closed and the listener remains open. `AcceptError.Listener` reports a listening-socket or local setup error. `accept_timeout` remains available with one duration for both phases and a string error.
 
+An owned `http.Stream` is either `Stream.Tcp` or `Stream.Tls`; closing it closes the underlying socket. Use `RequestReader.read_stream` and the stream's `write_response` or `write_chunked_*` methods to share an HTTP/1.1 handler across transports. Chunked responses manage their own framing headers and close the connection after the zero-length terminal chunk.
+
 ## Randomness and cryptography boundary
 
 - `std.random` is strictly a **deterministic non-cryptographic PRNG** (`xorshift64*`) suitable for games, simulations, and reproducible tests. It must not be used for keys, tokens, nonces, or secrets.

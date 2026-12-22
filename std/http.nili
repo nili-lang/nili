@@ -468,6 +468,32 @@ pub func request_with_ca(method: str, url: str, headers: &Vec[String], body: str
     }
 }
 
+// Owns a connection independently of whether it negotiated TLS.
+pub enum Stream { Tcp(net.TcpStream), Tls(tls.TlsStream) }
+
+impl Stream {
+    func read_timeout(&self, count: int, timeout_ms: i32) -> Result[Vec[u8], String] {
+        match self {
+            Stream.Tcp(conn) => { return conn.read_timeout(count, timeout_ms); }
+            Stream.Tls(conn) => { return conn.read_timeout(count, timeout_ms); }
+        }
+    }
+
+    func write_all(&self, data: &Vec[u8], timeout_ms: i32) -> Result[int, String] {
+        match self {
+            Stream.Tcp(conn) => { return conn.write_all(data, timeout_ms); }
+            Stream.Tls(conn) => { return conn.write_all(data, timeout_ms); }
+        }
+    }
+
+    func close(self) {
+        match self {
+            Stream.Tcp(conn) => { conn.close(); }
+            Stream.Tls(conn) => { conn.close(); }
+        }
+    }
+}
+
 pub struct RequestLimits {
     header_bytes: int,
     body_bytes: int,
@@ -651,6 +677,12 @@ impl RequestReader {
         return Ok(head.request);
     }
 
+    func read_stream(mut self, conn: &Stream, limits: &RequestLimits, timeout_ms: i32) -> Result[Request, RequestError] {
+        return self.read_from(func(bytes: int, wait: i32) -> Result[Vec[u8], String] {
+            return conn.read_timeout(bytes, wait);
+        }, limits, timeout_ms);
+    }
+
     func read_tcp(mut self, conn: &net.TcpStream, limits: &RequestLimits, timeout_ms: i32) -> Result[Request, RequestError] {
         return self.read_from(func(bytes: int, wait: i32) -> Result[Vec[u8], String] {
             return conn.read_timeout(bytes, wait);
@@ -715,32 +747,64 @@ pub func write_response_tls(stream: &tls.TlsStream, status: int, reason: str, he
     return stream.write_all(&wire, timeout_ms);
 }
 
-pub func write_chunked_start(stream: &net.TcpStream, status: int, reason: str, headers: &Vec[Header], timeout_ms: i32) -> Result[int, String] {
+func chunked_headers(status: int, reason: str, headers: &Vec[Header]) -> Result[Vec[u8], String] {
+    if status < 200 || status > 599 || status == 204 || status == 205 || status == 304 || request_has_ctl(reason, true) {
+        return Err(String.from("http: invalid status for a chunked response"));
+    }
     mut out = f"HTTP/1.1 {status} {reason}\r\n";
     for h in headers {
-        if has_ctl(&h.name) || has_ctl(&h.value) {
-            return Err(String.from("http: header contains control characters"));
+        if !request_token(h.name) || request_has_ctl(h.value, true) {
+            return Err(String.from("http: invalid response header"));
         }
-        out.push(f"{h.name}: {h.value}\r\n");
+        name = lower_ascii(&h.name);
+        if name != "content-length" && name != "transfer-encoding" && name != "connection" {
+            out.push(f"{h.name}: {h.value}\r\n");
+        }
     }
     out.push("Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n");
-    wire = str_to_bytes(&out);
+    return Ok(str_to_bytes(&out));
+}
+
+func chunk_bytes(data: &Vec[u8]) -> Vec[u8] {
+    mut wire = str_to_bytes(f"{int_to_hex(len(data))}\r\n");
+    append_bytes(&mut wire, data);
+    append_str(&mut wire, "\r\n");
+    return wire;
+}
+
+impl Stream {
+    func write_response(&self, status: int, reason: str, headers: &Vec[Header], body: &Vec[u8], timeout_ms: i32) -> Result[int, String] {
+        wire = response_bytes(status, reason, headers, body)?;
+        return self.write_all(&wire, timeout_ms);
+    }
+
+    func write_chunked_start(&self, status: int, reason: str, headers: &Vec[Header], timeout_ms: i32) -> Result[int, String] {
+        wire = chunked_headers(status, reason, headers)?;
+        return self.write_all(&wire, timeout_ms);
+    }
+
+    func write_chunk(&self, data: &Vec[u8], timeout_ms: i32) -> Result[int, String] {
+        if len(data) == 0 { return Ok(0); }
+        return self.write_all(&chunk_bytes(data), timeout_ms);
+    }
+
+    func write_chunked_end(&self, timeout_ms: i32) -> Result[int, String] {
+        return self.write_all(&str_to_bytes("0\r\n\r\n"), timeout_ms);
+    }
+}
+
+pub func write_chunked_start(stream: &net.TcpStream, status: int, reason: str, headers: &Vec[Header], timeout_ms: i32) -> Result[int, String] {
+    wire = chunked_headers(status, reason, headers)?;
     return stream.write_all(&wire, timeout_ms);
 }
 
 pub func write_chunk(stream: &net.TcpStream, data: &Vec[u8], timeout_ms: i32) -> Result[int, String] {
-    if len(data) == 0 {
-        return Ok(0);
-    }
-    mut wire = str_to_bytes(f"{int_to_hex(len(data))}\r\n");
-    append_bytes(&mut wire, data);
-    append_str(&mut wire, "\r\n");
-    return stream.write_all(&wire, timeout_ms);
+    if len(data) == 0 { return Ok(0); }
+    return stream.write_all(&chunk_bytes(data), timeout_ms);
 }
 
 pub func write_chunked_end(stream: &net.TcpStream, timeout_ms: i32) -> Result[int, String] {
-    wire = str_to_bytes("0\r\n\r\n");
-    return stream.write_all(&wire, timeout_ms);
+    return stream.write_all(&str_to_bytes("0\r\n\r\n"), timeout_ms);
 }
 
 func base64_encode(data: &Vec[u8]) -> String {
