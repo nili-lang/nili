@@ -1,0 +1,17 @@
+tests/errors/moved_place.nili:20:6: error: cannot change a part of 'v', the value moved it
+ 20 |     v[0] = eat(v);
+    |      ^
+    = help: lend 'v' with & in the value, or move a clone
+tests/errors/moved_place.nili:22:5: error: use of moved value 'p.names'
+ 22 |     p.names[0] = eat(p.names);
+    |     ^
+    = help: it was moved away before, give p.names a new value first
+tests/errors/moved_place.nili:24:6: error: cannot change a part of 'q', the value moved it
+ 24 |     q.names = swallow(q);
+    |      ^
+    = help: lend 'q' with & in the value, or move a clone
+tests/errors/moved_place.nili:26:5: error: cannot change a part of 'b', the value moved it
+ 26 |     *b += open(b);
+    |     ^
+    = help: lend 'b' with & in the value, or move a clone
+exit 1

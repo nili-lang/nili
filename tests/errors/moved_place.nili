@@ -1,0 +1,27 @@
+struct Pair {
+    names: Vec[String],
+    count: int,
+}
+
+func eat(v: Vec[String]) -> String {
+    return f"{len(v)}";
+}
+
+func swallow(p: Pair) -> Vec[String] {
+    return p.names;
+}
+
+func open(b: Box[int]) -> int {
+    return *b;
+}
+
+func main() {
+    mut v = Vec.from([String.from("a")]);
+    v[0] = eat(v);
+    mut p = Pair { names: Vec.from([String.from("b")]), count: 1 };
+    p.names[0] = eat(p.names);
+    mut q = Pair { names: Vec.from([String.from("c")]), count: 1 };
+    q.names = swallow(q);
+    mut b = box(4);
+    *b += open(b);
+}

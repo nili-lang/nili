@@ -6092,6 +6092,42 @@ impl Sema {
     }
 
     // the value is checked before the target, which is also the order they run in
+    // the value is worked out before the place is written, it may have moved what the place is in
+    func place_left(mut self, scope: int, target: int, whole: bool) -> bool {
+        root = self.place_root(target);
+        sym = self.root_sym(scope, target);
+        if sym < 0 {
+            return true;
+        }
+        name = self.ident_tok(root);
+        if self.symbols[sym].moved {
+            self.fail_expr(target, f1("cannot change a part of '", self.text(name), "', the value moved it"));
+            return self.help(f1("lend '", self.text(name), "' with & in the value, or move a clone"));
+        }
+        mut at = target;
+        while at != root {
+            part = self.direct_part(scope, at);
+            if part.sym >= 0 {
+                return (whole && at == target) || self.part_left(sym, name, self.field_name(at));
+            }
+            match self.tree.exprs[at] {
+                ast.Expr.Field(base, field) => {
+                    at = base;
+                }
+                ast.Expr.Index(base, index) => {
+                    at = base;
+                }
+                ast.Expr.Deref(operand) => {
+                    at = operand;
+                }
+                _ => {
+                    return true;
+                }
+            }
+        }
+        return true;
+    }
+
     func check_assign(mut self, scope: int, s: int, op: token.Kind, target: int, value: int) -> bool {
         // p.a = v gives a moved p.a its value back, the value is checked with p.a still gone
         part = self.direct_part(scope, target);
@@ -6119,6 +6155,9 @@ impl Sema {
             return false;
         }
         if !self.check_value(scope, value, self.ty(target)) || !self.not_kept_ref(value) {
+            return false;
+        }
+        if !self.is_ident(target) && !self.place_left(scope, target, op == token.Kind.Equal) {
             return false;
         }
         if self.is_ident(target) {
