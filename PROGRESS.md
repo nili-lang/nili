@@ -1,13 +1,15 @@
 # Progress
 
-CURRENT_PHASE: Linux integration — ownership, networking, workspace LSP and offline artifact verification are integrated.  
-CURRENT_TASK: NILI-159 clean-checkout landing.  
-LAST_VERIFIED_TASK: Clean merged source passed NILI-159 (private fields and `using`), NILI-160 (DNS/TCP/UDP/TLS/HTTP/WebSocket), multi-file LSP and Linux artifact verification.  
-NEXT_TASK: Continue the web framework in the separate **Akis** repository. Native Windows/macOS runs remain open.  
-BASELINE_COMMIT: Linux networking branch `49a3a23` integrated alongside `5bd497f` (workspace LSP) and `b84bbcb` (offline release verifier). No push or release.  
-MODIFIED_FILES: Capability analysis, formatter, CLI, native entry selection, MCP server, package cache/lock verification, stdlib (`std/text.nili`, `std/os.nili`, `std/net.nili`, `docs/stdlib.md`), Linux net runtime (`runtime/linux_net.nili`), fuzz diagnostic check, test recipes/fixtures, benchmark harness, Fibonacci workloads and project records. The pre-existing user changes remain separate in the working tree; see `git status --short`.  
-TESTS_PASSED: Clean Linux x86-64 `make all`, `python3 tests/lsp.py build/nili`, and full `make test`, including fields, `using`, native sockets, TLS, HTTP/WebSocket, offline release verification, freestanding and bootstrap.  
-TESTS_FAILED: No outstanding failures in the Linux integration run.  
-TESTS_NOT_RUN: Native macOS/Windows, packaged release artifacts, sanitizer, real VS Code, full cross-language benchmark matrix.  
+CURRENT_PHASE: Phase 7, Akis Linux integration (downstream of NILI-160).  
+CURRENT_TASK: NILI-170 — framework lifecycle and persistent database example.  
+LAST_VERIFIED_TASK: Bounded server HTTP framing and TLS peer isolation in Nili; validated binary multipart and TLS recovery in Akis.  
+NEXT_TASK: Finish graceful shutdown and run the persistent CRUD example across a restart.  
+BASELINE_COMMIT: Nili `baa64023fc` and `aa370a8c53`; Akis `0d49dd061e` and `52c90e0ccf`, all on their local `main` branches. No push or release.  
+MODIFIED_FILES: For Nili, `std/http.nili`, `std/tls.nili`, `runtime/linux_net.nili` and HTTP/TLS/MCP regression tests. For Akis, `src/akis.nili`, `README.md` and HTTP/TLS/multipart tests.  
+TESTS_PASSED: Clean Linux x86-64 `make all`; `sh tests/std_http.sh build/nili`; `sh tests/std_tls.sh build/nili`; `python3 tests/http_request_limits.py build/nili`; `sh tests/tools.sh build/nili`; full Akis `make test` with that compiler; all four Akis examples built with `-O3`.  
+TESTS_FAILED: No outstanding failure in this checkpoint's build or tests.  
+TESTS_NOT_RUN: Full Nili regression in this checkpoint; native macOS/Windows; packaged release artifacts; sanitizers; VS Code; performance benchmarks.  
 BLOCKERS: Native Windows and macOS acceptance remains separate.  
-RESUME_COMMANDS: `git status --short`; `make all`; `sh tests/linux_net.sh build/nili`; `sh tests/net_resolve.sh build/nili`; `sh tests/std_net.sh build/nili`; `make test`.
+RESUME_COMMANDS: From Nili, `make all`; `python3 tests/http_request_limits.py build/nili`; `sh tests/std_tls.sh build/nili`; from Akis, `make test NILI=/absolute/path/to/nili/build/nili`.
+
+The earlier Linux integration baseline also passed the full Nili regression suite, including private fields, `using`, native sockets, offline release artifact verification, freestanding mode, bootstrap and multi-file LSP. See `TEST_MATRIX.md` for its coverage.
