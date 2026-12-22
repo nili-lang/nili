@@ -1,0 +1,29 @@
+import std.c;
+
+extern func capture_lock();
+extern func capture_unlock();
+extern func capture_worker(arg: *u8) -> *u8;
+extern func capture_observed() -> int;
+extern func nili_backend_hold(arg: *int);
+extern func nili_backend_read() -> int;
+
+func main() {
+    ikwid {
+        mut sent = 11;
+        capture_lock();
+        thread = c.nili_thread_start(ptr_from(uint(capture_worker)), ptr_from(uint(ptr_to(sent))));
+        if thread == 0 {
+            capture_unlock();
+            panic("could not start capture worker");
+        }
+        sent = 23;
+        capture_unlock();
+        c.nili_thread_join(thread);
+        print(capture_observed());
+
+        mut held = 1;
+        nili_backend_hold(ptr_to(held));
+        held = 37;
+        print(nili_backend_read());
+    }
+}

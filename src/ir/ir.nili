@@ -176,6 +176,87 @@ pub func new_module() -> Module {
     return Module { funcs: Vec.new(), globals: Vec.new(), asm_texts: Vec.new(), args: Vec.new(), texts: Vec.new() };
 }
 
+impl Module {
+    func operand_valid(&self, f: &Function, value: Operand) -> bool {
+        if value.kind == OperandKind.Temp {
+            return value.index >= 0 && value.index < f.temp_count;
+        }
+        if value.kind == OperandKind.Param {
+            return value.index >= 0 && value.index < len(f.params);
+        }
+        if value.kind == OperandKind.Str {
+            return value.text >= 0 && value.text < len(self.texts);
+        }
+        return true;
+    }
+
+    func instruction_error(&self, f: &Function, at: Instr) -> str {
+        if at.op == Op.Br || at.op == Op.Jmp {
+            n = len(f.blocks);
+            if at.then_block < 0 || at.then_block >= n ||
+               (at.op == Op.Br && (at.else_block < 0 || at.else_block >= n)) {
+                return "invalid branch target";
+            }
+        }
+        if at.op == Op.Load || at.op == Op.Store || at.op == Op.Addr {
+            mut slots = len(f.slots);
+            if at.slot.is_global {
+                slots = len(self.globals);
+            }
+            if at.slot.index < 0 || at.slot.index >= slots {
+                return "invalid slot reference";
+            }
+        }
+        if (at.op == Op.FuncAddr || (at.op == Op.Call && !at.is_builtin && at.target >= 0)) &&
+           (at.target < 0 || at.target >= len(self.funcs)) {
+            return "invalid function reference";
+        }
+        if !self.operand_valid(f, at.dst) || !self.operand_valid(f, at.a) ||
+           !self.operand_valid(f, at.b) || !self.operand_valid(f, at.c) {
+            return "invalid operand reference";
+        }
+        if at.args < 0 || at.arg_count < 0 || at.args > len(self.args) ||
+           at.arg_count > len(self.args) - at.args {
+            return "invalid argument span";
+        }
+        for j in at.args..at.args + at.arg_count {
+            if !self.operand_valid(f, self.args[j]) {
+                return "invalid argument reference";
+            }
+        }
+        return "";
+    }
+
+    // Structural checks before printing or translating the slot IR. LLVM still checks typed SSA.
+    func validate(&self) -> String {
+        for f in self.funcs {
+            if f.is_extern {
+                continue;
+            }
+            if len(f.blocks) == 0 {
+                return f"invalid IR in {f.name}: missing entry block";
+            }
+            for b in 0..len(f.blocks) {
+                n = len(f.blocks[b].instrs);
+                if n == 0 || !is_terminator(f.blocks[b].instrs[n - 1].op) {
+                    return f"invalid IR in {f.name}, block {b}: missing terminator";
+                }
+                for i in 0..n {
+                    at = f.blocks[b].instrs[i];
+                    if i < n - 1 && is_terminator(at.op) {
+                        return f"invalid IR in {f.name}, block {b}, instruction {i}: instruction after terminator";
+                    }
+                    problem = self.instruction_error(f, at);
+                    if problem != "" {
+                        return f"invalid IR in {f.name}, block {b}, instruction {i}: {problem}";
+                    }
+                }
+            }
+        }
+        return String.new();
+    }
+}
+
 func op_name(op: Op) -> str {
     match op {
         Op.Load => { return "load"; }

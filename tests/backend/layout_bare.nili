@@ -1,0 +1,6 @@
+struct Padded { marker: u8, value: int }
+struct Packed packed { marker: u8, value: int }
+
+ikwid func panic(message: str) {}
+extern mut abi_padded = Padded { marker: 1, value: 17 };
+extern mut abi_packed = Packed { marker: 2, value: 19 };
