@@ -757,7 +757,7 @@ starts with `_` is never called unused. The std modules get none.
 with line 0 for an error that is not at a place in a file, like a file that can't be read. The warnings have the
 same fields as the errors.
 
-`nili caps app.nili` says which of five things the program can reach from `main`: `files` (`read_file`,
+`nili caps app.nili` reports five capabilities reachable from `main` or startup: `files` (`read_file`,
 `write_file`), `network` (`std.http`), `programs` (`os.run`, `os.shell`), `environment` (`os.env`) and
 `unchecked`, an `ikwid` block or function, which can do anything C can. For each it
 shows one shortest chain of calls from `main` and where it happens, like
