@@ -40,8 +40,8 @@ to the main file. A package that needs another one has it listed in the program'
 ## Lexical structure
 
 A raw NUL byte is not permitted in source, even in a comment. Use `\0` to write it in a literal.
-The parser limits recursive syntax to 128 active nesting frames; nested expressions, types and statements share
-that budget. An expression tree may also have at most 128 nodes on any path, including left-associative
+The parser limits recursive syntax to 256 active nesting frames; nested expressions, types and statements share
+that budget. An expression tree may also have at most 256 nodes on any path, including left-associative
 operator or postfix chains. Value `match` arms count towards the nesting budget as an `if`/`else` chain.
 Exceeding either limit is a source error. A run of comments does not count as nesting.
 
@@ -466,7 +466,9 @@ own imports can use.
   - `fold(&v, start, step)`
 
   Each one takes a function that gets `&T`.
-- `std.text`: `join(&parts, sep)`, `repeat(text, n)`, `pad_left(text, width)` and `pad_right(text, width)`.
+- `std.text`: `join(&parts, sep)`, `repeat(text, n)`, `pad_left(text, width)` and `pad_right(text, width)`,
+  `lines(text)`, `from_bytes(&bytes) -> Result[String, String]`, `to_hex(&bytes)` and
+  `from_hex(text) -> Result[Vec[u8], String]`.
 - `std.math`, on `float`:
   - `PI`, `TAU`, `E`
   - `sqrt`, `cbrt`, `pow`, `exp`, `ln`, `log2`, `log10`
@@ -477,7 +479,9 @@ own imports can use.
 - `std.os`:
   - `eprint(text)`, a line on stderr
   - `exit(code)`, which ends the program at once and drops nothing
-  - `env(name) -> Option[String]`
+  - `env(name) -> Option[String]` and `env_or(name, fallback)`
+  - `remove_file(path) -> Result[bool, String]` and `temp_dir()`
+  - `path_join(base, part)`, `path_dir(path)`, `path_base(path)` and `path_ext(path)`
   - `shell(command) -> int`, the exit code of the command, run by the shell
   - `run(program, &args, input) -> Result[Output, String]` runs a program without a shell reading its arguments,
     with `input` on its stdin. `Output` has `code`, `out` and `err`. A program that is not there gives a

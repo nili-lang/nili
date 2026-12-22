@@ -3,7 +3,7 @@ import lexer.lexer;
 import lexer.token;
 import parser.ast;
 
-MAX_NESTING = 128;
+MAX_NESTING = 256;
 
 // where parsing stopped and why
 pub struct Fail {
