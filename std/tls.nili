@@ -21,6 +21,7 @@ extern func SSL_write(ssl: *u8, buf: *u8, num: i32) -> i32;
 extern func SSL_shutdown(ssl: *u8) -> i32;
 extern func SSL_get_error(ssl: *u8, ret: i32) -> i32;
 extern func ERR_get_error() -> uint;
+extern func ERR_clear_error();
 extern func ERR_error_string_n(err: uint, buf: *u8, len: uint);
 
 extern func nili_net_resolve(host: *u8, port: u16, family: i32, kind: i32, passive: i32, out: *uint) -> i32;
@@ -34,6 +35,7 @@ extern func nili_net_local(fd: i32, address: *u8, size: *u32) -> i32;
 extern func nili_net_connect(fd: i32, address: *u8, size: u32, timeout: i32) -> i32;
 extern func nili_net_accept(fd: i32, address: *u8, size: *u32, timeout: i32) -> i32;
 extern func nili_net_poll(fd: i32, want_write: i32, timeout: i32) -> i32;
+extern func nili_net_monotonic_ms() -> int;
 extern func nili_net_close(fd: i32) -> i32;
 extern func gai_strerror(status: i32) -> *u8;
 extern func strerror(code: i32) -> *u8;
@@ -363,6 +365,8 @@ pub func connect_with_ca(host: str, port: u16, ca_file: str, timeout_ms: i32) ->
     return connect_internal(host, port, ca_file, false, timeout_ms);
 }
 
+pub enum AcceptError { Listener(String), Peer(String) }
+
 pub struct TlsListener {
     private fd: i32,
     private ctx: *u8,
@@ -376,45 +380,77 @@ impl TlsListener {
     }
 
     func accept_timeout(&self, timeout_ms: i32) -> Result[TlsStream, String] {
+        match self.accept_with_deadlines(timeout_ms, timeout_ms) {
+            Ok(conn) => { return Ok(conn); }
+            Err(error) => {
+                match error {
+                    AcceptError.Listener(message) => { return Err(message); }
+                    AcceptError.Peer(message) => { return Err(message); }
+                }
+            }
+        }
+    }
+
+    // The accept deadline is for the listening socket. The handshake deadline
+    // starts only once a peer connects and is not renewed by partial progress.
+    func accept_with_deadlines(&self, accept_ms: i32, handshake_ms: i32) -> Result[TlsStream, AcceptError] {
         ikwid {
             mut peer_buf: [u8; 128] = [0; 128];
             mut peer_size: u32 = MAX_SOCKADDR;
-            client_fd = nili_net_accept(self.fd, ptr_to(peer_buf[0]), ptr_to(peer_size), timeout_ms);
+            client_fd = nili_net_accept(self.fd, ptr_to(peer_buf[0]), ptr_to(peer_size), accept_ms);
             if client_fd < 0 {
-                return Err(errno_message("tls accept", int(client_fd)));
+                return Err(AcceptError.Listener(errno_message("tls accept", int(client_fd))));
             }
+            mut deadline = 0;
+            if handshake_ms > 0 {
+                now = nili_net_monotonic_ms();
+                if now < 0 {
+                    nili_net_close(client_fd);
+                    return Err(AcceptError.Listener(String.from("tls accept: cannot read monotonic clock")));
+                }
+                deadline = now + int(handshake_ms);
+            }
+            ERR_clear_error();
             ssl = SSL_new(self.ctx);
             if is_null(ssl) {
                 nili_net_close(client_fd);
-                return Err(ssl_error("tls accept"));
+                return Err(AcceptError.Listener(ssl_error("tls accept")));
             }
             if SSL_set_fd(ssl, client_fd) != 1 {
                 SSL_free(ssl);
                 nili_net_close(client_fd);
-                return Err(ssl_error("tls accept"));
+                return Err(AcceptError.Listener(ssl_error("tls accept")));
             }
+            mut failure = String.new();
             while true {
+                mut remaining = handshake_ms;
+                if deadline > 0 {
+                    now = nili_net_monotonic_ms();
+                    if now < 0 || now >= deadline {
+                        failure = String.from("tls accept: handshake timed out");
+                        break;
+                    }
+                    remaining = i32(deadline - now);
+                }
+                ERR_clear_error();
                 ret = SSL_accept(ssl);
                 if ret == 1 {
                     return Ok(TlsStream { fd: client_fd, ctx: ptr_from(0), ssl: ssl, peer_host: self.host.clone() });
                 }
-                match wait_ssl(client_fd, ssl, ret, timeout_ms, "tls accept") {
+                match wait_ssl(client_fd, ssl, ret, remaining, "tls accept") {
                     Ok(retry) => {
                         if !retry {
-                            SSL_free(ssl);
-                            nili_net_close(client_fd);
-                            return Err(String.from("tls accept: peer closed during handshake"));
+                            failure = String.from("tls accept: peer closed during handshake");
+                            break;
                         }
                     }
-                    Err(err) => {
-                        SSL_free(ssl);
-                        nili_net_close(client_fd);
-                        return Err(err);
-                    }
+                    Err(err) => { failure = err; break; }
                 }
             }
+            SSL_free(ssl);
+            nili_net_close(client_fd);
+            return Err(AcceptError.Peer(failure));
         }
-        return Err(String.from("tls accept: handshake did not complete"));
     }
 
     func close(self) {

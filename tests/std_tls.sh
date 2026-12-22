@@ -26,7 +26,22 @@ func main() {
     port_file = arg(3);
     using listener = tls.listen("127.0.0.1", u16(0), cert, key).unwrap() {
         write_file(port_file, f"{listener.local_port()}").unwrap();
-        // Serve two connections: first succeeds, second tests hostname mismatch.
+        // A connected but idle peer must time out independently of the accept wait.
+        match listener.accept_with_deadlines(i32(4000), i32(150)) {
+            Ok(conn) => {
+                conn.close();
+                panic("idle peer unexpectedly negotiated TLS");
+            }
+            Err(ex) => {
+                match ex {
+                    tls.AcceptError.Peer(message) => {
+                        if !message.contains("timed out") { panic(message); }
+                    }
+                    tls.AcceptError.Listener(message) => { panic(message); }
+                }
+            }
+        }
+        // Serve a verified connection, then reject an untrusted CA.
         for _ in 0..2 {
             match listener.accept_timeout(i32(5000)) {
                 Ok(conn) => {
@@ -96,8 +111,16 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     sleep 0.05
 done
 port=$(cat "$tmp/port")
+python3 - "$port" <<'PY'
+import socket
+import sys
+
+with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=2) as idle:
+    assert idle.recv(1) == b"", "idle TLS connection was not closed"
+print("std.tls handshake deadline and peer error isolation passed")
+PY
 timeout -k 1s 10s "$tmp/client" "$port" "$tmp/cert.pem" "$tmp/bad_cert.pem"
-wait "$spid" || true
+wait "$spid"
 
 # Capability denial checks.
 cat > "$tmp/cap_conn.nili" <<'EOF'
