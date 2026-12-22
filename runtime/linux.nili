@@ -3,6 +3,7 @@ extern func pthread_create(thread: *u64, attr: *u8, entry: *u8, arg: *u8) -> i32
 extern func pthread_join(thread: u64, result: *u8) -> i32;
 extern func pthread_attr_init(attr: *u8) -> i32;
 extern func pthread_attr_setstacksize(attr: *u8, size: uint) -> i32;
+extern func pthread_attr_destroy(attr: *u8) -> i32;
 extern func pthread_mutex_lock(mutex: *u8) -> i32;
 extern func pthread_mutex_unlock(mutex: *u8) -> i32;
 extern func sysconf(name: i32) -> i64;
@@ -79,10 +80,16 @@ ikwid func unbuffer(file: *u8) {
 ikwid func thread_start(entry: *u8, arg: *u8) -> u64 {
     // pthread_attr_t is 56 bytes on linux, 64 on macos
     mut attr: [u64; 8] = [0; 8];
-    pthread_attr_init(ptr_from(uint(ptr_to(attr[0]))));
-    pthread_attr_setstacksize(ptr_from(uint(ptr_to(attr[0]))), 8388608);
+    address: *u8 = ptr_from(uint(ptr_to(attr[0])));
+    if pthread_attr_init(address) != 0 {
+        return 0;
+    }
+    defer pthread_attr_destroy(address);
+    if pthread_attr_setstacksize(address, 8388608) != 0 {
+        return 0;
+    }
     mut thread: u64 = 0;
-    if pthread_create(ptr_to(thread), ptr_from(uint(ptr_to(attr[0]))), entry, arg) != 0 {
+    if pthread_create(ptr_to(thread), address, entry, arg) != 0 {
         return 0;
     }
     return thread;
