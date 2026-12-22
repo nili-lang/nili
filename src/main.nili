@@ -978,7 +978,10 @@ func serve() -> int {
                         edits.push("}]");
                     }
                 }
-                Err(e) => {}
+                Err(e) => {
+                    lsp.reply_error(&id, -32803, &e);
+                    continue;
+                }
             }
             lsp.reply(&id, &edits);
         } else if (method == "textDocument/hover" || method == "textDocument/definition") && at >= 0 {

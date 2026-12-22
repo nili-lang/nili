@@ -17,6 +17,7 @@ Verified environment: Linux x86-64, LLVM/LLD `23.1.7`, Nili `0.5.0`; base `9528b
 | Compile-fail diagnostics | `sh tests/errors.sh build/nili` | PASS; error goldens, closure/defer cases, malformed generic trait signatures and swapped rigid parameters, loop back edges and move joins. |
 | Tool protocols/CLI | `sh tests/tools.sh build/nili` | PASS; JSON, local MCP transcript, package and capability checks. |
 | Startup capability reporting | `sh tests/caps_startup.sh build/nili` | PASS; imported and main initializers, top-level-only programs, retained generic-instance effects, omission of an unused function and no report on semantic failure. |
+| Formatter refusal across interfaces | `sh tests/fmt.sh build/nili`; `python3 tests/lsp.py build/nili` | PASS; raw NUL and truncated interpolation report matching positions in CLI/`--check`, LSP and MCP; no edits or byte changes. |
 | Local mutation fuzz | `sh tests/fuzz.sh build/nili` | PASS; 200 seed-1 mutations. No claim about grammar fuzzing or sanitizer coverage. |
 | Documentation | `sh tests/book.sh build/nili` | PASS after fix; standalone `nili` blocks, with output when specified. |
 | Freestanding and FFI harness | `make test` `freestanding.sh` recipe | PASS; x86-64/AArch64/RISC-V ELF inspected; host C harnesses ran on Linux, including nine empty-heap/oversized-capacity cases reaching `panic: out of memory`. Cross-target execution not implied. |
