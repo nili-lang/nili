@@ -20,7 +20,8 @@ Verified environment: Linux x86-64, LLVM/LLD `23.1.7`, Nili `0.5.0`; base `9528b
 | Formatter refusal across interfaces | `sh tests/fmt.sh build/nili`; `python3 tests/lsp.py build/nili` | PASS; raw NUL and truncated interpolation report matching positions in CLI/`--check`, LSP and MCP; no edits or byte changes. |
 | Benchmark runner | `python3 bench/test_run.py`; `RUNS=7 python3 bench/run.py --fib-n 25 fib` | PASS on Linux; real nonzero exit and stdout mismatch rejected, equivalent scaled programs matched. Metrics and limits in BENCHMARKS.md. |
 | CLI dispatch and test discovery | `sh tests/cli_dispatch.sh build/nili` | PASS on Linux; child argv forwards linker/build-looking tokens, invalid build options and missing operands reject, and AST test discovery preserves a callable `main` and source diagnostics. |
-| Local mutation fuzz | `sh tests/fuzz.sh build/nili` | PASS; 200 seed-1 mutations. No claim about grammar fuzzing or sanitizer coverage. |
+| Local mutation fuzz | `sh tests/fuzz.sh build/nili` | PASS; 200 seed-1 mutations. |
+| Generated grammar and native parity | `python3 tests/grammar.py build/nili`; `python3 tests/grammar.py build/nili --seed 23 --rounds 4` | PASS; ten generated programs and their truncated variants, formatter idempotence, independent expected output at O0/O3, replay, fixture retention, and real watchdog timeout. Not sanitizer coverage. |
 | Documentation | `sh tests/book.sh build/nili` | PASS after fix; standalone `nili` blocks, with output when specified. |
 | Freestanding and FFI harness | `make test` `freestanding.sh` recipe | PASS; x86-64/AArch64/RISC-V ELF inspected; host C harnesses ran on Linux, including nine empty-heap/oversized-capacity cases reaching `panic: out of memory`. Cross-target execution not implied. |
 | Replay argument limits | `sh tests/tools.sh build/nili` | PASS; recorded arguments replay normally; negative and out-of-range argument counts reject without trying to allocate. |
