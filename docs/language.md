@@ -792,7 +792,8 @@ new one. It replaces the file, so notes of your own belong in `AGENTS.md`.
 
 `nili fmt` puts each line inside braces at four spaces a brace and one space between tokens where it reads
 well, like `x = a + -b;` and `f(a, b)`. It keeps the line breaks, comments, one blank line of a run, and how
-continuation lines line up. If the result would read as different tokens, it leaves the file alone and says so.
+continuation lines line up. If a token cannot be read, or the layout would change the tokens or comments, it
+leaves the file alone. CLI, LSP and MCP formatting report the failure; the editor receives no edits.
 
 `nili lsp` speaks the language server protocol, so an editor shows the errors and warnings as you type, the type or signature
 of a name on hover, jumps to where a name is declared, and formats the file. Point the editor's LSP client at
