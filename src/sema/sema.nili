@@ -3866,7 +3866,8 @@ impl Sema {
                 for k in 0..len(self.lambdas[l].syms) {
                     sym = self.lambdas[l].syms[k];
                     mut kind = USE_SHARED;
-                    if self.symbols[sym].is_mutable {
+                    t = self.symbols[sym].ty;
+                    if self.symbols[sym].is_mutable || (self.kind(t) == type.Kind.Ref && self.types.infos[self.at(t)].mutable) {
                         kind = USE_MUT;
                     }
                     uses.push(Use { root: sym, kind: kind, at: args[i] });

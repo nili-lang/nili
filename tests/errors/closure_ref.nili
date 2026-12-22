@@ -1,0 +1,15 @@
+func with(s: &String, f: &func(&String)) {
+    f(s);
+}
+
+func change(v: &mut Vec[String]) {
+    with(&v[0], func(s: &String) {
+        v.clear();
+        print(s);
+    });
+}
+
+func main() {
+    mut v = Vec.from([String.from("a")]);
+    change(&mut v);
+}

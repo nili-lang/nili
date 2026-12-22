@@ -1,0 +1,5 @@
+tests/errors/closure_ref.nili:6:17: error: cannot borrow 'v' as mutable while it is also borrowed
+ 6 |     with(&v[0], func(s: &String) {
+   |                 ^
+   = help: one call can change 'v' or look at it, not both, copy what it reads into a variable first
+exit 1
