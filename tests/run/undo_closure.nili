@@ -1,0 +1,26 @@
+// a reference that is only read in a closure is still put back
+func twice(f: &func()) {
+    f();
+    f();
+}
+
+func tried(rows: &mut Vec[Vec[String]], n: &mut int) -> Result[int, int] {
+    undo {
+        twice(func() {
+            print(rows, n);
+            rows.push(Vec.new());
+            *n += 1;
+        });
+        if len(rows) > 2 {
+            return Err(len(rows));
+        }
+    }
+    return Ok(0);
+}
+
+func main() {
+    mut rows = Vec.from([Vec.from([String.from("old")])]);
+    mut n = 5;
+    print(tried(&mut rows, &mut n));
+    print(rows, n);
+}

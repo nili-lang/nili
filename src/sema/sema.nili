@@ -7008,7 +7008,10 @@ impl Sema {
         is_ref = self.kind(self.symbols[sym].ty) == type.Kind.Ref;
         if place == root && is_ref {
             t = self.elem(self.symbols[sym].ty);
-            place = self.add_expr(ast.Expr.Deref(root), self.tree.expr_at[root]);
+            // reading p can still turn the node into *p, so the place gets one of its own
+            own = self.add_expr(self.tree.exprs[root], self.tree.expr_at[root]);
+            self.notes[own] = self.notes[root];
+            place = self.add_expr(ast.Expr.Deref(own), self.tree.expr_at[root]);
             self.notes[place].ty = t;
         }
 
