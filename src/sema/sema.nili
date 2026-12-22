@@ -7006,6 +7006,10 @@ impl Sema {
         if root >= 0 && len(self.lambda_stack) > 0 {
             self.lambda_changes(scope, root, target);
         }
+        // a &mut handed on as it is changes what a loop around it goes over, like &mut v does
+        if root >= 0 && !self.not_looped(self.lookup_ident(scope, root), self.ident_tok(root)) {
+            return false;
+        }
         if root < 0 || (len(self.undo_stack) == 0 && len(self.reach_stack) == 0 && len(self.body_loans) == 0) {
             return true;
         }

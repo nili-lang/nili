@@ -1,0 +1,13 @@
+tests/errors/loop_ref.nili:9:14: error: cannot change or move 'v' while a for loop goes over its items
+ 9 |         wipe(v);
+   |              ^
+   = help: the loop lends each item, note what to change and do it after the loop
+tests/errors/loop_ref.nili:16:18: error: cannot change or move 'p' while a for loop goes over its items
+ 16 |         wipe_all(p);
+    |                  ^
+    = help: the loop lends each item, note what to change and do it after the loop
+tests/errors/loop_ref.nili:23:27: error: cannot change or move 'v' while a for loop goes over its items
+ 23 |         run(func() { wipe(v); });
+    |                           ^
+    = help: the loop lends each item, note what to change and do it after the loop
+exit 1

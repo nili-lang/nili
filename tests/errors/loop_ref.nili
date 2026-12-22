@@ -1,0 +1,33 @@
+struct P { v: Vec[String] }
+
+func wipe(v: &mut Vec[String]) { *v = Vec.new(); }
+func wipe_all(p: &mut P) { p.v = Vec.new(); }
+func run(f: &func()) { f(); }
+
+func handed_on(v: &mut Vec[String]) {
+    for x in v {
+        wipe(v);
+        print(x);
+    }
+}
+
+func whole(p: &mut P) {
+    for x in p.v {
+        wipe_all(p);
+        print(x);
+    }
+}
+
+func in_a_closure(v: &mut Vec[String]) {
+    for x in v {
+        run(func() { wipe(v); });
+        print(x);
+    }
+}
+
+func main() {
+    mut p = P { v: Vec.from([String.from("a"), String.from("b")]) };
+    handed_on(&mut p.v);
+    whole(&mut p);
+    in_a_closure(&mut p.v);
+}
