@@ -282,8 +282,9 @@ From loosest to tightest:
   values are equal when they are the same variant with equal values. A `Map` is compared by hand.
 - **Text.** `String` and `str` compare with each other in any mix, `<` and `>` included.
 - **Indexes.** An index is an `int` or a `uint`.
-- **Slices.** `a[i..j]`, `a[..j]` and `a[i..]` slice an array or a slice. A slice can't be made inside a `Box`
-  or a `Vec`, because they can move.
+- **Slices.** `a[i..j]`, `a[..j]` and `a[i..]` slice an array or a slice. A slice is lent like a
+  reference: it goes straight into a call or a `for`, and can't be kept in a variable or a struct or returned. It
+  can't be made inside a `Box`, a `Vec` or a `Map`, because what they hold can move.
 - **`x?`.** Gives the value inside a `Some` or an `Ok`. On `None` or `Err` it returns that from the current
   function, which has to return the same kind of `Option`, or a `Result` with the same error type.
 
@@ -367,6 +368,7 @@ These are the rules from [why.md](why.md) in short:
   `Vec` or an `Option`.
 - `&` and `&mut` also lend a value made right there, like `total(&Vec.from([1, 2]))`. It lives until the
   statement ends, so what `&mut` changes in it is gone after that.
+- A slice `a[i..j]` follows the same rule, it can't outlive the array it looks at.
 - In one call, a variable can be lent as `&mut` once, or as `&` any number of times, but not both.
 - While a part of an expression is still looked at, the parts after it can't free it: `print(v[0], clear(&mut v))` is
   an error, and so is `v[0].push(grow(&mut v))`. Work the second part out first and keep it in a variable.
