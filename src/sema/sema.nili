@@ -48,8 +48,8 @@ pub struct Symbol {
     moved: bool,
     // a bit per field of a struct variable that was moved out, the rest of it can still be used
     moved_parts: int,
-    // a defer reads it when the block ends, so it cannot be moved away before that
-    deferred: bool,
+    // the outermost still-relevant scope with a defer that uses this symbol, or -1
+    defer_scope: int,
     is_global: bool,
     // extern mut x, which c or assembly may change at any time, so using it needs ikwid
     is_extern: bool,
@@ -100,7 +100,7 @@ func symbol(name: int, ty: int) -> Symbol {
         is_to_string: false,
         moved: false,
         moved_parts: 0,
-        deferred: false,
+        defer_scope: -1,
         is_global: false,
         is_extern: false,
         is_type: false,
@@ -375,6 +375,7 @@ pub struct Sema {
     loop_depth: int,
     // inside a defer the loops outside it do not count, and nothing may leave or move
     defer_depth: int,
+    defers: Vec[DeferFrame],
     // inside ikwid { } or an ikwid func, where extern calls and raw memory are allowed
     ikwid_depth: int,
     // an ikwid panic may return, then code after a panic call is not dead
@@ -431,6 +432,11 @@ pub struct Sema {
     thread_jobs: Vec[ThreadJob],
 }
 
+struct DeferFrame {
+    scope: int,
+    first_local: int,
+}
+
 // what a statement that fails part way may leave changed, put back before the next one is checked
 struct Depths {
     in_anonymous: bool,
@@ -463,6 +469,7 @@ pub func new(tree: ast.Tree) -> Sema {
         in_anonymous: false,
         loop_depth: 0,
         defer_depth: 0,
+        defers: Vec.new(),
         ikwid_depth: 0,
         panic_overridden: false,
         symbols: Vec.new(),
@@ -854,7 +861,9 @@ impl Sema {
         best.push(3);
         a = self.at(t);
         for i in 0..len(self.types.infos[a].field_names) {
-            self.consider(name, self.types.infos[a].field_names[i], &mut best, i);
+            if self.field_accessible(t, i) {
+                self.consider(name, self.types.infos[a].field_names[i], &mut best, i);
+            }
         }
         if best[0] < 0 {
             return false;
@@ -1026,6 +1035,34 @@ impl Sema {
 
     func module_scope(&self, m: int) -> int {
         return m + 1;
+    }
+
+    func within_scope(&self, scope: int, ancestor: int) -> bool {
+        // A scope always has a larger ID than its parent.
+        mut at = scope;
+        while at > ancestor {
+            at = self.scopes[at].parent;
+        }
+        return at == ancestor;
+    }
+
+    func pin_until_exit(mut self, sym: int, scope: int) {
+        previous = self.symbols[sym].defer_scope;
+        if previous < 0 || !self.within_scope(scope, previous) {
+            self.symbols[sym].defer_scope = scope;
+        }
+    }
+
+    func pin_defer_use(mut self, sym: int) {
+        // A use in a nested defer is also a use by its enclosing defer if the binding
+        // was already visible there. Its lifetime then starts at the outer registration.
+        for i in len(self.defers) - self.defer_depth..len(self.defers) {
+            frame = self.defers[i];
+            if sym < frame.first_local {
+                self.pin_until_exit(sym, frame.scope);
+                return;
+            }
+        }
     }
 
     func scope_find(&self, scope: int, name: int) -> int {
@@ -2065,6 +2102,10 @@ impl Sema {
             ast.Stmt.Defer(body) => {
                 copy = ast.Stmt.Defer(self.clone_stmt(body));
             }
+            ast.Stmt.Using(name, type_at, value, body) => {
+                v = self.clone_expr(value);
+                copy = ast.Stmt.Using(name, type_at, v, self.clone_stmt(body));
+            }
             ast.Stmt.Ikwid(body) => {
                 copy = ast.Stmt.Ikwid(self.clone_stmt(body));
             }
@@ -2659,9 +2700,9 @@ impl Sema {
         }
         // what a func value in a defer uses has to be there when the defer runs
         if defers > 0 {
-            for i in 0..len(self.lambdas[index].syms) {
-                self.symbols[self.lambdas[index].syms[i]].deferred = true;
-                self.symbols[self.lambdas[index].syms[i]].in_defer = true;
+            for captured in self.lambdas[index].syms {
+                self.pin_defer_use(captured);
+                self.symbols[captured].in_defer = true;
             }
         }
         // one that uses what is around it with nothing to say what is wanted, like a generic parameter not
@@ -3691,14 +3732,19 @@ impl Sema {
             method = -1;
         }
         // b.on_click(x) calls what a field of a function type holds, when no method has that name
-        if method < 0 && !is_static && k == type.Kind.Struct && self.find_field(owner, name) >= 0 &&
-           self.kind(self.types.field_type(owner, self.find_field(owner, name))) == type.Kind.Func {
-            self.notes[callee].ty = self.types.field_type(owner, self.find_field(owner, name));
-            args = self.call_args(call);
-            if self.check_indirect_call(scope, call, callee, &args) {
-                return DONE;
+        if method < 0 && !is_static && k == type.Kind.Struct {
+            field = self.find_field(owner, name);
+            if field >= 0 && self.kind(self.types.field_type(owner, field)) == type.Kind.Func {
+                if !self.check_field_access(owner, field, name) {
+                    return FAIL;
+                }
+                self.notes[callee].ty = self.types.field_type(owner, field);
+                args = self.call_args(call);
+                if self.check_indirect_call(scope, call, callee, &args) {
+                    return DONE;
+                }
+                return FAIL;
             }
-            return FAIL;
         }
         if method < 0 {
             self.fail_tok(name, f2("no method '", self.text(name), "' in ", self.tname(owner), ""));
@@ -4969,6 +5015,50 @@ impl Sema {
         return -1;
     }
 
+    func field_is_private(&self, t: int, index: int) -> bool {
+        decl = self.types.infos[self.at(t)].private_decl;
+        if decl >= 0 {
+            match self.tree.stmts[decl] {
+                ast.Stmt.Struct(is_pub, name, tp, tp_count, start, count, is_packed) => {
+                    return self.tree.struct_fields[start + index].is_private;
+                }
+                _ => {}
+            }
+        }
+        return false;
+    }
+
+    func field_accessible(&self, t: int, index: int) -> bool {
+        decl = self.types.infos[self.at(t)].private_decl;
+        return decl < 0 || self.stmt_module[decl] == self.module || !self.field_is_private(t, index);
+    }
+
+    func check_field_access(mut self, t: int, index: int, name: int) -> bool {
+        if self.field_accessible(t, index) {
+            return true;
+        }
+        return self.fail_tok(name, f1("field '", self.text(name), "' is private to its module"));
+    }
+
+    // All literals give every field, so construction must happen in the module that owns private fields.
+    func check_struct_construction(mut self, decl: int, name: int) -> bool {
+        if decl < 0 || self.stmt_module[decl] == self.module {
+            return true;
+        }
+        match self.tree.stmts[decl] {
+            ast.Stmt.Struct(is_pub, label, tp, tp_count, start, count, is_packed) => {
+                for i in 0..count {
+                    if self.tree.struct_fields[start + i].is_private {
+                        self.fail_tok(name, f1("cannot construct ", self.text(name), " outside its module"));
+                        return self.help(String.from("it has private fields, use a constructor from the defining module"));
+                    }
+                }
+            }
+            _ => {}
+        }
+        return true;
+    }
+
     // Pair { a: 1, b: "x" } finds its types in the field values unless the expected type already says
     func generic_literal_type(mut self, scope: int, e: int, sym: int, start: int, count: int) -> int {
         origin = self.symbols[sym].generic;
@@ -4988,8 +5078,10 @@ impl Sema {
             values.push(self.list(start + 2 * i + 1));
             mut pattern = -1;
             for f in 0..field_count {
-                if self.same(self.list(fields + 2 * f), field) {
-                    pattern = self.list(fields + 2 * f + 1);
+                decl = self.tree.struct_fields[fields + f];
+                if self.same(decl.name, field) {
+                    pattern = decl.ty;
+                    break;
                 }
             }
             if pattern < 0 {
@@ -5022,6 +5114,9 @@ impl Sema {
         mut t = self.symbols[sym].ty;
         mut prechecked = false;
         if is_template {
+            if !self.check_struct_construction(self.symbols[sym].generic, name) {
+                return false;
+            }
             if self.origin_of(expected) >= 0 && self.origin_of(expected) == self.symbols[sym].generic {
                 t = expected;
             } else {
@@ -5031,6 +5126,8 @@ impl Sema {
                     return false;
                 }
             }
+        } else if !self.check_struct_construction(self.types.infos[self.at(t)].private_decl, name) {
+            return false;
         }
 
         mut indexes: Vec[int] = Vec.new();
@@ -5139,6 +5236,9 @@ impl Sema {
             self.fail_tok(name, f2("no field '", self.text(name), "' in ", self.tname(t), ""));
             return self.suggest_field(t, name);
         }
+        if !self.check_field_access(t, index, name) {
+            return false;
+        }
         if through && self.types.infos[self.at(t)].is_packed {
             self.fail_tok(name, f1("fields of packed struct ", self.tname(t), " cannot be reached through a pointer"));
             return self.help(String.from("read or write the whole struct, its fields may sit on any byte"));
@@ -5210,7 +5310,7 @@ impl Sema {
             return false;
         }
         if self.defer_depth > 0 {
-            self.symbols[sym].deferred = true;
+            self.pin_defer_use(sym);
         }
         self.notes[e].ty = self.symbols[sym].ty;
         // a &func from the caller may change globals a loop or a match here lends
@@ -5371,10 +5471,11 @@ impl Sema {
             self.fail_tok(name, f1("cannot move out of '", self.text(name), "', it belongs to the caller"));
             return self.help(String.from("mut self only lends the value, a method that takes self can move it"));
         }
-        if self.defer_depth > 0 {
+        if self.defer_depth > 0 && sym < self.defers[len(self.defers) - 1].first_local {
             return self.fail_tok(name, f1("cannot move '", self.text(name), "' inside a defer"));
         }
-        if self.symbols[sym].deferred {
+        deferred = self.symbols[sym].defer_scope;
+        if deferred >= 0 && self.within_scope(scope, deferred) {
             return self.fail_tok(name, f1("cannot move '", self.text(name), "', a defer still uses it"));
         }
         self.symbols[sym].moved = true;
@@ -5821,7 +5922,7 @@ impl Sema {
     }
 
     func check_var_decl(mut self, scope: int, s: int, is_pub: bool, is_mut: bool, name: int, type_at: int,
-                        value: int) -> bool {
+                        value: int, fresh: bool) -> bool {
         // extern mut name: T; is defined outside the program, there is no value to check
         if value < 0 {
             t = self.resolve_type(scope, type_at);
@@ -5843,9 +5944,9 @@ impl Sema {
             self.symbols[added].is_pub = is_pub;
             return true;
         }
-        // plain `x = ...` on a visible name is an assignment, a lent loop variable is always new
+        // plain `x = ...` on a visible name is an assignment, loop and using bindings are always new
         lends = self.notes[value].lends;
-        if !lends && !is_mut && type_at < 0 {
+        if !fresh && !lends && !is_mut && type_at < 0 {
             mut existing = self.lookup(scope, name);
             // a function cannot be assigned anyway, so `size = 0` makes a variable that hides one, a builtin or not
             if existing >= 0 && self.symbols[existing].ty == type.FUNC {
@@ -6651,18 +6752,67 @@ impl Sema {
         return true;
     }
 
-    // the body is checked where it is written, it only runs later
+    // a defer has its own scope and runs later: its assignments do not restore moved values now
     func check_defer(mut self, scope: int, s: int, body: int, current: int) -> bool {
         if current == type.UNKNOWN {
             return self.fail_stmt(s, String.from("defer outside function"));
         }
+        moves = self.save_moves(scope);
         loops = self.loop_depth;
         self.loop_depth = 0;
         self.defer_depth += 1;
-        ok = self.check_stmt(scope, body, current);
+        self.defers.push(DeferFrame { scope: scope, first_local: len(self.symbols) });
+        block = self.new_scope(scope);
+        ok = self.check_stmt(block, body, current);
+        self.defers.pop();
         self.defer_depth -= 1;
         self.loop_depth = loops;
+        self.restore_moves(&moves);
         return ok;
+    }
+
+    // using lowers to { name = value; defer name.close(); body }. The generated call alone can take the binding.
+    func check_using(mut self, scope: int, s: int, name: int, type_at: int, value: int, body: int, current: int) -> bool {
+        block = self.new_scope(scope);
+        module = self.stmt_module[s];
+        at = self.tree.stmt_at[s];
+        binding = self.add_stmt(ast.Stmt.Var(false, false, name, type_at, value, -1), name, module);
+        if !self.check_var_decl(block, binding, false, false, name, type_at, value, true) {
+            return false;
+        }
+        t = self.stmt_ty[binding];
+        if !self.types.owned(t) || (self.kind(t) != type.Kind.Struct && self.kind(t) != type.Kind.Enum) {
+            return self.fail_tok(name, String.from("using needs an owned struct or enum"));
+        }
+        close = self.add_tok(token.Kind.Identifier, "close", self.tok_line(at), self.tok_column(at));
+        sym = self.find_method_for(t, close);
+        if self.had_error {
+            return false;
+        }
+        if sym < 0 || !self.symbols[sym].has_self || self.symbols[sym].self_ref || self.symbols[sym].self_mutable ||
+           self.symbols[sym].generic >= 0 || self.symbols[sym].param_count != 0 || self.symbols[sym].return_type != type.VOID {
+            self.fail_tok(name, f1("using needs func close(self) without a return value on ", self.tname(t), ""));
+            return self.help(String.from("the method must take ownership and have no other parameters"));
+        }
+
+        recv = self.add_expr(ast.Expr.Ident(name), name);
+        callee = self.add_expr(ast.Expr.Field(recv, close), close);
+        call = self.add_expr(ast.Expr.Call(callee, 0, 0), close);
+        // This member call is generated for a local, not a module-qualified name.
+        if !self.check_call(block, call, type.UNKNOWN) {
+            return false;
+        }
+        resource = self.notes[recv].sym;
+        self.symbols[resource].moved = false;
+        self.pin_until_exit(resource, block);
+        if !self.check_stmt(block, body, current) {
+            return false;
+        }
+        cleanup = self.add_stmt(ast.Stmt.Expr(call), at, module);
+        scheduled = self.add_stmt(ast.Stmt.Defer(cleanup), at, module);
+        parts = Vec.from([binding, scheduled, body]);
+        self.tree.stmts[s] = ast.Stmt.Block(self.add_list(&parts), len(parts));
+        return true;
     }
 
     // undo { }: the block has to have a way to fail, what it changes is noted down on the way
@@ -7381,7 +7531,7 @@ impl Sema {
                 if align_tok >= 0 && !self.check_align(align_tok) {
                     return false;
                 }
-                return self.check_var_decl(scope, s, is_pub, is_mut, name, type_at, value);
+                return self.check_var_decl(scope, s, is_pub, is_mut, name, type_at, value, false);
             }
             ast.Stmt.Import(start, count) => {
                 return true;
@@ -7472,6 +7622,9 @@ impl Sema {
             }
             ast.Stmt.Defer(body) => {
                 return self.check_defer(scope, s, body, current);
+            }
+            ast.Stmt.Using(name, type_at, value, body) => {
+                return self.check_using(scope, s, name, type_at, value, body, current);
             }
             ast.Stmt.Ikwid(body) => {
                 self.uses_cap(4, String.from("ikwid"), -1, self.tree.stmt_at[s]);
@@ -7633,8 +7786,9 @@ impl Sema {
         mut names: Vec[String] = Vec.new();
         mut types: Vec[int] = Vec.new();
         for i in 0..count {
-            name = self.list(start + 2 * i);
-            ft = self.resolve_type(scope, self.list(start + 2 * i + 1));
+            field = self.tree.struct_fields[start + i];
+            name = field.name;
+            ft = self.resolve_type(scope, field.ty);
             if ft == FAIL {
                 return false;
             }
@@ -7643,9 +7797,12 @@ impl Sema {
                                               self.tname(ft), ""));
             }
             for j in 0..i {
-                if self.same(self.list(start + 2 * j), name) {
+                if self.same(self.tree.struct_fields[start + j].name, name) {
                     return self.fail_tok(name, f1("field '", self.text(name), "' is already declared"));
                 }
+            }
+            if field.is_private {
+                self.types.infos[self.at(t)].private_decl = s;
             }
             names.push(self.text(name));
             types.push(ft);
@@ -8371,8 +8528,16 @@ impl Sema {
         seen.push(t);
         mut ok = true;
         if k == type.Kind.Struct || k == type.Kind.Enum {
-            for ft in self.types.infos[self.at(t)].field_types.clone() {
-                ok = ok && self.showable(ft, e, seen);
+            a = self.at(t);
+            for i in 0..len(self.types.infos[a].field_types) {
+                if k == type.Kind.Struct && self.field_is_private(t, i) {
+                    continue;
+                }
+                field = self.types.infos[a].field_types[i];
+                if !self.showable(field, e, seen) {
+                    ok = false;
+                    break;
+                }
             }
         } else if k == type.Kind.Map {
             ok = self.showable(self.types.infos[self.at(t)].key, e, seen) && self.showable(self.elem(t), e, seen);

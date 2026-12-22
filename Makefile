@@ -102,6 +102,8 @@ $(LINK_HOST): src/link/$(LINK_OS).nili $(TOOLCHAIN)
 
 test: $(TARGET)
 	sh tests/golden.sh $(TARGET)
+	sh tests/fields.sh $(TARGET)
+	sh tests/using.sh $(TARGET)
 	sh tests/run.sh $(TARGET)
 	sh tests/errors.sh $(TARGET)
 	sh tests/tools.sh $(TARGET)
