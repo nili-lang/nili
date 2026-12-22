@@ -547,8 +547,8 @@ nili replay crash.rec app.nili
 builds the program and runs it on those inputs instead, with no stdin, files or programs needed, so it panics in
 the same place again, also under a debugger or with prints added before the panic. A program that ends without
 a panic writes nothing. If the replayed program asks for its inputs in another order, for example after a change
-that reads one more line, the replay stops and says which input it was. Inputs read on several threads at once
-may come back in another order.
+that reads one more line, or hits a malformed record, replay stops and names the input. Worker calls keep the
+payload of the record they selected, but replay does not reproduce thread scheduling or guarantee request order.
 
 ## Talking to C
 
