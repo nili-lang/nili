@@ -32,3 +32,4 @@
 - `std.os.run` starts POSIX executables without a shell, reports capture-file errors and rejects NUL bytes in program names and arguments. `std.os.shell` still interprets shell syntax.
 - Capability reports include effects during startup and across checked generic instances. A source error produces diagnostics instead of a capability report.
 - Formatter errors include line and column. LSP reports malformed input as a request failure without proposing edits.
+- `run` passes build-like arguments to the child unchanged; `fmt` without files reports a usage error. `test` finds top-level tests regardless of whitespace and preserves the original `main`.
