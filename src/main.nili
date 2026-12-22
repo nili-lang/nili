@@ -1916,7 +1916,10 @@ func mcp() -> int {
 
 func main() -> int {
     count = arg_count();
-    mode = arg(1);
+    mut mode = String.new();
+    if count > 1 {
+        mode = arg(1);
+    }
     if count == 2 && mode == "--version" {
         print("nili", VERSION);
         return 0;

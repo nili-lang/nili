@@ -1,0 +1,19 @@
+usage: nili check [--json] <file>, the errors without building
+       nili test [--json] <file>, runs every func test_name() in it
+       nili -t|-p|-c|-i|-l <file>
+       nili build <file> -o <out> [-O0..-O3] [-g] [-Ldir -lname -Wl,opt -static lib.a...]
+       nili build <file> -o <out.o> --freestanding [--target x86_64|aarch64|riscv64]
+       nili run <file> [args...]
+       nili fmt [--check] <file>...
+       nili lsp, a language server on stdin and stdout
+       nili mcp, a model context protocol server on stdin and stdout, for coding agents
+       nili docs [std.name], the language guide for agents, or what a std module has
+       nili outline <file>, its declarations with their line numbers
+       nili info <file> <line>:<column>, the type of the name there and where it is declared
+       nili new <name>, a project set up for coding agents
+       nili skill, the nili skill for coding agents, put into the project you are in
+       nili replay <recording> <file>, run it again on what NILI_RECORD kept when it panicked
+       nili caps [--json] [--deny network,files,...] <file>, what outside the program it can reach
+       nili get [dir], fetch the packages dir/nili.pkg lists, a line `name url tag` each
+       nili --version
+exit 1

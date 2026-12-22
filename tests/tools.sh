@@ -32,6 +32,7 @@ mcp() {
         '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"nili_caps","arguments":{"path":"caps.nili","deny":"network,files"}}}' | "$nili" mcp | sed 's/"version":"[0-9.]*"/"version":"x"/'
 }
 
+case_ usage "$nili"
 case_ check "$nili" check --json bad.nili
 case_ missing "$nili" check --json missing.nili
 case_ warn env NO_COLOR=1 "$nili" check warn.nili
