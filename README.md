@@ -101,3 +101,8 @@ make test
 ```
 
 [docs/building.md](docs/building.md) has the packages for each system and how the first compiler gets there.
+
+## Contributing
+
+Bug reports, ideas and code are welcome, [CONTRIBUTING.md](CONTRIBUTING.md) says how. Nili is under the
+[MIT license](LICENSE).

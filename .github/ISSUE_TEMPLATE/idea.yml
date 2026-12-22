@@ -1,0 +1,17 @@
+name: Idea
+description: Something the language, the std or the tools should have
+labels: [enhancement]
+body:
+  - type: textarea
+    id: today
+    attributes:
+      label: What is awkward today?
+      description: A program or a command that shows it
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How would it look instead?
+    validations:
+      required: true
