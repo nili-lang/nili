@@ -1,0 +1,13 @@
+tests/errors/defer_moved.nili:21:9: error: cannot move 'v', a defer still uses it
+ 21 |     eat(v);
+    |         ^
+tests/errors/defer_moved.nili:27:11: error: cannot move 'v', a defer still uses it
+ 27 |     match v {
+    |           ^
+tests/errors/defer_moved.nili:40:9: error: cannot move 'p', a defer still uses it
+ 40 |     eat(p.a);
+    |         ^
+tests/errors/defer_moved.nili:46:9: error: cannot move 'v', a defer still uses it
+ 46 |     eat(v);
+    |         ^
+exit 1

@@ -6039,6 +6039,9 @@ impl Sema {
                 if self.symbols[sym].is_type {
                     return self.fail_tok(name, f1("cannot assign to type '", self.text(name), "'"));
                 }
+                if self.defer_depth > 0 {
+                    self.symbols[sym].deferred = true;
+                }
                 if !self.not_looped(sym, name) {
                     return false;
                 }

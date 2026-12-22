@@ -1,0 +1,54 @@
+struct Pair {
+    a: String,
+    b: String,
+}
+
+func add(v: &mut Vec[String]) {
+    v.push(String.from("late"));
+}
+
+func show(p: &mut Pair) {
+    print(p);
+}
+
+func eat[T](v: T) {
+    _v = v;
+}
+
+func whole() {
+    mut v = Vec.from([String.from("a")]);
+    defer add(&mut v);
+    eat(v);
+}
+
+func matched() {
+    mut v = Some(String.from("a"));
+    defer change(&mut v);
+    match v {
+        Some(s) => { eat(s); }
+        None => {}
+    }
+}
+
+func change(v: &mut Option[String]) {
+    *v = None;
+}
+
+func part() {
+    mut p = Pair { a: String.from("a"), b: String.from("b") };
+    defer show(&mut p);
+    eat(p.a);
+}
+
+func method() {
+    mut v = Vec.from([String.from("a")]);
+    defer v.push(String.from("b"));
+    eat(v);
+}
+
+func main() {
+    whole();
+    matched();
+    part();
+    method();
+}
