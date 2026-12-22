@@ -2,6 +2,7 @@
 // host.nili
 import link.lld;
 import platform;
+import std.os;
 
 // a c++ struct of two words, which windows passes by its address
 struct List { items: uint, count: int }
@@ -11,6 +12,9 @@ extern func _ZN3lld4coff4linkEN4llvm8ArrayRefIPKcEERNS1_11raw_ostreamES7_bb(args
 // false when it cannot, loud says why
 pub func link(object: &String, runtime: &String, out: &String, triple: &String, loud: bool, debug: bool) -> bool {
     if !lld.starts_with(triple, "x86_64") {
+        if loud {
+            os.eprint(f"error: the built-in Windows linker does not support the target {triple}");
+        }
         return false;
     }
     mut args: Vec[String] = Vec.new();
@@ -37,6 +41,9 @@ pub func link(object: &String, runtime: &String, out: &String, triple: &String, 
         mut path = system.clone();
         path.push(name);
         if !platform.exists(&path) {
+            if loud {
+                os.eprint(f"error: cannot open the Windows system library {path}");
+            }
             return false;
         }
         args.push(path);

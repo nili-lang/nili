@@ -1,0 +1,3 @@
+func first()
+func second( { }
+func main() {}

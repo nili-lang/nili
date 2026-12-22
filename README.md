@@ -9,6 +9,8 @@ collector and without lifetimes, because a reference only lives for the call it 
 [Book](https://www.nili-lang.org/book) | [Language guide](https://www.nili-lang.org/docs) |
 [Why Nili](https://www.nili-lang.org/docs/why)
 
+Development notes: [project roadmap](docs/ROADMAP.md) and [changelog](docs/CHANGELOG.md).
+
 ```
 struct Account { owner: String, balance: int }
 

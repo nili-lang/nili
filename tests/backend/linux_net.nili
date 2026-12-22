@@ -1,0 +1,5 @@
+extern func test_linux_net() -> i32;
+
+func main() -> int {
+    ikwid { return int(test_linux_net()); }
+}

@@ -1,0 +1,534 @@
+// Native Linux TLS client and server over OpenSSL.
+
+extern func TLS_client_method() -> *u8;
+extern func TLS_server_method() -> *u8;
+extern func SSL_CTX_new(method: *u8) -> *u8;
+extern func SSL_CTX_free(ctx: *u8);
+extern func SSL_CTX_set_default_verify_paths(ctx: *u8) -> i32;
+extern func SSL_CTX_load_verify_locations(ctx: *u8, ca_file: *u8, ca_path: *u8) -> i32;
+extern func SSL_CTX_set_verify(ctx: *u8, mode: i32, callback: *u8);
+extern func SSL_CTX_use_certificate_file(ctx: *u8, file: *u8, kind: i32) -> i32;
+extern func SSL_CTX_use_PrivateKey_file(ctx: *u8, file: *u8, kind: i32) -> i32;
+extern func SSL_new(ctx: *u8) -> *u8;
+extern func SSL_free(ssl: *u8);
+extern func SSL_set_fd(ssl: *u8, fd: i32) -> i32;
+extern func SSL_set1_host(ssl: *u8, hostname: *u8) -> i32;
+extern func SSL_ctrl(ssl: *u8, cmd: i32, larg: int, parg: *u8) -> int;
+extern func SSL_connect(ssl: *u8) -> i32;
+extern func SSL_accept(ssl: *u8) -> i32;
+extern func SSL_read(ssl: *u8, buf: *u8, num: i32) -> i32;
+extern func SSL_write(ssl: *u8, buf: *u8, num: i32) -> i32;
+extern func SSL_shutdown(ssl: *u8) -> i32;
+extern func SSL_get_error(ssl: *u8, ret: i32) -> i32;
+extern func ERR_get_error() -> uint;
+extern func ERR_clear_error();
+extern func ERR_error_string_n(err: uint, buf: *u8, len: uint);
+
+extern func nili_net_resolve(host: *u8, port: u16, family: i32, kind: i32, passive: i32, out: *uint) -> i32;
+extern func nili_net_free_addresses(out: *u8);
+extern func nili_net_next_addr(item: *u8, family: *i32, address: *u8, size: *u32, host: *u8, capacity: u32, status: *i32) -> *u8;
+extern func nili_net_socket(family: i32, kind: i32, protocol: i32) -> i32;
+extern func nili_net_reuse_addr(fd: i32) -> i32;
+extern func nili_net_bind(fd: i32, address: *u8, size: u32) -> i32;
+extern func nili_net_listen(fd: i32, backlog: i32) -> i32;
+extern func nili_net_local(fd: i32, address: *u8, size: *u32) -> i32;
+extern func nili_net_connect(fd: i32, address: *u8, size: u32, timeout: i32) -> i32;
+extern func nili_net_accept(fd: i32, address: *u8, size: *u32, timeout: i32) -> i32;
+extern func nili_net_poll(fd: i32, want_write: i32, timeout: i32) -> i32;
+extern func nili_net_monotonic_ms() -> int;
+extern func nili_net_close(fd: i32) -> i32;
+extern func gai_strerror(status: i32) -> *u8;
+extern func strerror(code: i32) -> *u8;
+extern func signal(sig: i32, handler: uint) -> uint;
+
+AF_UNSPEC = i32(0);
+SOCK_STREAM = i32(1);
+MAX_SOCKADDR = u32(128);
+MAX_HOST = u32(1025);
+READ_CHUNK = 65536;
+
+SSL_VERIFY_PEER = i32(1);
+SSL_FILETYPE_PEM = i32(1);
+SSL_CTRL_SET_TLSEXT_HOSTNAME = i32(55);
+SSL_ERROR_WANT_READ = i32(2);
+SSL_ERROR_WANT_WRITE = i32(3);
+SSL_ERROR_ZERO_RETURN = i32(6);
+ERR_TIMED_OUT = i32(110);
+
+func errno_message(prefix: str, code: int) -> String {
+    err = i32(0 - code);
+    if err == ERR_TIMED_OUT {
+        return f"{prefix}: timed out";
+    }
+    ikwid {
+        return f"{prefix}: {from_c(strerror(err))}";
+    }
+}
+
+func ssl_error(prefix: str) -> String {
+    ikwid {
+        code = ERR_get_error();
+        if code == 0 {
+            return f"{prefix}: TLS operation failed";
+        }
+        mut buf: [u8; 256] = [0; 256];
+        ERR_error_string_n(code, ptr_to(buf[0]), uint(256));
+        return f"{prefix}: {from_c(ptr_to(buf[0]))}";
+    }
+}
+
+func valid_text(value: str) -> bool {
+    return value != "" && !value.contains("\0");
+}
+
+func is_ip_literal(host: str) -> bool {
+    if host.contains(":") { return true; }
+    mut dots = 0;
+    for b in host.bytes() {
+        if b == u8('.') {
+            dots += 1;
+        } else if b < u8('0') || b > u8('9') {
+            return false;
+        }
+    }
+    return dots == 3;
+}
+
+func c_string(value: str) -> String {
+    mut out = String.from(value);
+    out.push("\0");
+    return out;
+}
+
+func wait_ssl(fd: i32, ssl: *u8, ret: i32, timeout_ms: i32, prefix: str) -> Result[bool, String] {
+    ikwid {
+        code = SSL_get_error(ssl, ret);
+        if code == SSL_ERROR_WANT_READ || code == SSL_ERROR_WANT_WRITE {
+            want_write = if code == SSL_ERROR_WANT_WRITE { i32(1) } else { i32(0) };
+            ready = nili_net_poll(fd, want_write, timeout_ms);
+            if ready < 0 {
+                return Err(errno_message(prefix, int(ready)));
+            }
+            return Ok(true);
+        }
+        if code == SSL_ERROR_ZERO_RETURN {
+            return Ok(false);
+        }
+        return Err(ssl_error(prefix));
+    }
+}
+
+func dial_tcp(host: str, port: u16, timeout_ms: i32, prefix: str) -> Result[i32, String] {
+    if !valid_text(host) {
+        return Err(f"{prefix}: expected a nonempty host without NUL");
+    }
+    ikwid {
+        name = c_string(host);
+        mut resolved: uint = 0;
+        status = nili_net_resolve(name.as_ptr(), port, AF_UNSPEC, SOCK_STREAM, 0, ptr_to(resolved));
+        if status != 0 {
+            return Err(f"{prefix}: {from_c(gai_strerror(status))}");
+        }
+        head: *u8 = ptr_from(resolved);
+        defer nili_net_free_addresses(head);
+        mut cursor = head;
+        mut last_err = f"{prefix}: connection failed";
+        while !is_null(cursor) {
+            mut fam: i32 = 0;
+            mut addr_buf: [u8; 128] = [0; 128];
+            mut addr_size: u32 = MAX_SOCKADDR;
+            mut host_buf: [u8; 1025] = [0; 1025];
+            mut code: i32 = 0;
+            cursor = nili_net_next_addr(cursor, ptr_to(fam), ptr_to(addr_buf[0]), ptr_to(addr_size), ptr_to(host_buf[0]), MAX_HOST, ptr_to(code));
+            if code != 0 {
+                last_err = f"{prefix}: address conversion failed";
+                continue;
+            }
+            fd = nili_net_socket(fam, SOCK_STREAM, 0);
+            if fd < 0 {
+                last_err = errno_message(prefix, int(fd));
+                continue;
+            }
+            conn = nili_net_connect(fd, ptr_to(addr_buf[0]), addr_size, timeout_ms);
+            if conn < 0 {
+                nili_net_close(fd);
+                last_err = errno_message(prefix, int(conn));
+                continue;
+            }
+            return Ok(fd);
+        }
+        return Err(last_err);
+    }
+}
+
+func connect_internal(host: str, port: u16, ca_file: str, use_default_ca: bool, timeout_ms: i32) -> Result[TlsStream, String] {
+    if !valid_text(host) {
+        return Err(String.from("tls connect: expected a nonempty host without NUL"));
+    }
+    if !use_default_ca && !valid_text(ca_file) {
+        return Err(String.from("tls connect: expected a nonempty CA path without NUL"));
+    }
+    fd = dial_tcp(host, port, timeout_ms, "tls connect")?;
+    ikwid {
+        signal(i32(13), uint(1)); // SIGPIPE -> SIG_IGN
+        ctx = SSL_CTX_new(TLS_client_method());
+        if is_null(ctx) {
+            nili_net_close(fd);
+            return Err(ssl_error("tls connect"));
+        }
+        mut ca_ok: i32 = 0;
+        if use_default_ca {
+            ca_ok = SSL_CTX_set_default_verify_paths(ctx);
+        } else {
+            ca_c = c_string(ca_file);
+            ca_ok = SSL_CTX_load_verify_locations(ctx, ca_c.as_ptr(), ptr_from(0));
+        }
+        if ca_ok != 1 {
+            SSL_CTX_free(ctx);
+            nili_net_close(fd);
+            return Err(ssl_error("tls connect"));
+        }
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, ptr_from(0));
+        ssl = SSL_new(ctx);
+        if is_null(ssl) {
+            SSL_CTX_free(ctx);
+            nili_net_close(fd);
+            return Err(ssl_error("tls connect"));
+        }
+        if SSL_set_fd(ssl, fd) != 1 {
+            SSL_free(ssl);
+            SSL_CTX_free(ctx);
+            nili_net_close(fd);
+            return Err(ssl_error("tls connect"));
+        }
+        host_c = c_string(host);
+        if !is_ip_literal(host) {
+            SSL_ctrl(ssl, SSL_CTRL_SET_TLSEXT_HOSTNAME, 0, host_c.as_ptr());
+        }
+        if SSL_set1_host(ssl, host_c.as_ptr()) != 1 {
+            SSL_free(ssl);
+            SSL_CTX_free(ctx);
+            nili_net_close(fd);
+            return Err(ssl_error("tls connect"));
+        }
+        while true {
+            ret = SSL_connect(ssl);
+            if ret == 1 {
+                return Ok(TlsStream { fd: fd, ctx: ctx, ssl: ssl, peer_host: String.from(host) });
+            }
+            match wait_ssl(fd, ssl, ret, timeout_ms, "tls connect") {
+                Ok(retry) => {
+                    if !retry {
+                        SSL_free(ssl);
+                        SSL_CTX_free(ctx);
+                        nili_net_close(fd);
+                        return Err(String.from("tls connect: peer closed during handshake"));
+                    }
+                }
+                Err(err) => {
+                    SSL_free(ssl);
+                    SSL_CTX_free(ctx);
+                    nili_net_close(fd);
+                    return Err(err);
+                }
+            }
+        }
+    }
+    return Err(String.from("tls connect: handshake did not complete"));
+}
+
+pub struct TlsStream {
+    private fd: i32,
+    private ctx: *u8,
+    private ssl: *u8,
+    private peer_host: String,
+}
+
+impl TlsStream {
+    func peer(&self) -> String {
+        return self.peer_host.clone();
+    }
+
+    func read(&self, max_bytes: int) -> Result[Vec[u8], String] {
+        return self.read_timeout(max_bytes, -1);
+    }
+
+    func read_timeout(&self, max_bytes: int, timeout_ms: i32) -> Result[Vec[u8], String] {
+        if max_bytes <= 0 {
+            return Ok(Vec.new());
+        }
+        want = min(max_bytes, READ_CHUNK);
+        mut buffer: Vec[u8] = Vec.new();
+        for _ in 0..want {
+            buffer.push(u8(0));
+        }
+        ikwid {
+            while true {
+                got = SSL_read(self.ssl, buffer.as_ptr(), i32(want));
+                if got > 0 {
+                    mut out: Vec[u8] = Vec.new();
+                    for i in 0..int(got) {
+                        out.push(buffer[i]);
+                    }
+                    return Ok(out);
+                }
+                match wait_ssl(self.fd, self.ssl, got, timeout_ms, "tls read") {
+                    Ok(retry) => {
+                        if !retry {
+                            return Ok(Vec.new());
+                        }
+                    }
+                    Err(err) => {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        return Ok(Vec.new());
+    }
+
+    func write(&self, data: &Vec[u8]) -> Result[int, String] {
+        return self.write_timeout(data, -1);
+    }
+
+    func write_timeout(&self, data: &Vec[u8], timeout_ms: i32) -> Result[int, String] {
+        if len(data) == 0 {
+            return Ok(0);
+        }
+        ikwid {
+            while true {
+                sent = SSL_write(self.ssl, data.as_ptr(), i32(len(data)));
+                if sent > 0 {
+                    return Ok(int(sent));
+                }
+                match wait_ssl(self.fd, self.ssl, sent, timeout_ms, "tls write") {
+                    Ok(retry) => {
+                        if !retry {
+                            return Err(String.from("tls write: peer closed connection"));
+                        }
+                    }
+                    Err(err) => {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        return Ok(0);
+    }
+
+    func write_all(&self, data: &Vec[u8], timeout_ms: i32) -> Result[int, String] {
+        total = len(data);
+        if total == 0 {
+            return Ok(0);
+        }
+        mut offset = 0;
+        ikwid {
+            base = data.as_ptr();
+            while offset < total {
+                sent = SSL_write(self.ssl, base.offset(offset), i32(total - offset));
+                if sent > 0 {
+                    offset += int(sent);
+                    continue;
+                }
+                match wait_ssl(self.fd, self.ssl, sent, timeout_ms, "tls write_all") {
+                    Ok(retry) => {
+                        if !retry {
+                            return Err(String.from("tls write_all: peer closed connection"));
+                        }
+                    }
+                    Err(err) => {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        return Ok(offset);
+    }
+
+    func close(self) {
+        ikwid {
+            SSL_shutdown(self.ssl);
+            SSL_free(self.ssl);
+            if !is_null(self.ctx) {
+                SSL_CTX_free(self.ctx);
+            }
+            nili_net_close(self.fd);
+        }
+    }
+}
+
+pub func connect(host: str, port: u16, timeout_ms: i32) -> Result[TlsStream, String] {
+    return connect_internal(host, port, "", true, timeout_ms);
+}
+
+pub func connect_with_ca(host: str, port: u16, ca_file: str, timeout_ms: i32) -> Result[TlsStream, String] {
+    return connect_internal(host, port, ca_file, false, timeout_ms);
+}
+
+pub enum AcceptError { Listener(String), Peer(String) }
+
+pub struct TlsListener {
+    private fd: i32,
+    private ctx: *u8,
+    private port: u16,
+    private host: String,
+}
+
+impl TlsListener {
+    func local_port(&self) -> u16 {
+        return self.port;
+    }
+
+    func accept_timeout(&self, timeout_ms: i32) -> Result[TlsStream, String] {
+        match self.accept_with_deadlines(timeout_ms, timeout_ms) {
+            Ok(conn) => { return Ok(conn); }
+            Err(error) => {
+                match error {
+                    AcceptError.Listener(message) => { return Err(message); }
+                    AcceptError.Peer(message) => { return Err(message); }
+                }
+            }
+        }
+    }
+
+    // The accept deadline is for the listening socket. The handshake deadline
+    // starts only once a peer connects and is not renewed by partial progress.
+    func accept_with_deadlines(&self, accept_ms: i32, handshake_ms: i32) -> Result[TlsStream, AcceptError] {
+        ikwid {
+            mut peer_buf: [u8; 128] = [0; 128];
+            mut peer_size: u32 = MAX_SOCKADDR;
+            client_fd = nili_net_accept(self.fd, ptr_to(peer_buf[0]), ptr_to(peer_size), accept_ms);
+            if client_fd < 0 {
+                return Err(AcceptError.Listener(errno_message("tls accept", int(client_fd))));
+            }
+            mut deadline = 0;
+            if handshake_ms > 0 {
+                now = nili_net_monotonic_ms();
+                if now < 0 {
+                    nili_net_close(client_fd);
+                    return Err(AcceptError.Listener(String.from("tls accept: cannot read monotonic clock")));
+                }
+                deadline = now + int(handshake_ms);
+            }
+            ERR_clear_error();
+            ssl = SSL_new(self.ctx);
+            if is_null(ssl) {
+                nili_net_close(client_fd);
+                return Err(AcceptError.Listener(ssl_error("tls accept")));
+            }
+            if SSL_set_fd(ssl, client_fd) != 1 {
+                SSL_free(ssl);
+                nili_net_close(client_fd);
+                return Err(AcceptError.Listener(ssl_error("tls accept")));
+            }
+            mut failure = String.new();
+            while true {
+                mut remaining = handshake_ms;
+                if deadline > 0 {
+                    now = nili_net_monotonic_ms();
+                    if now < 0 || now >= deadline {
+                        failure = String.from("tls accept: handshake timed out");
+                        break;
+                    }
+                    remaining = i32(deadline - now);
+                }
+                ERR_clear_error();
+                ret = SSL_accept(ssl);
+                if ret == 1 {
+                    return Ok(TlsStream { fd: client_fd, ctx: ptr_from(0), ssl: ssl, peer_host: self.host.clone() });
+                }
+                match wait_ssl(client_fd, ssl, ret, remaining, "tls accept") {
+                    Ok(retry) => {
+                        if !retry {
+                            failure = String.from("tls accept: peer closed during handshake");
+                            break;
+                        }
+                    }
+                    Err(err) => { failure = err; break; }
+                }
+            }
+            SSL_free(ssl);
+            nili_net_close(client_fd);
+            return Err(AcceptError.Peer(failure));
+        }
+    }
+
+    func close(self) {
+        ikwid {
+            SSL_CTX_free(self.ctx);
+            nili_net_close(self.fd);
+        }
+    }
+}
+
+pub func listen(host: str, port: u16, cert_file: str, key_file: str) -> Result[TlsListener, String] {
+    if !valid_text(host) || !valid_text(cert_file) || !valid_text(key_file) {
+        return Err(String.from("tls listen: expected nonempty host, cert, and key paths without NUL"));
+    }
+    ikwid {
+        signal(i32(13), uint(1)); // SIGPIPE -> SIG_IGN
+        ctx = SSL_CTX_new(TLS_server_method());
+        if is_null(ctx) {
+            return Err(ssl_error("tls listen"));
+        }
+        cert_c = c_string(cert_file);
+        key_c = c_string(key_file);
+        if SSL_CTX_use_certificate_file(ctx, cert_c.as_ptr(), SSL_FILETYPE_PEM) != 1 ||
+           SSL_CTX_use_PrivateKey_file(ctx, key_c.as_ptr(), SSL_FILETYPE_PEM) != 1 {
+            SSL_CTX_free(ctx);
+            return Err(ssl_error("tls listen"));
+        }
+        name = c_string(host);
+        mut resolved: uint = 0;
+        status = nili_net_resolve(name.as_ptr(), port, AF_UNSPEC, SOCK_STREAM, 1, ptr_to(resolved));
+        if status != 0 {
+            SSL_CTX_free(ctx);
+            return Err(f"tls listen: {from_c(gai_strerror(status))}");
+        }
+        head: *u8 = ptr_from(resolved);
+        defer nili_net_free_addresses(head);
+        mut cursor = head;
+        mut last_err = String.from("tls listen: bind failed");
+        while !is_null(cursor) {
+            mut fam: i32 = 0;
+            mut addr_buf: [u8; 128] = [0; 128];
+            mut addr_size: u32 = MAX_SOCKADDR;
+            mut host_buf: [u8; 1025] = [0; 1025];
+            mut code: i32 = 0;
+            cursor = nili_net_next_addr(cursor, ptr_to(fam), ptr_to(addr_buf[0]), ptr_to(addr_size), ptr_to(host_buf[0]), MAX_HOST, ptr_to(code));
+            if code != 0 {
+                last_err = String.from("tls listen: address conversion failed");
+                continue;
+            }
+            fd = nili_net_socket(fam, SOCK_STREAM, 0);
+            if fd < 0 {
+                last_err = errno_message("tls listen", int(fd));
+                continue;
+            }
+            nili_net_reuse_addr(fd);
+            bound = nili_net_bind(fd, ptr_to(addr_buf[0]), addr_size);
+            if bound < 0 {
+                nili_net_close(fd);
+                last_err = errno_message("tls listen", int(bound));
+                continue;
+            }
+            listened = nili_net_listen(fd, 128);
+            if listened < 0 {
+                nili_net_close(fd);
+                last_err = errno_message("tls listen", int(listened));
+                continue;
+            }
+            mut local_buf: [u8; 128] = [0; 128];
+            mut local_size: u32 = MAX_SOCKADDR;
+            if nili_net_local(fd, ptr_to(local_buf[0]), ptr_to(local_size)) < 0 || local_size < 4 {
+                nili_net_close(fd);
+                SSL_CTX_free(ctx);
+                return Err(String.from("tls listen: cannot read local port"));
+            }
+            local_port = u16((i32(local_buf[2]) << 8) | i32(local_buf[3]));
+            return Ok(TlsListener { fd: fd, ctx: ctx, port: local_port, host: String.from(host) });
+        }
+        SSL_CTX_free(ctx);
+        return Err(last_err);
+    }
+}

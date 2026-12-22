@@ -2,8 +2,8 @@
 import json, os, subprocess, sys, tempfile, urllib.parse
 
 nili = sys.argv[1]
-d = tempfile.mkdtemp()
-path = os.path.join(d, 'çalışma.nili')
+d = tempfile.TemporaryDirectory()
+path = os.path.join(d.name, 'çalışma.nili')
 uri = 'file://' + urllib.parse.quote(path)
 text = 'func twice(n: int) -> int {\n    return n*2 ;\n}\n\nfunc main() {\n    total = twice(2);\n    print(total, missing);\n}\n'
 p = subprocess.Popen([nili, 'lsp'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -28,6 +28,7 @@ def ask(i, method, params):
     return recv().get('result')
 
 caps = ask(1, 'initialize', {'processId': None, 'capabilities': {}})['capabilities']
+assert caps['positionEncoding'] == 'utf-16', caps
 assert caps['hoverProvider'] and caps['definitionProvider'] and caps['documentFormattingProvider'], caps
 send({'jsonrpc': '2.0', 'method': 'textDocument/didOpen',
       'params': {'textDocument': {'uri': uri, 'languageId': 'nili', 'version': 1, 'text': text}}})
@@ -60,6 +61,127 @@ assert where['uri'] == uri and where['range']['start'] == {'line': 0, 'character
 edits = ask(5, 'textDocument/formatting', {'textDocument': doc, 'options': {'tabSize': 4, 'insertSpaces': True}})
 assert '    return n * 2;\n' in edits[0]['newText'], edits
 
-assert ask(6, 'shutdown', None) is None
+# All three entry points refuse malformed tokens; neither disk nor an editor buffer gets edits.
+initialize = {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
+              'params': {'protocolVersion': '2025-06-18'}}
+initialized = {'jsonrpc': '2.0', 'method': 'notifications/initialized'}
+format_request = {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
+                  'params': {'name': 'nili_format', 'arguments': {'path': path}}}
+mcp_input = ''.join(json.dumps(message) + '\n' for message in (initialize, initialized, format_request))
+for version, (malformed, column) in enumerate([
+    ('func main( ) {\n    \x00\n}\n', 5),
+    ('func main( ) {\n    print(f"{\n}\n', 11),
+], start=5):
+    raw = malformed.encode()
+    with open(path, 'wb') as source:
+        source.write(raw)
+    diagnostic = f'cannot read the token at line 2, column {column}'
+    for flags in ([], ['--check']):
+        cli = subprocess.run([nili, 'fmt', *flags, path], capture_output=True, text=True, timeout=10)
+        assert cli.returncode == 1 and diagnostic in cli.stderr, cli
+    mcp = subprocess.run([nili, 'mcp'], input=mcp_input, capture_output=True, text=True, timeout=10, check=True)
+    reply = next(item for item in map(json.loads, mcp.stdout.splitlines()) if item.get('id') == 2)['result']
+    assert reply['isError'] and reply['content'][0]['text'] == diagnostic, reply
+    send({'jsonrpc': '2.0', 'method': 'textDocument/didChange',
+          'params': {'textDocument': {'uri': uri, 'version': version}, 'contentChanges': [{'text': malformed}]}})
+    assert recv()['params']['diagnostics'][0]['severity'] == 1
+    send({'jsonrpc': '2.0', 'id': version + 1, 'method': 'textDocument/formatting',
+          'params': {'textDocument': doc, 'options': {'tabSize': 4, 'insertSpaces': True}}})
+    failure = recv()
+    assert failure.get('error') == {'code': -32803, 'message': diagnostic} and 'result' not in failure, failure
+    with open(path, 'rb') as source:
+        assert source.read() == raw
+
+assert ask(8, 'shutdown', None) is None
 send({'jsonrpc': '2.0', 'method': 'exit'})
 assert p.wait(timeout=10) == 0
+
+# Multi-file unsaved workspace overlays and UTF-16 surrogate-pair column positions.
+ws = tempfile.TemporaryDirectory()
+util_path = os.path.join(ws.name, 'util.nili')
+app_path = os.path.join(ws.name, 'app.nili')
+util_uri = 'file://' + urllib.parse.quote(util_path)
+app_uri = 'file://' + urllib.parse.quote(app_path)
+util_disk = 'pub func helper(x: int) -> int { return x + 1; }\n'
+app_text = 'import util;\nfunc main() {\n    s = "😀";\n    print(s, util.helper(1));\n}\n'
+with open(util_path, 'w', encoding='utf-8') as f:
+    f.write(util_disk)
+with open(app_path, 'w', encoding='utf-8') as f:
+    f.write(app_text)
+
+p2 = subprocess.Popen([nili, 'lsp'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+def send2(obj):
+    b = json.dumps(obj).encode()
+    p2.stdin.write(b'Content-Length: %d\r\n\r\n' % len(b) + b)
+    p2.stdin.flush()
+def recv2():
+    n = 0
+    while True:
+        line = p2.stdout.readline()
+        if line in (b'\r\n', b'\n', b''):
+            break
+        if line.lower().startswith(b'content-length:'):
+            n = int(line.split(b':')[1])
+    return json.loads(p2.stdout.read(n).decode())
+def ask2(i, method, params):
+    send2({'jsonrpc': '2.0', 'id': i, 'method': method, 'params': params})
+    while True:
+        msg = recv2()
+        if msg.get('id') == i:
+            return msg.get('result')
+def wait_diag(target_uri):
+    while True:
+        msg = recv2()
+        if msg.get('method') == 'textDocument/publishDiagnostics' and msg['params']['uri'] == target_uri:
+            return msg['params']['diagnostics']
+
+ws_caps = ask2(1, 'initialize', {'processId': None, 'capabilities': {}})['capabilities']
+assert ws_caps['positionEncoding'] == 'utf-16', ws_caps
+
+send2({'jsonrpc': '2.0', 'method': 'textDocument/didOpen',
+       'params': {'textDocument': {'uri': app_uri, 'languageId': 'nili', 'version': 1, 'text': app_text}}})
+assert wait_diag(app_uri) == []
+
+send2({'jsonrpc': '2.0', 'method': 'textDocument/didOpen',
+       'params': {'textDocument': {'uri': util_uri, 'languageId': 'nili', 'version': 1, 'text': util_disk}}})
+assert wait_diag(util_uri) == []
+assert wait_diag(app_uri) == []
+
+# Edit util.nili in memory ONLY (do not save to disk). app.nili must see the new 2-arg signature.
+util_edited = 'pub func helper(x: int, y: int) -> int { return x + y; }\n'
+send2({'jsonrpc': '2.0', 'method': 'textDocument/didChange',
+       'params': {'textDocument': {'uri': util_uri, 'version': 2}, 'contentChanges': [{'text': util_edited}]}})
+assert wait_diag(util_uri) == []
+app_diags = wait_diag(app_uri)
+assert len(app_diags) == 1 and '2 arguments' in app_diags[0]['message'], app_diags
+
+# Update app.nili to pass 2 args; diagnostics clear and hover/definition resolve to the unsaved overlay.
+app_fixed = app_text.replace('util.helper(1)', 'util.helper(1, 2)')
+send2({'jsonrpc': '2.0', 'method': 'textDocument/didChange',
+       'params': {'textDocument': {'uri': app_uri, 'version': 2}, 'contentChanges': [{'text': app_fixed}]}})
+assert wait_diag(app_uri) == []
+_ = wait_diag(util_uri)
+
+# UTF-16 character column check for a line containing a 4-byte emoji (2 UTF-16 units).
+emoji_line = '    print("😀", util.helper(1, 2));'
+emoji_app = f'import util;\nfunc main() {{\n{emoji_line}\n}}\n'
+send2({'jsonrpc': '2.0', 'method': 'textDocument/didChange',
+       'params': {'textDocument': {'uri': app_uri, 'version': 3}, 'contentChanges': [{'text': emoji_app}]}})
+assert wait_diag(app_uri) == []
+_ = wait_diag(util_uri)
+utf16_col = len(emoji_line[:emoji_line.index('helper')].encode('utf-16-le')) // 2
+ov_hover = ask2(2, 'textDocument/hover', {'textDocument': {'uri': app_uri}, 'position': {'line': 2, 'character': utf16_col}})
+assert ov_hover and 'helper(x: int, y: int) -> int' in ov_hover['contents']['value'], ov_hover
+ov_def = ask2(3, 'textDocument/definition', {'textDocument': {'uri': app_uri}, 'position': {'line': 2, 'character': utf16_col}})
+assert ov_def and ov_def['uri'] == util_uri and ov_def['range']['start'] == {'line': 0, 'character': 9}, ov_def
+
+# Closing util.nili without saving reverts app.nili back to the on-disk 1-arg signature.
+send2({'jsonrpc': '2.0', 'method': 'textDocument/didClose',
+       'params': {'textDocument': {'uri': util_uri}}})
+assert wait_diag(util_uri) == []
+reverted = wait_diag(app_uri)
+assert len(reverted) == 1 and '1 arguments' in reverted[0]['message'], reverted
+
+assert ask2(4, 'shutdown', None) is None
+send2({'jsonrpc': '2.0', 'method': 'exit'})
+assert p2.wait(timeout=10) == 0

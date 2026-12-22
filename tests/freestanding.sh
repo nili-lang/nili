@@ -40,13 +40,22 @@ if [ -n "$extra" ]; then
     failed=1
 fi
 if [ -n "$runs" ]; then
-    cc $dir/heap_host.c $dir/softfloat.c "$tmp/heap.o" -o "$tmp/heap" || exit 1
+    cc $dir/heap_host.c $dir/softfloat.c "$tmp/heap.o" -Wl,--wrap=malloc,--wrap=realloc -o "$tmp/heap" || exit 1
     "$tmp/heap" > "$tmp/actual"
     if ! cmp -s "$tmp/actual" $dir/heap.out; then
         echo "FAIL freestanding heap:"
         diff $dir/heap.out "$tmp/actual"
         failed=1
     fi
+    for scenario in text-null vec-null map-null text-sum text-growth c-text vec-size vec-reserve map-size; do
+        status=0
+        timeout 5 "$tmp/heap" "$scenario" > "$tmp/actual" 2>&1 || status=$?
+        if [ "$status" -ne 3 ] || [ "$(cat "$tmp/actual")" != "panic: out of memory" ]; then
+            echo "FAIL freestanding allocation $scenario (exit $status):"
+            cat "$tmp/actual"
+            failed=1
+        fi
+    done
 fi
 
 # float text has to come out exactly like printf and strtod of the c library

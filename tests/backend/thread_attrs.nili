@@ -1,0 +1,11 @@
+import std.thread;
+
+extern func thread_attr_trace();
+
+ikwid func main() {
+    values = thread.map(6, func(index: int) -> int { return index; });
+    for value in values {
+        print(value);
+    }
+    thread_attr_trace();
+}

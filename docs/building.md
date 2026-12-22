@@ -22,6 +22,9 @@ That one builds a first compiler from the sources, and the first compiler builds
 that `build/nili` builds exactly the same program again. LLVM makes the machine code and its linker, LLD, puts
 programs together. The runtime that goes into every program is Nili too, on top of the C library of the system.
 
+Changing the LLVM toolchain, LLD link flags or bootstrap compiler rebuilds the affected stages without `make clean`.
+`make LLVM_LINK=--link-static` requires the LLVM static development archives; it fails if they are absent.
+
 There is no release for other systems, like Linux on ARM. The v0.3.0 tag is the last one with a compiler in C next
 to the Nili one, and it needs only clang and LLVM: build Nili there once, then build newer ones with it.
 

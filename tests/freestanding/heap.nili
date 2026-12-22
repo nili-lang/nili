@@ -22,6 +22,56 @@ mut last_line: String = String.new();
 
 struct Point { x: int, y: int }
 
+extern func heap_string() -> int {
+    return len(String.from("hello"));
+}
+
+extern func heap_vec() -> int {
+    mut items: Vec[int] = Vec.new();
+    items.push(42);
+    return len(items);
+}
+
+extern func heap_map() -> int {
+    mut items: Map[int, int] = Map.new();
+    items.insert(1, 42);
+    return len(items);
+}
+
+// The runtime symbols stay private in a freestanding object. Call them from
+// within it to exercise real runtime requests that cannot allocate a huge heap.
+struct HeapText { data: *u8, length: int, capacity: int }
+extern func nili_string_push(file: *u8, line: u32, column: u32, s: *HeapText, data: *u8, count: int);
+extern func nili_c_text(file: *u8, line: u32, column: u32, data: *u8, count: int) -> *u8;
+extern func nili_vec_grow(file: *u8, line: u32, column: u32, data: *u8, cap: int, size: int) -> *u8;
+extern func nili_vec_push(file: *u8, line: u32, column: u32, s: *HeapText, size: int) -> *u8;
+extern func nili_map_slot(file: *u8, line: u32, column: u32, m: *HeapText, size: int, kind: int, key_size: int,
+                          data: *u8, count: int, fresh: *int) -> *u8;
+
+extern func heap_capacity(test: i32) {
+    ikwid {
+        file = "oom\0".as_ptr();
+        data = "a".as_ptr();
+        limit = 9223372036854775807;
+        if test == 1 || test == 2 {
+            cap = if test == 1 { limit } else { 4611686018427387904 };
+            mut text = HeapText { data: ptr_from(0), length: cap, capacity: cap };
+            nili_string_push(file, 1, 1, ptr_to(text), data, 1);
+        } else if test == 3 {
+            nili_c_text(file, 1, 1, data, limit);
+        } else if test == 4 {
+            nili_vec_grow(file, 1, 1, ptr_from(0), 4, limit / 4 + 1);
+        } else if test == 5 {
+            mut vec = HeapText { data: ptr_from(0), length: 1, capacity: 1 };
+            nili_vec_push(file, 1, 1, ptr_to(vec), limit / 2 + 1);
+        } else if test == 6 {
+            mut map = HeapText { data: ptr_from(0), length: 0, capacity: 0 };
+            mut fresh = 0;
+            nili_map_slot(file, 1, 1, ptr_to(map), limit / 8 + 1, 0, 1, data, 1, ptr_to(fresh));
+        }
+    }
+}
+
 func line(out: String, more: String) -> String {
     mut grown = out;
     grown.push(more);

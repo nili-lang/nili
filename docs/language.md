@@ -39,6 +39,12 @@ to the main file. A package that needs another one has it listed in the program'
 
 ## Lexical structure
 
+A raw NUL byte is not permitted in source, even in a comment. Use `\0` to write it in a literal.
+The parser limits recursive syntax to 128 active nesting frames; nested expressions, types and statements share
+that budget. An expression tree may also have at most 128 nodes on any path, including left-associative
+operator or postfix chains. Value `match` arms count towards the nesting budget as an `if`/`else` chain.
+Exceeding either limit is a source error. A run of comments does not count as nesting.
+
 - **Comments.** `//` starts a comment that runs to the end of the line.
 - **Names.** Letters, digits and `_`, not starting with a digit.
 - **Keywords.** `func ikwid mut if else return true false while break continue for in struct impl enum match
@@ -520,6 +526,7 @@ These stop the program with exit code 101, and print a message with the place it
 - a missing map key
 - `unwrap()` on `None` or `Err`
 - an invalid `char` conversion
+- heap allocation failure for an owned value, including a `String`, `Vec` or `Map` capacity that exceeds the runtime's signed byte count (`out of memory`)
 - `main` returning a value outside `0..255`
 
 ```
@@ -538,8 +545,14 @@ nili replay crash.rec app.nili
 builds the program and runs it on those inputs instead, with no stdin, files or programs needed, so it panics in
 the same place again, also under a debugger or with prints added before the panic. A program that ends without
 a panic writes nothing. If the replayed program asks for its inputs in another order, for example after a change
-that reads one more line, the replay stops and says which input it was. Inputs read on several threads at once
-may come back in another order.
+that reads one more line, or hits a malformed record, replay stops and names the input. Worker calls keep the
+payload of the record they selected, but replay does not reproduce thread scheduling or guarantee request order.
+
+`std.os.run(program, args, input)` starts an executable without a shell, preserving argument boundaries.
+It returns stdout and stderr separately, or an error if the capture files cannot be prepared or read.
+An embedded NUL in the program name or an argument is an error. On POSIX, an executable that could not
+be found reports status 127; another start failure reports 126. Use `std.os.shell` to interpret shell syntax.
+A recording of process calls should be replayed with the same compiler version that created it.
 
 ## Talking to C
 
@@ -742,7 +755,7 @@ starts with `_` is never called unused. The std modules get none.
 with line 0 for an error that is not at a place in a file, like a file that can't be read. The warnings have the
 same fields as the errors.
 
-`nili caps app.nili` says which of five things the program can reach from `main`: `files` (`read_file`,
+`nili caps app.nili` reports five capabilities reachable from `main` or startup: `files` (`read_file`,
 `write_file`), `network` (`std.http`), `programs` (`os.run`, `os.shell`), `environment` (`os.env`) and
 `unchecked`, an `ikwid` block or function, which can do anything C can. For each it
 shows one shortest chain of calls from `main` and where it happens, like
@@ -752,8 +765,9 @@ program reaches one of those, so a script or an agent can hold a program to it, 
 files count. A function stored as a func value counts as called wherever a func value is called. The answer is
 what the code can reach, not what one run does.
 
-`nili test` builds the file with a `main` of its own and runs each `func test_name()` that starts a line, every
-one in a program of its own, so a panic fails only that test. A `main` the file has is kept under another name.
+`nili test` discovers top-level `func test_name()` definitions without parameters or type parameters, regardless
+of indentation or line breaks. It builds a separate entry point without renaming the file's `main` and runs each
+test in a process of its own, so a panic fails only that test.
 It prints `ok` or `FAIL` for each test, with the output of the ones that failed, and exits with 1 when one did.
 A test that runs longer than 10 seconds is stopped and fails, `NILI_TIME_LIMIT=60` gives it a minute and `0` no
 limit. On windows the limit counts cpu time, so a test that only waits is not stopped there.
@@ -761,8 +775,11 @@ limit. On windows the limit counts cpu time, so a test that only waits is not st
 
 `nili mcp` speaks the Model Context Protocol on stdin and stdout, one JSON message a line. Its tools are
 `nili_check`, `nili_run` (with `args` and `input`), `nili_test`, `nili_format`, `nili_docs` (with an optional
-`module`), `nili_outline` and `nili_info` (with `line` and `column`), and paths are
-relative to the directory it runs in. The programs it runs have the same time limit as tests.
+`module`), `nili_outline`, `nili_info` (with `line` and `column`), and `nili_caps` (with an optional `deny`).
+Paths are relative to the directory it runs in. The programs it runs have the same time limit as tests.
+The server offers protocol version `2025-06-18`, including when the requested version is unsupported.
+`tools/list` advertises required fields and their types; invalid arguments return JSON-RPC error `-32602`,
+not a tool execution result.
 
 `nili new name` makes a directory with a `main.nili` and a test in it, an `AGENTS.md` that tells a coding agent
 how to work with Nili, a `CLAUDE.md` that brings it in, an `.mcp.json` with the `nili mcp` server and a
@@ -777,7 +794,8 @@ new one. It replaces the file, so notes of your own belong in `AGENTS.md`.
 
 `nili fmt` puts each line inside braces at four spaces a brace and one space between tokens where it reads
 well, like `x = a + -b;` and `f(a, b)`. It keeps the line breaks, comments, one blank line of a run, and how
-continuation lines line up. If the result would read as different tokens, it leaves the file alone and says so.
+continuation lines line up. If a token cannot be read, or the layout would change the tokens or comments, it
+leaves the file alone. CLI, LSP and MCP formatting report the failure; the editor receives no edits.
 
 `nili lsp` speaks the language server protocol, so an editor shows the errors and warnings as you type, the type or signature
 of a name on hover, jumps to where a name is declared, and formats the file. Point the editor's LSP client at

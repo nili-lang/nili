@@ -1,10 +1,432 @@
-// http and https through the curl program, which linux, macos and windows 10 and later all have. the url,
-// headers and body go to curl on its stdin, never on its command line, so other users can't see a key in them
-import std.os;
+// Native HTTP/1.1, HTTPS and WebSocket over the Linux socket and TLS libraries.
+import std.net;
+import std.tls;
+import std.text;
+
+extern func SHA1(data: *u8, count: uint, out: *u8) -> *u8;
+extern func RAND_bytes(buf: *u8, num: i32) -> i32;
+extern func nili_net_monotonic_ms() -> int;
 
 pub struct Response {
     status: int,
     body: String,
+}
+
+pub struct Header {
+    name: String,
+    value: String,
+}
+
+pub struct Request {
+    method: String,
+    path: String,
+    query: String,
+    version: String,
+    headers: Vec[Header],
+    body: Vec[u8],
+}
+
+impl Request {
+    func header(&self, name: str) -> Option[String] {
+        want = lower_ascii(name);
+        for h in self.headers {
+            if lower_ascii(&h.name) == want {
+                return Some(h.value.clone());
+            }
+        }
+        return None;
+    }
+
+    func body_string(&self) -> Result[String, String] {
+        return text.from_bytes(&self.body);
+    }
+}
+
+pub enum WsOpcode { Text, Binary, Close, Ping, Pong }
+
+pub struct WsMessage {
+    opcode: WsOpcode,
+    payload: Vec[u8],
+}
+
+struct ParsedUrl {
+    tls: bool,
+    host: String,
+    port: u16,
+    target: String,
+}
+
+func lower_ascii(input: str) -> String {
+    mut out = String.new();
+    for b in input.bytes() {
+        if b >= u8('A') && b <= u8('Z') {
+            out.push_char(char(b + u8(32)));
+        } else {
+            out.push_char(char(b));
+        }
+    }
+    return out;
+}
+
+func has_ctl(value: str) -> bool {
+    return value.contains("\0") || value.contains("\r") || value.contains("\n");
+}
+
+func str_to_bytes(s: str) -> Vec[u8] {
+    mut out: Vec[u8] = Vec.new();
+    for b in s.bytes() {
+        out.push(b);
+    }
+    return out;
+}
+
+func append_bytes(dst: &mut Vec[u8], src: &Vec[u8]) {
+    for b in src {
+        dst.push(b);
+    }
+}
+
+func append_str(dst: &mut Vec[u8], s: str) {
+    for b in s.bytes() {
+        dst.push(b);
+    }
+}
+
+func slice_bytes(src: &Vec[u8], start: int, end: int) -> Vec[u8] {
+    mut out: Vec[u8] = Vec.new();
+    for i in start..end {
+        out.push(src[i]);
+    }
+    return out;
+}
+
+func bytes_to_string(src: &Vec[u8], start: int, end: int) -> String {
+    piece = slice_bytes(src, start, end);
+    match text.from_bytes(&piece) {
+        Ok(s) => { return s; }
+        Err(_) => {
+            mut out = String.new();
+            for b in piece {
+                out.push_char(char(b));
+            }
+            return out;
+        }
+    }
+}
+
+func find_sub(data: &Vec[u8], start: int, needle: str) -> int {
+    nb = needle.bytes();
+    nlen = len(nb);
+    if nlen == 0 || start < 0 || len(data) - start < nlen {
+        return -1;
+    }
+    limit = len(data) - nlen + 1;
+    for i in start..limit {
+        mut matched = true;
+        for j in 0..nlen {
+            if data[i + j] != nb[j] {
+                matched = false;
+                break;
+            }
+        }
+        if matched { return i; }
+    }
+    return -1;
+}
+
+func parse_hex_int(raw: str) -> Option[int] {
+    trimmed = raw.trim();
+    if trimmed == "" { return None; }
+    mut val = 0;
+    for b in trimmed.bytes() {
+        if b == u8(';') { break; }
+        mut d = -1;
+        if b >= u8('0') && b <= u8('9') { d = int(b - u8('0')); }
+        else if b >= u8('a') && b <= u8('f') { d = int(b - u8('a')) + 10; }
+        else if b >= u8('A') && b <= u8('F') { d = int(b - u8('A')) + 10; }
+        else { return None; }
+        val = val * 16 + d;
+    }
+    return Some(val);
+}
+
+func int_to_hex(n: int) -> String {
+    if n == 0 { return String.from("0"); }
+    digits = "0123456789abcdef".bytes();
+    mut value = n;
+    mut rev: Vec[u8] = Vec.new();
+    while value > 0 {
+        rev.push(digits[value % 16]);
+        value /= 16;
+    }
+    mut out = String.new();
+    mut i = len(rev) - 1;
+    while i >= 0 {
+        out.push_char(char(rev[i]));
+        i -= 1;
+    }
+    return out;
+}
+
+func parse_url(url: str) -> Result[ParsedUrl, String] {
+    if url == "" || has_ctl(url) {
+        return Err(String.from("http: invalid URL"));
+    }
+    mut is_tls = false;
+    mut rest = String.new();
+    if url.starts_with("https://") {
+        is_tls = true;
+        rest = url.slice(8, len(url));
+    } else if url.starts_with("http://") {
+        rest = url.slice(7, len(url));
+    } else {
+        return Err(String.from("http: URL must start with http:// or https://"));
+    }
+    mut path_at = -1;
+    for i in 0..len(rest) {
+        b = rest.bytes()[i];
+        if b == u8('/') || b == u8('?') {
+            path_at = i;
+            break;
+        }
+    }
+    mut authority = rest.clone();
+    mut target = String.from("/");
+    if path_at >= 0 {
+        authority = rest.slice(0, path_at);
+        part = rest.slice(path_at, len(rest));
+        if part.starts_with("?") {
+            target = f"/{part}";
+        } else {
+            target = part;
+        }
+    }
+    if authority == "" {
+        return Err(String.from("http: missing host in URL"));
+    }
+    mut host = String.new();
+    mut port = u16(if is_tls { 443 } else { 80 });
+    if authority.starts_with("[") {
+        close_at = authority.find("]");
+        match close_at {
+            Some(idx) => {
+                host = authority.slice(1, idx);
+                tail = authority.slice(idx + 1, len(authority));
+                if tail != "" {
+                    if !tail.starts_with(":") {
+                        return Err(String.from("http: invalid port in IPv6 URL"));
+                    }
+                    match parse_int(tail.slice(1, len(tail))) {
+                        Some(p) => {
+                            if p < 1 || p > 65535 { return Err(String.from("http: port out of range")); }
+                            port = u16(p);
+                        }
+                        None => { return Err(String.from("http: invalid port")); }
+                    }
+                }
+            }
+            None => { return Err(String.from("http: unclosed IPv6 literal")); }
+        }
+    } else {
+        match authority.find(":") {
+            Some(idx) => {
+                host = authority.slice(0, idx);
+                match parse_int(authority.slice(idx + 1, len(authority))) {
+                    Some(p) => {
+                        if p < 1 || p > 65535 { return Err(String.from("http: port out of range")); }
+                        port = u16(p);
+                    }
+                    None => { return Err(String.from("http: invalid port")); }
+                }
+            }
+            None => {
+                host = authority;
+            }
+        }
+    }
+    if host == "" {
+        return Err(String.from("http: missing host"));
+    }
+    return Ok(ParsedUrl { tls: is_tls, host: host, port: port, target: target });
+}
+
+func header_lookup(headers: &Vec[Header], name: str) -> Option[String] {
+    want = lower_ascii(name);
+    for h in headers {
+        if lower_ascii(&h.name) == want {
+            return Some(h.value.clone());
+        }
+    }
+    return None;
+}
+
+struct HeaderBlock {
+    first: String,
+    headers: Vec[Header],
+}
+
+func parse_header_lines(raw: str) -> HeaderBlock {
+    lines = raw.split("\r\n");
+    mut first = String.new();
+    mut headers: Vec[Header] = Vec.new();
+    for i in 0..len(lines) {
+        if i == 0 {
+            first = lines[i].clone();
+            continue;
+        }
+        line = lines[i].clone();
+        if line == "" { continue; }
+        match line.find(":") {
+            Some(idx) => {
+                name = line.slice(0, idx).trim();
+                value = line.slice(idx + 1, len(line)).trim();
+                headers.push(Header { name: name, value: value });
+            }
+            None => {}
+        }
+    }
+    return HeaderBlock { first: first, headers: headers };
+}
+
+func decode_chunked(data: &Vec[u8]) -> Result[Vec[u8], String] {
+    mut out: Vec[u8] = Vec.new();
+    mut pos = 0;
+    while true {
+        line_end = find_sub(data, pos, "\r\n");
+        if line_end < 0 {
+            return Err(String.from("http: truncated chunk size"));
+        }
+        size_line = bytes_to_string(data, pos, line_end);
+        match parse_hex_int(&size_line) {
+            Some(size) => {
+                pos = line_end + 2;
+                if size == 0 {
+                    return Ok(out);
+                }
+                if len(data) - pos < size + 2 {
+                    return Err(String.from("http: truncated chunk payload"));
+                }
+                for i in 0..size {
+                    out.push(data[pos + i]);
+                }
+                pos += size + 2;
+            }
+            None => {
+                return Err(String.from("http: invalid chunk size"));
+            }
+        }
+    }
+    return Ok(out);
+}
+
+func parse_response_bytes(raw: &Vec[u8]) -> Result[Response, String] {
+    split = find_sub(raw, 0, "\r\n\r\n");
+    if split < 0 {
+        return Err(String.from("http: incomplete response headers"));
+    }
+    head_text = bytes_to_string(raw, 0, split);
+    parsed = parse_header_lines(&head_text);
+    parts = parsed.first.words();
+    if len(parts) < 2 {
+        return Err(String.from("http: invalid status line"));
+    }
+    mut status = 0;
+    match parse_int(&parts[1]) {
+        Some(code) => { status = code; }
+        None => { return Err(String.from("http: invalid status code")); }
+    }
+    body_raw = slice_bytes(raw, split + 4, len(raw));
+    mut body_bytes = body_raw;
+    match header_lookup(&parsed.headers, "transfer-encoding") {
+        Some(te) => {
+            if lower_ascii(&te).contains("chunked") {
+                body_bytes = decode_chunked(&body_bytes)?;
+            }
+        }
+        None => {
+            match header_lookup(&parsed.headers, "content-length") {
+                Some(cl) => {
+                    match parse_int(cl.trim()) {
+                        Some(want) => {
+                            if want >= 0 && len(body_bytes) > want {
+                                body_bytes = slice_bytes(&body_bytes, 0, want);
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+    body = bytes_to_string(&body_bytes, 0, len(body_bytes));
+    return Ok(Response { status: status, body: body });
+}
+
+func build_request_bytes(method: str, target: str, host: str, port: u16, default_port: u16, headers: &Vec[String], body: str) -> Result[Vec[u8], String] {
+    if method == "" || has_ctl(method) {
+        return Err(String.from("http: invalid method"));
+    }
+    mut host_header = String.from(host);
+    if host.contains(":") {
+        host_header = f"[{host}]";
+    }
+    if port != default_port {
+        host_header = f"{host_header}:{port}";
+    }
+    mut req = f"{method} {target} HTTP/1.1\r\n";
+    mut has_host = false;
+    mut has_conn = false;
+    mut has_len = false;
+    for h in headers {
+        if has_ctl(h) {
+            return Err(String.from("http: header contains control characters"));
+        }
+        low = lower_ascii(h);
+        if low.starts_with("host:") { has_host = true; }
+        if low.starts_with("connection:") { has_conn = true; }
+        if low.starts_with("content-length:") { has_len = true; }
+    }
+    if !has_host { req.push(f"Host: {host_header}\r\n"); }
+    for h in headers {
+        req.push(h);
+        req.push("\r\n");
+    }
+    if body != "" && !has_len {
+        req.push(f"Content-Length: {len(body)}\r\n");
+    }
+    if !has_conn {
+        req.push("Connection: close\r\n");
+    }
+    req.push("\r\n");
+    if body != "" {
+        req.push(body);
+    }
+    return Ok(str_to_bytes(&req));
+}
+
+func read_all_tcp(stream: &net.TcpStream, timeout_ms: i32) -> Result[Vec[u8], String] {
+    mut out: Vec[u8] = Vec.new();
+    while true {
+        chunk = stream.read_timeout(16384, timeout_ms)?;
+        if len(chunk) == 0 {
+            break;
+        }
+        append_bytes(&mut out, &chunk);
+    }
+    return Ok(out);
+}
+
+func read_all_tls(stream: &tls.TlsStream, timeout_ms: i32) -> Result[Vec[u8], String] {
+    mut out: Vec[u8] = Vec.new();
+    while true {
+        chunk = stream.read_timeout(16384, timeout_ms)?;
+        if len(chunk) == 0 {
+            break;
+        }
+        append_bytes(&mut out, &chunk);
+    }
+    return Ok(out);
 }
 
 pub func get(url: str, headers: &Vec[String]) -> Result[Response, String] {
@@ -15,83 +437,773 @@ pub func post(url: str, headers: &Vec[String], body: str) -> Result[Response, St
     return request("POST", url, headers, body);
 }
 
-// any method. a header is "Name: value". Err is for when there was no answer at all, a 404 or 500 is a Response
 pub func request(method: str, url: str, headers: &Vec[String], body: str) -> Result[Response, String] {
-    mut config = String.from("url = ");
-    config.push(quoted(url));
-    config.push("\nrequest = ");
-    config.push(quoted(method));
-    config.push("\n");
-    for h in headers {
-        config.push("header = ");
-        config.push(quoted(h));
-        config.push("\n");
-    }
-    if body != "" {
-        // data-raw keeps a body that starts with @ as it is, data would read a file
-        config.push("data-raw = ");
-        config.push(quoted(body));
-        config.push("\n");
-    }
-    // the status comes last, on a line of its own
-    config.push("write-out = \"\\n%{http_code}\"\n");
+    return request_with_ca(method, url, headers, body, "", i32(30000));
+}
 
-    mut args: Vec[String] = Vec.new();
-    args.push(String.from("--silent"));
-    args.push(String.from("--show-error"));
-    args.push(String.from("--location"));
-    args.push(String.from("--config"));
-    args.push(String.from("-"));
-    match os.run("curl", &args, config) {
-        Ok(done) => {
-            if done.code != 0 {
-                mut message = String.new();
-                if done.code == 127 || done.code == -1 {
-                    message = String.from("std.http needs the curl program, and it is not there: ");
-                }
-                message.push(done.err.trim());
-                return Err(message);
+// Native HTTP/1.1 and HTTPS request without curl. When ca_file is empty, HTTPS uses system CAs.
+pub func request_with_ca(method: str, url: str, headers: &Vec[String], body: str, ca_file: str, timeout_ms: i32) -> Result[Response, String] {
+    parsed = parse_url(url)?;
+    default_port = u16(if parsed.tls { 443 } else { 80 });
+    req_bytes = build_request_bytes(method, &parsed.target, &parsed.host, parsed.port, default_port, headers, body)?;
+    if parsed.tls {
+        if ca_file == "" {
+            using stream = tls.connect(&parsed.host, parsed.port, timeout_ms)? {
+                stream.write_all(&req_bytes, timeout_ms)?;
+                raw = read_all_tls(&stream, timeout_ms)?;
+                return parse_response_bytes(&raw);
             }
-            bytes = done.out.bytes();
-            mut end = len(bytes) - 1;
-            while end >= 0 && bytes[end] != u8('\n') {
-                end -= 1;
-            }
-            if end < 0 {
-                return Err(String.from("curl gave no status"));
-            }
-            match parse_int(done.out.slice(end + 1, len(bytes))) {
-                Some(status) => {
-                    return Ok(Response { status: status, body: done.out.slice(0, end) });
-                }
-                None => {
-                    return Err(String.from("curl gave no status"));
-                }
+        } else {
+            using stream = tls.connect_with_ca(&parsed.host, parsed.port, ca_file, timeout_ms)? {
+                stream.write_all(&req_bytes, timeout_ms)?;
+                raw = read_all_tls(&stream, timeout_ms)?;
+                return parse_response_bytes(&raw);
             }
         }
-        Err(e) => {
-            return Err(e);
+    }
+    using stream = net.tcp_connect_timeout(&parsed.host, parsed.port, timeout_ms)? {
+        stream.write_all(&req_bytes, timeout_ms)?;
+        raw = read_all_tcp(&stream, timeout_ms)?;
+        return parse_response_bytes(&raw);
+    }
+}
+
+// Owns a connection independently of whether it negotiated TLS.
+pub enum Stream { Tcp(net.TcpStream), Tls(tls.TlsStream) }
+
+impl Stream {
+    func read_timeout(&self, count: int, timeout_ms: i32) -> Result[Vec[u8], String] {
+        match self {
+            Stream.Tcp(conn) => { return conn.read_timeout(count, timeout_ms); }
+            Stream.Tls(conn) => { return conn.read_timeout(count, timeout_ms); }
+        }
+    }
+
+    func write_all(&self, data: &Vec[u8], timeout_ms: i32) -> Result[int, String] {
+        match self {
+            Stream.Tcp(conn) => { return conn.write_all(data, timeout_ms); }
+            Stream.Tls(conn) => { return conn.write_all(data, timeout_ms); }
+        }
+    }
+
+    func close(self) {
+        match self {
+            Stream.Tcp(conn) => { conn.close(); }
+            Stream.Tls(conn) => { conn.close(); }
         }
     }
 }
 
-// a value for curl's config, in double quotes with \ " and line ends escaped
-func quoted(text: str) -> String {
-    mut out = String.from("\"");
-    for c in text.chars() {
-        if c == '"' || c == '\\' {
-            out.push_char('\\');
-            out.push_char(c);
-        } else if c == '\n' {
-            out.push("\\n");
-        } else if c == '\r' {
-            out.push("\\r");
-        } else if c == '\t' {
-            out.push("\\t");
+pub struct RequestLimits {
+    header_bytes: int,
+    body_bytes: int,
+}
+
+pub func request_limits() -> RequestLimits {
+    return RequestLimits { header_bytes: 65536, body_bytes: 8 * 1024 * 1024 };
+}
+
+pub enum RequestError { Closed, Invalid, HeadersTooLarge, BodyTooLarge, TimedOut, Io(String) }
+
+// Keep one reader per connection. After an error other than Closed, close the connection.
+pub struct RequestReader {
+    private pending: Vec[u8],
+}
+
+pub func request_reader() -> RequestReader {
+    return RequestReader { pending: Vec.new() };
+}
+
+struct RequestHead {
+    request: Request,
+    body_length: int,
+}
+
+func request_token(s: str) -> bool {
+    if s == "" { return false; }
+    for b in s.bytes() {
+        if (b >= u8('0') && b <= u8('9')) || (b >= u8('a') && b <= u8('z')) ||
+           (b >= u8('A') && b <= u8('Z')) { continue; }
+        mut symbol = false;
+        for permitted in "!#$%&'*+-.^_`|~".bytes() {
+            if b == permitted { symbol = true; break; }
+        }
+        if !symbol { return false; }
+    }
+    return true;
+}
+
+func request_has_ctl(s: str, tabs: bool) -> bool {
+    for b in s.bytes() {
+        if b == 127 || (b < 32 && (!tabs || b != 9)) { return true; }
+    }
+    return false;
+}
+
+func content_length(value: str, limit: int) -> Result[int, RequestError] {
+    if value == "" { return Err(RequestError.Invalid); }
+    mut length = 0;
+    for b in value.bytes() {
+        if b < u8('0') || b > u8('9') { return Err(RequestError.Invalid); }
+        digit = int(b - u8('0'));
+        if length > limit / 10 || (length == limit / 10 && digit > limit % 10) {
+            return Err(RequestError.BodyTooLarge);
+        }
+        length = length * 10 + digit;
+    }
+    return Ok(length);
+}
+
+func request_head(raw: str, body_limit: int) -> Result[RequestHead, RequestError] {
+    lines = raw.split("\r\n");
+    words = lines[0].split(" ");
+    if len(words) != 3 || !request_token(words[0]) || words[1] == "" || request_has_ctl(words[1], false) ||
+       (words[2] != "HTTP/1.1" && words[2] != "HTTP/1.0") {
+        return Err(RequestError.Invalid);
+    }
+    mut headers: Vec[Header] = Vec.new();
+    mut got_length = false;
+    mut body_length = 0;
+    for i in 1..len(lines) {
+        if let Some(colon) = lines[i].find(":") {
+            name = lines[i].slice(0, colon);
+            if !request_token(name) { return Err(RequestError.Invalid); }
+            raw_value = lines[i].slice(colon + 1, len(lines[i]));
+            if request_has_ctl(raw_value, true) { return Err(RequestError.Invalid); }
+            value = raw_value.trim();
+            name_lower = lower_ascii(name);
+            if name_lower == "transfer-encoding" { return Err(RequestError.Invalid); }
+            if name_lower == "content-length" {
+                if got_length { return Err(RequestError.Invalid); }
+                body_length = content_length(value, body_limit)?;
+                got_length = true;
+            }
+            headers.push(Header { name: name, value: value });
         } else {
-            out.push_char(c);
+            return Err(RequestError.Invalid);
         }
     }
-    out.push("\"");
+    mut path = words[1].clone();
+    mut query = String.new();
+    if let Some(i) = words[1].find("?") {
+        path = words[1].slice(0, i);
+        query = words[1].slice(i + 1, len(words[1]));
+    }
+    return Ok(RequestHead {
+        request: Request { method: words[0].clone(), path: path, query: query,
+                           version: words[2].clone(), headers: headers, body: Vec.new() },
+        body_length: body_length,
+    });
+}
+
+func decode_request_head(bytes: &Vec[u8], split: int, body_limit: int) -> Result[RequestHead, RequestError] {
+    if let Ok(raw) = text.from_bytes(&slice_bytes(bytes, 0, split)) {
+        return request_head(raw, body_limit);
+    }
+    return Err(RequestError.Invalid);
+}
+
+func request_deadline(timeout_ms: i32) -> Result[int, RequestError] {
+    if timeout_ms <= 0 { return Ok(0); }
+    ikwid {
+        now = nili_net_monotonic_ms();
+        if now < 0 { return Err(RequestError.Io(String.from("http: cannot read monotonic clock"))); }
+        return Ok(now + int(timeout_ms));
+    }
+}
+
+func request_wait(deadline: int, timeout_ms: i32) -> Result[i32, RequestError] {
+    if timeout_ms <= 0 { return Ok(timeout_ms); }
+    ikwid {
+        now = nili_net_monotonic_ms();
+        if now < 0 { return Err(RequestError.Io(String.from("http: cannot read monotonic clock"))); }
+        if now >= deadline { return Err(RequestError.TimedOut); }
+        return Ok(i32(deadline - now));
+    }
+}
+
+func request_io_error(error: String, deadline: int) -> RequestError {
+    ikwid {
+        if deadline > 0 && nili_net_monotonic_ms() >= deadline { return RequestError.TimedOut; }
+    }
+    return RequestError.Io(error);
+}
+
+impl RequestReader {
+    func read_from(mut self, receive: &func(int, i32) -> Result[Vec[u8], String], limits: &RequestLimits,
+                   timeout_ms: i32) -> Result[Request, RequestError] {
+        if limits.header_bytes < 4 || limits.body_bytes < 0 {
+            return Err(RequestError.Invalid);
+        }
+        deadline = request_deadline(timeout_ms)?;
+
+        mut split = find_sub(&self.pending, 0, "\r\n\r\n");
+        while split < 0 {
+            remaining = limits.header_bytes - len(self.pending);
+            if remaining <= 0 { return Err(RequestError.HeadersTooLarge); }
+            wait = request_wait(deadline, timeout_ms)?;
+            match receive(min(4096, remaining), wait) {
+                Ok(chunk) => {
+                    if len(chunk) == 0 {
+                        if len(self.pending) == 0 { return Err(RequestError.Closed); }
+                        return Err(RequestError.Invalid);
+                    }
+                    start = max(0, len(self.pending) - 3);
+                    if len(self.pending) == 0 { self.pending = chunk; }
+                    else { append_bytes(&mut self.pending, &chunk); }
+                    split = find_sub(&self.pending, start, "\r\n\r\n");
+                }
+                Err(error) => { return Err(request_io_error(error, deadline)); }
+            }
+        }
+
+        body_at = split + 4;
+        if body_at > limits.header_bytes { return Err(RequestError.HeadersTooLarge); }
+        mut head = decode_request_head(&self.pending, split, limits.body_bytes)?;
+        mut count = len(self.pending) - body_at;
+        while count < head.body_length {
+            wait = request_wait(deadline, timeout_ms)?;
+            match receive(min(16384, head.body_length - count), wait) {
+                Ok(chunk) => {
+                    if len(chunk) == 0 { return Err(RequestError.Invalid); }
+                    append_bytes(&mut self.pending, &chunk);
+                    count += len(chunk);
+                }
+                Err(error) => { return Err(request_io_error(error, deadline)); }
+            }
+        }
+        end = body_at + head.body_length;
+        head.request.body = slice_bytes(&self.pending, body_at, end);
+        if end == len(self.pending) { self.pending = Vec.new(); }
+        else { self.pending = slice_bytes(&self.pending, end, len(self.pending)); }
+        return Ok(head.request);
+    }
+
+    func has_read_ahead(&self) -> bool {
+        return len(self.pending) != 0;
+    }
+
+    func read_stream(mut self, conn: &Stream, limits: &RequestLimits, timeout_ms: i32) -> Result[Request, RequestError] {
+        return self.read_from(func(bytes: int, wait: i32) -> Result[Vec[u8], String] {
+            return conn.read_timeout(bytes, wait);
+        }, limits, timeout_ms);
+    }
+
+    func read_tcp(mut self, conn: &net.TcpStream, limits: &RequestLimits, timeout_ms: i32) -> Result[Request, RequestError] {
+        return self.read_from(func(bytes: int, wait: i32) -> Result[Vec[u8], String] {
+            return conn.read_timeout(bytes, wait);
+        }, limits, timeout_ms);
+    }
+
+    func read_tls(mut self, conn: &tls.TlsStream, limits: &RequestLimits, timeout_ms: i32) -> Result[Request, RequestError] {
+        return self.read_from(func(bytes: int, wait: i32) -> Result[Vec[u8], String] {
+            return conn.read_timeout(bytes, wait);
+        }, limits, timeout_ms);
+    }
+}
+
+pub func read_request(stream: &net.TcpStream, timeout_ms: i32) -> Result[Request, String] {
+    mut reader = request_reader();
+    match reader.read_tcp(stream, &request_limits(), timeout_ms) {
+        Ok(request) => { return Ok(request); }
+        Err(error) => {
+            match error {
+                RequestError.Closed => { return Err(String.from("http: connection closed")); }
+                RequestError.Invalid => { return Err(String.from("http: invalid request")); }
+                RequestError.HeadersTooLarge => { return Err(String.from("http: request headers too large")); }
+                RequestError.BodyTooLarge => { return Err(String.from("http: request body too large")); }
+                RequestError.TimedOut => { return Err(String.from("http: request timed out")); }
+                RequestError.Io(message) => { return Err(message); }
+            }
+        }
+    }
+}
+
+func response_bytes(status: int, reason: str, headers: &Vec[Header], body: &Vec[u8]) -> Result[Vec[u8], String] {
+    if status < 100 || status > 599 || has_ctl(reason) {
+        return Err(String.from("http: invalid response status"));
+    }
+    mut out = f"HTTP/1.1 {status} {reason}\r\n";
+    mut has_len = false;
+    mut has_conn = false;
+    for h in headers {
+        if has_ctl(&h.name) || has_ctl(&h.value) {
+            return Err(String.from("http: header contains control characters"));
+        }
+        low = lower_ascii(&h.name);
+        if low == "content-length" { has_len = true; }
+        if low == "connection" { has_conn = true; }
+        out.push(f"{h.name}: {h.value}\r\n");
+    }
+    if !has_len { out.push(f"Content-Length: {len(body)}\r\n"); }
+    if !has_conn { out.push("Connection: close\r\n"); }
+    out.push("\r\n");
+    mut wire = str_to_bytes(&out);
+    append_bytes(&mut wire, body);
+    return Ok(wire);
+}
+
+pub func write_response(stream: &net.TcpStream, status: int, reason: str, headers: &Vec[Header], body: &Vec[u8], timeout_ms: i32) -> Result[int, String] {
+    wire = response_bytes(status, reason, headers, body)?;
+    return stream.write_all(&wire, timeout_ms);
+}
+
+pub func write_response_tls(stream: &tls.TlsStream, status: int, reason: str, headers: &Vec[Header], body: &Vec[u8], timeout_ms: i32) -> Result[int, String] {
+    wire = response_bytes(status, reason, headers, body)?;
+    return stream.write_all(&wire, timeout_ms);
+}
+
+func chunked_headers(status: int, reason: str, headers: &Vec[Header]) -> Result[Vec[u8], String] {
+    if status < 200 || status > 599 || status == 204 || status == 205 || status == 304 || request_has_ctl(reason, true) {
+        return Err(String.from("http: invalid status for a chunked response"));
+    }
+    mut out = f"HTTP/1.1 {status} {reason}\r\n";
+    for h in headers {
+        if !request_token(h.name) || request_has_ctl(h.value, true) {
+            return Err(String.from("http: invalid response header"));
+        }
+        name = lower_ascii(&h.name);
+        if name != "content-length" && name != "transfer-encoding" && name != "connection" {
+            out.push(f"{h.name}: {h.value}\r\n");
+        }
+    }
+    out.push("Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n");
+    return Ok(str_to_bytes(&out));
+}
+
+func chunk_bytes(data: &Vec[u8]) -> Vec[u8] {
+    mut wire = str_to_bytes(f"{int_to_hex(len(data))}\r\n");
+    append_bytes(&mut wire, data);
+    append_str(&mut wire, "\r\n");
+    return wire;
+}
+
+impl Stream {
+    func write_response(&self, status: int, reason: str, headers: &Vec[Header], body: &Vec[u8], timeout_ms: i32) -> Result[int, String] {
+        wire = response_bytes(status, reason, headers, body)?;
+        return self.write_all(&wire, timeout_ms);
+    }
+
+    func write_chunked_start(&self, status: int, reason: str, headers: &Vec[Header], timeout_ms: i32) -> Result[int, String] {
+        wire = chunked_headers(status, reason, headers)?;
+        return self.write_all(&wire, timeout_ms);
+    }
+
+    func write_chunk(&self, data: &Vec[u8], timeout_ms: i32) -> Result[int, String] {
+        if len(data) == 0 { return Ok(0); }
+        return self.write_all(&chunk_bytes(data), timeout_ms);
+    }
+
+    func write_chunked_end(&self, timeout_ms: i32) -> Result[int, String] {
+        return self.write_all(&str_to_bytes("0\r\n\r\n"), timeout_ms);
+    }
+}
+
+pub func write_chunked_start(stream: &net.TcpStream, status: int, reason: str, headers: &Vec[Header], timeout_ms: i32) -> Result[int, String] {
+    wire = chunked_headers(status, reason, headers)?;
+    return stream.write_all(&wire, timeout_ms);
+}
+
+pub func write_chunk(stream: &net.TcpStream, data: &Vec[u8], timeout_ms: i32) -> Result[int, String] {
+    if len(data) == 0 { return Ok(0); }
+    return stream.write_all(&chunk_bytes(data), timeout_ms);
+}
+
+pub func write_chunked_end(stream: &net.TcpStream, timeout_ms: i32) -> Result[int, String] {
+    return stream.write_all(&str_to_bytes("0\r\n\r\n"), timeout_ms);
+}
+
+func base64_encode(data: &Vec[u8]) -> String {
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".bytes();
+    mut out = String.new();
+    mut i = 0;
+    n = len(data);
+    while i < n {
+        b0 = int(data[i]);
+        has1 = i + 1 < n;
+        has2 = i + 2 < n;
+        b1 = if has1 { int(data[i + 1]) } else { 0 };
+        b2 = if has2 { int(data[i + 2]) } else { 0 };
+        triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push_char(char(alphabet[(triple >> 18) & 0x3f]));
+        out.push_char(char(alphabet[(triple >> 12) & 0x3f]));
+        out.push_char(if has1 { char(alphabet[(triple >> 6) & 0x3f]) } else { '=' });
+        out.push_char(if has2 { char(alphabet[triple & 0x3f]) } else { '=' });
+        i += 3;
+    }
     return out;
+}
+
+pub func ws_accept_key(client_key: str) -> String {
+    mut combined = String.from(client_key.trim());
+    combined.push("258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    mut digest: [u8; 20] = [0; 20];
+    ikwid {
+        SHA1(combined.as_ptr(), uint(len(combined)), ptr_to(digest[0]));
+    }
+    mut bytes: Vec[u8] = Vec.new();
+    for i in 0..20 {
+        bytes.push(digest[i]);
+    }
+    return base64_encode(&bytes);
+}
+
+pub struct WsAccept {
+    private value: String,
+}
+
+pub enum WsHandshake { Ready(WsAccept), Invalid, UnsupportedVersion }
+
+func header_has_token(value: str, want: str) -> bool {
+    for part in value.split(",") {
+        if lower_ascii(&part.trim()) == want { return true; }
+    }
+    return false;
+}
+
+func valid_ws_key(key: str) -> bool {
+    if len(key) != 24 || !key.ends_with("==") { return false; }
+    bytes = key.bytes();
+    for i in 0..21 {
+        c = bytes[i];
+        if (c >= u8('a') && c <= u8('z')) || (c >= u8('A') && c <= u8('Z')) ||
+           (c >= u8('0') && c <= u8('9')) || c == u8('+') || c == u8('/') { continue; }
+        return false;
+    }
+    // Sixteen decoded bytes leave two significant bits in the final digit.
+    c = bytes[21];
+    return c == u8('A') || c == u8('Q') || c == u8('g') || c == u8('w');
+}
+
+pub func ws_handshake(req: &Request) -> WsHandshake {
+    if req.method != "GET" || req.version != "HTTP/1.1" || len(req.body) != 0 { return WsHandshake.Invalid; }
+    mut connection = false;
+    mut upgrade = false;
+    mut host = false;
+    mut key = String.new();
+    mut version = String.new();
+    for h in req.headers {
+        name = lower_ascii(&h.name);
+        if name == "connection" {
+            connection = connection || header_has_token(h.value, "upgrade");
+        } else if name == "upgrade" {
+            upgrade = upgrade || header_has_token(h.value, "websocket");
+        } else if name == "host" {
+            if host || h.value == "" { return WsHandshake.Invalid; }
+            host = true;
+        } else if name == "sec-websocket-key" {
+            if key != "" || !valid_ws_key(h.value) { return WsHandshake.Invalid; }
+            key = h.value.clone();
+        } else if name == "sec-websocket-version" {
+            if version != "" || h.value == "" { return WsHandshake.Invalid; }
+            version = h.value.clone();
+        }
+    }
+    if !host || !connection || !upgrade || key == "" || version == "" { return WsHandshake.Invalid; }
+    if version != "13" { return WsHandshake.UnsupportedVersion; }
+    return WsHandshake.Ready(WsAccept { value: ws_accept_key(&key) });
+}
+
+func ws_upgrade_bytes(accept: &WsAccept) -> Vec[u8] {
+    return str_to_bytes(f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept.value}\r\n\r\n");
+}
+
+pub func ws_upgrade(stream: &net.TcpStream, req: &Request, timeout_ms: i32) -> Result[int, String] {
+    match ws_handshake(req) {
+        WsHandshake.Ready(accept) => { return stream.write_all(&ws_upgrade_bytes(&accept), timeout_ms); }
+        WsHandshake.Invalid => { return Err(String.from("ws: invalid upgrade")); }
+        WsHandshake.UnsupportedVersion => { return Err(String.from("ws: expected version 13")); }
+    }
+}
+
+pub func ws_connect(host: str, port: u16, path: str, timeout_ms: i32) -> Result[net.TcpStream, String] {
+    if has_ctl(host) || has_ctl(path) {
+        return Err(String.from("ws: invalid host or path"));
+    }
+    mut key_raw: Vec[u8] = Vec.new();
+    mut rand_buf: [u8; 16] = [0; 16];
+    ikwid {
+        if RAND_bytes(ptr_to(rand_buf[0]), i32(16)) != 1 {
+            return Err(String.from("ws: RAND_bytes failed"));
+        }
+    }
+    for i in 0..16 { key_raw.push(rand_buf[i]); }
+    client_key = base64_encode(&key_raw);
+    expected = ws_accept_key(&client_key);
+
+    mut stream = net.tcp_connect_timeout(host, port, timeout_ms)?;
+    mut target = if path == "" { String.from("/") } else { String.from(path) };
+    mut host_hdr = if host.contains(":") { f"[{host}]:{port}" } else { f"{host}:{port}" };
+    req = f"GET {target} HTTP/1.1\r\nHost: {host_hdr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {client_key}\r\nSec-WebSocket-Version: 13\r\n\r\n";
+    req_wire = str_to_bytes(&req);
+    stream.write_all(&req_wire, timeout_ms)?;
+
+    mut buf: Vec[u8] = Vec.new();
+    mut split = -1;
+    while split < 0 {
+        chunk = stream.read_timeout(4096, timeout_ms)?;
+        if len(chunk) == 0 {
+            stream.close();
+            return Err(String.from("ws: EOF during handshake"));
+        }
+        append_bytes(&mut buf, &chunk);
+        split = find_sub(&buf, 0, "\r\n\r\n");
+    }
+    head = bytes_to_string(&buf, 0, split);
+    parsed = parse_header_lines(&head);
+    if !parsed.first.contains(" 101 ") {
+        stream.close();
+        return Err(f"ws: expected 101 Switching Protocols, got {parsed.first}");
+    }
+    match header_lookup(&parsed.headers, "sec-websocket-accept") {
+        Some(got) => {
+            if got != expected {
+                stream.close();
+                return Err(String.from("ws: invalid Sec-WebSocket-Accept"));
+            }
+        }
+        None => {
+            stream.close();
+            return Err(String.from("ws: missing Sec-WebSocket-Accept"));
+        }
+    }
+    return Ok(stream);
+}
+
+func opcode_byte(op: WsOpcode) -> u8 {
+    match op {
+        WsOpcode.Text => { return u8(0x1); }
+        WsOpcode.Binary => { return u8(0x2); }
+        WsOpcode.Close => { return u8(0x8); }
+        WsOpcode.Ping => { return u8(0x9); }
+        WsOpcode.Pong => { return u8(0xA); }
+    }
+}
+
+func byte_to_opcode(b: u8) -> Result[WsOpcode, String] {
+    if b == u8(0x1) { return Ok(WsOpcode.Text); }
+    if b == u8(0x2) { return Ok(WsOpcode.Binary); }
+    if b == u8(0x8) { return Ok(WsOpcode.Close); }
+    if b == u8(0x9) { return Ok(WsOpcode.Ping); }
+    if b == u8(0xA) { return Ok(WsOpcode.Pong); }
+    return Err(f"ws: unsupported opcode {int(b)}");
+}
+
+WS_MAX_MESSAGE = 8 * 1024 * 1024;
+
+enum WsReadError { Invalid(u16), Io(String) }
+
+struct WsFrame {
+    opcode: u8,
+    final: bool,
+    payload: Vec[u8],
+}
+
+func ws_read_deadline(timeout_ms: i32) -> Result[int, WsReadError] {
+    match request_deadline(timeout_ms) {
+        Ok(deadline) => { return Ok(deadline); }
+        Err(_) => { return Err(WsReadError.Io(String.from("ws: cannot read monotonic clock"))); }
+    }
+}
+
+func ws_wait(deadline: int, timeout_ms: i32) -> Result[i32, WsReadError] {
+    match request_wait(deadline, timeout_ms) {
+        Ok(wait) => { return Ok(wait); }
+        Err(error) => {
+            match error {
+                RequestError.Io(message) => { return Err(WsReadError.Io(message)); }
+                _ => { return Err(WsReadError.Io(String.from("ws: receive timed out"))); }
+            }
+        }
+    }
+}
+
+func read_ws_bytes(read: &func(int, i32) -> Result[Vec[u8], String], count: int, deadline: int, timeout_ms: i32) -> Result[Vec[u8], WsReadError] {
+    mut out: Vec[u8] = Vec.new();
+    while len(out) < count {
+        wait = ws_wait(deadline, timeout_ms)?;
+        match read(count - len(out), wait) {
+            Ok(chunk) => {
+                if len(chunk) == 0 { return Err(WsReadError.Io(String.from("ws: unexpected EOF"))); }
+                if len(out) == 0 { out = chunk; }
+                else { append_bytes(&mut out, &chunk); }
+            }
+            Err(message) => { return Err(WsReadError.Io(message)); }
+        }
+    }
+    return Ok(out);
+}
+
+func read_ws_frame(read: &func(int, i32) -> Result[Vec[u8], String], deadline: int, timeout_ms: i32, client_frame: bool, budget: int) -> Result[WsFrame, WsReadError] {
+    head = read_ws_bytes(read, 2, deadline, timeout_ms)?;
+    opcode = head[0] & u8(0x0f);
+    final = (head[0] & u8(0x80)) != 0;
+    masked = (head[1] & u8(0x80)) != 0;
+    length_code = int(head[1] & u8(0x7f));
+    control = opcode >= 8;
+    if (head[0] & u8(0x70)) != 0 || (opcode > 2 && (opcode < 8 || opcode > 10)) ||
+       (client_frame && !masked) || (control && (!final || length_code > 125)) {
+        return Err(WsReadError.Invalid(1002));
+    }
+
+    mut size = u64(length_code);
+    if length_code >= 126 {
+        count = if length_code == 126 { 2 } else { 8 };
+        ext = read_ws_bytes(read, count, deadline, timeout_ms)?;
+        if count == 8 && (ext[0] & u8(0x80)) != 0 { return Err(WsReadError.Invalid(1002)); }
+        size = 0;
+        for b in ext { size = (size << 8) | u64(b); }
+        minimum = if count == 2 { u64(126) } else { u64(65536) };
+        if size < minimum { return Err(WsReadError.Invalid(1002)); }
+    }
+    if !control && size > u64(budget) { return Err(WsReadError.Invalid(1009)); }
+
+    if masked {
+        key = read_ws_bytes(read, 4, deadline, timeout_ms)?;
+        mut payload = read_ws_bytes(read, int(size), deadline, timeout_ms)?;
+        for i in 0..len(payload) { payload[i] = payload[i] ^ key[i % 4]; }
+        return Ok(WsFrame { opcode: opcode, final: final, payload: payload });
+    }
+    return Ok(WsFrame { opcode: opcode, final: final,
+                        payload: read_ws_bytes(read, int(size), deadline, timeout_ms)? });
+}
+
+func encode_ws_frame(opcode: WsOpcode, payload: &Vec[u8], mask: bool) -> Result[Vec[u8], String] {
+    mut frame: Vec[u8] = Vec.new();
+    frame.push(u8(0x80) | opcode_byte(opcode));
+    mask_bit = if mask { u8(0x80) } else { u8(0) };
+    plen = len(payload);
+    if opcode_byte(opcode) >= 8 && plen > 125 {
+        return Err(String.from("ws: control frame payload exceeds 125 bytes"));
+    }
+    if plen < 126 {
+        frame.push(mask_bit | u8(plen));
+    } else if plen < 65536 {
+        frame.push(mask_bit | u8(126));
+        frame.push(u8((plen >> 8) & 0xff));
+        frame.push(u8(plen & 0xff));
+    } else {
+        frame.push(mask_bit | u8(127));
+        for shift in [56, 48, 40, 32, 24, 16, 8, 0] {
+            frame.push(u8((plen >> shift) & 0xff));
+        }
+    }
+    if mask {
+        mut mkey: [u8; 4] = [0; 4];
+        ikwid {
+            if RAND_bytes(ptr_to(mkey[0]), i32(4)) != 1 {
+                return Err(String.from("ws: RAND_bytes failed"));
+            }
+        }
+        for i in 0..4 { frame.push(mkey[i]); }
+        for i in 0..plen { frame.push(payload[i] ^ mkey[i % 4]); }
+    } else {
+        append_bytes(&mut frame, payload);
+    }
+    return Ok(frame);
+}
+
+pub func ws_send(stream: &net.TcpStream, opcode: WsOpcode, payload: &Vec[u8], mask: bool, timeout_ms: i32) -> Result[int, String] {
+    frame = encode_ws_frame(opcode, payload, mask)?;
+    return stream.write_all(&frame, timeout_ms);
+}
+
+func read_error_message(error: &WsReadError) -> String {
+    match error {
+        WsReadError.Invalid(code) => { return f"ws: invalid frame (close code {code})"; }
+        WsReadError.Io(message) => { return message.clone(); }
+    }
+}
+
+pub func ws_recv(stream: &net.TcpStream, timeout_ms: i32) -> Result[WsMessage, String] {
+    match ws_read_deadline(timeout_ms) {
+        Ok(deadline) => {
+            match read_ws_frame(func(count: int, wait: i32) -> Result[Vec[u8], String] {
+                return stream.read_timeout(count, wait);
+            }, deadline, timeout_ms, false, WS_MAX_MESSAGE) {
+                Ok(frame) => {
+                    if !frame.final { return Err(String.from("ws: expected an unfragmented message")); }
+                    return Ok(WsMessage { opcode: byte_to_opcode(frame.opcode)?, payload: frame.payload });
+                }
+                Err(error) => { return Err(read_error_message(&error)); }
+            }
+        }
+        Err(error) => { return Err(read_error_message(&error)); }
+    }
+}
+
+func close_frame_error(payload: &Vec[u8]) -> u16 {
+    if len(payload) == 0 { return 0; }
+    if len(payload) < 2 { return 1002; }
+    code = (int(payload[0]) << 8) | int(payload[1]);
+    if !((code >= 1000 && code <= 1014 && code != 1004 && code != 1005 && code != 1006) ||
+         (code >= 3000 && code <= 4999)) { return 1002; }
+    if !text.valid_utf8_from(payload, 2) { return 1007; }
+    return 0;
+}
+
+func receive_ws_message(stream: &Stream, timeout_ms: i32) -> Result[WsMessage, WsReadError] {
+    deadline = ws_read_deadline(timeout_ms)?;
+    mut opcode: u8 = 0;
+    mut payload: Vec[u8] = Vec.new();
+    mut final = false;
+    while !final {
+        frame = read_ws_frame(func(count: int, wait: i32) -> Result[Vec[u8], String] {
+            return stream.read_timeout(count, wait);
+        }, deadline, timeout_ms, true, WS_MAX_MESSAGE - len(payload))?;
+        if frame.opcode == 8 {
+            code = close_frame_error(&frame.payload);
+            if code != 0 { return Err(WsReadError.Invalid(code)); }
+            return Ok(WsMessage { opcode: WsOpcode.Close, payload: frame.payload });
+        }
+        if frame.opcode == 9 {
+            wait = ws_wait(deadline, timeout_ms)?;
+            if let Err(message) = stream.ws_send(WsOpcode.Pong, &frame.payload, wait) { return Err(WsReadError.Io(message)); }
+            continue;
+        }
+        if frame.opcode == 10 {
+            if opcode == 0 { return Ok(WsMessage { opcode: WsOpcode.Pong, payload: frame.payload }); }
+            continue;
+        }
+        if opcode == 0 {
+            if frame.opcode == 0 { return Err(WsReadError.Invalid(1002)); }
+            opcode = frame.opcode;
+            payload = frame.payload;
+        } else {
+            if frame.opcode != 0 { return Err(WsReadError.Invalid(1002)); }
+            append_bytes(&mut payload, &frame.payload);
+        }
+        final = frame.final;
+    }
+    if opcode == 1 && !text.valid_utf8_from(&payload, 0) { return Err(WsReadError.Invalid(1007)); }
+    op = if opcode == 1 { WsOpcode.Text } else { WsOpcode.Binary };
+    return Ok(WsMessage { opcode: op, payload: payload });
+}
+
+impl Stream {
+    func ws_upgrade(&self, accept: &WsAccept, timeout_ms: i32) -> Result[int, String] {
+        return self.write_all(&ws_upgrade_bytes(accept), timeout_ms);
+    }
+
+    func ws_send(&self, opcode: WsOpcode, payload: &Vec[u8], timeout_ms: i32) -> Result[int, String] {
+        frame = encode_ws_frame(opcode, payload, false)?;
+        return self.write_all(&frame, timeout_ms);
+    }
+
+    // Server receive: assemble fragments and answer Ping even mid-message.
+    func ws_recv(&self, timeout_ms: i32) -> Result[WsMessage, String] {
+        match receive_ws_message(self, timeout_ms) {
+            Ok(message) => { return Ok(message); }
+            Err(error) => {
+                match error {
+                    WsReadError.Invalid(code) => {
+                        body = Vec.from([u8(code >> 8), u8(code & u16(255))]);
+                        self.ws_send(WsOpcode.Close, &body, timeout_ms);
+                        return Err(f"ws: invalid message (close code {code})");
+                    }
+                    WsReadError.Io(message) => { return Err(message); }
+                }
+            }
+        }
+    }
 }

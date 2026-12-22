@@ -145,9 +145,12 @@ ikwid func inherited(path: *u8, writes: bool) -> *u8 {
     return handle;
 }
 
-// windows starts the program itself, so no cmd.exe reads %names% in the arguments. line is the program and its
-// arguments quoted the way programs split them again. the exit code, -1 when it could not be started
-ikwid func run_line(line: *u8, input: *u8, output: *u8, errors: *u8) -> i32 {
+extern func nili_is_windows() -> bool {
+    return true;
+}
+
+// Windows starts the program itself, so no cmd.exe reads %names% in the arguments.
+ikwid func run_child(line: *u8, argv: *uint, input: *u8, output: *u8, errors: *u8) -> i32 {
     handles = [inherited(input, false), inherited(output, true), inherited(errors, true)];
     wide = wide_from_utf8(line);
     mut code: u32 = 0xFFFFFFFF;

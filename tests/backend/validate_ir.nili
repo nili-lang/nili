@@ -1,0 +1,41 @@
+import ir.ir;
+import sema.type;
+
+func check(code: Vec[ir.Instr], args: Vec[ir.Operand], want: str) {
+    mut m = ir.new_module();
+    m.args = args;
+    m.funcs.push(ir.Function { name: String.from("fixture"), is_init: false, is_extern: false, is_export: false,
+                               return_type: type.VOID, line: 0, column: 0, params: Vec.new(), slots: Vec.new(),
+                               blocks: Vec.from([ir.Block { instrs: code }]), temp_count: 1 });
+    got = m.validate();
+    if got != want {
+        panic(f"expected [{want}], got [{got}]");
+    }
+}
+
+func main() {
+    finish = ir.instr(ir.Op.Ret);
+    check(Vec.from([finish]), Vec.new(), "");
+    check(Vec.from([ir.instr(ir.Op.Load)]), Vec.new(), "invalid IR in fixture, block 0: missing terminator");
+    check(Vec.from([finish, finish]), Vec.new(), "invalid IR in fixture, block 0, instruction 0: instruction after terminator");
+
+    mut jump = ir.instr(ir.Op.Jmp);
+    jump.then_block = 1;
+    check(Vec.from([jump]), Vec.new(), "invalid IR in fixture, block 0, instruction 0: invalid branch target");
+    check(Vec.from([ir.instr(ir.Op.Load), finish]), Vec.new(), "invalid IR in fixture, block 0, instruction 0: invalid slot reference");
+
+    mut address = ir.instr(ir.Op.FuncAddr);
+    address.target = 1;
+    check(Vec.from([address, finish]), Vec.new(), "invalid IR in fixture, block 0, instruction 0: invalid function reference");
+
+    mut bad_temp = ir.operand(ir.OperandKind.Temp, type.INT);
+    bad_temp.index = 1;
+    mut read = ir.instr(ir.Op.Read);
+    read.a = bad_temp;
+    check(Vec.from([read, finish]), Vec.new(), "invalid IR in fixture, block 0, instruction 0: invalid operand reference");
+
+    mut call = ir.instr(ir.Op.Call);
+    call.arg_count = 1;
+    check(Vec.from([call, finish]), Vec.new(), "invalid IR in fixture, block 0, instruction 0: invalid argument span");
+    check(Vec.from([call, finish]), Vec.from([bad_temp]), "invalid IR in fixture, block 0, instruction 0: invalid argument reference");
+}
