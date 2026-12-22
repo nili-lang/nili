@@ -19,6 +19,8 @@ extern int nili_net_socket(int, int, int);
 extern int nili_net_bind(int, const struct sockaddr *, socklen_t);
 extern int nili_net_listen(int, int);
 extern int nili_net_local(int, struct sockaddr *, socklen_t *);
+extern int nili_net_peer(int, struct sockaddr *, socklen_t *);
+extern int nili_net_reuse_addr(int);
 extern int nili_net_connect(int, const struct sockaddr *, socklen_t, int);
 extern int nili_net_accept(int, struct sockaddr *, socklen_t *, int);
 extern ssize_t nili_net_send(int, const void *, size_t, const struct sockaddr *, socklen_t, int);
@@ -69,8 +71,12 @@ static socklen_t local_socket(int fd, struct sockaddr_storage *endpoint, int fam
 }
 
 static void tcp(const struct addrinfo *info) {
-    struct sockaddr_storage endpoint, peer;
+    struct sockaddr_storage endpoint = {0}, peer = {0};
     int listener = open_socket(info);
+    int reuse = 0;
+    socklen_t option_size = sizeof(reuse);
+    CHECK(nili_net_reuse_addr(listener) == 0);
+    CHECK(getsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &reuse, &option_size) == 0 && reuse == 1);
     CHECK(nili_net_bind(listener, info->ai_addr, info->ai_addrlen) == 0);
     socklen_t size = local_socket(listener, &endpoint, info->ai_family);
     struct sockaddr *address = (struct sockaddr *)&endpoint;
@@ -97,9 +103,14 @@ static void tcp(const struct addrinfo *info) {
     CHECK(sigaction(SIGALRM, &previous, NULL) == 0);
 
     int client = open_socket(info);
+    socklen_t remote_size = sizeof(peer);
+    CHECK(nili_net_peer(client, (struct sockaddr *)&peer, &remote_size) == -ENOTCONN);
     int small = 4096;
     CHECK(setsockopt(client, SOL_SOCKET, SO_SNDBUF, &small, sizeof(small)) == 0);
     CHECK(nili_net_connect(client, address, size, 500) == 0);
+    remote_size = sizeof(peer);
+    CHECK(nili_net_peer(client, (struct sockaddr *)&peer, &remote_size) == 0);
+    CHECK(remote_size == size && !memcmp(address, &peer, size));
     socklen_t peer_size = sizeof(peer);
     int server = nili_net_accept(listener, (struct sockaddr *)&peer, &peer_size, 500);
     CHECK(server >= 0 && peer.ss_family == info->ai_family && peer_size == size);
