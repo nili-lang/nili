@@ -2,6 +2,7 @@
 // make copies the file of its os to host.nili
 import link.lld;
 import platform;
+import std.os;
 
 extern func _ZN3lld3elf4linkEN4llvm8ArrayRefIPKcEERNS1_11raw_ostreamES7_bb(args: *u8, count: int, out: *u8, err: *u8, exit_early: bool, dry: bool) -> bool;
 
@@ -27,6 +28,9 @@ pub func link(object: &String, runtime: &String, out: &String, triple: &String, 
         dirs.push("/lib/aarch64-linux-gnu/");
         loader = String.from("/lib/ld-linux-aarch64.so.1");
     } else {
+        if loud {
+            os.eprint(f"error: the built-in Linux linker does not support the target {triple}");
+        }
         return false;
     }
     dirs.push("/lib64/");
@@ -35,7 +39,19 @@ pub func link(object: &String, runtime: &String, out: &String, triple: &String, 
     dirs.push("/lib/");
     libc = library(&dirs, "libc.so.6");
     libm = library(&dirs, "libm.so.6");
-    if libc == "" || libm == "" || !platform.exists(&loader) {
+    has_loader = platform.exists(&loader);
+    if libc == "" || libm == "" || !has_loader {
+        if loud {
+            if libc == "" {
+                os.eprint("error: cannot find glibc's libc.so.6 in the system library directories");
+            }
+            if libm == "" {
+                os.eprint("error: cannot find glibc's libm.so.6 in the system library directories");
+            }
+            if !has_loader {
+                os.eprint(f"error: cannot open the Linux dynamic loader {loader}");
+            }
+        }
         return false;
     }
 
