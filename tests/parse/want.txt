@@ -297,6 +297,14 @@ tests/parse/pub_only.nili:2:1: error: only functions, structs, enums, traits, ty
  2 | pub impl P {}
    | ^
 exit 1
+== tests/parse/recovery_next_decl.nili
+tests/parse/recovery_next_decl.nili:2:1: error: expected '{' before function body
+ 2 | func second( { }
+   | ^
+tests/parse/recovery_next_decl.nili:2:14: error: expected parameter name
+ 2 | func second( { }
+   |              ^
+exit 1
 == tests/parse/repeat_close.nili
 tests/parse/repeat_close.nili:1:10: error: expected ']' after repeat count
  1 | x = [0; 3;
