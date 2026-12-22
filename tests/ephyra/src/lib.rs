@@ -1,4 +1,8 @@
-//! makes random nili programs that follow the rules of the language, types and ownership too.
+//! makes random nili programs that follow the rules of the language, types and ownership too. risky makes ones that
+//! don't care about ownership.
+pub mod risky;
+pub mod run;
+
 use ephyra::Source;
 use std::fmt;
 use std::ops::ControlFlow;
@@ -94,6 +98,31 @@ impl Node {
                     }
                     out.push('\n');
                     out.push_str(&"    ".repeat(depth.saturating_sub(1)));
+                }
+            }
+        }
+    }
+
+    /// without the statements that start on these lines
+    pub fn without(&self, lines: &[usize]) -> Node {
+        let mut n = self.clone();
+        n.drop_lines(&mut 0, lines);
+        n
+    }
+
+    fn drop_lines(&mut self, line: &mut usize, bad: &[usize]) {
+        for part in &mut self.parts {
+            match part {
+                Part::Text(_) => {}
+                Part::Kid(n) => n.drop_lines(line, bad),
+                Part::Block(nodes) => {
+                    nodes.retain_mut(|n| {
+                        *line += 1;
+                        let start = *line;
+                        n.drop_lines(line, bad);
+                        !bad.contains(&start)
+                    });
+                    *line += 1;
                 }
             }
         }
