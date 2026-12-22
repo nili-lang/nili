@@ -1,0 +1,26 @@
+func change(v: &mut Vec[String], f: &func(&mut Vec[String])) { f(v); }
+func two(a: &mut Vec[String], b: &mut Vec[String]) {
+    for x in a {
+        *b = Vec.new();
+        print(x);
+    }
+}
+
+func read(v: &mut Vec[String]) {
+    change(v, func(x: &mut Vec[String]) {
+        for y in v {
+            *x = Vec.new();
+            print(y);
+        }
+    });
+}
+
+func twice(v: &mut Vec[String]) {
+    two(v, v);
+}
+
+func main() {
+    mut v = Vec.from([String.from("a"), String.from("b")]);
+    read(&mut v);
+    twice(&mut v);
+}

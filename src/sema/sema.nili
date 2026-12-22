@@ -3844,6 +3844,12 @@ impl Sema {
             kind = USE_MOVE;
         } else if is_receiver {
             root = self.place_root(arg);
+        } else if self.kind(self.ty(arg)) == type.Kind.Ref {
+            // a reference handed on as it is
+            root = self.place_root(arg);
+            if self.types.infos[self.at(self.ty(arg))].mutable {
+                kind = USE_MUT;
+            }
         }
         mut sym = -1;
         if root >= 0 {

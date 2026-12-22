@@ -1,0 +1,9 @@
+tests/errors/loan_ref.nili:10:15: error: cannot borrow 'v' as mutable more than once in a call
+ 10 |     change(v, func(x: &mut Vec[String]) {
+    |               ^
+    = help: one call can change 'v' or look at it, not both, copy what it reads into a variable first
+tests/errors/loan_ref.nili:19:12: error: cannot borrow 'v' as mutable more than once in a call
+ 19 |     two(v, v);
+    |            ^
+    = help: one call can change 'v' or look at it, not both, copy what it reads into a variable first
+exit 1
