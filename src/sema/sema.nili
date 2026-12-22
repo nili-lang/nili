@@ -401,6 +401,8 @@ pub struct Sema {
     lambda_stack: Vec[int],
     // the type symbol each impl Trait for Type is for, in the order of tree.trait_impls
     trait_owners: Vec[int],
+    // one representative declaration per C linker name, preferring the definition when present
+    extern_procs: Map[String, int],
     lends: Vec[Lend],
     type_count: int,
     // the top statements in program order and their files
@@ -480,6 +482,7 @@ pub func new(tree: ast.Tree) -> Sema {
         lambdas: Vec.new(),
         lambda_stack: Vec.new(),
         trait_owners: Vec.new(),
+        extern_procs: Map.new(),
         lends: Vec.new(),
         type_count: 0,
         prog: Vec.new(),
@@ -8034,6 +8037,64 @@ impl Sema {
         return true;
     }
 
+    // Normalize only types with the same LLVM C calling convention, including small-value extension.
+    // A str is passed as a C pointer. Opaque pointers have the same ABI regardless of their pointee.
+    func c_abi_type(&self, t: int) -> int {
+        if t == type.STR || self.kind(t) == type.Kind.Ptr {
+            return type.STR;
+        }
+        if t == type.CHAR || t == type.U32 {
+            return type.I32;
+        }
+        if t == type.UINT {
+            return type.INT;
+        }
+        return t;
+    }
+
+    func c_signatures_match(&self, left: int, right: int) -> bool {
+        a = self.symbols[left];
+        b = self.symbols[right];
+        if a.param_count != b.param_count || self.c_abi_type(a.return_type) != self.c_abi_type(b.return_type) {
+            return false;
+        }
+        for i in 0..a.param_count {
+            if self.c_abi_type(self.pool[a.params + i]) != self.c_abi_type(self.pool[b.params + i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    func record_extern_proc(mut self, sym: int, f: int) -> bool {
+        name = self.symbols[sym].name;
+        label = self.text(name);
+        mut define_here = self.tree.funcs[f].body >= 0;
+        if self.extern_procs.contains(label) {
+            prior = self.extern_procs[label];
+            s = self.symbols[prior].decl;
+            definition = self.tree.funcs[self.func_of(s)].body >= 0;
+            compatible = self.c_signatures_match(prior, sym);
+            if !compatible || (definition && define_here) {
+                mut message = f1("conflicting C signature for extern function '", label, "'");
+                if compatible {
+                    message = f1("multiple definitions of extern function '", label, "'");
+                }
+                self.fail_tok(name, message);
+                line = self.tok_line(self.symbols[prior].name);
+                file = self.stmt_module[s];
+                help = f"previous declaration at {self.tree.files[file].path}:{line}";
+                return self.help(help);
+            }
+        } else {
+            define_here = true;
+        }
+        if define_here {
+            self.extern_procs.insert(label, sym);
+        }
+        return true;
+    }
+
     // puts a symbol that is already made into a scope, false when the name is taken
     func scope_add_id(mut self, scope: int, id: int) -> bool {
         name = self.symbols[id].name;
@@ -8091,8 +8152,8 @@ impl Sema {
                 _ => {}
             }
         }
-        if self.tree.funcs[f].is_extern && !self.c_signature(f, sym) {
-            return false;
+        if self.tree.funcs[f].is_extern {
+            return self.c_signature(f, sym) && self.scope_add_id(globals, sym) && self.record_extern_proc(sym, f);
         }
         return self.scope_add_id(globals, sym);
     }

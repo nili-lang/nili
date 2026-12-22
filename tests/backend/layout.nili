@@ -1,0 +1,9 @@
+struct Padded { padded_byte: u8, padded_value: int }
+struct Packed packed { packed_byte: u8, packed_value: int }
+
+func main() {
+    padded = Padded { padded_byte: 1, padded_value: 17 };
+    packed = Packed { packed_byte: 2, packed_value: 19 };
+    print(size_of(Padded), align_of(Padded), padded.padded_value);
+    print(size_of(Packed), align_of(Packed), packed.packed_value);
+}

@@ -74,6 +74,11 @@ ikwid func init_targets() {
     llvm.LLVMInitializeRISCVAsmParser();
 }
 
+struct Target {
+    machine: *u8,
+    triple: String,
+}
+
 // bytes, the way llvm lays a type out
 struct Layout {
     size: int,
@@ -157,6 +162,8 @@ pub struct Codegen {
     malloc_func: *u8,
     free_type: *u8,
     free_func: *u8,
+    // LLVM aggregate types indexed by sema type ID, not by displayed name
+    struct_types: Vec[*u8],
     // one drop function per owned type, made the first time it is needed
     drop_types: Vec[int],
     drop_funcs: Vec[*u8],
@@ -382,6 +389,7 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         malloc_func: nothing,
         free_type: nothing,
         free_func: nothing,
+        struct_types: Vec.new(),
         drop_types: Vec.new(),
         drop_funcs: Vec.new(),
         source_name: nothing,
@@ -491,33 +499,29 @@ impl Codegen {
         return self.const_int(self.i64_type(), u64(value));
     }
 
-    // made once per module and found again by name, struct names are unique in a program
+    // Distinct modules may supply the same short name; LLVM uniquifies the names it prints.
     func struct_type(mut self, t: int) -> *u8 {
         ikwid {
             a = self.at(t);
+            if a < len(self.struct_types) && !is_null(self.struct_types[a]) {
+                return self.struct_types[a];
+            }
+            while len(self.struct_types) <= a {
+                self.struct_types.push(self.nothing);
+            }
             name = name_of("nili.", &self.l.s.types.infos[a].name);
-            // an enum starts with its tag
-            mut skip = 0;
+            ty = llvm.LLVMStructCreateNamed(self.context, name);
+            self.struct_types[a] = ty;
+            mut fields: Vec[*u8] = Vec.new();
             if self.l.s.types.infos[a].kind == type.Kind.Enum {
-                skip = 1;
+                fields.push(self.i64_type());
             }
-            mut ty = llvm.LLVMGetTypeByName2(self.context, name);
-            if is_null(ty) {
-                ty = llvm.LLVMStructCreateNamed(self.context, name);
-                mut fields: Vec[*u8] = Vec.new();
-                if skip == 1 {
-                    fields.push(self.i64_type());
-                }
-                field_types = self.l.s.types.infos[a].field_types.clone();
-                for i in 0..len(field_types) {
-                    fields.push(self.llvm_type(field_types[i]));
-                }
-                mut packed = 0;
-                if self.l.s.types.infos[a].is_packed {
-                    packed = 1;
-                }
-                llvm.LLVMStructSetBody(ty, fields.as_ptr(), u32(len(field_types) + skip), i32(packed));
+            for i in 0..len(self.l.s.types.infos[a].field_types) {
+                ft = self.l.s.types.infos[a].field_types[i];
+                fields.push(self.llvm_type(ft));
             }
+            packed = i32(int(self.l.s.types.infos[a].is_packed));
+            llvm.LLVMStructSetBody(ty, fields.as_ptr(), u32(len(fields)), packed);
             return ty;
         }
     }
@@ -2974,7 +2978,11 @@ impl Codegen {
         }
     }
 
-    func build(mut self) -> bool {
+    func build_module(mut self) -> bool {
+        problem = self.l.m.validate();
+        if problem != "" {
+            return self.fail(problem);
+        }
         ikwid {
             p = self.ptr_type();
             t32 = self.i32_type();
@@ -3150,88 +3158,37 @@ impl Codegen {
         }
     }
 
-    // the size and alignment llvm_type gets on the 64 bit targets nili builds for. the target's own layout is only
-    // set when the object is written, after the debug info is made
-    func layout(&self, t: int) -> Layout {
-        if t == type.BOOL {
-            return Layout { size: 1, align: 1 };
+    func abi_layout(&self, ty: *u8) -> Layout {
+        ikwid {
+            data = llvm.LLVMGetModuleDataLayout(self.module);
+            return Layout { size: int(llvm.LLVMABISizeOfType(data, ty)), align: int(llvm.LLVMABIAlignmentOfType(data, ty)) };
         }
-        if type.is_integer(t) || type.is_float(t) || t == type.CHAR {
-            return Layout { size: type.bits(t) / 8, align: type.bits(t) / 8 };
-        }
-        if t == type.STR {
-            return Layout { size: 16, align: 8 };
-        }
-        if t == type.STRING {
-            return Layout { size: 24, align: 8 };
-        }
-        if !self.l.s.types.is_compound(t) {
-            return Layout { size: 8, align: 8 };
-        }
-        k = self.kind(t);
-        if k == type.Kind.Array {
-            inner = self.layout(self.elem(t));
-            return Layout { size: inner.size * self.l.s.types.infos[self.at(t)].length, align: inner.align };
-        }
-        if k == type.Kind.Slice {
-            return Layout { size: 16, align: 8 };
-        }
-        if k == type.Kind.Vec || k == type.Kind.Map {
-            return Layout { size: 24, align: 8 };
-        }
-        if (k != type.Kind.Struct && k != type.Kind.Enum) || self.niche(t) {
-            return Layout { size: 8, align: 8 };
-        }
-        offsets = self.offsets(t);
-        return Layout { size: offsets[len(offsets) - 2], align: offsets[len(offsets) - 1] };
-    }
-
-    // where each field of a struct or enum starts, an enum's tag first, then the size and the alignment
-    func offsets(&self, t: int) -> Vec[int] {
-        a = self.at(t);
-        mut types: Vec[int] = Vec.new();
-        if self.kind(t) == type.Kind.Enum {
-            types.push(type.INT);
-        }
-        for ft in self.l.s.types.infos[a].field_types {
-            types.push(ft);
-        }
-        packed = self.l.s.types.infos[a].is_packed;
-        mut out: Vec[int] = Vec.new();
-        mut at = 0;
-        mut most = 1;
-        for ft in types {
-            l = self.layout(ft);
-            mut align = l.align;
-            if packed {
-                align = 1;
-            }
-            at = (at + align - 1) / align * align;
-            out.push(at);
-            at += l.size;
-            most = max(most, align);
-        }
-        out.push((at + most - 1) / most * most);
-        out.push(most);
-        return out;
     }
 
     // a struct in the debug info. members with a type that has none are left out
-    func debug_struct(mut self, t: int, name: &String, members: &Vec[Member], offsets: &Vec[int]) -> *u8 {
+    func debug_struct(mut self, t: int, name: &String, members: &Vec[Member]) -> *u8 {
         ikwid {
+            data = llvm.LLVMGetModuleDataLayout(self.module);
+            aggregate = self.llvm_type(t);
+            packed = self.l.s.types.infos[self.at(t)].is_packed;
             mut elements: Vec[*u8] = Vec.new();
             for i in 0..len(members) {
                 ty = self.debug_type(members[i].ty);
                 if is_null(ty) {
                     continue;
                 }
-                l = self.layout(members[i].ty);
+                field = self.llvm_type(members[i].ty);
+                l = self.abi_layout(field);
+                offset = llvm.LLVMOffsetOfElement(data, aggregate, u32(i));
+                mut align = l.align;
+                if packed {
+                    align = 1;
+                }
                 m = members[i].name.clone();
                 elements.push(llvm.LLVMDIBuilderCreateMemberType(self.di, self.nothing, m, u64(len(m)), self.nothing, 0,
-                                                                 u64(l.size * 8), u32(l.align * 8),
-                                                                 u64(offsets[i] * 8), 0, ty));
+                                                                 u64(l.size * 8), u32(align * 8), offset * 8, 0, ty));
             }
-            whole = self.layout(t);
+            whole = self.abi_layout(aggregate);
             return llvm.LLVMDIBuilderCreateStructType(self.di, self.nothing, name, u64(len(name)), self.nothing, 0,
                                                       u64(whole.size * 8), u32(whole.align * 8), 0, self.nothing,
                                                       elements.as_ptr(), u32(len(elements)), 0, self.nothing, "", 0);
@@ -3240,40 +3197,36 @@ impl Codegen {
 
     func debug_pointer(mut self, to: int) -> *u8 {
         ikwid {
-            return llvm.LLVMDIBuilderCreatePointerType(self.di, self.debug_type(to), 64, 64, 0, "", 0);
+            l = self.abi_layout(self.ptr_type());
+            inner = self.debug_type(to);
+            return llvm.LLVMDIBuilderCreatePointerType(self.di, inner, u64(l.size * 8), u32(l.align * 8), 0, "", 0);
         }
     }
 
     // ptr, len and cap, like String and Vec are laid out. items is the type ptr points at
     func debug_seq(mut self, t: int, items: int, cap: bool) -> *u8 {
-        mut members: Vec[Member] = Vec.new();
-        mut offsets: Vec[int] = Vec.new();
-        members.push(Member { name: String.from("len"), ty: type.INT });
-        offsets.push(8);
-        if cap {
-            members.push(Member { name: String.from("cap"), ty: type.INT });
-            offsets.push(16);
-        }
-        // the pointer has no nili type of its own, so it goes in first by hand
-        mut name = self.l.s.types.name(t);
-        if t == type.STRING || t == type.STR {
-            name = String.from(self.l.s.types.name(t));
-        }
+        name = self.l.s.types.name(t);
         ikwid {
+            data = llvm.LLVMGetModuleDataLayout(self.module);
+            aggregate = self.llvm_type(t);
+            whole = self.abi_layout(aggregate);
             pointer = self.debug_pointer(items);
-            ptr_member = llvm.LLVMDIBuilderCreateMemberType(self.di, self.nothing, "ptr", 3, self.nothing, 0, 64, 64, 0,
-                                                            0, pointer);
-            mut elements: Vec[*u8] = Vec.new();
-            elements.push(ptr_member);
-            for i in 0..len(members) {
-                elements.push(llvm.LLVMDIBuilderCreateMemberType(self.di, self.nothing, members[i].name.clone(),
-                                                                 u64(len(members[i].name)), self.nothing, 0, 64, 64,
-                                                                 u64(offsets[i] * 8), 0, self.debug_type(type.INT)));
+            ptr_layout = self.abi_layout(self.ptr_type());
+            ptr_member = llvm.LLVMDIBuilderCreateMemberType(self.di, self.nothing, "ptr", 3, self.nothing, 0,
+                                                            u64(ptr_layout.size * 8), u32(ptr_layout.align * 8), 0, 0, pointer);
+            mut fields = one(ptr_member);
+            integer = self.debug_type(type.INT);
+            int_layout = self.abi_layout(self.i64_type());
+            names = ["len", "cap"];
+            for i in 0..1 + int(cap) {
+                offset = llvm.LLVMOffsetOfElement(data, aggregate, u32(i + 1));
+                fields.push(llvm.LLVMDIBuilderCreateMemberType(self.di, self.nothing, names[i], 3, self.nothing, 0,
+                                                               u64(int_layout.size * 8), u32(int_layout.align * 8),
+                                                               offset * 8, 0, integer));
             }
-            whole = self.layout(t);
             return llvm.LLVMDIBuilderCreateStructType(self.di, self.nothing, name, u64(len(name)), self.nothing, 0,
-                                                      u64(whole.size * 8), 64, 0, self.nothing, elements.as_ptr(),
-                                                      u32(len(elements)), 0, self.nothing, "", 0);
+                                                      u64(whole.size * 8), u32(whole.align * 8), 0, self.nothing,
+                                                      fields.as_ptr(), u32(len(fields)), 0, self.nothing, "", 0);
         }
     }
 
@@ -3314,7 +3267,8 @@ impl Codegen {
                 if is_null(inner) {
                     return self.nothing;
                 }
-                l = self.layout(t);
+                array = self.llvm_type(t);
+                l = self.abi_layout(array);
                 ikwid {
                     range = llvm.LLVMDIBuilderGetOrCreateSubrange(self.di, 0, i64(self.l.s.types.infos[a].length));
                     ranges = one(range);
@@ -3341,8 +3295,8 @@ impl Codegen {
                                               ty: self.l.s.types.infos[a].field_types[i] });
                     }
                 }
-                offsets = self.offsets(t);
-                return self.debug_struct(t, &self.l.s.types.name(t), &members, &offsets);
+                name = self.l.s.types.name(t);
+                return self.debug_struct(t, &name, &members);
             }
             return self.nothing;
         }
@@ -3409,9 +3363,7 @@ impl Codegen {
             module = llvm.LLVMModuleCreateWithNameInContext("asm", self.context);
             bu = llvm.LLVMCreateBuilderInContext(self.context);
             llvm.LLVMSetTarget(module, triple);
-            layout = llvm.LLVMCreateTargetDataLayout(machine);
-            llvm.LLVMSetModuleDataLayout(module, layout);
-            llvm.LLVMDisposeTargetData(layout);
+            llvm.LLVMSetModuleDataLayout(module, llvm.LLVMGetModuleDataLayout(self.module));
             mut params: Vec[*u8] = Vec.new();
             for i in 0..at.arg_count {
                 params.push(self.llvm_type(self.l.m.args[at.args + i].ty));
@@ -3466,8 +3418,16 @@ impl Codegen {
         return true;
     }
 
-    // the runtime never throws and never keeps a pointer it is given, so a Vec or String whose address goes
-    // to it can stay in registers around the call. nili_set_args keeps argv, the one that does.
+    // These helpers copy or inspect through their pointer arguments without retaining the addresses.
+    // Do not infer this from the symbol prefix: thread startup hands pointers to another thread,
+    // realloc helpers can return the input address, and users may declare other C functions.
+    func runtime_borrows(&self, name: str) -> bool {
+        return name == "nili_c_text" || name == "nili_string_from" || name == "nili_string_from_c" ||
+               name == "nili_string_clone" || name == "nili_string_push" || name == "nili_string_push_char" ||
+               name == "nili_string_find" || name == "nili_string_contains" || name == "nili_string_slice" ||
+               name == "nili_print_text";
+    }
+
     // the panics are cold so the checks that lead to them are laid out off the hot path
     func runtime_attributes(mut self) {
         ikwid {
@@ -3483,19 +3443,20 @@ impl Codegen {
                 mut length: Vec[u64] = Vec.new();
                 length.push(0);
                 name = from_c(llvm.LLVMGetValueName2(f, length.as_ptr()));
+                declaration = llvm.LLVMIsDeclaration(f) != 0;
                 for m in 0..len(pure_math) {
-                    if llvm.LLVMIsDeclaration(f) != 0 && name == pure_math[m] {
+                    if declaration && name == pure_math[m] {
                         llvm.LLVMAddAttributeAtIndex(f, llvm.FUNCTION_INDEX, nounwind);
                         llvm.LLVMAddAttributeAtIndex(f, llvm.FUNCTION_INDEX, pure);
                         llvm.LLVMAddAttributeAtIndex(f, llvm.FUNCTION_INDEX, returns);
                     }
                 }
-                if llvm.LLVMIsDeclaration(f) != 0 && len(name) >= 5 && name.slice(0, 5) == "nili_" &&
-                   name != "nili_set_args" {
+                if declaration && (name == "nili_panic" || name == "nili_panic_index" || name == "nili_panic_slice") {
                     llvm.LLVMAddAttributeAtIndex(f, llvm.FUNCTION_INDEX, nounwind);
-                    if len(name) >= 10 && name.slice(0, 10) == "nili_panic" {
-                        llvm.LLVMAddAttributeAtIndex(f, llvm.FUNCTION_INDEX, cold);
-                    }
+                    llvm.LLVMAddAttributeAtIndex(f, llvm.FUNCTION_INDEX, cold);
+                }
+                if declaration && self.runtime_borrows(name) {
+                    llvm.LLVMAddAttributeAtIndex(f, llvm.FUNCTION_INDEX, nounwind);
                     for i in 0..int(llvm.LLVMCountParams(f)) {
                         if llvm.LLVMGetTypeKind(llvm.LLVMTypeOf(llvm.LLVMGetParam(f, u32(i)))) == llvm.POINTER_TYPE_KIND {
                             llvm.LLVMAddAttributeAtIndex(f, u32(i + 1), captures);
@@ -3533,12 +3494,9 @@ impl Codegen {
         }
     }
 
-    // the object file at path, optimized like -O2. arch is only for a freestanding build, empty for this cpu
-    func object(mut self, path: str, arch: str) -> bool {
+    // Install the target before any layout-sensitive LLVM IR or debug metadata is emitted.
+    func prepare_target(mut self, arch: str, level: int) -> Target {
         ikwid {
-            if !self.build() {
-                return false;
-            }
             init_targets();
             mut triple = host_triple();
             mut features = "";
@@ -3562,11 +3520,11 @@ impl Codegen {
                     mut message = String.from("cannot build a kernel for ");
                     message.push(bare);
                     message.push(", the targets are x86_64, aarch64 and riscv64");
-                    return self.fail(message);
+                    self.fail(message);
+                    return Target { machine: self.nothing, triple: triple };
                 }
                 bare.push("-unknown-none-elf");
                 triple = bare;
-                self.bare_functions();
             }
 
             mut target: Vec[*u8] = Vec.new();
@@ -3579,23 +3537,59 @@ impl Codegen {
                 text.push(": ");
                 text.push(from_c(message[0]));
                 llvm.LLVMDisposeMessage(message[0]);
-                return self.fail(text);
+                self.fail(text);
+                return Target { machine: self.nothing, triple: triple };
             }
 
-            mut level = self.level;
-            if self.freestanding {
-                level = 2;
-            }
             machine = llvm.LLVMCreateTargetMachine(target[0], triple, "generic", features,
                                                    i32(level), i32(llvm.RELOC_PIC),
                                                    i32(llvm.CODE_MODEL_DEFAULT));
+            if is_null(machine) {
+                self.fail(f"cannot create target machine for {triple}");
+                return Target { machine: machine, triple: triple };
+            }
             llvm.LLVMSetTarget(self.module, triple);
             layout = llvm.LLVMCreateTargetDataLayout(machine);
             llvm.LLVMSetModuleDataLayout(self.module, layout);
             llvm.LLVMDisposeTargetData(layout);
+            return Target { machine: machine, triple: triple };
+        }
+    }
+
+    func build(mut self) -> bool {
+        level = self.level;
+        target = self.prepare_target("", level);
+        if is_null(target.machine) {
+            return false;
+        }
+        ikwid { llvm.LLVMDisposeTargetMachine(target.machine); }
+        return self.build_module();
+    }
+
+    // the object file at path, optimized like -O2. arch is only for a freestanding build, empty for this cpu
+    func object(mut self, path: str, arch: str) -> bool {
+        ikwid {
+            mut level = self.level;
+            if self.freestanding {
+                level = 2;
+            }
+            target = self.prepare_target(arch, level);
+            machine = target.machine;
+            if is_null(machine) {
+                return false;
+            }
+            defer llvm.LLVMDisposeTargetMachine(machine);
+            if !self.build_module() {
+                return false;
+            }
+            if self.freestanding {
+                self.bare_functions();
+            }
+            mut message: Vec[*u8] = Vec.new();
+            message.push(self.nothing);
             llvm_failed = false;
             llvm.LLVMContextSetDiagnosticHandler(self.context, ptr_from(uint(nili_on_diagnostic)), self.nothing);
-            mut ok = self.check_all_asm(machine, &triple);
+            mut ok = self.check_all_asm(machine, &target.triple);
             self.runtime_attributes();
 
             if ok {
@@ -3640,7 +3634,6 @@ impl Codegen {
                 ok = false;
             }
             llvm.LLVMDisposeMessage(message[0]);
-            llvm.LLVMDisposeTargetMachine(machine);
             return ok;
         }
     }

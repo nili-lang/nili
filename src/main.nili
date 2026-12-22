@@ -604,6 +604,11 @@ func check(path: str, mode: str, out_path: str) -> int {
                 mut l = lower.new(s);
                 l.program();
                 if mode == "i" {
+                    problem = l.m.validate();
+                    if problem != "" {
+                        complain(path, problem);
+                        return 1;
+                    }
                     put(1, l.text());
                     return 0;
                 }
