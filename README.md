@@ -80,7 +80,7 @@ nili test hello.nili              # run its test_ functions, add a name to run s
 nili fmt hello.nili               # format it
 ```
 
-The language server is `nili lsp`, and `nili get` fetches packages from git.
+The language server is `nili lsp`, and `nili add` fetches [packages](https://github.com/nili-lang/packages) from git.
 
 ## With coding agents
 

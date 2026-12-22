@@ -37,6 +37,16 @@ and says so. Then `import colors.palette;` is `palette.nili` in the package, and
 imports are found from its own top directory. A name in `nili.pkg` wins over a directory of the same name next
 to the main file. A package that needs another one has it listed in the program's `nili.pkg` too.
 
+You don't have to write that file yourself. `nili search [word]` shows the packages of
+[nili-lang/packages](https://github.com/nili-lang/packages), and `nili add colors` puts the newest version of one
+into `nili.pkg`, together with the packages it needs, and fetches them. Run it again to update. `nili add
+colors@v1.2.0` takes that version, and `nili add https://github.com/someone/colors` one that is not listed. When
+something goes wrong, `nili.pkg` and `nili.lock` stay as they were. The newest version is the highest tag like
+`v1.2.0`, so a tag like `v2.0.0-rc1` is only taken when you name it.
+
+To list your own package, tag a version and send a pull request to nili-lang/packages. A list of your own is a git
+repo with the same `list.txt`, set `NILI_PACKAGES` to its url.
+
 ## Lexical structure
 
 A raw NUL byte is not permitted in source, even in a comment. Use `\0` to write it in a literal.
@@ -732,6 +742,8 @@ nili outline app.nili                      its declarations without bodies, with
 nili info app.nili 12:5                    the type of the name at line 12, byte 5, and where it is declared
 nili new name                              a project set up for coding agents
 nili skill                                 the skill for coding agents, put into this project
+nili add <name|url>[@version]              put a package into nili.pkg and fetch it, see Programs and files
+nili search [word]                         the packages that are listed, or those about word
 nili get [dir]                             fetch the packages dir/nili.pkg lists, see Programs and files
 nili replay crash.rec app.nili             run it again on what NILI_RECORD kept, see Panics
 nili caps [--json] [--deny list] app.nili  what outside the program it can reach, see below

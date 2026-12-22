@@ -204,7 +204,8 @@ Result[String, String]`, `write_file(path, text) -> Result[int, String]`, `arg_c
 the program), `wrapping_add wrapping_sub wrapping_mul`.
 
 Packages: `nili.pkg` next to the main file lists `name url tag` a line, `nili get` fetches them and writes
-`nili.lock`, then `import name.module;` uses `module.nili` of that package.
+`nili.lock`, then `import name.module;` uses `module.nili` of that package. `nili search [word]` shows the listed
+packages, `nili add name` or `nili add url` writes the line for you and fetches the newest version.
 
 ## Standard library, `import std.name;` and call `name.function`
 
