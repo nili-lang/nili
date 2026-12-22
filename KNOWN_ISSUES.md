@@ -6,7 +6,7 @@
 | NILI-115 | Toolchain availability | The system Arch LLVM lacks static archives. Static link was verified separately with matched Debian LLVM/LLD 23.1.7 in a private prefix. The other release hosts are not verified. |
 | NILI-121 | Current replay boundary | Payloads stay attached to their selected records. Replay does not reproduce worker scheduling or guarantee a global request order. |
 | NILI-122/123 | Native host verification gate | Windows environment encoding and wall-clock deadline semantics remain open; a native Windows host is required for the acceptance cases. |
-| NILI-130 | Current boundary | Capability reporting is not a sandbox; `run`, `build` and `test` do not apply it as runtime policy. |
+| NILI-130 | Current boundary | Startup and main are reported conservatively. Capability reporting is not a sandbox; `run`, `build` and `test` do not apply it as runtime policy. |
 | NILI-150 | Source finding | A project’s locked package identity is not checked when choosing all cached import sources. |
 | NILI-160 | Current limit | `std.http` requires external `curl`; it is not a native networking stack. |
 | NILI-180 | Current limit | Basic LSP works in a Linux single-document test; multi-document overlays and VS Code integration are not verified. |

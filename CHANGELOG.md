@@ -30,3 +30,4 @@
 - Replay rejects malformed records with the input number and keeps each worker's payload attached to its selected record.
 - POSIX worker startup frees its attributes on success or failure and falls back to serial work when thread setup fails.
 - `std.os.run` starts POSIX executables without a shell, reports capture-file errors and rejects NUL bytes in program names and arguments. `std.os.shell` still interprets shell syntax.
+- Capability reports include effects during startup and across checked generic instances. A source error produces diagnostics instead of a capability report.
