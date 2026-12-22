@@ -32,3 +32,9 @@ cut -d' ' -f1-6 second
 printf 'not a recording\n' > bad.rec
 "$nili" replay bad.rec app.nili
 echo "exit $?"
+printf 'nili recording 1\nC10:2147483648' > large_args.rec
+"$nili" replay large_args.rec app.nili
+echo "exit $?"
+printf 'nili recording 1\nC2:-1' > negative_args.rec
+"$nili" replay negative_args.rec app.nili
+echo "exit $?"

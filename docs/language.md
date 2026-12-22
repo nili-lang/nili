@@ -528,6 +528,7 @@ These stop the program with exit code 101, and print a message with the place it
 - a missing map key
 - `unwrap()` on `None` or `Err`
 - an invalid `char` conversion
+- heap allocation failure for an owned value, including a `String`, `Vec` or `Map` capacity that exceeds the runtime's signed byte count (`out of memory`)
 - `main` returning a value outside `0..255`
 
 ```
