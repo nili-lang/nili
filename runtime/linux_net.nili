@@ -119,6 +119,25 @@ extern func nili_net_next_host(item: *u8, host: *u8, capacity: u32, status: *i32
     }
 }
 
+// Copy one sockaddr and its numeric hostname, advancing through the addrinfo list.
+extern func nili_net_next_addr(item: *u8, family: *i32, address: *u8, size: *u32, host: *u8, capacity: u32, status: *i32) -> *u8 {
+    ikwid {
+        info: *NetAddrInfo = ptr_from(uint(item));
+        info_size = info.size.read();
+        cap = size.read();
+        if info_size > cap {
+            size.write(0);
+            status.write(-1);
+            return info.next.read();
+        }
+        family.write(info.family.read());
+        memcpy(address, info.address.read(), uint(info_size));
+        size.write(info_size);
+        status.write(nili_net_numeric_host(info.address.read(), info_size, host, capacity));
+        return info.next.read();
+    }
+}
+
 extern func nili_net_socket(family: i32, kind: i32, protocol: i32) -> i32 {
     ikwid { return net_status(socket(family, kind | NET_SOCKET_FLAGS, protocol)); }
 }

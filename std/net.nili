@@ -5,25 +5,74 @@ pub enum Family { Any, Ipv4, Ipv6 }
 extern func nili_net_resolve(host: *u8, port: u16, family: i32, kind: i32, passive: i32, out: *uint) -> i32;
 extern func nili_net_free_addresses(out: *u8);
 extern func nili_net_next_host(item: *u8, host: *u8, capacity: u32, status: *i32) -> *u8;
+extern func nili_net_next_addr(item: *u8, family: *i32, address: *u8, size: *u32, host: *u8, capacity: u32, status: *i32) -> *u8;
+extern func nili_net_numeric_host(address: *u8, size: u32, host: *u8, capacity: u32) -> i32;
+extern func nili_net_socket(family: i32, kind: i32, protocol: i32) -> i32;
+extern func nili_net_reuse_addr(fd: i32) -> i32;
+extern func nili_net_bind(fd: i32, address: *u8, size: u32) -> i32;
+extern func nili_net_listen(fd: i32, backlog: i32) -> i32;
+extern func nili_net_local(fd: i32, address: *u8, size: *u32) -> i32;
+extern func nili_net_peer(fd: i32, address: *u8, size: *u32) -> i32;
+extern func nili_net_connect(fd: i32, address: *u8, size: u32, timeout: i32) -> i32;
+extern func nili_net_accept(fd: i32, address: *u8, size: *u32, timeout: i32) -> i32;
+extern func nili_net_send(fd: i32, bytes: *u8, length: uint, address: *u8, size: u32, timeout: i32) -> int;
+extern func nili_net_recv(fd: i32, bytes: *u8, length: uint, address: *u8, size: *u32, timeout: i32) -> int;
+extern func nili_net_shutdown(fd: i32, how: i32) -> i32;
+extern func nili_net_close(fd: i32) -> i32;
 extern func gai_strerror(status: i32) -> *u8;
+extern func strerror(code: i32) -> *u8;
+
+AF_UNSPEC = i32(0);
+AF_INET = i32(2);
+AF_INET6 = i32(10);
+SOCK_STREAM = i32(1);
+SOCK_DGRAM = i32(2);
+SHUT_WR = i32(1);
+ERR_TIMED_OUT = i32(110);
+MAX_SOCKADDR = u32(128);
+MAX_HOST = u32(1025);
+READ_CHUNK = 65536;
+
+func family_code(family: Family) -> i32 {
+    match family {
+        Family.Any => { return AF_UNSPEC; }
+        Family.Ipv4 => { return AF_INET; }
+        Family.Ipv6 => { return AF_INET6; }
+    }
+}
+
+func code_to_family(code: i32) -> Family {
+    if code == AF_INET { return Family.Ipv4; }
+    if code == AF_INET6 { return Family.Ipv6; }
+    return Family.Any;
+}
+
+func errno_message(prefix: str, code: int) -> String {
+    err = i32(0 - code);
+    if err == ERR_TIMED_OUT {
+        return f"{prefix}: timed out";
+    }
+    ikwid {
+        return f"{prefix}: {from_c(strerror(err))}";
+    }
+}
+
+func valid_host(host: str) -> bool {
+    return host != "" && !host.contains("\0");
+}
 
 // Resolve one host through the system resolver. Numeric results are unique and
 // ordered as returned by the OS. This call can block; socket deadlines do not apply.
 pub func resolve(host: str, family: Family) -> Result[Vec[String], String] {
-    if host == "" || host.contains("\0") {
+    if !valid_host(host) {
         return Err(String.from("resolve: expected a nonempty host without NUL"));
     }
-    mut domain: i32 = 0;
-    match family {
-        Family.Any => {}
-        Family.Ipv4 => { domain = 2; }
-        Family.Ipv6 => { domain = 10; }
-    }
+    domain = family_code(family);
     ikwid {
         mut name = String.from(host);
         name.push("\0");
         mut resolved: uint = 0;
-        status = nili_net_resolve(name.as_ptr(), 0, domain, 1, 0, ptr_to(resolved));
+        status = nili_net_resolve(name.as_ptr(), 0, domain, SOCK_STREAM, 0, ptr_to(resolved));
         if status != 0 { return Err(f"resolve: {from_c(gai_strerror(status))}"); }
         head: *u8 = ptr_from(resolved);
         defer nili_net_free_addresses(head);
@@ -32,7 +81,7 @@ pub func resolve(host: str, family: Family) -> Result[Vec[String], String] {
         mut out: Vec[String] = Vec.new();
         while !is_null(cursor) {
             mut code: i32 = 0;
-            cursor = nili_net_next_host(cursor, ptr_to(buffer[0]), 1025, ptr_to(code));
+            cursor = nili_net_next_host(cursor, ptr_to(buffer[0]), MAX_HOST, ptr_to(code));
             if code != 0 { return Err(f"resolve: {from_c(gai_strerror(code))}"); }
             numeric = from_c(ptr_to(buffer[0]));
             mut duplicate = false;
@@ -43,4 +92,472 @@ pub func resolve(host: str, family: Family) -> Result[Vec[String], String] {
         }
         return Ok(out);
     }
+}
+
+pub struct SocketAddr {
+    host: String,
+    port: u16,
+    family: Family,
+    private raw: Vec[u8],
+}
+
+impl SocketAddr {
+    func is_ipv4(&self) -> bool {
+        match self.family {
+            Family.Ipv4 => { return true; }
+            _ => { return false; }
+        }
+    }
+
+    func is_ipv6(&self) -> bool {
+        match self.family {
+            Family.Ipv6 => { return true; }
+            _ => { return false; }
+        }
+    }
+
+    func to_string(&self) -> String {
+        if self.is_ipv6() {
+            return f"[{self.host}]:{self.port}";
+        }
+        return f"{self.host}:{self.port}";
+    }
+
+    func clone(&self) -> SocketAddr {
+        return SocketAddr {
+            host: self.host.clone(),
+            port: self.port,
+            family: self.family,
+            raw: self.raw.clone(),
+        };
+    }
+}
+
+func decode_sockaddr(bytes: *u8, size: u32, prefix: str) -> Result[SocketAddr, String] {
+    if size < 4 {
+        return Err(f"{prefix}: socket address is too short");
+    }
+    ikwid {
+        fam = i32(bytes.read()) | (i32(bytes.offset(1).read()) << 8);
+        port = u16((i32(bytes.offset(2).read()) << 8) | i32(bytes.offset(3).read()));
+        mut host_buf: [u8; 1025] = [0; 1025];
+        status = nili_net_numeric_host(bytes, size, ptr_to(host_buf[0]), MAX_HOST);
+        if status != 0 {
+            return Err(f"{prefix}: {from_c(gai_strerror(status))}");
+        }
+        mut raw: Vec[u8] = Vec.new();
+        for i in 0..int(size) {
+            raw.push(bytes.offset(i).read());
+        }
+        return Ok(SocketAddr {
+            host: from_c(ptr_to(host_buf[0])),
+            port: port,
+            family: code_to_family(fam),
+            raw: raw,
+        });
+    }
+}
+
+func query_local(fd: i32, prefix: str) -> Result[SocketAddr, String] {
+    ikwid {
+        mut buf: [u8; 128] = [0; 128];
+        mut size: u32 = MAX_SOCKADDR;
+        status = nili_net_local(fd, ptr_to(buf[0]), ptr_to(size));
+        if status < 0 {
+            return Err(errno_message(prefix, int(status)));
+        }
+        return decode_sockaddr(ptr_to(buf[0]), size, prefix);
+    }
+}
+
+func query_peer(fd: i32, prefix: str) -> Result[SocketAddr, String] {
+    ikwid {
+        mut buf: [u8; 128] = [0; 128];
+        mut size: u32 = MAX_SOCKADDR;
+        status = nili_net_peer(fd, ptr_to(buf[0]), ptr_to(size));
+        if status < 0 {
+            return Err(errno_message(prefix, int(status)));
+        }
+        return decode_sockaddr(ptr_to(buf[0]), size, prefix);
+    }
+}
+
+func resolve_kind(host: str, port: u16, family: Family, kind: i32, passive: i32, prefix: str) -> Result[Vec[SocketAddr], String] {
+    if !valid_host(host) {
+        return Err(f"{prefix}: expected a nonempty host without NUL");
+    }
+    domain = family_code(family);
+    ikwid {
+        mut name = String.from(host);
+        name.push("\0");
+        mut resolved: uint = 0;
+        status = nili_net_resolve(name.as_ptr(), port, domain, kind, passive, ptr_to(resolved));
+        if status != 0 { return Err(f"{prefix}: {from_c(gai_strerror(status))}"); }
+        head: *u8 = ptr_from(resolved);
+        defer nili_net_free_addresses(head);
+        mut cursor = head;
+        mut out: Vec[SocketAddr] = Vec.new();
+        while !is_null(cursor) {
+            mut fam: i32 = 0;
+            mut addr_buf: [u8; 128] = [0; 128];
+            mut addr_size: u32 = MAX_SOCKADDR;
+            mut host_buf: [u8; 1025] = [0; 1025];
+            mut code: i32 = 0;
+            cursor = nili_net_next_addr(cursor, ptr_to(fam), ptr_to(addr_buf[0]), ptr_to(addr_size), ptr_to(host_buf[0]), MAX_HOST, ptr_to(code));
+            if code != 0 {
+                if code < 0 {
+                    return Err(f"{prefix}: resolved address is too large");
+                }
+                return Err(f"{prefix}: {from_c(gai_strerror(code))}");
+            }
+            mut raw: Vec[u8] = Vec.new();
+            for i in 0..int(addr_size) {
+                raw.push(addr_buf[i]);
+            }
+            out.push(SocketAddr {
+                host: from_c(ptr_to(host_buf[0])),
+                port: port,
+                family: code_to_family(fam),
+                raw: raw,
+            });
+        }
+        return Ok(out);
+    }
+}
+
+pub func resolve_addrs(host: str, port: u16, family: Family) -> Result[Vec[SocketAddr], String] {
+    return resolve_kind(host, port, family, SOCK_STREAM, 0, "resolve_addrs");
+}
+
+pub struct TcpStream {
+    private fd: i32,
+    private local: SocketAddr,
+    private peer: SocketAddr,
+}
+
+impl TcpStream {
+    func local_addr(&self) -> SocketAddr {
+        return self.local.clone();
+    }
+
+    func peer_addr(&self) -> SocketAddr {
+        return self.peer.clone();
+    }
+
+    func read(&self, max_bytes: int) -> Result[Vec[u8], String] {
+        return self.read_timeout(max_bytes, -1);
+    }
+
+    func read_timeout(&self, max_bytes: int, timeout_ms: i32) -> Result[Vec[u8], String] {
+        if max_bytes <= 0 {
+            return Ok(Vec.new());
+        }
+        want = min(max_bytes, READ_CHUNK);
+        mut buffer: Vec[u8] = Vec.new();
+        for _ in 0..want {
+            buffer.push(u8(0));
+        }
+        ikwid {
+            got = nili_net_recv(self.fd, buffer.as_ptr(), uint(want), ptr_from(0), ptr_from(0), timeout_ms);
+            if got < 0 {
+                return Err(errno_message("tcp read", got));
+            }
+            mut out: Vec[u8] = Vec.new();
+            for i in 0..got {
+                out.push(buffer[i]);
+            }
+            return Ok(out);
+        }
+    }
+
+    func write(&self, data: &Vec[u8]) -> Result[int, String] {
+        return self.write_timeout(data, -1);
+    }
+
+    func write_timeout(&self, data: &Vec[u8], timeout_ms: i32) -> Result[int, String] {
+        if len(data) == 0 {
+            return Ok(0);
+        }
+        ikwid {
+            sent = nili_net_send(self.fd, data.as_ptr(), uint(len(data)), ptr_from(0), 0, timeout_ms);
+            if sent < 0 {
+                return Err(errno_message("tcp write", sent));
+            }
+            return Ok(sent);
+        }
+    }
+
+    func write_str(&self, text: str) -> Result[int, String] {
+        if len(text) == 0 {
+            return Ok(0);
+        }
+        ikwid {
+            sent = nili_net_send(self.fd, text.as_ptr(), uint(len(text)), ptr_from(0), 0, -1);
+            if sent < 0 {
+                return Err(errno_message("tcp write", sent));
+            }
+            return Ok(sent);
+        }
+    }
+
+    func write_all(&self, data: &Vec[u8], timeout_ms: i32) -> Result[int, String] {
+        total = len(data);
+        if total == 0 {
+            return Ok(0);
+        }
+        mut offset = 0;
+        ikwid {
+            base = data.as_ptr();
+            while offset < total {
+                sent = nili_net_send(self.fd, base.offset(offset), uint(total - offset), ptr_from(0), 0, timeout_ms);
+                if sent < 0 {
+                    return Err(errno_message("tcp write_all", sent));
+                }
+                if sent == 0 {
+                    return Err(String.from("tcp write_all: peer closed connection"));
+                }
+                offset += sent;
+            }
+            return Ok(offset);
+        }
+    }
+
+    func shutdown_write(&self) -> Result[int, String] {
+        ikwid {
+            status = nili_net_shutdown(self.fd, SHUT_WR);
+            if status < 0 {
+                return Err(errno_message("tcp shutdown_write", int(status)));
+            }
+            return Ok(0);
+        }
+    }
+
+    func close(self) {
+        ikwid {
+            nili_net_close(self.fd);
+        }
+    }
+}
+
+pub func tcp_connect(host: str, port: u16) -> Result[TcpStream, String] {
+    return tcp_connect_timeout(host, port, -1);
+}
+
+pub func tcp_connect_timeout(host: str, port: u16, timeout_ms: i32) -> Result[TcpStream, String] {
+    addrs = resolve_kind(host, port, Family.Any, SOCK_STREAM, 0, "tcp_connect")?;
+    if len(addrs) == 0 {
+        return Err(String.from("tcp_connect: no addresses resolved"));
+    }
+    mut last_err = String.from("tcp_connect: connection failed");
+    for addr in addrs {
+        fam = family_code(addr.family);
+        ikwid {
+            fd = nili_net_socket(fam, SOCK_STREAM, 0);
+            if fd < 0 {
+                last_err = errno_message("tcp_connect", int(fd));
+                continue;
+            }
+            status = nili_net_connect(fd, addr.raw.as_ptr(), u32(len(addr.raw)), timeout_ms);
+            if status < 0 {
+                nili_net_close(fd);
+                last_err = errno_message("tcp_connect", int(status));
+                continue;
+            }
+            match query_local(fd, "tcp_connect") {
+                Ok(local) => {
+                    return Ok(TcpStream { fd: fd, local: local, peer: addr.clone() });
+                }
+                Err(err) => {
+                    nili_net_close(fd);
+                    return Err(err);
+                }
+            }
+        }
+    }
+    return Err(last_err);
+}
+
+pub struct TcpListener {
+    private fd: i32,
+    private addr: SocketAddr,
+}
+
+impl TcpListener {
+    func local_addr(&self) -> SocketAddr {
+        return self.addr.clone();
+    }
+
+    func accept(&self) -> Result[TcpStream, String] {
+        return self.accept_timeout(-1);
+    }
+
+    func accept_timeout(&self, timeout_ms: i32) -> Result[TcpStream, String] {
+        ikwid {
+            mut peer_buf: [u8; 128] = [0; 128];
+            mut peer_size: u32 = MAX_SOCKADDR;
+            client_fd = nili_net_accept(self.fd, ptr_to(peer_buf[0]), ptr_to(peer_size), timeout_ms);
+            if client_fd < 0 {
+                return Err(errno_message("tcp accept", int(client_fd)));
+            }
+            match decode_sockaddr(ptr_to(peer_buf[0]), peer_size, "tcp accept") {
+                Ok(peer) => {
+                    match query_local(client_fd, "tcp accept") {
+                        Ok(local) => {
+                            return Ok(TcpStream { fd: client_fd, local: local, peer: peer });
+                        }
+                        Err(err) => {
+                            nili_net_close(client_fd);
+                            return Err(err);
+                        }
+                    }
+                }
+                Err(err) => {
+                    nili_net_close(client_fd);
+                    return Err(err);
+                }
+            }
+        }
+    }
+
+    func close(self) {
+        ikwid {
+            nili_net_close(self.fd);
+        }
+    }
+}
+
+pub func tcp_listen(host: str, port: u16) -> Result[TcpListener, String] {
+    addrs = resolve_kind(host, port, Family.Any, SOCK_STREAM, 1, "tcp_listen")?;
+    if len(addrs) == 0 {
+        return Err(String.from("tcp_listen: no addresses resolved"));
+    }
+    mut last_err = String.from("tcp_listen: bind failed");
+    for addr in addrs {
+        fam = family_code(addr.family);
+        ikwid {
+            fd = nili_net_socket(fam, SOCK_STREAM, 0);
+            if fd < 0 {
+                last_err = errno_message("tcp_listen", int(fd));
+                continue;
+            }
+            nili_net_reuse_addr(fd);
+            bound = nili_net_bind(fd, addr.raw.as_ptr(), u32(len(addr.raw)));
+            if bound < 0 {
+                nili_net_close(fd);
+                last_err = errno_message("tcp_listen", int(bound));
+                continue;
+            }
+            listened = nili_net_listen(fd, 128);
+            if listened < 0 {
+                nili_net_close(fd);
+                last_err = errno_message("tcp_listen", int(listened));
+                continue;
+            }
+            match query_local(fd, "tcp_listen") {
+                Ok(local) => {
+                    return Ok(TcpListener { fd: fd, addr: local });
+                }
+                Err(err) => {
+                    nili_net_close(fd);
+                    return Err(err);
+                }
+            }
+        }
+    }
+    return Err(last_err);
+}
+
+pub struct UdpDatagram {
+    data: Vec[u8],
+    from: SocketAddr,
+}
+
+pub struct UdpSocket {
+    private fd: i32,
+    private addr: SocketAddr,
+}
+
+impl UdpSocket {
+    func local_addr(&self) -> SocketAddr {
+        return self.addr.clone();
+    }
+
+    func send_to(&self, data: &Vec[u8], target: &SocketAddr, timeout_ms: i32) -> Result[int, String] {
+        ikwid {
+            mut ptr: *u8 = ptr_from(0);
+            if len(data) > 0 {
+                ptr = data.as_ptr();
+            }
+            sent = nili_net_send(self.fd, ptr, uint(len(data)), target.raw.as_ptr(), u32(len(target.raw)), timeout_ms);
+            if sent < 0 {
+                return Err(errno_message("udp send_to", sent));
+            }
+            return Ok(sent);
+        }
+    }
+
+    func recv_from(&self, max_bytes: int, timeout_ms: i32) -> Result[UdpDatagram, String] {
+        if max_bytes <= 0 {
+            return Err(String.from("udp recv_from: max_bytes must be positive"));
+        }
+        want = min(max_bytes, READ_CHUNK);
+        mut buffer: Vec[u8] = Vec.new();
+        for _ in 0..want {
+            buffer.push(u8(0));
+        }
+        ikwid {
+            mut from_buf: [u8; 128] = [0; 128];
+            mut from_size: u32 = MAX_SOCKADDR;
+            got = nili_net_recv(self.fd, buffer.as_ptr(), uint(want), ptr_to(from_buf[0]), ptr_to(from_size), timeout_ms);
+            if got < 0 {
+                return Err(errno_message("udp recv_from", got));
+            }
+            from = decode_sockaddr(ptr_to(from_buf[0]), from_size, "udp recv_from")?;
+            mut out: Vec[u8] = Vec.new();
+            for i in 0..got {
+                out.push(buffer[i]);
+            }
+            return Ok(UdpDatagram { data: out, from: from });
+        }
+    }
+
+    func close(self) {
+        ikwid {
+            nili_net_close(self.fd);
+        }
+    }
+}
+
+pub func udp_bind(host: str, port: u16) -> Result[UdpSocket, String] {
+    addrs = resolve_kind(host, port, Family.Any, SOCK_DGRAM, 1, "udp_bind")?;
+    if len(addrs) == 0 {
+        return Err(String.from("udp_bind: no addresses resolved"));
+    }
+    mut last_err = String.from("udp_bind: bind failed");
+    for addr in addrs {
+        fam = family_code(addr.family);
+        ikwid {
+            fd = nili_net_socket(fam, SOCK_DGRAM, 0);
+            if fd < 0 {
+                last_err = errno_message("udp_bind", int(fd));
+                continue;
+            }
+            bound = nili_net_bind(fd, addr.raw.as_ptr(), u32(len(addr.raw)));
+            if bound < 0 {
+                nili_net_close(fd);
+                last_err = errno_message("udp_bind", int(bound));
+                continue;
+            }
+            match query_local(fd, "udp_bind") {
+                Ok(local) => {
+                    return Ok(UdpSocket { fd: fd, addr: local });
+                }
+                Err(err) => {
+                    nili_net_close(fd);
+                    return Err(err);
+                }
+            }
+        }
+    }
+    return Err(last_err);
 }
