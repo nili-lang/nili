@@ -124,6 +124,7 @@ pub struct Codegen {
     freestanding: bool,
     // the module is the runtime itself, which has no main
     is_runtime: bool,
+    entry_name: String,
     // 0 to 3 like cc's -O. a kernel always gets 2, its globals only get their values when the optimizer folds them
     level: int,
     // -g: dwarf line tables and functions, so a debugger can step through the nili source
@@ -357,6 +358,7 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         source: String.from(source),
         freestanding: freestanding,
         is_runtime: false,
+        entry_name: String.new(),
         level: 2,
         debug: false,
         di: nothing,
@@ -2827,10 +2829,12 @@ impl Codegen {
             count = len(self.l.m.funcs);
             mut main_index = count;
             mut init_index = count;
+            default_entry = self.entry_name == "";
             for i in 0..count {
                 if self.l.m.funcs[i].is_init {
                     init_index = i;
-                } else if self.l.m.funcs[i].name == "main" {
+                } else if (default_entry && self.l.m.funcs[i].name == "main") ||
+                           (!default_entry && self.l.m.funcs[i].name == self.entry_name) {
                     main_index = i;
                 }
             }
