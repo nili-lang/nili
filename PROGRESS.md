@@ -1,13 +1,13 @@
 # Progress
 
 CURRENT_PHASE: 6 — native networking, Linux x86-64. Phases 1–5 have Linux verification; the cross-platform runtime gate remains open.  
-CURRENT_TASK: NILI-159 (P0) — integrate the compiler field-visibility and `using` prerequisites for the public socket API.  
-LAST_VERIFIED_TASK: NILI-160 Linux worktree — native DNS/TCP/UDP (`std.net`), OpenSSL TLS (`std.tls`), and native HTTP/1.1/chunked/HTTPS/WebSocket (`std.http`).  
-NEXT_TASK: Land NILI-159 compiler prerequisites for a clean checkout, then NILI-180 (multi-file LSP overlays), separate-repo Web Framework, and Nilimap. Native Windows NILI-122/123 and macOS runs remain deferred.  
-BASELINE_COMMIT: `9528ba6ec18856ac6c680243965a82e5071c2f96`; Linux Phase 5 checkpoint `edf01a9`. Networking commits: `3a21868` (socket ABI), `13930f0` (peer and address reuse), `aa10620` (DNS API), `3b45309` (peer/reuse assertions), `60f4dd3` (public owned sockets; requires worktree prerequisites). No push or release.  
-MODIFIED_FILES: Capability analysis, formatter, CLI, native entry selection, MCP server, package cache/lock verification, stdlib (`std/text.nili`, `std/os.nili`, `std/net.nili`, `docs/stdlib.md`), Linux net runtime (`runtime/linux_net.nili`), fuzz diagnostic check, test recipes/fixtures, benchmark harness, Fibonacci workloads and project records. The pre-existing user changes remain separate in the working tree; see `git status --short`.  
-TESTS_PASSED: Integrated Linux x86-64 `make all` and full `make test`, including `std_net.sh`, freestanding and three bootstrap generations. In a temporary archive of `60f4dd3`, overlaying `src/parser/{ast,parser}.nili`, `src/sema/{sema,type}.nili`, `src/ir/lower.nili`, and the field/using test scripts sufficed for the Linux field, using/defer, runtime socket, resolver and public socket tests.  
-TESTS_FAILED: Clean archive `60f4dd3` builds both compiler stages and passes raw socket tests, but importing `std.net` rejects `private` fields. The integrated Linux worktree passed full `make test`, including `std_net.sh`.  
+CURRENT_TASK: Linux networking integration verified on local `fix/nili-159-linux-stack`; the main worktree remains untouched.  
+LAST_VERIFIED_TASK: NILI-159 (compiler field privacy and `using`) and NILI-160 Linux acceptance (DNS, owned TCP/UDP, OpenSSL TLS, HTTP/1.1 and WebSocket).  
+NEXT_TASK: Integrate this branch without discarding unrelated working-tree changes. Build the downstream web framework in a separate repository. NILI-180 and native macOS/Windows acceptance remain open.  
+BASELINE_COMMIT: `59a795d` (native HTTP stack); `b46b9fe` adds only the verified compiler prerequisite from `15ac505`. No push or release.  
+MODIFIED_FILES: Parser AST, parser, type storage, semantic analysis, lowering, Make test recipes, field/using tests and project records.  
+TESTS_PASSED: Linux x86-64 `make all` and full `make test` on `fix/nili-159-linux-stack`, including TLS verification, HTTP/WebSocket, freestanding and three bootstrap generations. Clean `git archive b46b9fe` rebuilt and passed `fields.sh`, `using.sh`, `std_net.sh`, `std_tls.sh` and `std_http.sh`. Clean `git archive 15ac505` independently passed full `make test`.  
+TESTS_FAILED: No outstanding failures on the Linux integration branch.  
 TESTS_NOT_RUN: Native macOS/Windows, packaged release artifacts, sanitizer, real VS Code, full cross-language benchmark matrix.  
-BLOCKERS: The public socket commit needs the recovered compiler changes for a clean checkout. Native Windows and macOS acceptance remains separate.  
+BLOCKERS: Main has not absorbed the local integration branch. Native Windows and macOS acceptance remains separate.  
 RESUME_COMMANDS: `git status --short`; `make all`; `sh tests/linux_net.sh build/nili`; `sh tests/net_resolve.sh build/nili`; `sh tests/std_net.sh build/nili`; `make test`.

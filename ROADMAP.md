@@ -17,6 +17,6 @@ Source of record: [architecture and audit](ARCHITECTURE.md), [task backlog](TODO
 
 For every gate: resolve applicable P0/P1 tasks, rebuild from source, check the self-hosting generations, run the full regression matrix, record positive/negative tests and any unavailable platforms, and update the spec and compatibility notes. A green suite does not establish memory safety or complete a phase by itself. Performance claims require comparable measurements; use [BENCHMARKS.md](BENCHMARKS.md).
 
-Phases 1–5 have Linux x86-64 verification; cross-platform runtime acceptance remains open. In Phase 6, the Linux working tree passes DNS and IPv4/IPv6 TCP/UDP loopback tests. Clean-checkout acceptance for public sockets still needs the compiler ownership prerequisites. Native HTTP, TLS and WebSocket are not complete; `std.http` still uses `curl`. See [TEST_MATRIX.md](TEST_MATRIX.md) and [BENCHMARKS.md](BENCHMARKS.md) for observed evidence.
+Phases 1–5 have Linux x86-64 verification; cross-platform runtime acceptance remains open. The local `fix/nili-159-linux-stack` branch verifies the compiler ownership prerequisites and native Linux DNS, TCP/UDP, TLS, HTTP/1.1 and WebSocket without relying on changes in the main working tree. See [TEST_MATRIX.md](TEST_MATRIX.md) and [BENCHMARKS.md](BENCHMARKS.md) for observed evidence.
 
 Task loop: discover → analyze → design → cases → implement → build → verify → regression → review → document → checkpoint → next task. Put real results in the task and checkpoint; unsupported/unobserved platforms are `NOT_VERIFIED`.
