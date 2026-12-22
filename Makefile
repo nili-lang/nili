@@ -115,6 +115,7 @@ test: $(TARGET)
 ifeq ($(LINK_OS),linux)
 	sh tests/fuzz_watchdog.sh $(TARGET)
 	python3 tests/grammar.py $(TARGET)
+	python3 tests/mcp.py $(TARGET)
 endif
 	sh tests/book.sh $(TARGET)
 	NM=$(LLVM_BIN)/llvm-nm READELF=$(LLVM_BIN)/llvm-readelf sh tests/freestanding.sh $(TARGET)
