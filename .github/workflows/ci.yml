@@ -55,6 +55,7 @@ jobs:
 
       - name: install llvm
         run: |
+          brew update --quiet
           brew install llvm lld
           echo "LLVM_CONFIG=$(brew --prefix llvm)/bin/llvm-config" >> $GITHUB_ENV
           $(brew --prefix llvm)/bin/llvm-config --version
