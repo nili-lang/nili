@@ -50,4 +50,4 @@ For server WebSockets on either transport, validate the HTTP request with `http.
 ## Host verification status
 
 - **Linux x86-64**: Verified via `tests/run/stdlib_boundaries.nili`, `tests/run.sh`, `tests/tools.sh`, `tests/process_argv.sh`, and `tests/thread_attrs.sh`.
-- **macOS / Windows**: `NOT_VERIFIED` on native hosts (see [TEST_MATRIX.md](../TEST_MATRIX.md)).
+- **macOS / Windows**: `NOT_VERIFIED` on native hosts (see [TEST_MATRIX.md](TEST_MATRIX.md)).

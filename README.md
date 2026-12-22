@@ -98,3 +98,5 @@ make test
 ```
 
 [docs/building.md](docs/building.md) has the packages for each system and how the first compiler gets there.
+
+See the [project roadmap](docs/ROADMAP.md) and [changelog](docs/CHANGELOG.md) for development and verification notes.
