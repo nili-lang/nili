@@ -1,10 +1,11 @@
-// http and https through the curl program, which linux, macos and windows 10 and later all have. the url,
+// Native HTTP/1.1, HTTPS and WebSocket over the Linux socket and TLS libraries.
 import std.net;
 import std.tls;
 import std.text;
 
 extern func SHA1(data: *u8, count: uint, out: *u8) -> *u8;
 extern func RAND_bytes(buf: *u8, num: i32) -> i32;
+extern func nili_net_monotonic_ms() -> int;
 
 pub struct Response {
     status: int,
@@ -467,65 +468,223 @@ pub func request_with_ca(method: str, url: str, headers: &Vec[String], body: str
     }
 }
 
-pub func read_request(stream: &net.TcpStream, timeout_ms: i32) -> Result[Request, String] {
-    mut buf: Vec[u8] = Vec.new();
-    mut split = -1;
-    while split < 0 {
-        chunk = stream.read_timeout(4096, timeout_ms)?;
-        if len(chunk) == 0 {
-            return Err(String.from("http: unexpected EOF reading request headers"));
-        }
-        append_bytes(&mut buf, &chunk);
-        split = find_sub(&buf, 0, "\r\n\r\n");
-        if split < 0 && len(buf) > 65536 {
-            return Err(String.from("http: request headers too large"));
-        }
-    }
-    head_text = bytes_to_string(&buf, 0, split);
-    parsed = parse_header_lines(&head_text);
-    parts = parsed.first.words();
-    headers = parsed.headers;
-    if len(parts) < 3 {
-        return Err(String.from("http: invalid request line"));
-    }
-    method = parts[0].clone();
-    full_target = parts[1].clone();
-    version = parts[2].clone();
-    mut path = full_target.clone();
-    mut query = String.new();
-    match full_target.find("?") {
-        Some(idx) => {
-            path = full_target.slice(0, idx);
-            query = full_target.slice(idx + 1, len(full_target));
-        }
-        None => {}
-    }
-    mut body = slice_bytes(&buf, split + 4, len(buf));
-    match header_lookup(&headers, "content-length") {
-        Some(cl) => {
-            match parse_int(cl.trim()) {
-                Some(want) => {
-                    if want < 0 { return Err(String.from("http: negative Content-Length")); }
-                    while len(body) < want {
-                        more = stream.read_timeout(min(want - len(body), 16384), timeout_ms)?;
-                        if len(more) == 0 {
-                            return Err(String.from("http: truncated request body"));
-                        }
-                        append_bytes(&mut body, &more);
-                    }
-                    if len(body) > want {
-                        body = slice_bytes(&body, 0, want);
-                    }
-                }
-                None => { return Err(String.from("http: invalid Content-Length")); }
-            }
-        }
-        None => {}
-    }
-    return Ok(Request { method: method, path: path, query: query, version: version, headers: headers, body: body });
+pub struct RequestLimits {
+    header_bytes: int,
+    body_bytes: int,
 }
 
-pub func write_response(stream: &net.TcpStream, status: int, reason: str, headers: &Vec[Header], body: &Vec[u8], timeout_ms: i32) -> Result[int, String] {
+pub func request_limits() -> RequestLimits {
+    return RequestLimits { header_bytes: 65536, body_bytes: 8 * 1024 * 1024 };
+}
+
+pub enum RequestError { Closed, Invalid, HeadersTooLarge, BodyTooLarge, TimedOut, Io(String) }
+
+// Keep one reader per connection. After an error other than Closed, close the connection.
+pub struct RequestReader {
+    private pending: Vec[u8],
+}
+
+pub func request_reader() -> RequestReader {
+    return RequestReader { pending: Vec.new() };
+}
+
+struct RequestHead {
+    request: Request,
+    body_length: int,
+}
+
+func request_token(s: str) -> bool {
+    if s == "" { return false; }
+    for b in s.bytes() {
+        if (b >= u8('0') && b <= u8('9')) || (b >= u8('a') && b <= u8('z')) ||
+           (b >= u8('A') && b <= u8('Z')) { continue; }
+        mut symbol = false;
+        for permitted in "!#$%&'*+-.^_`|~".bytes() {
+            if b == permitted { symbol = true; break; }
+        }
+        if !symbol { return false; }
+    }
+    return true;
+}
+
+func request_has_ctl(s: str, tabs: bool) -> bool {
+    for b in s.bytes() {
+        if b == 127 || (b < 32 && (!tabs || b != 9)) { return true; }
+    }
+    return false;
+}
+
+func content_length(value: str, limit: int) -> Result[int, RequestError] {
+    if value == "" { return Err(RequestError.Invalid); }
+    mut length = 0;
+    for b in value.bytes() {
+        if b < u8('0') || b > u8('9') { return Err(RequestError.Invalid); }
+        digit = int(b - u8('0'));
+        if length > limit / 10 || (length == limit / 10 && digit > limit % 10) {
+            return Err(RequestError.BodyTooLarge);
+        }
+        length = length * 10 + digit;
+    }
+    return Ok(length);
+}
+
+func request_head(raw: str, body_limit: int) -> Result[RequestHead, RequestError] {
+    lines = raw.split("\r\n");
+    words = lines[0].split(" ");
+    if len(words) != 3 || !request_token(words[0]) || words[1] == "" || request_has_ctl(words[1], false) ||
+       (words[2] != "HTTP/1.1" && words[2] != "HTTP/1.0") {
+        return Err(RequestError.Invalid);
+    }
+    mut headers: Vec[Header] = Vec.new();
+    mut got_length = false;
+    mut body_length = 0;
+    for i in 1..len(lines) {
+        if let Some(colon) = lines[i].find(":") {
+            name = lines[i].slice(0, colon);
+            if !request_token(name) { return Err(RequestError.Invalid); }
+            raw_value = lines[i].slice(colon + 1, len(lines[i]));
+            if request_has_ctl(raw_value, true) { return Err(RequestError.Invalid); }
+            value = raw_value.trim();
+            name_lower = lower_ascii(name);
+            if name_lower == "transfer-encoding" { return Err(RequestError.Invalid); }
+            if name_lower == "content-length" {
+                if got_length { return Err(RequestError.Invalid); }
+                body_length = content_length(value, body_limit)?;
+                got_length = true;
+            }
+            headers.push(Header { name: name, value: value });
+        } else {
+            return Err(RequestError.Invalid);
+        }
+    }
+    mut path = words[1].clone();
+    mut query = String.new();
+    if let Some(i) = words[1].find("?") {
+        path = words[1].slice(0, i);
+        query = words[1].slice(i + 1, len(words[1]));
+    }
+    return Ok(RequestHead {
+        request: Request { method: words[0].clone(), path: path, query: query,
+                           version: words[2].clone(), headers: headers, body: Vec.new() },
+        body_length: body_length,
+    });
+}
+
+func decode_request_head(bytes: &Vec[u8], split: int, body_limit: int) -> Result[RequestHead, RequestError] {
+    if let Ok(raw) = text.from_bytes(&slice_bytes(bytes, 0, split)) {
+        return request_head(raw, body_limit);
+    }
+    return Err(RequestError.Invalid);
+}
+
+func request_wait(deadline: int, timeout_ms: i32) -> Result[i32, RequestError] {
+    if timeout_ms <= 0 { return Ok(timeout_ms); }
+    ikwid {
+        now = nili_net_monotonic_ms();
+        if now < 0 { return Err(RequestError.Io(String.from("http: cannot read monotonic clock"))); }
+        if now >= deadline { return Err(RequestError.TimedOut); }
+        return Ok(i32(deadline - now));
+    }
+}
+
+func request_io_error(error: String, deadline: int) -> RequestError {
+    ikwid {
+        if deadline > 0 && nili_net_monotonic_ms() >= deadline { return RequestError.TimedOut; }
+    }
+    return RequestError.Io(error);
+}
+
+impl RequestReader {
+    func read_from(mut self, receive: &func(int, i32) -> Result[Vec[u8], String], limits: &RequestLimits,
+                   timeout_ms: i32) -> Result[Request, RequestError] {
+        if limits.header_bytes < 4 || limits.body_bytes < 0 {
+            return Err(RequestError.Invalid);
+        }
+        mut deadline = 0;
+        if timeout_ms > 0 {
+            ikwid {
+                now = nili_net_monotonic_ms();
+                if now < 0 { return Err(RequestError.Io(String.from("http: cannot read monotonic clock"))); }
+                deadline = now + int(timeout_ms);
+            }
+        }
+
+        mut split = find_sub(&self.pending, 0, "\r\n\r\n");
+        while split < 0 {
+            remaining = limits.header_bytes - len(self.pending);
+            if remaining <= 0 { return Err(RequestError.HeadersTooLarge); }
+            wait = request_wait(deadline, timeout_ms)?;
+            match receive(min(4096, remaining), wait) {
+                Ok(chunk) => {
+                    if len(chunk) == 0 {
+                        if len(self.pending) == 0 { return Err(RequestError.Closed); }
+                        return Err(RequestError.Invalid);
+                    }
+                    start = max(0, len(self.pending) - 3);
+                    if len(self.pending) == 0 { self.pending = chunk; }
+                    else { append_bytes(&mut self.pending, &chunk); }
+                    split = find_sub(&self.pending, start, "\r\n\r\n");
+                }
+                Err(error) => { return Err(request_io_error(error, deadline)); }
+            }
+        }
+
+        body_at = split + 4;
+        if body_at > limits.header_bytes { return Err(RequestError.HeadersTooLarge); }
+        mut head = decode_request_head(&self.pending, split, limits.body_bytes)?;
+        mut count = len(self.pending) - body_at;
+        while count < head.body_length {
+            wait = request_wait(deadline, timeout_ms)?;
+            match receive(min(16384, head.body_length - count), wait) {
+                Ok(chunk) => {
+                    if len(chunk) == 0 { return Err(RequestError.Invalid); }
+                    append_bytes(&mut self.pending, &chunk);
+                    count += len(chunk);
+                }
+                Err(error) => { return Err(request_io_error(error, deadline)); }
+            }
+        }
+        end = body_at + head.body_length;
+        head.request.body = slice_bytes(&self.pending, body_at, end);
+        if end == len(self.pending) { self.pending = Vec.new(); }
+        else { self.pending = slice_bytes(&self.pending, end, len(self.pending)); }
+        return Ok(head.request);
+    }
+
+    func read_tcp(mut self, conn: &net.TcpStream, limits: &RequestLimits, timeout_ms: i32) -> Result[Request, RequestError] {
+        return self.read_from(func(bytes: int, wait: i32) -> Result[Vec[u8], String] {
+            return conn.read_timeout(bytes, wait);
+        }, limits, timeout_ms);
+    }
+
+    func read_tls(mut self, conn: &tls.TlsStream, limits: &RequestLimits, timeout_ms: i32) -> Result[Request, RequestError] {
+        return self.read_from(func(bytes: int, wait: i32) -> Result[Vec[u8], String] {
+            return conn.read_timeout(bytes, wait);
+        }, limits, timeout_ms);
+    }
+}
+
+pub func read_request(stream: &net.TcpStream, timeout_ms: i32) -> Result[Request, String] {
+    mut reader = request_reader();
+    match reader.read_tcp(stream, &request_limits(), timeout_ms) {
+        Ok(request) => { return Ok(request); }
+        Err(error) => {
+            match error {
+                RequestError.Closed => { return Err(String.from("http: connection closed")); }
+                RequestError.Invalid => { return Err(String.from("http: invalid request")); }
+                RequestError.HeadersTooLarge => { return Err(String.from("http: request headers too large")); }
+                RequestError.BodyTooLarge => { return Err(String.from("http: request body too large")); }
+                RequestError.TimedOut => { return Err(String.from("http: request timed out")); }
+                RequestError.Io(message) => { return Err(message); }
+            }
+        }
+    }
+}
+
+func response_bytes(status: int, reason: str, headers: &Vec[Header], body: &Vec[u8]) -> Result[Vec[u8], String] {
+    if status < 100 || status > 599 || has_ctl(reason) {
+        return Err(String.from("http: invalid response status"));
+    }
     mut out = f"HTTP/1.1 {status} {reason}\r\n";
     mut has_len = false;
     mut has_conn = false;
@@ -543,6 +702,16 @@ pub func write_response(stream: &net.TcpStream, status: int, reason: str, header
     out.push("\r\n");
     mut wire = str_to_bytes(&out);
     append_bytes(&mut wire, body);
+    return Ok(wire);
+}
+
+pub func write_response(stream: &net.TcpStream, status: int, reason: str, headers: &Vec[Header], body: &Vec[u8], timeout_ms: i32) -> Result[int, String] {
+    wire = response_bytes(status, reason, headers, body)?;
+    return stream.write_all(&wire, timeout_ms);
+}
+
+pub func write_response_tls(stream: &tls.TlsStream, status: int, reason: str, headers: &Vec[Header], body: &Vec[u8], timeout_ms: i32) -> Result[int, String] {
+    wire = response_bytes(status, reason, headers, body)?;
     return stream.write_all(&wire, timeout_ms);
 }
 

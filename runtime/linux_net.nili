@@ -52,6 +52,10 @@ ikwid func net_now() -> int {
     return stamp.seconds * 1000 + stamp.nanoseconds / 1000000;
 }
 
+extern func nili_net_monotonic_ms() -> int {
+    ikwid { return net_now(); }
+}
+
 // Zero is the sentinel for no deadline. Negative results are errors.
 ikwid func net_deadline(milliseconds: i32) -> int {
     if milliseconds <= 0 { return 0; }
