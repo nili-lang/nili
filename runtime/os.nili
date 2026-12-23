@@ -326,10 +326,11 @@ extern func nili_pool_work() {
 // helps with the queue until job's parts are all done
 extern func nili_pool_wait(job: int) {
     ikwid {
-        // the parts are in, any worker waiting for work can come and take them
-        wake_pool();
         while true {
             lock_pool();
+            // woken workers take queued parts. this must be under the lock: on windows wake_lock reads
+            // and resets the waiter count, and a wake that races a thread starting to wait can lose it
+            wake_pool();
             if pool_left[job] == 0 {
                 unlock_pool();
                 return;

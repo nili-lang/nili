@@ -433,37 +433,15 @@ pub func host_cpu() -> String {
     }
 }
 
-// this machine's cpu features as llvm wants them for a target machine, like +avx2,+bmi2. the cpu name
-// alone turns features on that a vm may have switched off, so a native build asks for both
+// this machine's cpu features as llvm wants them for a target machine, like +avx2,-xop. the cpu name
+// alone turns features on that a vm may have switched off, so a native build asks for both, and the -
+// entries matter: they turn off what this machine (in this vm) does not have
 pub func host_cpu_features() -> String {
     ikwid {
         raw = llvm.LLVMGetHostCPUFeatures();
         text = from_c(raw);
         llvm.LLVMDisposeMessage(raw);
-        cs = text.chars();
-        mut out = String.new();
-        mut i = 0;
-        while i < len(cs) {
-            if cs[i] == '"' {
-                mut key = String.new();
-                mut j = i + 1;
-                while j < len(cs) && cs[j] != '"' {
-                    key.push_char(cs[j]);
-                    j += 1;
-                }
-                if j + 5 < len(cs) && cs[j + 1] == ':' && cs[j + 2] == 't' && cs[j + 3] == 'r' && cs[j + 4] == 'u' && cs[j + 5] == 'e' {
-                    if len(out) > 0 {
-                        out.push(",");
-                    }
-                    out.push("+");
-                    out.push(key);
-                }
-                i = j + 1;
-            } else {
-                i += 1;
-            }
-        }
-        return out;
+        return text;
     }
 }
 
@@ -3333,8 +3311,7 @@ impl Codegen {
                     self.debug_slots(index);
                 }
                 // threads of std.thread start here, on a stack of 8 MB
-                if !is_null(self.stack_limit) && (self.l.m.funcs[index].name == "nili_thread_part" ||
-                                                  self.l.m.funcs[index].name == "nili_pool_part") {
+                if !is_null(self.stack_limit) && self.l.m.funcs[index].name == "nili_pool_part" {
                     size = self.i64_const(STACK_SIZE - STACK_SPARE);
                     llvm.LLVMBuildStore(self.builder, llvm.LLVMBuildSub(self.builder, self.stack_now(), size, ""),
                                         self.stack_limit);
