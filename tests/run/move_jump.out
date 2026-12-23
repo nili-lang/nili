@@ -1,0 +1,29 @@
+r0
+ate r0
+ate r1
+r2
+ate r2
+ate r3
+["a", "1", "2"]
+0
+s0 0
+drop 0
+take 1
+drop 1
+s1
+s2 2
+drop 2
+take 3
+drop 3
+s3
+take 0
+drop 0
+take 1
+drop 1
+s2 2
+drop 2
+s3 3
+drop 3
+s4 4
+drop 4
+exit 0

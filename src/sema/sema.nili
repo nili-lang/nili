@@ -7234,6 +7234,46 @@ impl Sema {
         return self.is_word(self.ident_tok(callee), "panic");
     }
 
+    // nothing after s runs: it returns, or it ends in a break or continue on every path
+    func goes_away(&self, s: int) -> bool {
+        match self.tree.stmts[s] {
+            ast.Stmt.Break(label) => {
+                return true;
+            }
+            ast.Stmt.Continue(label) => {
+                return true;
+            }
+            ast.Stmt.If(cond, then, other) => {
+                return other >= 0 && self.goes_away(then) && self.goes_away(other);
+            }
+            ast.Stmt.Block(start, count) => {
+                for i in 0..count {
+                    if self.goes_away(self.list(start + i)) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            ast.Stmt.Ikwid(body) => {
+                return self.goes_away(body);
+            }
+            ast.Stmt.Undo(body) => {
+                return self.goes_away(body);
+            }
+            ast.Stmt.Match(value, start, count) => {
+                for i in 0..count {
+                    if !self.goes_away(self.tree.arms[start + i].body) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            _ => {
+                return self.stmt_returns(s);
+            }
+        }
+    }
+
     func stmt_returns(&self, s: int) -> bool {
         if s < 0 {
             return false;
@@ -7719,13 +7759,13 @@ impl Sema {
     }
 
     // checks one branch from the saved start, then ors what it moved into moved.
-    // a branch that returns ends there, so what it moved does not matter afterwards
+    // a branch that leaves ends there, so what it moved does not matter afterwards, and after the loop note_break knows
     func check_branch(mut self, scope: int, branch: int, current: int, start: &Moves, moved: &mut Moves) -> bool {
         self.restore_moves(start);
         if !self.check_stmt(scope, branch, current) {
             return false;
         }
-        if !self.stmt_returns(branch) {
+        if !self.goes_away(branch) {
             self.add_moves(moved);
         }
         return true;
@@ -9095,7 +9135,7 @@ impl Sema {
             if !ok {
                 return false;
             }
-            if !self.stmt_returns(arm.body) {
+            if !self.goes_away(arm.body) {
                 self.add_moves(&mut moved);
             }
         }

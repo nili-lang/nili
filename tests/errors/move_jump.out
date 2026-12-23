@@ -1,0 +1,21 @@
+tests/errors/move_jump.nili:1:106: error: use of moved value 's'
+ 1 | func a() { s = String.from("a"); for i in 0..3 { if i == 1 { t = s; print(t); break; } print(s); } print(s); }
+   |                                                                                                          ^
+   = help: it was moved away before, give it a new value first or lend it with & where it moved
+tests/errors/move_jump.nili:2:79: error: 's' is moved inside a loop
+ 2 | func b() { s = String.from("a"); for i in 0..3 { if i == 1 { t = s; print(t); continue; } print(s); } }
+   |                                                                               ^
+   = help: the next round would find it gone, move it after the loop or give it a new value in the loop
+tests/errors/move_jump.nili:2:97: error: use of moved value 's'
+ 2 | func b() { s = String.from("a"); for i in 0..3 { if i == 1 { t = s; print(t); continue; } print(s); } }
+   |                                                                                                 ^
+   = help: it was moved away before, give it a new value first or lend it with & where it moved
+tests/errors/move_jump.nili:3:106: error: use of moved value 's'
+ 3 | func c() { for i in 0..3 { s = String.from("a"); if i == 1 { t = s; print(t); } else { continue; } print(s); } }
+   |                                                                                                          ^
+   = help: it was moved away before, give it a new value first or lend it with & where it moved
+tests/errors/move_jump.nili:4:112: error: use of moved value 's'
+ 4 | func d() { for i in 0..3 { s = String.from("a"); if i == 1 { t = s; print(t); for k in 0..2 { break; } } print(s); } }
+   |                                                                                                                ^
+   = help: it was moved away before, give it a new value first or lend it with & where it moved
+exit 1

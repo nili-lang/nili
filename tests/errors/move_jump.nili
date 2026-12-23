@@ -1,0 +1,5 @@
+func a() { s = String.from("a"); for i in 0..3 { if i == 1 { t = s; print(t); break; } print(s); } print(s); }
+func b() { s = String.from("a"); for i in 0..3 { if i == 1 { t = s; print(t); continue; } print(s); } }
+func c() { for i in 0..3 { s = String.from("a"); if i == 1 { t = s; print(t); } else { continue; } print(s); } }
+func d() { for i in 0..3 { s = String.from("a"); if i == 1 { t = s; print(t); for k in 0..2 { break; } } print(s); } }
+func main() { a(); b(); c(); d(); }

@@ -1,0 +1,41 @@
+// a value moved in a branch that ends in break or continue is still there after the branch
+struct R { p: String }
+impl R { func eat(self) { print("ate", self.p); } }
+
+struct D { n: int }
+impl Drop for D { func drop(mut self) { print("drop", self.n); } }
+func take(d: D) { print("take", d.n); }
+
+func matched(o: Option[int]) {
+    outer: for i in 0..5 {
+        s = f"s{i}";
+        d = D { n: i };
+        match o {
+            Some(n) => {
+                if n == i { take(d); v = s; print(v); continue; } else if i == 3 { t = s; take(d); print(t); break outer; }
+            }
+            None => { for k in 0..2 { if k == i { take(d); continue outer; } } }
+        }
+        print(s, d.n);
+    }
+}
+
+func main() {
+    for i in 0..5 {
+        r = R { p: f"r{i}" };
+        if i == 1 { r.eat(); continue; }
+        if i == 3 { r.eat(); break; }
+        print(r.p);
+        r.eat();
+    }
+    mut kept = Vec.from([String.from("a")]);
+    mut n = 0;
+    while true {
+        n += 1;
+        if n == 3 { last = kept; print(last); kept = Vec.new(); break; }
+        kept.push(f"{n}");
+    }
+    print(len(kept));
+    matched(Some(1));
+    matched(None);
+}
