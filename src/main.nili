@@ -771,7 +771,7 @@ func prune_program_objects(just_stored: &String) {
         if remove <= 0 {
             break;
         }
-        if name != *just_stored {
+        if f"{dir}/{name}" != *just_stored {
             platform.delete(&f"{dir}/{name}");
             remove -= 1;
         }
@@ -808,6 +808,23 @@ func store_program_object(path: &String, object_path: &String) {
     prune_program_objects(path);
 }
 
+// links the object with the runtime, from the cache when there is one
+func link_program(object_path: &String, out_path: str) -> int {
+    cached = cached_runtime();
+    if cached != "" {
+        return link_object(object_path, &cached, out_path);
+    }
+    mut status = 1;
+    runtime_path = temp_file(".o");
+    if runtime_path != "" {
+        if build_runtime(&runtime_path) {
+            status = link_object(object_path, &runtime_path, out_path);
+        }
+        platform.delete(&runtime_path);
+    }
+    return status;
+}
+
 // the object goes through cc with the runtime next to it, it only lives in the temp dir until then
 func build(g: &mut codegen.Codegen, out_path: str) -> int {
     // the dwarf of a mac program stays in its object, which lldb finds through the path the linker wrote down
@@ -833,16 +850,19 @@ func build(g: &mut codegen.Codegen, out_path: str) -> int {
         if !from_cache && len(cache_path) > 0 {
             store_program_object(&cache_path, &object_path);
         }
-        cached = cached_runtime();
-        if cached != "" {
-            status = link_object(&object_path, &cached, out_path);
-        } else {
-            runtime_path = temp_file(".o");
-            if runtime_path != "" {
-                if build_runtime(&runtime_path) {
-                    status = link_object(&object_path, &runtime_path, out_path);
+        status = link_program(&object_path, out_path);
+        if from_cache && status != 0 {
+            // the cached object may have been pruned or replaced since it was found: build it here and link that instead
+            rebuilt = temp_file(".o");
+            if rebuilt != "" {
+                if g.object(rebuilt, "") {
+                    if len(cache_path) > 0 {
+                        store_program_object(&cache_path, &rebuilt);
+                    }
+                    status = link_program(&rebuilt, out_path);
                 }
-                platform.delete(&runtime_path);
+                object_path = rebuilt;
+                from_cache = false;
             }
         }
     }
