@@ -12,10 +12,9 @@ extern func exit(code: i32);
 extern func getenv(name: *u8) -> *u8;
 extern func strtol(text: *u8, end: *u8, base: i32) -> i64;
 
-// Option and Result in memory are the tag, then every variant's values one after another. None and Ok are 0
+// Option and Result in memory are the tag, then the value. None and Ok are 0. Ok and Err share the place, so a
+// Result[int, String] has its int where the text would start
 struct OptionText { tag: int, value: Text }
-struct ResultText { tag: int, ok: Text, err: Text }
-struct ResultInt { tag: int, ok: int, err: Text }
 
 // NILI_RECORD and NILI_REPLAY, see tape_add
 mut recording = false;
@@ -305,7 +304,11 @@ extern func nili_read_line(file: *u8, line: u32, column: u32, out: *OptionText) 
 
 // "cannot <what> <path>: <reason>" as an owned String
 ikwid func io_error(file: *u8, line: u32, column: u32, out: *Text, what: str, path: *u8) {
-    reason = strerror(last_error());
+    io_error_of(file, line, column, out, what, path, last_error());
+}
+
+ikwid func io_error_of(file: *u8, line: u32, column: u32, out: *Text, what: str, path: *u8, code: i32) {
+    reason = strerror(code);
     empty(out);
     push_text(file, line, column, out, "cannot ");
     push_text(file, line, column, out, what);
@@ -315,20 +318,18 @@ ikwid func io_error(file: *u8, line: u32, column: u32, out: *Text, what: str, pa
     nili_string_push(file, line, column, out, reason, c_length(reason));
 }
 
-extern func nili_read_file(file: *u8, line: u32, column: u32, out: *ResultText, path_bytes: *u8, path_count: int) {
+extern func nili_read_file(file: *u8, line: u32, column: u32, out: *OptionText, path_bytes: *u8, path_count: int) {
     ikwid {
         ok: *Text = ptr_from(uint(out) + 8);
-        err: *Text = ptr_from(uint(out) + 32);
         out.tag.write(0);
         empty(ok);
-        empty(err);
         if replaying {
             input = tape_next(70, 69);
             if input.kind == 70 {
                 nili_string_push(file, line, column, ok, input.bytes, input.count);
             } else {
                 out.tag.write(1);
-                nili_string_push(file, line, column, err, input.bytes, input.count);
+                nili_string_push(file, line, column, ok, input.bytes, input.count);
             }
             return;
         }
@@ -336,10 +337,10 @@ extern func nili_read_file(file: *u8, line: u32, column: u32, out: *ResultText, 
         f = open_file(path, "rb\0".as_ptr());
         if is_null(f) {
             out.tag.write(1);
-            io_error(file, line, column, err, "open", path);
+            io_error(file, line, column, ok, "open", path);
             free(path);
             if recording {
-                tape_add(69, err.ptr.read(), err.len.read());
+                tape_add(69, ok.ptr.read(), ok.len.read());
             }
             return;
         }
@@ -354,9 +355,9 @@ extern func nili_read_file(file: *u8, line: u32, column: u32, out: *ResultText, 
         }
         if ferror(f) != 0 {
             out.tag.write(1);
-            io_error(file, line, column, err, "read", path);
+            reason = last_error();
             free(ok.ptr.read());
-            empty(ok);
+            io_error_of(file, line, column, ok, "read", path, reason);
         }
         fclose(f);
         free(path);
@@ -364,20 +365,21 @@ extern func nili_read_file(file: *u8, line: u32, column: u32, out: *ResultText, 
             if out.tag.read() == 0 {
                 tape_add(70, ok.ptr.read(), ok.len.read());
             } else {
-                tape_add(69, err.ptr.read(), err.len.read());
+                tape_add(69, ok.ptr.read(), ok.len.read());
             }
         }
     }
 }
 
 // Ok holds how many bytes were written
-extern func nili_write_file(file: *u8, line: u32, column: u32, out: *ResultInt, path_bytes: *u8, path_count: int,
+extern func nili_write_file(file: *u8, line: u32, column: u32, out: *OptionText, path_bytes: *u8, path_count: int,
                             bytes: *u8, count: int) {
     ikwid {
-        err: *Text = ptr_from(uint(out) + 16);
+        value: *Text = ptr_from(uint(out) + 8);
+        written: *int = ptr_from(uint(out) + 8);
         out.tag.write(0);
-        out.ok.write(count);
-        empty(err);
+        empty(value);
+        written.write(count);
         path = nili_c_text(file, line, column, path_bytes, path_count);
         f = open_file(path, "wb\0".as_ptr());
         mut what = "";
@@ -394,8 +396,7 @@ extern func nili_write_file(file: *u8, line: u32, column: u32, out: *ResultInt, 
         }
         if what != "" {
             out.tag.write(1);
-            out.ok.write(0);
-            io_error(file, line, column, err, what, path);
+            io_error(file, line, column, value, what, path);
         }
         free(path);
     }

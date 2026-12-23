@@ -1,0 +1,84 @@
+// the values of an enum's variants are in the same place, so it is as big as the biggest one
+struct Big { a: [int; 10] }
+struct Mixed { flag: bool, small: u8, wide: float, name: String, c: char }
+
+enum Shape { A(Big), B(Big), C(Big), D(int) }
+enum Any {
+    Nothing,
+    Flag(bool),
+    Byte(u8, u8, u16),
+    Num(int),
+    Real(float, f32),
+    Text(String),
+    Two(String, String),
+    All(Mixed, int),
+    More(Vec[Any]),
+    One(Box[Any]),
+    Row([u8; 5], bool),
+}
+
+enum Job { Call(func(int) -> int), Wait(int), Table(Map[String, int]) }
+
+func twice(x: int) -> int { return x * 2; }
+
+func make() -> Vec[Any] {
+    mut v: Vec[Any] = Vec.new();
+    v.push(Any.Nothing);
+    v.push(Any.Flag(true));
+    v.push(Any.Byte(1, 255, 65535));
+    v.push(Any.Num(-5));
+    v.push(Any.Real(1.5, 2.25));
+    v.push(Any.Text(String.from("hello")));
+    v.push(Any.Two(String.from("a"), String.from("b")));
+    v.push(Any.All(Mixed { flag: true, small: 9, wide: 0.5, name: String.from("n"), c: 'ş' }, 77));
+    v.push(Any.One(box(Any.Text(String.from("boxed")))));
+    v.push(Any.Row([1, 2, 3, 4, 5], true));
+    return v;
+}
+
+func change(a: &mut Vec[Any], fail: bool) -> Result[int, String] {
+    undo {
+        a[5] = Any.Num(1);
+        a[6] = Any.Text(String.from("changed"));
+        a[3] = Any.Two(String.from("x"), String.from("y"));
+        if fail { return Err(String.from("no")); }
+    }
+    return Ok(len(a));
+}
+
+mut state = Any.Num(3);
+mut label = Any.Real(2.5, 1.0);
+
+func main() {
+    print(size_of(Shape), size_of(Any), size_of(Result[String, String]), size_of(Result[int, String]), size_of(Option[int]));
+    mut v = make();
+    print(v);
+    print(v == make(), v[7] == v[8], Any.Byte(1, 2, 3) == Any.Byte(1, 2, 4), Any.Flag(true) == Any.Flag(true));
+    print(change(&mut v, true), v == make());
+    print(change(&mut v, false), v[3], v[5], v[6]);
+    match &v[7] {
+        Any.All(m, n) => { print(m.name, m.c, m.wide, n); }
+        _ => { print("wrong"); }
+    }
+    v.push(Any.More(make()));
+    print(v[len(v) - 1] == Any.More(make()));
+    match Job.Call(twice) {
+        Job.Call(f) => { print(f(21)); }
+        _ => {}
+    }
+    mut m: Map[String, int] = Map.new();
+    m.insert(String.from("k"), 7);
+    match Job.Table(m) {
+        Job.Table(t) => { print(t); }
+        _ => {}
+    }
+    s = Shape.B(Big { a: [3; 10] });
+    match s {
+        Shape.B(b) => { print(b.a[9]); }
+        _ => { print("wrong"); }
+    }
+    print(state, label);
+    state = Any.Text(String.from("late"));
+    print(state);
+    print(read_file("/there/is/none"), write_file("/there/is/none", "x"));
+}

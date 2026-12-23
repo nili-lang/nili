@@ -1,0 +1,14 @@
+88 64 32 32 16
+[Nothing, Flag(true), Byte(1, 255, 65535), Num(-5), Real(1.5, 2.25), Text("hello"), Two("a", "b"), All(Mixed { flag: true, small: 9, wide: 0.5, name: "n", c: 'ş' }, 77), One(Text("boxed")), Row([1, 2, 3, 4, 5], true)]
+true false false true
+Err("no") true
+Ok(10) Two("x", "y") Num(1) Text("changed")
+n ş 0.5 77
+true
+42
+{"k": 7}
+3
+Num(3) Real(2.5, 1.0)
+Text("late")
+Err("cannot open /there/is/none: No such file or directory") Err("cannot open /there/is/none: No such file or directory")
+exit 0

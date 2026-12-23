@@ -116,6 +116,11 @@ GLUE_DROP = 0;
 GLUE_COPY = 1;
 GLUE_PUT = 2;
 
+// what the 8 bytes of a shared enum hold, see shared_words
+WORD_FREE = 0;
+WORD_INT = 1;
+WORD_PTR = 2;
+
 pub struct Codegen {
     l: lower.Lowerer,
     // the main file, panics name it
@@ -518,6 +523,11 @@ impl Codegen {
             if self.l.s.types.infos[a].kind == type.Kind.Enum {
                 fields.push(self.i64_type());
             }
+            if self.shares(t) {
+                self.shared_words(t, &mut fields);
+                llvm.LLVMStructSetBody(ty, fields.as_ptr(), u32(len(fields)), 0);
+                return ty;
+            }
             for i in 0..len(self.l.s.types.infos[a].field_types) {
                 ft = self.l.s.types.infos[a].field_types[i];
                 fields.push(self.llvm_type(ft));
@@ -525,6 +535,107 @@ impl Codegen {
             packed = i32(int(self.l.s.types.infos[a].is_packed));
             llvm.LLVMStructSetBody(ty, fields.as_ptr(), u32(len(fields)), packed);
             return ty;
+        }
+    }
+
+    // an enum with values in more than one variant keeps them all in the same place after the tag, so it is as big
+    // as its biggest variant. the others have a field for each value
+    func shares(&self, t: int) -> bool {
+        if self.kind(t) != type.Kind.Enum {
+            return false;
+        }
+        mut holding = 0;
+        for size in self.l.s.types.infos[self.at(t)].variant_sizes {
+            if size > 0 {
+                holding += 1;
+            }
+        }
+        return holding > 1;
+    }
+
+    // the tag and the values of variant v, how a shared enum looks while it is that one
+    func variant_type(mut self, t: int, v: int) -> *u8 {
+        mut fields = one(self.i64_type());
+        start = self.l.s.types.infos[self.at(t)].variant_starts[v];
+        for f in start..start + self.l.s.types.infos[self.at(t)].variant_sizes[v] {
+            fields.push(self.llvm_type(self.l.s.types.field_type(t, f)));
+        }
+        ikwid {
+            return llvm.LLVMStructTypeInContext(self.context, fields.as_ptr(), u32(len(fields)), 0);
+        }
+    }
+
+    // the variant that field f belongs to
+    func variant_of(&self, t: int, f: int) -> int {
+        a = self.at(t);
+        mut v = 0;
+        while f >= self.l.s.types.infos[a].variant_starts[v] + self.l.s.types.infos[a].variant_sizes[v] {
+            v += 1;
+        }
+        return v;
+    }
+
+    // where value f of an enum is
+    func enum_part(mut self, t: int, at: *u8, f: int) -> *u8 {
+        if !self.shares(t) {
+            return self.part(self.llvm_type(t), at, f + 1);
+        }
+        v = self.variant_of(t, f);
+        return self.part(self.variant_type(t, v), at, f - self.l.s.types.infos[self.at(t)].variant_starts[v] + 1);
+    }
+
+    // 8 bytes at a time: a pointer where every variant has one, so the optimizer still sees it is one, else an int
+    func shared_words(mut self, t: int, fields: &mut Vec[*u8]) {
+        ikwid {
+            mut words: Vec[int] = Vec.new();
+            for v in 0..len(self.l.s.types.infos[self.at(t)].variant_sizes) {
+                self.mark_words(self.variant_type(t, v), 0, &mut words);
+            }
+            if len(words) > 32 {
+                fields.push(llvm.LLVMArrayType2(self.i64_type(), u64(len(words) - 1)));
+                return;
+            }
+            for i in 1..len(words) {
+                if words[i] == WORD_PTR {
+                    fields.push(self.ptr_type());
+                } else {
+                    fields.push(self.i64_type());
+                }
+            }
+        }
+    }
+
+    func mark_words(mut self, ty: *u8, offset: int, words: &mut Vec[int]) {
+        ikwid {
+            kind = llvm.LLVMGetTypeKind(ty);
+            size = self.abi_layout(ty).size;
+            while len(words) * 8 < offset + size {
+                words.push(WORD_FREE);
+            }
+            if kind == llvm.STRUCT_TYPE_KIND {
+                data = llvm.LLVMGetModuleDataLayout(self.module);
+                for i in 0..int(llvm.LLVMCountStructElementTypes(ty)) {
+                    self.mark_words(llvm.LLVMStructGetTypeAtIndex(ty, u32(i)),
+                                    offset + int(llvm.LLVMOffsetOfElement(data, ty, u32(i))), &mut *words);
+                }
+            } else if kind == llvm.ARRAY_TYPE_KIND && size <= 256 {
+                item = llvm.LLVMGetElementType(ty);
+                step = self.abi_layout(item).size;
+                for i in 0..int(llvm.LLVMGetArrayLength2(ty)) {
+                    self.mark_words(item, offset + i * step, &mut *words);
+                }
+            } else if size > 0 {
+                mut here = WORD_INT;
+                if kind == llvm.POINTER_TYPE_KIND && offset % 8 == 0 {
+                    here = WORD_PTR;
+                }
+                for w in offset / 8..(offset + size + 7) / 8 {
+                    if words[w] != WORD_FREE && words[w] != here {
+                        here = WORD_INT;
+                    }
+                    words[w] = here;
+                }
+            }
         }
     }
 
@@ -576,8 +687,6 @@ impl Codegen {
             if k == type.Kind.Vec || k == type.Kind.Map {
                 return self.vec_type;
             }
-            // shortcut: variants do not share storage, an enum is as big as all its values together.
-            // move to a union of bytes once enum sizes matter
             if self.niche(t) {
                 return self.ptr_type();
             }
@@ -1227,7 +1336,7 @@ impl Codegen {
                     for f in 0..sizes[v] {
                         field = starts[v] + f;
                         if self.owned(field_types[field]) {
-                            self.call_drop(field_types[field], llvm.LLVMBuildStructGEP2(bu, ty, at, u32(field + 1), ""));
+                            self.call_drop(field_types[field], self.enum_part(t, at, field));
                         }
                     }
                     llvm.LLVMBuildBr(bu, next);
@@ -1424,7 +1533,7 @@ impl Codegen {
                     self.branch(llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), tag, self.i64_const(v), ""), here, next);
                     start = self.l.s.types.infos[a].variant_starts[v];
                     for f in start..start + self.l.s.types.infos[a].variant_sizes[v] {
-                        self.call_copy(self.l.s.types.field_type(t, f), self.part(ty, at, f + 1), line, column);
+                        self.call_copy(self.l.s.types.field_type(t, f), self.enum_part(t, at, f), line, column);
                     }
                     self.jump(done, next);
                 }
@@ -1519,7 +1628,7 @@ impl Codegen {
                     self.branch(llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), tag, self.i64_const(v), ""), here, next);
                     start = self.l.s.types.infos[a].variant_starts[v];
                     for f in start..start + self.l.s.types.infos[a].variant_sizes[v] {
-                        self.call_put(self.l.s.types.field_type(t, f), self.part(ty, at, f + 1), self.part(ty, saved, f + 1));
+                        self.call_put(self.l.s.types.field_type(t, f), self.enum_part(t, at, f), self.enum_part(t, saved, f));
                     }
                     self.jump(done, next);
                 }
@@ -2087,12 +2196,32 @@ impl Codegen {
             if self.niche(at.dst.ty) {
                 return self.operand(self.l.m.args[at.args + 1]);
             }
+            if self.shares(at.dst.ty) {
+                return self.shared_enum(at);
+            }
             mut whole = llvm.LLVMGetPoison(self.llvm_type(at.dst.ty));
             for i in 0..at.arg_count {
                 item = self.operand(self.l.m.args[at.args + i]);
                 whole = llvm.LLVMBuildInsertValue(self.builder, whole, item, u32(i), "");
             }
             return whole;
+        }
+    }
+
+    // written as the variant it is and read back as the whole enum. the args have a zero for every other variant's values
+    func shared_enum(mut self, at: ir.Instr) -> *u8 {
+        ikwid {
+            t = at.dst.ty;
+            whole = self.llvm_type(t);
+            tag = self.l.m.args[at.args];
+            slot = self.entry_alloca(whole);
+            llvm.LLVMBuildStore(self.builder, llvm.LLVMConstNull(whole), slot);
+            llvm.LLVMBuildStore(self.builder, self.operand(tag), slot);
+            start = self.l.s.types.infos[self.at(t)].variant_starts[int(tag.bits)];
+            for f in start..start + self.l.s.types.infos[self.at(t)].variant_sizes[int(tag.bits)] {
+                llvm.LLVMBuildStore(self.builder, self.operand(self.l.m.args[at.args + 1 + f]), self.enum_part(t, slot, f));
+            }
+            return llvm.LLVMBuildLoad2(self.builder, whole, slot, "");
         }
     }
 
@@ -2611,7 +2740,11 @@ impl Codegen {
                 self.niche_tags[at.dst.index] = at.b.bits == 0;
             } else if op == ir.Op.Field {
                 owner = self.elem(at.a.ty);
-                result = llvm.LLVMBuildStructGEP2(bu, self.llvm_type(owner), a, u32(at.b.bits), "");
+                if self.shares(owner) && at.b.bits > 0 {
+                    result = self.enum_part(owner, a, int(at.b.bits) - 1);
+                } else {
+                    result = self.part(self.llvm_type(owner), a, int(at.b.bits));
+                }
                 self.unaligned[at.dst.index] = self.is_unaligned(at.a) ||
                                                self.l.s.types.infos[self.at(owner)].is_packed;
             } else if op == ir.Op.Array || op == ir.Op.Struct {
@@ -3183,7 +3316,14 @@ impl Codegen {
                 }
                 field = self.llvm_type(members[i].ty);
                 l = self.abi_layout(field);
-                offset = llvm.LLVMOffsetOfElement(data, aggregate, u32(i));
+                mut offset: u64 = 0;
+                if i == 0 || !self.shares(t) {
+                    offset = llvm.LLVMOffsetOfElement(data, aggregate, u32(i));
+                } else {
+                    v = self.variant_of(t, i - 1);
+                    offset = llvm.LLVMOffsetOfElement(data, self.variant_type(t, v),
+                                                      u32(i - self.l.s.types.infos[self.at(t)].variant_starts[v]));
+                }
                 mut align = l.align;
                 if packed {
                     align = 1;

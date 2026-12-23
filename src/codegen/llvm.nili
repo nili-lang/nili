@@ -25,6 +25,8 @@ pub REAL_OLE = 5;
 pub REAL_UNE = 14;
 // llvm-c/Analysis.h
 pub RETURN_STATUS_ACTION = 2;
+pub STRUCT_TYPE_KIND: i32 = 10;
+pub ARRAY_TYPE_KIND: i32 = 11;
 pub POINTER_TYPE_KIND: i32 = 12;
 pub FUNCTION_INDEX: u32 = 4294967295;
 pub DIALECT_ATT = 0;
@@ -63,7 +65,6 @@ pub extern func LLVMStructTypeInContext(context: *u8, fields: **u8, count: u32, 
 pub extern func LLVMFunctionType(ret: *u8, params: **u8, count: u32, vararg: i32) -> *u8;
 pub extern func LLVMTypeOf(value: *u8) -> *u8;
 pub extern func LLVMGlobalGetValueType(global: *u8) -> *u8;
-pub extern func LLVMGetArrayLength2(ty: *u8) -> u64;
 pub extern func LLVMLookupIntrinsicID(name: str, length: u64) -> u32;
 pub extern func LLVMGetIntrinsicDeclaration(module: *u8, id: u32, types: **u8, count: u64) -> *u8;
 pub extern func LLVMIntrinsicGetType(context: *u8, id: u32, types: **u8, count: u64) -> *u8;
@@ -110,6 +111,10 @@ pub extern func LLVMGetNamedFunction(module: *u8, name: str) -> *u8;
 pub extern func LLVMGetParam(function: *u8, index: u32) -> *u8;
 pub extern func LLVMCountParams(function: *u8) -> u32;
 pub extern func LLVMGetTypeKind(ty: *u8) -> i32;
+pub extern func LLVMCountStructElementTypes(ty: *u8) -> u32;
+pub extern func LLVMStructGetTypeAtIndex(ty: *u8, index: u32) -> *u8;
+pub extern func LLVMGetElementType(ty: *u8) -> *u8;
+pub extern func LLVMGetArrayLength2(ty: *u8) -> u64;
 pub extern func LLVMGetFirstFunction(module: *u8) -> *u8;
 pub extern func LLVMGetNextFunction(function: *u8) -> *u8;
 pub extern func LLVMIsDeclaration(global: *u8) -> i32;
