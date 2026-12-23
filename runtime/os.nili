@@ -1,4 +1,3 @@
-
 // after core.nili in a program that has an os: panics, files, input and arguments on top of libc. linux.nili,
 // macos.nili or windows.nili comes last with what differs between them
 extern func fflush(file: *u8) -> i32;

@@ -1,0 +1,40 @@
+// the pool behind thread.map: asked from inside a part, asked at once by several threads, and
+// asked for the first time by two spawned threads at the same time
+import std.thread;
+
+func sum_map(n: int, extra: int) -> int {
+    v = thread.map(n, func(i: int) -> int { return i + extra; });
+    mut s = 0;
+    for x in v {
+        s += x;
+    }
+    return s;
+}
+
+func main() {
+    a = thread.spawn(0, func(x: int) -> int { return sum_map(100, x); });
+    b = thread.spawn(1000, func(x: int) -> int { return sum_map(100, x); });
+    print(a.join(), b.join());
+
+    w = thread.map(8, func(i: int) -> int { return sum_map(8, i * 100); });
+    mut t = 0;
+    for x in w {
+        t += x;
+    }
+    print(t);
+
+    mut left = 0;
+    mut right = 0;
+    thread.both(func() {
+        left = sum_map(10, 0);
+    }, func() {
+        right = sum_map(10, 1);
+    });
+    print(left, right);
+
+    c1 = thread.spawn(0, func(x: int) -> int { return sum_map(50, x); });
+    c2 = thread.spawn(1, func(x: int) -> int { return sum_map(50, x); });
+    c3 = thread.spawn(2, func(x: int) -> int { return sum_map(50, x); });
+    c4 = thread.spawn(3, func(x: int) -> int { return sum_map(50, x); });
+    print(c1.join() + c2.join() + c3.join() + c4.join());
+}

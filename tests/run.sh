@@ -90,6 +90,29 @@ exit 7" ] || [ "$cached" != 1 ]; then
     fi
 done
 
+# the program object is cached too: a second build of the same file links the cached object and leaves
+# nothing in the temp directory, and changing the file makes a new object with the new output
+if [ "$OS" != Windows_NT ]; then
+    printf 'func main() { print(1); }\n' > "$tmp/objcache.nili"
+    mkdir "$tmp/objtmp" "$tmp/objhome"
+    XDG_CACHE_HOME="$tmp/objhome" TMPDIR="$tmp/objtmp" "$nili" build "$tmp/objcache.nili" -o "$tmp/objfast" >/dev/null
+    XDG_CACHE_HOME="$tmp/objhome" TMPDIR="$tmp/objtmp" "$nili" build "$tmp/objcache.nili" -o "$tmp/objfast" >/dev/null
+    objects=$(ls "$tmp/objhome/nili" | grep -c '^nili-object-.*\.o$')
+    if [ "$objects" != 1 ] || [ -n "$(ls "$tmp/objtmp")" ]; then
+        echo "FAIL program object cache: $objects objects, temp leftovers:"
+        ls "$tmp/objtmp"
+        failed=1
+    fi
+    printf 'func main() { print(2); }\n' > "$tmp/objcache.nili"
+    XDG_CACHE_HOME="$tmp/objhome" TMPDIR="$tmp/objtmp" "$nili" build "$tmp/objcache.nili" -o "$tmp/objfast" >/dev/null
+    objects=$(ls "$tmp/objhome/nili" | grep -c '^nili-object-.*\.o$')
+    got=$("$tmp/objfast")
+    if [ "$objects" != 2 ] || [ "$got" != 2 ]; then
+        echo "FAIL program object cache after a change: $objects objects, printed $got"
+        failed=1
+    fi
+fi
+
 # nili fmt lays a messy file out the same way every time, and --check says when one is not laid out
 cp tests/fmt/messy.nili "$tmp/messy.nili"
 "$nili" fmt --check "$tmp/messy.nili" 2>/dev/null && { echo "FAIL fmt --check passed a messy file"; failed=1; }

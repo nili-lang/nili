@@ -1,0 +1,83 @@
+// int, small int, str and String keys inserted, grown past several reallocs, removed and looked up:
+// the insert and lookup here run in the caller while grow and remove run in the runtime, and the hash
+// they agree on must be the same in both
+func main() {
+    mut m: Map[int, int] = Map.new();
+    for i in 0..1000 {
+        m.insert(i, i * 2);
+    }
+    for i in 0..1000 {
+        if i % 3 == 0 {
+            m.remove(i);
+        }
+    }
+    mut bad = 0;
+    for i in 0..1000 {
+        match m.get(i) {
+            Some(v) => {
+                if i % 3 == 0 || v != i * 2 {
+                    bad += 1;
+                }
+            }
+            None => {
+                if i % 3 != 0 {
+                    bad += 1;
+                }
+            }
+        }
+    }
+    print(len(m), bad);
+    m.insert(3, 33);
+    print(m[3], len(m));
+
+    mut small: Map[i32, String] = Map.new();
+    for i in 0..300 {
+        small.insert(i32(i), f"v{i}");
+    }
+    small.remove(i32(7));
+    print(len(small), small[i32(299)], small.contains(i32(7)));
+
+    mut tiny: Map[u8, int] = Map.new();
+    for i in 0..200 {
+        tiny.insert(u8(i % 150), i);
+    }
+    print(len(tiny), tiny[u8(149)], tiny.contains(u8(150)));
+
+    keys: [str; 100] = ["k000", "k001", "k002", "k003", "k004", "k005", "k006", "k007", "k008", "k009", "k010", "k011", "k012", "k013", "k014", "k015", "k016", "k017", "k018", "k019", "k020", "k021", "k022", "k023", "k024", "k025", "k026", "k027", "k028", "k029", "k030", "k031", "k032", "k033", "k034", "k035", "k036", "k037", "k038", "k039", "k040", "k041", "k042", "k043", "k044", "k045", "k046", "k047", "k048", "k049", "k050", "k051", "k052", "k053", "k054", "k055", "k056", "k057", "k058", "k059", "k060", "k061", "k062", "k063", "k064", "k065", "k066", "k067", "k068", "k069", "k070", "k071", "k072", "k073", "k074", "k075", "k076", "k077", "k078", "k079", "k080", "k081", "k082", "k083", "k084", "k085", "k086", "k087", "k088", "k089", "k090", "k091", "k092", "k093", "k094", "k095", "k096", "k097", "k098", "k099"];
+    mut by_str: Map[str, int] = Map.new();
+    for i in 0..100 {
+        by_str.insert(keys[i], i);
+    }
+    for i in 0..100 {
+        if i % 2 == 0 {
+            by_str.remove(keys[i]);
+        }
+    }
+    print(len(by_str), by_str["k099"], by_str.contains("k098"), by_str.contains("k097"));
+
+    mut by_string: Map[String, int] = Map.new();
+    for i in 0..500 {
+        by_string.insert(f"k{i}", i);
+    }
+    for i in 0..500 {
+        if i % 2 == 1 {
+            by_string.remove(f"k{i}");
+        }
+    }
+    mut sbad = 0;
+    for i in 0..500 {
+        match by_string.get(f"k{i}") {
+            Some(v) => {
+                if i % 2 == 1 || v != i {
+                    sbad += 1;
+                }
+            }
+            None => {
+                if i % 2 == 0 {
+                    sbad += 1;
+                }
+            }
+        }
+    }
+    print(len(by_string), sbad);
+}
