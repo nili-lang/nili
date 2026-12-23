@@ -39,6 +39,7 @@ pub func link_command() -> Vec[String] {
         out.push(String.from("-O2"));
         out.push(String.from("-Wl,--stack,8388608"));
         out.push(String.from("-lshell32"));
+        out.push(String.from("-lws2_32"));
     } else {
         out.push(String.from("cc"));
         out.push(String.from("-O2"));
