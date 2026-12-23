@@ -1,0 +1,12 @@
+// a recursion without an end is a panic with a place, a deep one with an end is fine
+func odd(n: int) -> bool { return if n == 0 { false } else { even(n - 1) }; }
+func even(n: int) -> bool { return if n == 0 { true } else { odd(n - 1) }; }
+
+func down(n: int) -> int {
+    return down(n + 1) + n % 3;
+}
+
+func main() {
+    print(even(20000));
+    print(down(arg_count()));
+}

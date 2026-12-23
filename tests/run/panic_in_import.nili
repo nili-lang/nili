@@ -1,0 +1,6 @@
+import lib.panics;
+
+func main() {
+    print(panics.third(&Vec.from([1, 2, 3])));
+    print(panics.third(&Vec.from([1, 2])));
+}

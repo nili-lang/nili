@@ -578,6 +578,7 @@ These stop the program with exit code 101, and print a message with the place it
 - an invalid `char` conversion
 - heap allocation failure for an owned value, including a `String`, `Vec` or `Map` capacity that exceeds the runtime's signed byte count (`out of memory`)
 - `main` returning a value outside `0..255`
+- a function that calls itself so deep that the stack is full, in the main thread and in those of `std.thread`
 
 ```
 panic at app.nili:12:9: integer overflow

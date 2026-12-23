@@ -1,0 +1,12 @@
+import std.thread;
+
+func deep(n: int) -> int { return if n == 0 { 0 } else { deep(n - 1) + 1 }; }
+
+func down(n: int) -> int {
+    return down(n + 1) + n % 3;
+}
+
+func main() {
+    print(thread.map(4, func(i: int) -> int { return deep(20000 + i); }));
+    print(thread.map(2, func(i: int) -> int { return if i == 1 { down(i) } else { i }; }));
+}

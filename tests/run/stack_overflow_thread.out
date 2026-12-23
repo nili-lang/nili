@@ -1,0 +1,4 @@
+[20000, 20001, 20002, 20003]
+exit 101
+stderr:
+panic at tests/run/stack_overflow_thread.nili:5:6: stack overflow, this function calls itself too deep

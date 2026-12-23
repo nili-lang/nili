@@ -5,8 +5,29 @@ extern func posix_spawn_file_actions_addopen(actions: *u8, fd: i32, path: *u8, f
 extern func posix_spawnp(pid: *i32, executable: *u8, actions: *u8, attr: *u8, argv: *uint, env: *uint) -> i32;
 extern func waitpid(pid: i32, status: *i32, options: i32) -> i32;
 
+extern func getrlimit(what: i32, out: *u64) -> i32;
+
 extern func nili_is_windows() -> bool {
     return false;
+}
+
+// the lowest address the main thread's stack may grow to, with 256 KB left for functions that do not check, 0 when
+// it has no end. the arguments and the environment are at its top
+extern func nili_stack_limit() -> u64 {
+    ikwid {
+        // RLIMIT_STACK
+        mut limits: [u64; 2] = [0; 2];
+        if getrlimit(3, ptr_to(limits[0])) != 0 || limits[0] > 1 << 40 {
+            return 0;
+        }
+        mut top = u64(uint(ptr_to(limits[0])));
+        mut i = int(arg_count) + 1;
+        while arg_values.offset(i).read() != 0 {
+            top = max(top, u64(arg_values.offset(i).read()));
+            i += 1;
+        }
+        return top - min(top, limits[0]) + 262144;
+    }
 }
 
 // Return a child PID or the negative errno of a failed operation.

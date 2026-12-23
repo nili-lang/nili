@@ -1,0 +1,4 @@
+// a panic names the file it is in, not the one of main
+pub func third(v: &Vec[int]) -> int {
+    return v[2];
+}

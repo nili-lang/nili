@@ -3,6 +3,7 @@ import sema.type;
 import ir.ir;
 import ir.lower;
 import codegen.llvm;
+import std.os;
 
 // set by on_diagnostic when llvm reports an error while it makes the object, with what it said
 mut llvm_failed = false;
@@ -173,7 +174,12 @@ pub struct Codegen {
     // one drop function per owned type, made the first time it is needed
     drop_types: Vec[int],
     drop_funcs: Vec[*u8],
+    // the path of the file the current instruction is from, and the ones made so far by file
     source_name: *u8,
+    file_names: Map[int, *u8],
+    // functions that can call themselves, see find_deep, and the thread's own lowest stack address they compare with
+    deep: Vec[bool],
+    stack_limit: *u8,
     funcs: Vec[*u8],
     func_types: Vec[*u8],
     globals: Vec[*u8],
@@ -333,6 +339,62 @@ ikwid func unfolded_globals(ctors: *u8) -> String {
 
 // past this many items a constant [v; n] is filled by a loop, so huge tables do not blow up the module
 FILL_LIMIT = 65536;
+
+// what a thread has, and what is kept free at its end for the functions that do not check
+STACK_SIZE = 8388608;
+STACK_SPARE = 262144;
+
+// tarjan's strongly connected components: functions that can reach each other are deep
+struct Walk {
+    calls: Vec[Vec[int]],
+    order: Vec[int],
+    low: Vec[int],
+    stack: Vec[int],
+    waiting: Vec[bool],
+    deep: Vec[bool],
+    next: int,
+}
+
+impl Walk {
+    func visit(mut self, f: int) {
+        self.order[f] = self.next;
+        self.low[f] = self.next;
+        self.next += 1;
+        self.stack.push(f);
+        self.waiting[f] = true;
+        for i in 0..len(self.calls[f]) {
+            to = self.calls[f][i];
+            if to == f {
+                self.deep[f] = true;
+            }
+            if self.order[to] == 0 {
+                self.visit(to);
+                self.low[f] = min(self.low[f], self.low[to]);
+            } else if self.waiting[to] {
+                self.low[f] = min(self.low[f], self.order[to]);
+            }
+        }
+        if self.low[f] == self.order[f] {
+            alone = self.stack[len(self.stack) - 1] == f;
+            mut last = -1;
+            while last != f {
+                last = self.stack.pop().unwrap();
+                self.waiting[last] = false;
+                self.deep[last] = self.deep[last] || !alone;
+            }
+        }
+    }
+}
+
+// the node that stands for every func value with so many params and this result
+func like(calls: &mut Vec[Vec[int]], kinds: &mut Map[int, int], params: int, result: int) -> int {
+    key = result * 1000 + params;
+    if !kinds.contains(key) {
+        kinds.insert(key, len(calls));
+        calls.push(Vec.new());
+    }
+    return kinds[key];
+}
 // inbounds and nuw of a getelementptr, for addresses already checked against a length
 INBOUNDS_NUW: u32 = 5;
 
@@ -400,6 +462,9 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         drop_types: Vec.new(),
         drop_funcs: Vec.new(),
         source_name: nothing,
+        file_names: Map.new(),
+        deep: Vec.new(),
+        stack_limit: nothing,
         funcs: Vec.new(),
         func_types: Vec.new(),
         globals: Vec.new(),
@@ -2659,10 +2724,31 @@ impl Codegen {
         return o.kind == ir.OperandKind.Temp && self.unaligned[o.index];
     }
 
+    func in_file(mut self, file: int) {
+        if !self.file_names.contains(file) {
+            path = self.l.s.tree.files[file].path.clone();
+            self.file_names.insert(file, self.const_cstr(path));
+        }
+        self.source_name = self.file_names[file];
+    }
+
+    // the file function f is written in
+    func file_of(&self, f: int) -> int {
+        for b in 0..len(self.l.m.funcs[f].blocks) {
+            for i in 0..len(self.l.m.funcs[f].blocks[b].instrs) {
+                return self.l.m.funcs[f].blocks[b].instrs[i].file;
+            }
+        }
+        return 0;
+    }
+
     func emit_instr(mut self, f: int, at: ir.Instr) -> bool {
         ikwid {
             if self.debug && at.line > 0 {
                 self.locate(at.line, at.column);
+            }
+            if at.line > 0 {
+                self.in_file(at.file);
             }
             bu = self.builder;
             a = self.operand(at.a);
@@ -2816,6 +2902,94 @@ impl Codegen {
         }
     }
 
+    // which functions can end up calling themselves. those check how much stack is left, so a recursion without an
+    // end is a panic with a place and not a crash. a func value may be any function with as many params and the same
+    // result that is used as one.
+    // shortcut: dropping a value that holds itself through boxes is not checked, a list of a million boxes still
+    // crashes there. it has no place in the source to show
+    func find_deep(mut self) {
+        count = len(self.l.m.funcs);
+        mut calls: Vec[Vec[int]] = Vec.new();
+        mut kinds: Map[int, int] = Map.new();
+        for i in 0..count {
+            calls.push(Vec.new());
+        }
+        for i in 0..count {
+            for b in 0..len(self.l.m.funcs[i].blocks) {
+                for n in 0..len(self.l.m.funcs[i].blocks[b].instrs) {
+                    at = self.l.m.funcs[i].blocks[b].instrs[n];
+                    if at.op == ir.Op.FuncAddr {
+                        any = like(&mut calls, &mut kinds, len(self.l.m.funcs[at.target].params),
+                                   self.l.m.funcs[at.target].return_type);
+                        calls[any].push(at.target);
+                    } else if at.op == ir.Op.Call && !at.is_builtin && at.target >= 0 {
+                        calls[i].push(at.target);
+                    } else if at.op == ir.Op.Call && !at.is_builtin {
+                        any = like(&mut calls, &mut kinds, at.arg_count, self.elem(at.a.ty));
+                        calls[i].push(any);
+                    }
+                }
+            }
+        }
+        mut w = Walk { calls: calls, order: Vec.new(), low: Vec.new(), stack: Vec.new(), waiting: Vec.new(),
+                       deep: Vec.new(), next: 1 };
+        for i in 0..len(w.calls) {
+            w.order.push(0);
+            w.low.push(0);
+            w.waiting.push(false);
+            w.deep.push(false);
+        }
+        mut any = false;
+        for i in 0..count {
+            if w.order[i] == 0 {
+                w.visit(i);
+            }
+        }
+        for i in 0..count {
+            any = any || w.deep[i];
+            self.deep.push(w.deep[i]);
+        }
+        // windows keeps the end of the stack where every thread finds it
+        if any && !os.is_windows() {
+            ikwid {
+                self.stack_limit = llvm.LLVMAddGlobal(self.module, self.i64_type(), "nili.stack_limit");
+                llvm.LLVMSetInitializer(self.stack_limit, self.i64_const(0));
+                llvm.LLVMSetLinkage(self.stack_limit, i32(llvm.INTERNAL_LINKAGE));
+                llvm.LLVMSetThreadLocal(self.stack_limit, 1);
+                llvm.LLVMSetThreadLocalMode(self.stack_limit, llvm.LOCAL_EXEC_TLS_MODEL);
+            }
+        }
+    }
+
+    func stack_now(mut self) -> *u8 {
+        ikwid {
+            p = self.ptr_type();
+            now = self.call_intrinsic("llvm.stacksave", &one(p), &Vec.new());
+            return llvm.LLVMBuildPtrToInt(self.builder, now, self.i64_type(), "");
+        }
+    }
+
+    func check_stack(mut self, index: int) {
+        ikwid {
+            bu = self.builder;
+            t64 = self.i64_type();
+            mut limit = self.nothing;
+            if is_null(self.stack_limit) {
+                // DeallocationStack of the TEB, which gs points at
+                at = llvm.LLVMConstIntToPtr(self.i64_const(0x1478), llvm.LLVMPointerTypeInContext(self.context, 256));
+                limit = llvm.LLVMBuildAdd(bu, llvm.LLVMBuildLoad2(bu, t64, at, ""), self.i64_const(STACK_SPARE), "");
+            } else {
+                limit = llvm.LLVMBuildLoad2(bu, t64, self.stack_limit, "");
+            }
+            mut where = ir.instr(ir.Op.Ret);
+            where.line = self.l.m.funcs[index].line;
+            where.column = self.l.m.funcs[index].column;
+            self.in_file(self.file_of(index));
+            full = llvm.LLVMBuildICmp(bu, i32(llvm.INT_ULT), self.stack_now(), limit, "");
+            self.emit_check(where, full, "stack overflow, this function calls itself too deep");
+        }
+    }
+
     func emit_func(mut self, index: int) -> bool {
         ikwid {
             self.cur = self.funcs[index];
@@ -2847,10 +3021,22 @@ impl Codegen {
                 if self.debug {
                     self.debug_slots(index);
                 }
+                // threads of std.thread start here, on a stack of 8 MB
+                if !is_null(self.stack_limit) && self.l.m.funcs[index].name == "nili_thread_part" {
+                    size = self.i64_const(STACK_SIZE - STACK_SPARE);
+                    llvm.LLVMBuildStore(self.builder, llvm.LLVMBuildSub(self.builder, self.stack_now(), size, ""),
+                                        self.stack_limit);
+                }
+                if index < len(self.deep) && self.deep[index] {
+                    self.check_stack(index);
+                }
             }
 
             for b in 0..block_count {
-                llvm.LLVMPositionBuilderAtEnd(self.builder, self.blocks[b]);
+                // the first one goes on where the lines above left off, the stack check splits it
+                if b > 0 {
+                    llvm.LLVMPositionBuilderAtEnd(self.builder, self.blocks[b]);
+                }
                 for i in 0..len(self.l.m.funcs[index].blocks[b].instrs) {
                     if !self.emit_instr(index, self.l.m.funcs[index].blocks[b].instrs[i]) {
                         return false;
@@ -2991,6 +3177,10 @@ impl Codegen {
             llvm.LLVMBuildCall2(self.builder, set_args_type, set_args, args.as_ptr(), 2, "");
 
             none: Vec[*u8] = Vec.new();
+            if !is_null(self.stack_limit) {
+                limit = self.call_runtime("nili_stack_limit", self.i64_type(), &none);
+                llvm.LLVMBuildStore(self.builder, limit, self.stack_limit);
+            }
             if init_index != count {
                 llvm.LLVMBuildCall2(self.builder, self.func_types[init_index], self.funcs[init_index], none.as_ptr(), 0, "");
             }
@@ -3002,6 +3192,7 @@ impl Codegen {
                 mut where = ir.instr(ir.Op.Ret);
                 where.line = self.l.m.funcs[main_index].line;
                 where.column = self.l.m.funcs[main_index].column;
+                self.in_file(self.file_of(main_index));
                 self.cur = entry;
                 too_big = llvm.LLVMBuildICmp(self.builder, i32(llvm.INT_UGT), result, self.i64_const(255), "");
                 self.emit_check(where, too_big, "main returned an exit code outside 0..255");
@@ -3151,8 +3342,7 @@ impl Codegen {
             self.panic_type = llvm.LLVMFunctionType(void, panic_params.as_ptr(), 5, 0);
             self.panic_func = llvm.LLVMAddFunction(self.module, "nili_panic", self.panic_type);
             self.noreturn(self.panic_func);
-            source = self.source.clone();
-            self.source_name = self.const_cstr(source);
+            self.in_file(0);
 
             mut index_params = three(p, t32, t32);
             index_params.push(t64);
@@ -3174,6 +3364,9 @@ impl Codegen {
 
             if !self.declare_funcs() {
                 return false;
+            }
+            if !self.freestanding && !self.is_runtime {
+                self.find_deep();
             }
             for i in 0..len(self.l.m.asm_texts) {
                 code = decode(&self.l.m.asm_texts[i]).bytes();

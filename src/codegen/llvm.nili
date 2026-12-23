@@ -29,6 +29,7 @@ pub STRUCT_TYPE_KIND: i32 = 10;
 pub ARRAY_TYPE_KIND: i32 = 11;
 pub POINTER_TYPE_KIND: i32 = 12;
 pub FUNCTION_INDEX: u32 = 4294967295;
+pub LOCAL_EXEC_TLS_MODEL: i32 = 4;
 pub DIALECT_ATT = 0;
 // llvm-c/TargetMachine.h
 pub CODEGEN_LEVEL_DEFAULT = 2;
@@ -96,6 +97,8 @@ pub extern func LLVMGetNextInstruction(instruction: *u8) -> *u8;
 pub extern func LLVMSetInitializer(global: *u8, value: *u8);
 pub extern func LLVMSetGlobalConstant(global: *u8, constant: i32);
 pub extern func LLVMSetLinkage(global: *u8, linkage: i32);
+pub extern func LLVMSetThreadLocal(global: *u8, thread_local: i32);
+pub extern func LLVMSetThreadLocalMode(global: *u8, mode: i32);
 pub extern func LLVMSetUnnamedAddress(global: *u8, kind: i32);
 pub extern func LLVMSetAlignment(value: *u8, bytes: u32);
 pub extern func LLVMSetVolatile(value: *u8, volatile: i32);
@@ -180,6 +183,7 @@ pub extern func LLVMBuildFPExt(builder: *u8, value: *u8, ty: *u8, name: str) -> 
 pub extern func LLVMBuildFPCast(builder: *u8, value: *u8, ty: *u8, name: str) -> *u8;
 pub extern func LLVMBuildSIToFP(builder: *u8, value: *u8, ty: *u8, name: str) -> *u8;
 pub extern func LLVMBuildUIToFP(builder: *u8, value: *u8, ty: *u8, name: str) -> *u8;
+pub extern func LLVMConstIntToPtr(value: *u8, ty: *u8) -> *u8;
 pub extern func LLVMBuildPtrToInt(builder: *u8, value: *u8, ty: *u8, name: str) -> *u8;
 pub extern func LLVMBuildIntToPtr(builder: *u8, value: *u8, ty: *u8, name: str) -> *u8;
 pub extern func LLVMBuildIsNull(builder: *u8, value: *u8, name: str) -> *u8;
