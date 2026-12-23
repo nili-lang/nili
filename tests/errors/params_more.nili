@@ -1,0 +1,9 @@
+struct P { x: int, y: int = 2 }
+struct Q { x: int, y: int }
+func f(a: int, b: int = 1, c: int = 2) -> int { return a + b + c; }
+func l(s: String = f"x") { print(s); }
+func m() { t = l; t(s: f"x"); }
+func n() -> Option[int] { f(1, c: 3, c: 4); return None; }
+func o(x: int = Some(1)?) -> Option[int] { return Some(x); }
+func p() { z = 1; print(P { z }); }
+func main() {}

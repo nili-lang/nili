@@ -60,6 +60,9 @@ pub struct Info {
     key: int,
     field_names: Vec[String],
     field_types: Vec[int],
+    // the name tokens of a declared struct's fields and the module it is in
+    field_toks: Vec[int],
+    home: int,
     // structs and enums made from a generic declaration: that declaration's stmt and the types it was given
     origin: int,
     args: Vec[int],
@@ -93,6 +96,8 @@ func info_of(kind: Kind, name: String) -> Info {
         key: UNKNOWN,
         field_names: Vec.new(),
         field_types: Vec.new(),
+        field_toks: Vec.new(),
+        home: 0,
         origin: -1,
         args: Vec.new(),
         variant_names: Vec.new(),

@@ -1,0 +1,14 @@
+tests/errors/params_more.nili:5:21: error: only a call of a function by its name takes names
+ 5 | func m() { t = l; t(s: f"x"); }
+   |                     ^
+   = help: leave the name out and give the arguments in order
+tests/errors/params_more.nili:6:38: error: 'c' is given twice
+ 6 | func n() -> Option[int] { f(1, c: 3, c: 4); return None; }
+   |                                      ^
+tests/errors/params_more.nili:7:24: error: ? on an Option needs the function to return an Option
+ 7 | func o(x: int = Some(1)?) -> Option[int] { return Some(x); }
+   |                        ^
+tests/errors/params_more.nili:8:29: error: no field 'z' in P
+ 8 | func p() { z = 1; print(P { z }); }
+   |                             ^
+exit 1

@@ -1,0 +1,82 @@
+WIDTH = 7;
+
+struct Style {
+    color: String = String.from("red"),
+    size: int = WIDTH * 2,
+    tags: Vec[int] = Vec.new(),
+    at: (int, int) = (1, 2),
+    bold: bool,
+}
+
+struct Pair[A, B] {
+    a: A,
+    b: B,
+    n: int = 5,
+}
+
+struct Point {
+    x: int,
+    y: int,
+}
+
+impl Point {
+    func moved(self, dx: int = 0, dy: int = 0) -> Point {
+        return Point { x: self.x + dx, y: self.y + dy };
+    }
+
+    func new(x: int = 0, y: int = 0) -> Point {
+        return Point { x, y };
+    }
+}
+
+func say(text: str, times: int = 1, end: str = "!", shout: bool = false) {
+    for _ in 0..times {
+        print(f"{text}{end} {shout}");
+    }
+}
+
+func list(first: String, more: Vec[String] = Vec.from([String.from("x")])) -> int {
+    return len(first) + len(more);
+}
+
+func most[T](items: &Vec[T], start: int = 0, limit: Option[int] = None) -> int {
+    return min(len(items) - start, limit.unwrap_or(100));
+}
+
+func apply(x: int, f: &func(int) -> int = &func(n: int) -> int { return n * 3; }) -> int {
+    return f(x);
+}
+
+func sub(a: int, b: int) -> int {
+    return a - b;
+}
+
+func make() -> Style {
+    return Style { bold: true, color: f"blue{1}" };
+}
+
+func main() {
+    say("a");
+    say("b", 2);
+    say("c", end: "?");
+    say("d", shout: true, times: 1);
+    say(text: "e", end: ".");
+    print(list(String.from("abc")), list(String.from("ab"), more: Vec.new()));
+    print(most(&Vec.from([1, 2, 3])), most(&Vec.from([1, 2, 3]), start: 1), most(&Vec.from([1, 2, 3]), limit: Some(1)));
+    print(apply(4), apply(4, &func(n: int) -> int { return n + 1; }));
+    print(sub(b: 1, a: 10));
+    s = Style { bold: false };
+    print(s);
+    t = Style { size: 3, ..s };
+    print(t);
+    print(Style { bold: false, ..make() });
+    x = 3;
+    p = Point { x, y: 4 };
+    print(p, p.moved(dy: 2), Point { y: 9, ..p }, Point.new(), Point.new(y: 1));
+    pair = Pair { a: "k", b: f"v{1}" };
+    print(pair);
+    q = Pair { a: "z", ..pair };
+    print(q, Pair { a: 1, b: 2, n: 3 });
+    other = Point { x: 1, ..Point { x: 5, y: 6 } };
+    print(other);
+}

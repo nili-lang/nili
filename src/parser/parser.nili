@@ -185,6 +185,7 @@ impl Parser {
             ast.Expr.Cast(t, child) => { return self.child_depth(child); }
             ast.Expr.Repeat(child, count) => { return self.child_depth(child); }
             ast.Expr.Field(child, t) | ast.Expr.Spec(child, t) => { return self.child_depth(child); }
+            ast.Expr.Named(t, child) => { return self.child_depth(child); }
             ast.Expr.Deref(child) | ast.Expr.Show(child) => { return self.child_depth(child); }
             ast.Expr.Ref(mut_ref, child) => { return self.child_depth(child); }
             ast.Expr.Binary(op, left, right) => { return max(self.child_depth(left), self.child_depth(right)); }
@@ -326,10 +327,22 @@ impl Parser {
         self.advance();
         mut fields: Vec[int] = Vec.new();
         while !self.check(token.Kind.RightBrace) {
+            // ..p takes the fields that are not written from p
+            if self.eat(token.Kind.DotDot) {
+                fields.push(self.pos - 1);
+                fields.push(self.nested()?);
+                self.eat(token.Kind.Comma);
+                break;
+            }
             field = self.expect(token.Kind.Identifier, "expected field name")?;
-            self.expect(token.Kind.Colon, "expected ':' after field name")?;
             fields.push(field);
-            fields.push(self.nested()?);
+            // P { x } is P { x: x }
+            if self.check(token.Kind.Comma) || self.check(token.Kind.RightBrace) {
+                fields.push(self.add_expr(ast.Expr.Ident(field), field)?);
+            } else {
+                self.expect(token.Kind.Colon, "expected ':' after field name")?;
+                fields.push(self.nested()?);
+            }
             if !self.eat(token.Kind.Comma) {
                 break;
             }
@@ -688,7 +701,14 @@ impl Parser {
         while true {
             at = self.pos;
             if self.eat(token.Kind.LeftParen) {
-                args = self.expr_list(-1, token.Kind.RightParen, "expected ')' after arguments")?;
+                mut args: Vec[int] = Vec.new();
+                while !self.check(token.Kind.RightParen) {
+                    args.push(self.argument()?);
+                    if !self.eat(token.Kind.Comma) {
+                        break;
+                    }
+                }
+                self.expect(token.Kind.RightParen, "expected ')' after arguments")?;
                 count = len(args);
                 e = self.add_expr(ast.Expr.Call(e, self.list(args), count), at)?;
             } else if self.eat(token.Kind.LeftBracket) {
@@ -842,17 +862,40 @@ impl Parser {
         return Ok(self.add_type(ast.Type.Ref(is_mut, elem)));
     }
 
+    func param(mut self, items: &mut Vec[int]) -> Result[int, Fail] {
+        name = self.expect(token.Kind.Identifier, "expected parameter name")?;
+        self.expect(token.Kind.Colon, "expected ':' after parameter name")?;
+        items.push(name);
+        items.push(self.param_type()?);
+        return self.default_value(name);
+    }
+
+    // x: int = 3
+    func default_value(mut self, name: int) -> Result[int, Fail] {
+        if self.eat(token.Kind.Equal) {
+            self.tree.defaults.insert(name, self.nested()?);
+        }
+        return Ok(name);
+    }
+
+    // the value of an argument, or name: value
+    func argument(mut self) -> Result[int, Fail] {
+        at = self.pos;
+        if self.check(token.Kind.Identifier) && self.next_kind() == token.Kind.Colon {
+            self.advance();
+            self.advance();
+            return self.add_expr(ast.Expr.Named(at, self.nested()?), at);
+        }
+        return self.nested();
+    }
+
     // name and type pairs up to and including the closing paren
     func params(mut self) -> Result[Vec[int], Fail] {
         mut items: Vec[int] = Vec.new();
         if !self.check(token.Kind.RightParen) {
-            items.push(self.expect(token.Kind.Identifier, "expected parameter name")?);
-            self.expect(token.Kind.Colon, "expected ':' after parameter name")?;
-            items.push(self.param_type()?);
+            self.param(&mut items)?;
             while self.eat(token.Kind.Comma) {
-                items.push(self.expect(token.Kind.Identifier, "expected parameter name")?);
-                self.expect(token.Kind.Colon, "expected ':' after parameter name")?;
-                items.push(self.param_type()?);
+                self.param(&mut items)?;
             }
         }
         self.expect(token.Kind.RightParen, "expected ')' after parameters")?;
@@ -927,9 +970,11 @@ impl Parser {
         self.expect(token.Kind.LeftBrace, "expected '{' after struct name")?;
         mut fields: Vec[int] = Vec.new();
         while !self.check(token.Kind.RightBrace) {
-            fields.push(self.expect(token.Kind.Identifier, "expected field name")?);
+            field = self.expect(token.Kind.Identifier, "expected field name")?;
             self.expect(token.Kind.Colon, "expected ':' after field name")?;
+            fields.push(field);
             fields.push(self.parse_type()?);
+            self.default_value(field)?;
             if !self.eat(token.Kind.Comma) {
                 break;
             }
@@ -1730,6 +1775,11 @@ impl Parser {
         self.advance();
         self.expect(token.Kind.LeftParen, "expected '(' after func")?;
         params = self.params()?;
+        for i in 0..len(params) / 2 {
+            if self.tree.defaults.contains(params[2 * i]) {
+                return Err(Fail { at: params[2 * i], message: "a func value has no default values, calls of it give every argument" });
+            }
+        }
         mut ret = -1;
         if self.eat(token.Kind.Arrow) {
             ret = self.parse_type()?;

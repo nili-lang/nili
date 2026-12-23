@@ -200,6 +200,8 @@ pub struct Note {
     has_try: bool,
     // was checked before it was put where it is now
     checked: bool,
+    // the module a default value comes from, its names are looked up there. -1 for anything else
+    home: int,
 }
 
 pub enum Helper {
@@ -231,7 +233,7 @@ struct Given {
 func note() -> Note {
     return Note { ty: type.UNKNOWN, module_tok: -1, module_index: -1, is_variant: false, is_move: false, builtin_len: false, shows: false,
                   lends: false, target: -1, resolved: type.UNKNOWN, helper: Helper.NoHelper, variant: 0, to_slice: false,
-                  packed: false, lambda: -1, sym: -1, changes_self: false, has_try: false, checked: false };
+                  packed: false, lambda: -1, sym: -1, changes_self: false, has_try: false, checked: false, home: -1 };
 }
 
 // the moved flags of every visible variable, so branches can be checked from the same start
@@ -446,6 +448,9 @@ pub struct Sema {
     // the item of a for mut loop while its body is cloned: its name, and the place that goes where the name is
     item_name: int,
     item_place: int,
+    // where the copies of clone_expr are, -1 for where the expression they are made from is
+    clone_at: int,
+    in_default: bool,
     lent_globals: Vec[LentGlobal],
     // how many loops run what is being checked again, their conditions count too
     repeats: int,
@@ -519,6 +524,8 @@ pub func new(tree: ast.Tree) -> Sema {
         body_loans: Vec.new(),
         item_name: -1,
         item_place: -1,
+        clone_at: -1,
+        in_default: false,
         gives: Vec.new(),
         lent_globals: Vec.new(),
         repeats: 0,
@@ -2051,11 +2058,13 @@ impl Sema {
     func hides_item(mut self, name: int) {
         if self.is_loop_item(name) {
             self.fail_tok(name, f1("'", self.text(name), "' is already the item of the loop around it"));
+        } else if self.item_name >= 0 && self.same(name, self.ident_tok(self.place_root(self.item_place))) {
+            self.fail_tok(name, f1("'", self.text(name), "' is what the loop around it changes, use another name"));
         }
     }
 
     func clone_expr(mut self, e: int) -> int {
-        at = self.tree.expr_at[e];
+        at = if self.clone_at >= 0 { self.clone_at } else { self.tree.expr_at[e] };
         mut copy = self.tree.exprs[e];
         match self.tree.exprs[e] {
             ast.Expr.Ident(name) => {
@@ -2127,6 +2136,9 @@ impl Sema {
             ast.Expr.Field(base, name) => {
                 copy = ast.Expr.Field(self.clone_expr(base), name);
             }
+            ast.Expr.Named(name, value) => {
+                copy = ast.Expr.Named(name, self.clone_expr(value));
+            }
             ast.Expr.Deref(operand) => {
                 copy = ast.Expr.Deref(self.clone_expr(operand));
             }
@@ -2151,7 +2163,7 @@ impl Sema {
         match self.tree.stmts[s] {
             ast.Stmt.Var(is_pub, is_mut, name, t, value, align_tok) => {
                 copy = ast.Stmt.Var(is_pub, is_mut, name, t, self.clone_expr(value), align_tok);
-                if self.is_loop_item(name) && (is_mut || t >= 0) {
+                if is_mut || t >= 0 {
                     self.hides_item(name);
                 } else if self.is_loop_item(name) {
                     copy = ast.Stmt.Assign(token.Kind.Equal, self.loop_item_at(name), self.clone_expr(value));
@@ -4746,6 +4758,9 @@ impl Sema {
         f = self.func_of(origin);
         mut found = known;
         n = self.tree.funcs[f].param_count;
+        if !self.arrange_args(e, origin) {
+            return false;
+        }
         if n > 0 {
             match self.tree.types[self.list(self.tree.funcs[f].params + 2 * n - 1)] {
                 ast.Type.Rest(inner) => {
@@ -5174,6 +5189,9 @@ impl Sema {
             return true;
         }
 
+        if s.decl >= 0 && !self.arrange_args(e, s.decl) {
+            return false;
+        }
         if s.takes_rest && !self.pack_rest(e, s.param_count - 1) {
             return false;
         }
@@ -5561,10 +5579,188 @@ impl Sema {
         return true;
     }
 
-    func check_struct_literal(mut self, scope: int, e: int, module: int, name: int, start: int, count: int,
+    // a new copy of the default value of a parameter or field, for the one that uses it at at
+    func default_of(mut self, name: int, home: int, at: int) -> int {
+        self.clone_at = at;
+        value = self.clone_expr(self.tree.defaults[name]);
+        self.clone_at = -1;
+        self.notes[value].home = home;
+        return value;
+    }
+
+    // whether the default value of a parameter or field has its type, there it is used by no one yet
+    func check_default(mut self, name: int, t: int) -> bool {
+        if !self.tree.defaults.contains(name) {
+            return true;
+        }
+        value = self.clone_expr(self.tree.defaults[name]);
+        self.notes[value].home = self.module;
+        return self.check_value(self.module_scope(self.module), value, t);
+    }
+
+    // P { x: 1, ..p } gets the fields it does not write from p, and then what is still missing its default. a p that
+    // is not a place is taken apart first: match p { P { y: rest.y, .. } => P { x: 1, y: rest.y } }
+    func fill_fields(mut self, scope: int, e: int, module: int, name: int, sym: int) -> Option[int] {
+        mut start = 0;
+        mut count = 0;
+        if let ast.Expr.Struct(m, n, s, c) = self.tree.exprs[e] {
+            start = s;
+            count = c;
+        }
+        origin = self.symbols[sym].generic;
+        mut names: Vec[int] = Vec.new();
+        mut home = 0;
+        if origin >= 0 {
+            home = self.stmt_module[origin];
+            if let ast.Stmt.Struct(is_pub, n, tp, tp_count, fields, c, is_packed) = self.tree.stmts[origin] {
+                for i in 0..c {
+                    names.push(self.list(fields + 2 * i));
+                }
+            }
+        } else {
+            a = self.at(self.symbols[sym].ty);
+            names = self.types.infos[a].field_toks.clone();
+            home = self.types.infos[a].home;
+        }
+        mut items: Vec[int] = Vec.new();
+        mut rest = -1;
+        for i in 0..count {
+            if self.tree.toks[self.list(start + 2 * i)].kind == token.Kind.DotDot {
+                rest = self.list(start + 2 * i + 1);
+                continue;
+            }
+            items.push(self.list(start + 2 * i));
+            items.push(self.list(start + 2 * i + 1));
+        }
+        mut missing: Vec[int] = Vec.new();
+        for field in names {
+            mut given = false;
+            for i in 0..len(items) / 2 {
+                given = given || self.same(items[2 * i], field);
+            }
+            if !given {
+                missing.push(field);
+            }
+        }
+        if rest >= 0 && len(missing) == 0 {
+            self.fail_expr(rest, String.from("every field is given, there is nothing left to take from this"));
+            return None;
+        }
+        if len(missing) == 0 {
+            return Some(-1);
+        }
+        at = self.tree.expr_at[e];
+        mut binds: Vec[int] = Vec.new();
+        in_place = rest >= 0 && self.is_place_expr(rest);
+        if in_place {
+            tried = self.clone_expr(rest);
+            if !self.check_expr(scope, tried, type.UNKNOWN) {
+                return None;
+            }
+            t = if self.kind(self.ty(tried)) == type.Kind.Ref { self.elem(self.ty(tried)) } else { self.ty(tried) };
+            if !self.symbol_names(sym, t) {
+                self.fail_expr(rest, f2("expected ", self.text(self.symbols[sym].name), ", found ", self.tname(t), ""));
+                return None;
+            }
+        }
+        for field in missing {
+            mut value = -1;
+            if in_place {
+                value = self.add_expr(ast.Expr.Field(self.clone_expr(rest), field), self.tree.expr_at[rest]);
+            } else if rest >= 0 {
+                bind = self.add_tok(token.Kind.Identifier, f"rest.{self.text(field)}", self.tok_line(at), self.tok_column(at));
+                binds.push(field);
+                binds.push(self.add_pat(ast.Pat.Name(bind), bind));
+                value = self.add_expr(ast.Expr.Ident(bind), at);
+            } else if self.tree.defaults.contains(field) {
+                value = self.default_of(field, home, at);
+            } else {
+                continue;
+            }
+            items.push(field);
+            items.push(value);
+        }
+        full = ast.Expr.Struct(module, name, self.add_list(&items), len(items) / 2);
+        if len(binds) == 0 {
+            self.tree.exprs[e] = full;
+            return Some(-1);
+        }
+        made = self.add_expr(full, at);
+        pat = self.add_pat(ast.Pat.Struct(module, name, self.add_list(&binds), len(binds) / 2, true), name);
+        mut stmts: Vec[int] = Vec.new();
+        stmts.push(self.add_stmt(ast.Stmt.Give(made), at, self.module));
+        body = self.add_stmt(ast.Stmt.Block(self.add_list(&stmts), 1), at, self.module);
+        arm = len(self.tree.arms);
+        self.tree.arms.push(ast.Arm { pat: pat, guard: -1, body: body });
+        s = self.add_stmt(ast.Stmt.Match(rest, arm, 1), at, self.module);
+        self.tree.exprs[e] = ast.Expr.Choice(s);
+        self.notes[e] = note();
+        return Some(s);
+    }
+
+    // the arguments of a call of a declared function in the order of its parameters, the names gone and the missing
+    // ones filled with their defaults. what does not add up without names is left for the message about the count
+    func arrange_args(mut self, e: int, decl: int) -> bool {
+        f = self.func_of(decl);
+        n = self.tree.funcs[f].param_count;
+        params = self.tree.funcs[f].params;
+        args = self.call_args(e);
+        mut slots: Vec[int] = Vec.new();
+        for i in 0..n {
+            slots.push(-1);
+        }
+        mut has_names = false;
+        for i in 0..len(args) {
+            mut at = i;
+            mut value = args[i];
+            if let ast.Expr.Named(name, inner) = self.tree.exprs[args[i]] {
+                has_names = true;
+                at = -1;
+                value = inner;
+                for k in 0..n {
+                    if self.same(self.list(params + 2 * k), name) {
+                        at = k;
+                    }
+                }
+                if at < 0 {
+                    self.fail_tok(name, f2("'", self.text(self.tree.funcs[f].name), "' has no parameter '", self.text(name), "'"));
+                    return false;
+                }
+                if slots[at] >= 0 {
+                    return self.fail_tok(name, f1("'", self.text(name), "' is given twice"));
+                }
+            } else if has_names {
+                return self.fail_expr(args[i], String.from("arguments without a name come before the ones with a name"));
+            }
+            if at >= n {
+                return !has_names || self.fail_expr(args[i], String.from("too many arguments"));
+            }
+            slots[at] = value;
+        }
+        mut filled = has_names;
+        for k in 0..n {
+            name = self.list(params + 2 * k);
+            if slots[k] < 0 && self.tree.defaults.contains(name) {
+                slots[k] = self.default_of(name, self.stmt_module[decl], self.tree.expr_at[e]);
+                filled = true;
+            }
+        }
+        if !filled {
+            return true;
+        }
+        for k in 0..n {
+            if slots[k] < 0 {
+                return self.fail_expr(e, f1("missing argument '", self.text(self.list(params + 2 * k)), "'"));
+            }
+        }
+        self.tree.exprs[e] = ast.Expr.Call(self.call_callee(e), self.add_list(&slots), n);
+        return true;
+    }
+
+    func check_struct_literal(mut self, scope: int, e: int, module: int, name: int, items: int, items_count: int,
                               expected: int) -> bool {
         if self.is_paren(name) {
-            return self.check_tuple(scope, e, start, count, expected);
+            return self.check_tuple(scope, e, items, items_count, expected);
         }
         mut sym = -1;
         if module >= 0 {
@@ -5580,6 +5776,20 @@ impl Sema {
         if sym < 0 || !self.symbols[sym].is_type ||
            (!is_template && self.kind(self.symbols[sym].ty) != type.Kind.Struct) {
             return self.fail_tok(name, f1("unknown struct '", self.text(name), "'"));
+        }
+
+        if let Some(s) = self.fill_fields(scope, e, module, name, sym) {
+            if s >= 0 {
+                return self.check_choice(scope, e, s, expected);
+            }
+        } else {
+            return false;
+        }
+        mut start = 0;
+        mut count = 0;
+        if let ast.Expr.Struct(m, n, first, c) = self.tree.exprs[e] {
+            start = first;
+            count = c;
         }
 
         mut t = self.symbols[sym].ty;
@@ -5738,6 +5948,10 @@ impl Sema {
     func check_ident(mut self, scope: int, e: int, name: int, expected: int) -> bool {
         sym = self.lookup_ident(scope, e);
         self.notes[e].sym = sym;
+        // the names of a default value are not those of the place that uses it
+        if self.in_default && sym >= 0 && self.symbols[sym].is_global && self.notes[e].module_index < 0 {
+            self.notes[e].module_index = self.module;
+        }
         if sym < 0 && self.notes[e].module_tok >= 0 {
             return false;
         }
@@ -5797,6 +6011,23 @@ impl Sema {
         before = self.tries;
         if self.notes[e].checked {
             return true;
+        }
+        home = self.notes[e].home;
+        if home >= 0 {
+            outer = self.module;
+            nested = self.in_default;
+            self.module = home;
+            self.in_default = true;
+            mut fine = self.check_expr_at(self.module_scope(home), e, expected);
+            if fine && self.tries > before {
+                fine = self.fail_expr(e, String.from("a default value cannot leave the function that uses it"));
+            }
+            if fine && self.is_ident(e) && self.types.owned(self.ty(e)) {
+                fine = self.fail_expr(e, String.from("a default value cannot move a global, make a new value"));
+            }
+            self.module = outer;
+            self.in_default = nested;
+            return fine;
         }
         ok = self.check_expr_at(scope, e, expected);
         if self.tries > before {
@@ -5859,6 +6090,10 @@ impl Sema {
             }
             ast.Expr.Choice(s) => {
                 return self.check_choice(scope, e, s, expected);
+            }
+            ast.Expr.Named(name, value) => {
+                self.fail_tok(name, String.from("only a call of a function by its name takes names"));
+                return self.help(String.from("leave the name out and give the arguments in order"));
             }
             // only check_format meets one
             ast.Expr.Spec(value, spec) => {
@@ -6768,6 +7003,9 @@ impl Sema {
             slot = self.tree.funcs[f].params + 2 * i;
             mut p = symbol(self.list(slot), self.pool[self.symbols[sym].params + i]);
             p.is_param = true;
+            if !self.check_default(self.list(slot), p.ty) {
+                return false;
+            }
             if p.ty == type.STR {
                 p.kept = slot;
             }
@@ -9021,8 +9259,17 @@ impl Sema {
                 }
                 return true;
             }
-            // declare_structs already did all the work
+            // declare_structs already did the work, only the default values are left
             ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count, is_packed) => {
+                sym = self.lookup(scope, name);
+                if tp_count == 0 && sym >= 0 {
+                    a = self.at(self.symbols[sym].ty);
+                    for i in 0..count {
+                        if !self.check_default(self.list(fields + 2 * i), self.types.infos[a].field_types[i]) {
+                            return false;
+                        }
+                    }
+                }
                 return true;
             }
             ast.Stmt.Enum(is_pub, name, tp, tp_count, variants, count) => {
@@ -9282,6 +9529,11 @@ impl Sema {
             types.push(ft);
         }
         self.types.set_fields(t, names, types);
+        info = self.at(t);
+        self.types.infos[info].home = self.stmt_module[s];
+        for i in 0..count {
+            self.types.infos[info].field_toks.push(self.list(start + 2 * i));
+        }
         return true;
     }
 

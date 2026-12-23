@@ -26,6 +26,29 @@ Parameters always have a type. A function that returns something says what after
 has to end in a `return`. Functions can be called before the place where they are written, so put them in
 whatever order reads best.
 
+A parameter can have a default value. An argument can name its parameter, so the ones in between can be left out:
+
+```nili
+func line(text: str, times: int = 1, end: str = ".") {
+    for _ in 0..times {
+        print(f"{text}{end}");
+    }
+}
+
+func main() {
+    line("one");
+    line("two", 2);
+    line("three", end: "!");
+}
+```
+
+```output
+one.
+two.
+two.
+three!
+```
+
 A function that has more than one thing to give back puts them in parentheses, a tuple. `let` takes it apart:
 
 ```nili

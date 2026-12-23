@@ -1,0 +1,31 @@
+tests/errors/params.nili:4:13: error: missing argument 'a'
+ 4 | func a() { f(); }
+   |             ^
+tests/errors/params.nili:5:17: error: 'f' has no parameter 'd'
+ 5 | func b() { f(1, d: 2); }
+   |                 ^
+tests/errors/params.nili:6:17: error: 'a' is given twice
+ 6 | func c() { f(1, a: 2); }
+   |                 ^
+tests/errors/params.nili:7:20: error: arguments without a name come before the ones with a name
+ 7 | func d() { f(b: 2, 1); }
+   |                    ^
+tests/errors/params.nili:8:13: error: expected 3 arguments, got 4
+ 8 | func e() { f(1, 2, 3, 4); }
+   |             ^
+tests/errors/params.nili:9:18: error: missing field 'x' in P
+ 9 | func g() { print(P { y: 1 }); }
+   |                  ^
+tests/errors/params.nili:10:46: error: expected P, found Q
+ 10 | func h() { q = Q { x: 1, y: 2 }; print(P { ..q }); }
+    |                                              ^
+tests/errors/params.nili:11:52: error: every field is given, there is nothing left to take from this
+ 11 | func i() { p = P { x: 1 }; print(P { x: 1, y: 2, ..p }); }
+    |                                                    ^
+tests/errors/params.nili:12:17: error: expected int, found str
+ 12 | func j(x: int = "a") { print(x); }
+    |                 ^
+tests/errors/params.nili:13:25: error: undefined name 'x'
+ 13 | func k(x: int, y: int = x) { print(x + y); }
+    |                         ^
+exit 1

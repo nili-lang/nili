@@ -1,0 +1,18 @@
+a! false
+b! false
+b! false
+c? false
+d! true
+e. false
+4 2
+3 2 1
+12 5
+9
+Style { color: "red", size: 14, tags: [], at: (1, 2), bold: false }
+Style { color: "red", size: 3, tags: [], at: (1, 2), bold: false }
+Style { color: "blue1", size: 14, tags: [], at: (1, 2), bold: false }
+Point { x: 3, y: 4 } Point { x: 3, y: 6 } Point { x: 3, y: 9 } Point { x: 0, y: 0 } Point { x: 0, y: 1 }
+Pair { a: "k", b: "v1", n: 5 }
+Pair { a: "z", b: "v1", n: 5 } Pair { a: 1, b: 2, n: 3 }
+Point { x: 1, y: 6 }
+exit 0

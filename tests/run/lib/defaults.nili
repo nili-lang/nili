@@ -1,0 +1,9 @@
+SECRET = 40;
+names = [1, 2];
+func hidden(n: int) -> String { return f"h{n}"; }
+struct Inner { v: int = SECRET, w: Vec[String] = Vec.new() }
+pub struct Conf { name: String = hidden(SECRET), inner: Inner = Inner {}, on: bool = true }
+pub func run(x: int, c: Conf = Conf { on: false }, n: int = names[1]) -> String { return f"{x} {c} {n}"; }
+pub func gen[T](x: T, more: T = x2()) -> T { return more; }
+func x2() -> int { return SECRET; }
+pub func each(x: int, f: &func(int) -> int = &func(n: int) -> int { return n * SECRET + len(names); }) -> int { return f(x); }

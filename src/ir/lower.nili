@@ -3284,6 +3284,10 @@ impl Lowerer {
                 return self.lower_choice(e, s);
             }
             // lower_format takes these apart, sema lets none through anywhere else
+            // sema put the arguments in order
+            ast.Expr.Named(name, value) => {
+                return self.lower_expr(value);
+            }
             ast.Expr.Spec(value, spec) => {
                 return self.lower_expr(value);
             }

@@ -1,0 +1,4 @@
+1 defaults.Conf { name: "h40", inner: defaults.Inner { v: 40, w: [] }, on: false } 2 2 defaults.Conf { name: "h40", inner: defaults.Inner { v: 40, w: [] }, on: false } 9
+defaults.Conf { name: "z", inner: defaults.Inner { v: 40, w: [] }, on: true } defaults.Conf { name: "h40", inner: defaults.Inner { v: 40, w: [] }, on: true }
+40 82 mine 3
+exit 0

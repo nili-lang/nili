@@ -21,6 +21,30 @@ func main() {
 5.0 2.0
 ```
 
+A field can have a default value, then a literal may leave it out. `P { x, y }` takes the fields from variables with
+the same names, and `..p` takes what is not written from another struct:
+
+```nili
+struct Window {
+    title: str,
+    width: int = 800,
+    height: int = 600,
+}
+
+func main() {
+    title = "Nili";
+    small = Window { title, width: 320 };
+    tall = Window { height: 900, ..small };
+    print(small);
+    print(tall);
+}
+```
+
+```output
+Window { title: "Nili", width: 320, height: 600 }
+Window { title: "Nili", width: 320, height: 900 }
+```
+
 ## Methods
 
 Functions that belong to a type go in an `impl`. The first parameter says what a method does with the value:

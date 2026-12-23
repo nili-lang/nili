@@ -1,0 +1,4 @@
+tests/errors/for_hides.nili:1:49: error: 'v' is what the loop around it changes, use another name
+ 1 | func main() { mut v = [1]; for mut x in v { mut v = [2]; x = v[0]; } }
+   |                                                 ^
+exit 1

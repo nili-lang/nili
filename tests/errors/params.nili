@@ -1,0 +1,14 @@
+struct P { x: int, y: int = 2 }
+struct Q { x: int, y: int }
+func f(a: int, b: int = 1, c: int = 2) -> int { return a + b + c; }
+func a() { f(); }
+func b() { f(1, d: 2); }
+func c() { f(1, a: 2); }
+func d() { f(b: 2, 1); }
+func e() { f(1, 2, 3, 4); }
+func g() { print(P { y: 1 }); }
+func h() { q = Q { x: 1, y: 2 }; print(P { ..q }); }
+func i() { p = P { x: 1 }; print(P { x: 1, y: 2, ..p }); }
+func j(x: int = "a") { print(x); }
+func k(x: int, y: int = x) { print(x + y); }
+func main() {}

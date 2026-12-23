@@ -21,7 +21,7 @@ pub enum Expr {
     // base, start, end
     Slice(int, int, int),
     // module token, name token, then name token and value pairs: start, count of pairs. a tuple (a, b) is one too, its
-    // name is the ( and its fields are 0, 1 and on
+    // name is the ( and its fields are 0, 1 and on. P { x: 1, ..p } ends with a pair of the .. and p
     Struct(int, int, int, int),
     // base, name token
     Field(int, int),
@@ -34,6 +34,8 @@ pub enum Expr {
     Format(int, int),
     // an if or match where a value goes, the statement that picks it. what each side ends with is a Give
     Choice(int),
+    // f(width: 3): the name token, value. sema puts the values in order, so only a call has these
+    Named(int, int),
     // {value:spec} in an f string: the value, the token holding the spec
     Spec(int, int),
     // a value shown through its type's show method, sema puts it around what print and f strings show
@@ -267,6 +269,8 @@ pub struct Tree {
     pats: Vec[Pat],
     // the name in front of a loop, by its statement
     labels: Map[int, int],
+    // the value after = of a parameter or a field, by its name token
+    defaults: Map[int, int],
     // the token each one starts at
     pat_at: Vec[int],
     lists: Vec[int],
@@ -299,6 +303,7 @@ pub func new_tree() -> Tree {
         arms: Vec.new(),
         pats: Vec.new(),
         labels: Map.new(),
+        defaults: Map.new(),
         pat_at: Vec.new(),
         lists: Vec.new(),
         top: Vec.new(),
@@ -467,6 +472,12 @@ impl Printer {
             }
             Expr.Lambda(decl) => {
                 self.stmt(t, decl, depth);
+            }
+            Expr.Named(name, value) => {
+                self.out.push("named ");
+                self.tok(t, name);
+                self.out.push("\n");
+                self.expr(t, value, depth + 1);
             }
             Expr.Spec(value, spec) => {
                 self.out.push("spec ");

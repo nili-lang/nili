@@ -174,6 +174,17 @@ func add(a: int, b: int) -> int {
 A function that returns a value must end every path in a `return` or a `panic`. A loop never counts as one.
 Parameters can't be assigned to. Functions can be called before the place where they are written.
 
+A parameter can have a default value, and an argument can say which parameter it is for. The ones with a name come
+last. They are worked out in the order of the parameters:
+
+```
+func connect(host: str, port: int = 80, tries: int = 3) { ... }
+connect("example.com", tries: 5);
+```
+
+A default value is worked out new for each call that needs it. It can use what its file has, but not the other
+parameters. Calls through a function value give every argument in order.
+
 The last parameter can be `...T`. It takes the rest of the arguments, zero or more, as a `[]T`:
 
 ```
@@ -242,7 +253,9 @@ s = Shape.Circle(1.0);
 e = Shape.Empty;
 ```
 
-- A struct literal has to give every field.
+- A struct literal has to give every field. A field with a default value, like `size: int = 12`, can be left out.
+- `P { x, y }` is short for `P { x: x, y: y }`. `P { x: 3, ..p }` takes the fields that are not written from `p`,
+  which moves the ones that own memory out of it.
 - `&self` lends the value to the method.
 - `mut self` changes the caller's variable, so that variable has to be `mut`.
 - `self` takes the value, which moves it if it owns memory.

@@ -1,0 +1,10 @@
+import lib.defaults;
+
+SECRET = "mine";
+
+func main() {
+    names = 3;
+    print(defaults.run(1), defaults.run(2, n: 9));
+    print(defaults.Conf { name: String.from("z") }, defaults.Conf {});
+    print(defaults.gen(3), defaults.each(2), SECRET, names);
+}

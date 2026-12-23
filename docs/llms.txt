@@ -84,6 +84,8 @@ It prints `tea, cake cost 75`. `main` returns nothing or an `int` exit code from
 - `outer: for ... { ... break outer; }`, `continue outer;` too.
 - f strings: `f"{name} is {age}"`, `{x:.2}`, `{n:5}`, `{n:05}`, `{s:<8}`, `{n:x}`. They make a `String`.
 - `defer close();` runs when the block ends.
+- `func f(a: int, b: int = 2)`, called `f(1)` or `f(1, b: 3)`. Struct fields have defaults the same way: `n: int = 0`.
+  `P { x, y }` uses the variables x and y, `P { x: 3, ..p }` takes the rest from p.
 - There are no classes, no exceptions, no null, no operator overloading, no `+` on text.
 
 ## Text
@@ -168,7 +170,7 @@ func main() {
 }
 ```
 
-- A struct literal gives every field. `&self` reads, `mut self` changes the caller's variable (which must be
+- A struct literal gives every field without a default. `&self` reads, `mut self` changes the caller's variable (which must be
   `mut`), `self` takes the value.
 - Generics: `struct Pair[A, B] { a: A, b: B }`, `func first[T](v: &Vec[T]) -> T`.
 - Traits: `trait Named { func name(&self) -> String; }`, `impl Named for Point { ... }`, and bounds
