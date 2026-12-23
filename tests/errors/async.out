@@ -1,0 +1,29 @@
+tests/errors/async.nili:7:45: error: async can't lend, what this points at may be gone while the function runs
+ 7 | func a() { v = Vec.from([1]); t = async see(&v); print(await t); }
+   |                                             ^
+   = help: let the function take the value itself, or share it with thread.mutex
+tests/errors/async.nili:8:58: error: use of moved value 's'
+ 8 | func b() { s = String.from("a"); t = async eat(s); print(s, await t); }
+   |                                                          ^
+   = help: it was moved away before, give it a new value first or lend it with & where it moved
+tests/errors/async.nili:9:32: error: async can only run a function, not a method, a builtin or a func value
+ 9 | func c() { x = C { n: 1 }; t = async x.go(); print(await t); }
+   |                                ^
+   = help: write a function that does it and takes what it needs
+tests/errors/async.nili:10:16: error: async can only run a function, not a method, a builtin or a func value
+ 10 | func d() { t = async len("a"); print(await t); }
+    |                ^
+    = help: write a function that does it and takes what it needs
+tests/errors/async.nili:11:31: error: await waits for a task, this is int
+ 11 | func e() { x = 3; print(await x); }
+    |                               ^
+    = help: `t = async f(x);` makes one
+tests/errors/async.nili:12:23: error: async needs a call to run
+ 12 | func f() { x = 3; t = async x; print(await t); }
+    |                       ^
+    = help: like `t = async load(path);`
+tests/errors/async.nili:13:66: error: use of moved value 't'
+ 13 | func g() { t = async eat(String.from("a")); print(await t, await t); }
+    |                                                                  ^
+    = help: it was moved away before, give it a new value first or lend it with & where it moved
+exit 1

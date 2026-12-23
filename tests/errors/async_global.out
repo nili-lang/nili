@@ -1,0 +1,5 @@
+tests/errors/async_global.nili:3:27: error: this changes global 'hits', and it runs on several threads at once
+ 3 | func main() { print(await async bump(1)); }
+   |                           ^
+   = help: pass what it needs in and give back what it works out, globals can't be shared
+exit 1

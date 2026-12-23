@@ -19,6 +19,8 @@ pub struct Parser {
     pos: int,
     // in an if, while or for header `name {` starts the body, not a struct literal
     no_struct: bool,
+    // the ? after the next operand is not for it but for the await in front
+    no_try: bool,
     // whether the statement read next may give a value, and where the last one that did is
     gives: bool,
     given: int,
@@ -35,7 +37,7 @@ pub struct Parser {
 }
 
 pub func new() -> Parser {
-    return Parser { tree: ast.new_tree(), file: -1, pos: 0, no_struct: false, gives: false, given: -1, looped: -1, depth: 0, expr_depth: Vec.new(),
+    return Parser { tree: ast.new_tree(), file: -1, pos: 0, no_struct: false, no_try: false, gives: false, given: -1, looped: -1, depth: 0, expr_depth: Vec.new(),
                     bad: -1, fails: Vec.new(), end: 0 };
 }
 
@@ -735,7 +737,13 @@ impl Parser {
 
     // calls, indexing and ? bind tightest and chain left to right, like f(x)[0]?(y)
     func call(mut self) -> Result[int, Fail] {
-        mut e = self.primary()?;
+        no_try = self.no_try;
+        self.no_try = false;
+        return self.chain(self.primary()?, no_try);
+    }
+
+    func chain(mut self, first: int, no_try: bool) -> Result[int, Fail] {
+        mut e = first;
         while true {
             at = self.pos;
             if self.eat(token.Kind.LeftParen) {
@@ -751,7 +759,7 @@ impl Parser {
                 e = self.add_expr(ast.Expr.Call(e, self.list(args), count), at)?;
             } else if self.eat(token.Kind.LeftBracket) {
                 e = self.index(e, at)?;
-            } else if self.eat(token.Kind.Question) {
+            } else if !no_try && self.eat(token.Kind.Question) {
                 e = self.add_expr(ast.Expr.Unary(token.Kind.Question, e), at)?;
             } else if self.eat(token.Kind.Dot) {
                 if self.check(token.Kind.Integer) || self.check(token.Kind.Float) {
@@ -790,6 +798,23 @@ impl Parser {
         if self.eat(token.Kind.Minus) || self.eat(token.Kind.Bang) {
             operand = self.unary()?;
             return self.add_expr(ast.Expr.Unary(op, operand), at);
+        }
+        // async f(x) and await t, which sema turns into calls of std.thread. await t? is (await t)?
+        if op == token.Kind.Identifier && self.next_kind() == token.Kind.Identifier &&
+           (self.tree.toks[at].text == "async" || self.tree.toks[at].text == "await") {
+            self.advance();
+            mut args: Vec[int] = Vec.new();
+            if self.tree.toks[self.pos].text == "async" && self.next_kind() == token.Kind.Identifier {
+                args.push(self.unary()?);
+            } else {
+                self.no_try = true;
+                args.push(self.call()?);
+            }
+            name = self.extra_token(token.Kind.Identifier, f"{self.tree.toks[at].text}.", self.tree.toks[at].line,
+                                    self.tree.toks[at].column);
+            callee = self.add_expr(ast.Expr.Ident(name), at)?;
+            made = self.add_expr(ast.Expr.Call(callee, self.list(args), 1), at)?;
+            return self.chain(made, false);
         }
         return self.call();
     }

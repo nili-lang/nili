@@ -170,6 +170,12 @@ pub func std_methods(tree: &ast.Tree) -> Vec[String] {
         names.insert(word.clone(), true);
     }
     for i in 1..len(tree.toks) {
+        if tree.toks[i].kind == token.Kind.Identifier && (tree.toks[i - 1].text == "async" || tree.toks[i - 1].text == "await") {
+            out.push(String.from("std/thread.nili"));
+            break;
+        }
+    }
+    for i in 1..len(tree.toks) {
         if tree.toks[i - 1].kind == token.Kind.Dot && names.contains(&tree.toks[i].text) {
             out.push(String.from("std/vec.nili"));
             out.push(String.from("std/option.nili"));
@@ -1434,6 +1440,11 @@ impl Sema {
         if k == token.Kind.TypeBool { return type.BOOL; }
         if k == token.Kind.TypeChar { return type.CHAR; }
         if k == token.Kind.TypeStr { return type.STR; }
+
+        // a type the compiler wrote, see made_type
+        if k == token.Kind.Identifier && len(self.tree.toks[name].text) > 5 && self.tree.toks[name].text.slice(0, 5) == "type." {
+            return parse_int(self.tree.toks[name].text.slice(5, len(self.tree.toks[name].text))).unwrap();
+        }
 
         mut found = -1;
         if k == token.Kind.Identifier {
@@ -5484,12 +5495,165 @@ impl Sema {
 }
 
 impl Sema {
+    // a written type for t
+    func made_type(mut self, t: int, line: int, column: int) -> int {
+        return self.add_type(ast.Type.Name(-1, self.add_tok(token.Kind.Identifier, f"type.{t}", line, column)));
+    }
+
+    // e becomes a call of a function in std.thread
+    func thread_call(mut self, scope: int, e: int, name: str, given: &Vec[int], expected: int) -> bool {
+        at = self.tree.expr_at[e];
+        callee = self.made_ident(name, self.tok_line(at), self.tok_column(at));
+        self.notes[callee].module_tok = STD_NAME;
+        for i in 0..len(self.tree.files) {
+            if self.tree.files[i].path == "std/thread.nili" {
+                self.notes[callee].module_index = i;
+            }
+        }
+        self.tree.exprs[e] = ast.Expr.Call(callee, self.add_list(given), len(given));
+        self.notes[e] = note();
+        return self.check_expr_at(scope, e, expected);
+    }
+
+    // async f(a, b) is thread.spawn((a, b), func(p: (A, B)) -> R { let (a, b) = p; return f(a, b); })
+    func check_async(mut self, scope: int, e: int, call: int, expected: int) -> bool {
+        at = self.tree.expr_at[e];
+        line = self.tok_line(at);
+        column = self.tok_column(at);
+        if self.call_callee(call) < 0 {
+            self.fail_expr(e, String.from("async needs a call to run"));
+            return self.help(String.from("like `t = async load(path);`"));
+        }
+        callee = self.clone_expr(self.call_callee(call));
+        lent = len(self.lends);
+        if !self.check_expr(scope, call, type.UNKNOWN) {
+            return false;
+        }
+        // the call in the thread notes these again
+        while len(self.lends) > lent {
+            self.lends.pop();
+        }
+        decl = self.notes[call].target;
+        if self.call_callee(call) < 0 || decl < 0 || self.func_of(decl) < 0 ||
+           self.tree.funcs[self.func_of(decl)].self_kind != ast.SelfKind.NoSelf {
+            self.fail_expr(e, String.from("async can only run a function, not a method, a builtin or a func value"));
+            return self.help(String.from("write a function that does it and takes what it needs"));
+        }
+        args = self.call_args(call);
+        mut fields: Vec[int] = Vec.new();
+        // names with a dot, so that none of them hides the function
+        param = self.add_tok(token.Kind.Identifier, "p.", line, column);
+        mut names: Vec[int] = Vec.new();
+        mut handed: Vec[int] = Vec.new();
+        for i in 0..len(args) {
+            if self.kind(self.ty(args[i])) == type.Kind.Ref {
+                self.fail_expr(args[i], String.from("async can't lend, what this points at may be gone while the function runs"));
+                return self.help(String.from("let the function take the value itself, or share it with thread.mutex"));
+            }
+            self.notes[args[i]].checked = true;
+            place = self.add_tok(token.Kind.Integer, to_string(i), line, column);
+            fields.push(place);
+            fields.push(args[i]);
+            mut part = param;
+            if len(args) > 1 {
+                part = self.add_tok(token.Kind.Identifier, f"p.{i}", line, column);
+            }
+            names.push(place);
+            names.push(self.add_pat(ast.Pat.Name(part), part));
+            handed.push(self.add_expr(ast.Expr.Ident(part), part));
+        }
+        mut data = 0;
+        if len(args) == 0 {
+            yes = self.add_tok(token.Kind.KwTrue, "true", line, column);
+            data = self.add_expr(ast.Expr.Literal(yes), yes);
+        } else if len(args) == 1 {
+            data = args[0];
+        } else {
+            paren = self.add_tok(token.Kind.LeftParen, "(", line, column);
+            data = self.add_expr(ast.Expr.Struct(-1, paren, self.add_list(&fields), len(args)), at);
+        }
+        if len(args) != 1 && !self.check_expr(scope, data, type.UNKNOWN) {
+            return false;
+        }
+        self.notes[data].checked = true;
+        given_type = self.ty(data);
+        mut result = self.ty(call);
+        inner = self.add_expr(ast.Expr.Call(callee, self.add_list(&handed), len(handed)), self.tree.expr_at[call]);
+        mut body: Vec[int] = Vec.new();
+        if len(args) > 1 {
+            paren = self.add_tok(token.Kind.LeftParen, "(", line, column);
+            whole = self.add_pat(ast.Pat.Struct(-1, paren, self.add_list(&names), len(args), false), at);
+            value = self.add_expr(ast.Expr.Ident(param), param);
+            body.push(self.add_stmt(ast.Stmt.Let(whole, value, -1), at, self.module));
+        }
+        if result == type.VOID {
+            // a task has to give something back
+            result = type.BOOL;
+            body.push(self.add_stmt(ast.Stmt.Expr(inner), at, self.module));
+            yes = self.add_tok(token.Kind.KwTrue, "true", line, column);
+            body.push(self.add_stmt(ast.Stmt.Return(self.add_expr(ast.Expr.Literal(yes), yes)), at, self.module));
+        } else {
+            body.push(self.add_stmt(ast.Stmt.Return(inner), at, self.module));
+        }
+        mut block = self.add_stmt(ast.Stmt.Block(self.add_list(&body), len(body)), at, self.module);
+        if self.ikwid_depth > 0 {
+            mut around: Vec[int] = Vec.new();
+            around.push(self.add_stmt(ast.Stmt.Ikwid(block), at, self.module));
+            block = self.add_stmt(ast.Stmt.Block(self.add_list(&around), 1), at, self.module);
+        }
+        mut params: Vec[int] = Vec.new();
+        params.push(param);
+        params.push(self.made_type(given_type, line, column));
+        name = self.add_tok(token.Kind.Identifier, f"func.{len(self.tree.funcs)}", line, column);
+        ret = self.made_type(result, line, column);
+        self.tree.funcs.push(ast.Func { is_pub: false, is_extern: false, is_ikwid: false, name: name, type_params: 0,
+                                        type_param_count: 0, self_kind: ast.SelfKind.NoSelf, params: self.add_list(&params),
+                                        param_count: 1, ret: ret, body: block });
+        self.func_owner.push(type.UNKNOWN);
+        self.func_sym.push(-1);
+        lambda = self.add_expr(ast.Expr.Lambda(self.add_stmt(ast.Stmt.Func(len(self.tree.funcs) - 1), at, self.module)), at);
+        mut given: Vec[int] = Vec.new();
+        given.push(data);
+        given.push(lambda);
+        return self.thread_call(scope, e, "spawn", &given, expected);
+    }
+
+    func is_task(&self, t: int) -> bool {
+        origin = self.origin_of(t);
+        return origin >= 0 && self.is_word(self.type_decl_name(origin), "Task") &&
+               self.tree.files[self.stmt_module[origin]].path == "std/thread.nili";
+    }
+
+    // await t waits for what async started, await v for a Vec of them
+    func check_await(mut self, scope: int, e: int, value: int, expected: int) -> bool {
+        if !self.check_expr(scope, value, type.UNKNOWN) {
+            return false;
+        }
+        t = self.ty(value);
+        all = self.kind(t) == type.Kind.Vec && self.is_task(self.elem(t));
+        if !all && !self.is_task(t) {
+            self.fail_expr(value, f1("await waits for a task, this is ", self.tname(t), ""));
+            return self.help(String.from("`t = async f(x);` makes one"));
+        }
+        self.notes[value].checked = true;
+        mut given: Vec[int] = Vec.new();
+        given.push(value);
+        return self.thread_call(scope, e, if all { "wait_all" } else { "wait" }, &given, expected);
+    }
+
     func check_call(mut self, scope: int, e: int, expected: int) -> bool {
         callee = self.call_callee(e);
         mut args = self.call_args(e);
 
         // i32(x) and the other sized names convert like int(x), they are only names so the parser sees a call
         callee_name = self.ident_tok(callee);
+        // the parser made these names, nobody can write the dot
+        if callee_name >= 0 && self.is_word(callee_name, "async.") {
+            return self.check_async(scope, e, args[0], expected);
+        }
+        if callee_name >= 0 && self.is_word(callee_name, "await.") {
+            return self.check_await(scope, e, args[0], expected);
+        }
         if callee_name >= 0 && self.notes[callee].module_tok < 0 && self.lookup(scope, callee_name) < 0 &&
            type.from_word(self.tree.toks[callee_name].text) != type.UNKNOWN && len(args) == 1 {
             self.tree.exprs[e] = ast.Expr.Cast(callee_name, args[0]);

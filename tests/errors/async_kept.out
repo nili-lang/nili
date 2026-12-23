@@ -1,0 +1,5 @@
+tests/errors/async_kept.nili:2:49: error: 's' is kept by the function, pass a str or make it take String
+ 2 | func main() { s = String.from("a"); print(await async keep(s)); }
+   |                                                 ^
+   = help: the function keeps the str after it returns, a lent String would be freed under it
+exit 1

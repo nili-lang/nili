@@ -1,0 +1,50 @@
+// async f(x) and await t
+import std.thread;
+import std.time;
+
+struct Page { url: String, size: int }
+
+func load(url: str, size: int = 3) -> Result[Page, String] {
+    if size < 0 { return Err(f"no {url}"); }
+    return Ok(Page { url: String.from(url), size: size + len(url) });
+}
+func twice(n: u8) -> int { return int(n) * 2; }
+func same[T](x: T) -> T { return x; }
+func hello() { print("hello"); }
+func slow(ms: int) -> int { time.sleep(ms); return ms; }
+func eat(v: Vec[String], tail: String) -> String { return f"{v.join("-")}{tail}"; }
+
+func both() -> Result[int, String] {
+    name = String.from("a.html");
+    a = async load(name, size: 10);
+    b = async load("b");
+    x = await a?;
+    y = await b?;
+    print(x.url, x.size, y.url, y.size);
+    c = async load("gone", -1);
+    print((await c)?.size);
+    return Ok(1);
+}
+
+func main() {
+    print(both());
+    generic();
+    print(await async twice(4), await async same(String.from("s")), await async same([1, 2]));
+    t = async hello();
+    print(await t);
+    start = time.now_ms();
+    mut tasks: Vec[thread.Task[int]] = Vec.new();
+    for i in 0..20 { tasks.push(async slow(100 + i)); }
+    all = await tasks;
+    print(len(all), all[0], all[19], time.now_ms() - start < 1000);
+    v = Vec.from([String.from("x"), String.from("y")]);
+    print((await async eat(v, String.from("!"))).to_upper());
+    async = 1;
+    await = async + 1;
+    print(async, await);
+}
+
+func pair[T](x: T, y: T) -> Vec[T] { return Vec.from([x, y]); }
+func many[T](x: T, y: T) -> Vec[T] { t = async pair(x, y); return await t; }
+func p(n: int, m: int) -> int { return n + m; }
+func generic() { print(many(1, 2), many(String.from("a"), String.from("b")), await async p(1, 2)); }

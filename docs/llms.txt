@@ -275,7 +275,9 @@ fetches its newest version, then `import name.module;` uses `module.nili` of it.
 - `std.thread`: `map(n, func(i: int) -> T { ... }) -> Vec[T]` works out f(0) up to f(n - 1) on all cores, in
   order, `each(n, f)`, `both(a, b)`, `cores()`. The functions may read what is around them but not change it
   (each side of `both` may change its own variables), and never a global: return results from `map` instead.
-  In the background: `t = thread.spawn(data, func(d: D) -> R { ... })`, `t.join()`, or `thread.start(data, f)` with no
+  `t = async f(a, b);` runs any function (no method, no reference arguments, no `mut` globals) in the background and
+  `await t` gives its result, `await t?` is `(await t)?`, `await tasks` takes a `Vec[thread.Task[T]]`.
+  The long way: `t = thread.spawn(data, func(d: D) -> R { ... })`, `t.join()`, or `thread.start(data, f)` with no
   result. `data` moves in and `f` can use nothing else from outside. Channel:
   `let (out, inbox): (thread.Sender[T], thread.Receiver[T]) = thread.channel();`, `out.send(x)`, `for x in inbox { }`,
   which ends when every `Sender` is gone, `share()` for one more handle. Shared value: `m = thread.mutex(0)`,

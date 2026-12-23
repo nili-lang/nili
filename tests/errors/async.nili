@@ -1,0 +1,14 @@
+import std.thread;
+struct C { n: int }
+impl C { func go(self) -> int { return self.n; } }
+func see(v: &Vec[int]) -> int { return len(v); }
+func eat(s: String) -> int { return len(s); }
+
+func a() { v = Vec.from([1]); t = async see(&v); print(await t); }
+func b() { s = String.from("a"); t = async eat(s); print(s, await t); }
+func c() { x = C { n: 1 }; t = async x.go(); print(await t); }
+func d() { t = async len("a"); print(await t); }
+func e() { x = 3; print(await x); }
+func f() { x = 3; t = async x; print(await t); }
+func g() { t = async eat(String.from("a")); print(await t, await t); }
+func main() {}

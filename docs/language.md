@@ -811,6 +811,28 @@ import std.vec;
 vec.sort_by(&mut people, func(a: &Person, b: &Person) -> bool { return a.age < b.age; });
 ```
 
+## async and await
+
+```
+func fetch(url: str) -> Result[String, String] { ... }
+
+a = async fetch("http://example.com/a");
+b = async fetch("http://example.com/b");
+print(await a?, await b?);
+```
+
+- `async f(x)` starts `f(x)` on a thread of its own and goes on at once. It gives a `thread.Task[R]`, where `R` is what
+  `f` returns, or `bool` when it returns nothing.
+- `await t` waits until it is done and gives the result. `await t?` is `(await t)?`, so an `Err` goes on up from there.
+  A task can be awaited once. `await tasks` for a `Vec` of them gives a `Vec` of all results, in their order.
+- The arguments are worked out first and move to the thread. `f` can be a function of the program or of a module, also
+  a generic one, not a method, a builtin or a func value. It can't take a reference, and neither it nor what it calls
+  may touch a `mut` global. `thread.mutex` and `thread.channel` share something on purpose.
+- A task nobody awaits runs on, but the program doesn't wait for it when `main` ends.
+- Every function can use both, there is no other kind of function for it. Each task is a thread of the os, so thousands
+  at once are fine and a million are not.
+- `async` and `await` are only special in front of a name, both can still name a variable.
+
 ## Panics
 
 These stop the program with exit code 101, and print a message with the place it happened:

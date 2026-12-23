@@ -468,3 +468,17 @@ impl Task[R] {
         return self.result.waiting() > 0;
     }
 }
+
+// what await turns into
+pub func wait[R](t: Task[R]) -> R {
+    return t.join();
+}
+
+// the results of all tasks, in the order of the tasks
+pub func wait_all[R](tasks: Vec[Task[R]]) -> Vec[R] {
+    mut out: Vec[R] = Vec.new();
+    for t in tasks {
+        out.push(t.result.receive().unwrap());
+    }
+    return out;
+}

@@ -1,0 +1,2 @@
+func keep(s: str) -> str { return s; }
+func main() { s = String.from("a"); print(await async keep(s)); }

@@ -1,0 +1,3 @@
+mut hits = 0;
+func bump(n: int) -> int { hits += n; return hits; }
+func main() { print(await async bump(1)); }
