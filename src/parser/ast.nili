@@ -31,8 +31,8 @@ pub enum Expr {
     SizeOf(int, int),
     // f"...": its parts, string literals and the values between braces, start, count
     Format(int, int),
-    // if c { a } else { b } as a value: condition, a, b
-    Choose(int, int, int),
+    // an if or match where a value goes, the statement that picks it. what each side ends with is a Give
+    Choice(int),
     // {value:spec} in an f string: the value, the token holding the spec
     Spec(int, int),
     // a value shown through its type's show method, sema puts it around what print and f strings show
@@ -216,6 +216,8 @@ pub enum Stmt {
     // op, target, value
     Assign(token.Kind, int, int),
     Return(int),
+    // the value of a side of an if or match value
+    Give(int),
     Expr(int),
     // stmts start, count
     Block(int, int),
@@ -437,11 +439,8 @@ impl Printer {
                 self.out.push("\n");
                 self.expr(t, value, depth + 1);
             }
-            Expr.Choose(c, a, b) => {
-                self.out.push("if\n");
-                self.expr(t, c, depth + 1);
-                self.expr(t, a, depth + 1);
-                self.expr(t, b, depth + 1);
+            Expr.Choice(choice) => {
+                self.stmt(t, choice, depth);
             }
             Expr.Format(start, count) => {
                 self.out.push("format\n");
@@ -793,6 +792,10 @@ impl Printer {
                 self.out.push(token.kind_name(op));
                 self.out.push("\n");
                 self.expr(t, target, depth + 1);
+                self.expr(t, value, depth + 1);
+            }
+            Stmt.Give(value) => {
+                self.out.push("give\n");
                 self.expr(t, value, depth + 1);
             }
             Stmt.Return(value) => {

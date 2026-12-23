@@ -1,0 +1,142 @@
+// match and if let where a value goes, and blocks in their sides
+enum Shape {
+    Circle(int),
+    Rect(int, int),
+    Named(String),
+    Empty,
+}
+
+struct P {
+    x: int,
+    name: String,
+}
+
+func area(s: Shape) -> int {
+    return match s {
+        Shape.Circle(r) => 3 * r * r,
+        Shape.Rect(w, h) => {
+            both = w * h;
+            both
+        }
+        Shape.Named(n) => len(n),
+        Shape.Empty => return -1,
+    };
+}
+
+func word(n: int) -> str {
+    return match n {
+        0 => "none",
+        1 | 2 => "a few",
+        3..=9 => "some",
+        _ => "many",
+    };
+}
+
+func find(v: &Vec[int], x: int) -> Option[int] {
+    for i in 0..len(v) {
+        if v[i] == x { return Some(i); }
+    }
+    return None;
+}
+
+func first(v: &Vec[int], x: int) -> int {
+    at = if let Some(i) = find(v, x) { i } else { return -1; };
+    return at * 10;
+}
+
+func title(p: &Option[P]) -> String {
+    return match p {
+        Some(x) => x.name.clone(),
+        None => String.from("nobody"),
+    };
+}
+
+func show(a: String, b: int, c: str) {
+    print(a, b, c);
+}
+
+// what waits for the rest of the call is dropped when an arm leaves
+func early(n: Option[int]) -> Result[int, String] {
+    show(f"made {1}", match n {
+        Some(x) => x,
+        None => return Err(String.from("left early")),
+    }, "end");
+    return Ok(1);
+}
+
+func id[T](x: T) -> T {
+    return x;
+}
+
+func pick[T](o: Option[T], other: T) -> T {
+    return match o { Some(x) => x, None => other };
+}
+
+func parse(s: str) -> Result[int, String] {
+    v = match s {
+        "one" => 1,
+        "two" => 2,
+        _ => panic("not a number"),
+    };
+    return Ok(v);
+}
+
+func main() {
+    print(area(Shape.Circle(2)), area(Shape.Rect(3, 4)), area(Shape.Named(String.from("four"))), area(Shape.Empty));
+    print(word(0), word(2), word(5), word(50));
+    mut v: Vec[int] = Vec.new();
+    for i in 4..7 { v.push(i); }
+    print(first(&v, 5), first(&v, 9));
+    nobody: Option[P] = None;
+    print(title(&Some(P { x: 1, name: String.from("ada") })), title(&nobody));
+    print(early(Some(7)), early(None));
+
+    // an owned value moves out of whichever side runs
+    a = String.from("a");
+    b = String.from("b");
+    c = match len(v) { 3 => a, _ => b };
+    print(c);
+    nothing: Option[String] = None;
+    print(pick(Some(String.from("in")), String.from("out")), pick(nothing, String.from("out")));
+    print(id(match len(c) { 1 => String.from("one"), _ => String.new() }));
+
+    // blocks, with a loop and its jumps in between
+    mut kept: Vec[int] = Vec.new();
+    for i in 0..6 {
+        kept.push(match i { 1 => continue, 4 => break, _ => i * 2 });
+    }
+    print(kept);
+    total = if len(kept) > 1 {
+        mut sum = 0;
+        for k in kept { sum += k; }
+        if sum > 100 { print("big"); }
+        if sum > 5 { sum } else { 0 }
+    } else if len(kept) == 1 {
+        match kept[0] { 0 => 1, _ => 2 }
+    } else {
+        return;
+    };
+    print(total);
+
+    // inside other expressions
+    print(1 + match total { 10 => 2, _ => 3 } * 2, f"[{if let Some(i) = find(&v, 6) { i } else { 0 }}]");
+    if match total { 10 => true, _ => false } { print("ten"); }
+    p = P { x: match c.clone() { "a" => 1, _ => 0 }, name: if total == 10 { mut s = String.from("t"); s.push("en"); s } else { String.new() } };
+    print(p.x, p.name);
+    f = func(x: int) -> int { return match x { 1 => 100, _ => return 5 }; };
+    print(f(1), f(2));
+
+    // one thing after => is enough in a plain match too
+    mut count = 0;
+    for i in 0..5 {
+        match i {
+            0 => continue,
+            1 => count += 10,
+            2 => print("two"),
+            3 => break,
+            _ => {}
+        }
+    }
+    print(count, parse("two"));
+    print(parse("three"));
+}

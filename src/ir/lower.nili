@@ -76,6 +76,8 @@ pub struct Lowerer {
     init_block: int,
     bindings: Vec[Binding],
     loops: Vec[Loop],
+    // where each if or match value around here goes
+    gives: Vec[ir.SlotRef],
     // of the whole function, an undo inside another one also keeps items for the outer one
     sites: Vec[Site],
     // the code being made leaves the function with an Err or a None, so the undos on the way put things back
@@ -104,6 +106,7 @@ pub func new(s: sema.Sema) -> Lowerer {
         init_block: 0,
         bindings: Vec.new(),
         loops: Vec.new(),
+        gives: Vec.new(),
         sites: Vec.new(),
         failing: false,
         ids: Vec.new(),
@@ -674,7 +677,7 @@ impl Lowerer {
             ast.Expr.Format(start, count) => {
                 fresh = true;
             }
-            ast.Expr.Choose(c, a, b) => {
+            ast.Expr.Choice(s) => {
                 fresh = true;
             }
             ast.Expr.Show(value) => {
@@ -703,6 +706,21 @@ impl Lowerer {
     func drop_fresh_at(mut self, e: int, ptr: ir.Operand) {
         if self.is_fresh(e) {
             self.drop_at(ptr);
+        }
+    }
+
+    // e is only looked at while the rest of its expression is worked out. made fresh, it is let go after that by
+    // let_go, or by the way out when the rest may leave
+    func look_at(mut self, e: int, leaves: bool) -> ir.Operand {
+        if leaves && self.is_fresh(e) {
+            return self.keep_fresh(e);
+        }
+        return self.lower_address(e);
+    }
+
+    func let_go(mut self, e: int, ptr: ir.Operand, leaves: bool) {
+        if !leaves {
+            self.drop_fresh_at(e, ptr);
         }
     }
 
@@ -1274,7 +1292,7 @@ impl Lowerer {
         if changes {
             i.a = self.lower_place(base);
         } else {
-            i.a = self.lower_address(base);
+            i.a = self.look_at(base, self.call_count(e) > 0 && self.s.notes[self.call_arg(e, 0)].has_try);
         }
         if self.call_count(e) > 0 {
             i.b = self.lower_expr(self.call_arg(e, 0));
@@ -1320,7 +1338,7 @@ impl Lowerer {
             self.drop_fresh(self.call_arg(e, 0), i.b);
         }
         if !changes {
-            self.drop_fresh_at(base, i.a);
+            self.let_go(base, i.a, self.call_count(e) > 0 && self.s.notes[self.call_arg(e, 0)].has_try);
         }
         return i.dst;
     }
@@ -1367,7 +1385,7 @@ impl Lowerer {
             self.drop_fresh(self.call_arg(e, 0), i.b);
         }
         if !changes {
-            self.drop_fresh_at(base, i.a);
+            self.let_go(base, i.a, self.call_count(e) > 0 && self.s.notes[self.call_arg(e, 0)].has_try);
         }
         return i.dst;
     }
@@ -1618,7 +1636,7 @@ impl Lowerer {
                 ast.Expr.Format(start, n) => {
                     fresh = true;
                 }
-                ast.Expr.Choose(c, a, b) => {
+                ast.Expr.Choice(s) => {
                     fresh = true;
                 }
                 ast.Expr.Show(value) => {
@@ -2042,9 +2060,16 @@ impl Lowerer {
     // a == b is a.eq(&b), a < b is a.cmp(&b) < 0
     func lower_trait_op(mut self, e: int, op: token.Kind, left: int, right: int) -> ir.Operand {
         mut args: Vec[ir.Operand] = Vec.new();
-        args.push(self.value_address(left));
+        // kept until the statement is done when the right side may leave before the call
+        mut let_go = left;
+        if self.s.notes[right].has_try && self.is_fresh(left) {
+            args.push(self.keep_fresh(left));
+            let_go = -1;
+        } else {
+            args.push(self.value_address(left));
+        }
         args.push(self.value_address(right));
-        return self.trait_result(op, self.trait_call(e, &args, left, right));
+        return self.trait_result(op, self.trait_call(e, &args, let_go, right));
     }
 
     func trait_result(mut self, op: token.Kind, got: ir.Operand) -> ir.Operand {
@@ -2319,21 +2344,19 @@ impl Lowerer {
     }
 
     // the side that runs stores into a hidden slot, temps never cross blocks
-    func lower_choose(mut self, e: int, c: int, a: int, b: int) -> ir.Operand {
+    func lower_choice(mut self, e: int, choice: int) -> ir.Operand {
         t = self.ty(e);
-        slot = self.hidden_slot(t);
-        test = self.lower_condition(c);
-        yes = self.new_block();
-        no = self.new_block();
-        done = self.new_block();
-        self.br(test, yes, no);
-        self.block = yes;
-        self.store(slot, self.lower_expr(a));
-        self.jmp(done);
-        self.block = no;
-        self.store(slot, self.lower_expr(b));
-        self.jmp(done);
-        self.block = done;
+        mut slot = ir.SlotRef { index: -1, is_global: false };
+        // every side leaves when it is void
+        if t != type.VOID {
+            slot = self.hidden_slot(t);
+        }
+        self.gives.push(slot);
+        self.lower_stmt(choice);
+        self.gives.pop();
+        if t == type.VOID {
+            return ir.none();
+        }
         return self.load(slot, t);
     }
 
@@ -2369,7 +2392,8 @@ impl Lowerer {
     // structs and arrays compare through their addresses, field by field and item by item
     func lower_equal_parts(mut self, equal: bool, e: int, left: int, right: int) -> ir.Operand {
         t = self.ty(left);
-        a = self.lower_address(left);
+        leaves = self.s.notes[right].has_try;
+        a = self.look_at(left, leaves);
         b = self.lower_address(right);
         mut result = self.equal_at(e, a, b, t);
         if !equal {
@@ -2379,7 +2403,7 @@ impl Lowerer {
             self.emit(flip);
             result = flip.dst;
         }
-        self.drop_fresh_at(left, a);
+        self.let_go(left, a, leaves);
         self.drop_fresh_at(right, b);
         return result;
     }
@@ -3189,8 +3213,12 @@ impl Lowerer {
                     (lk == type.Kind.Enum && self.s.types.field_count(self.ty(left)) > 0)) {
                     return self.lower_equal_parts(op == token.Kind.EqualEqual, e, left, right);
                 }
-                a = self.lower_expr(left);
-                b = self.lower_expr(right);
+                mut sides: Vec[int] = Vec.new();
+                sides.push(left);
+                sides.push(right);
+                values = self.lower_items(&sides);
+                a = values[0];
+                b = values[1];
                 mut i = self.at_expr(binary_op(op), e);
                 i.a = a;
                 i.b = b;
@@ -3207,8 +3235,8 @@ impl Lowerer {
             ast.Expr.Format(start, count) => {
                 return self.lower_format(e, start, count);
             }
-            ast.Expr.Choose(c, a, b) => {
-                return self.lower_choose(e, c, a, b);
+            ast.Expr.Choice(s) => {
+                return self.lower_choice(e, s);
             }
             // lower_format takes these apart, sema lets none through anywhere else
             ast.Expr.Spec(value, spec) => {
@@ -3913,6 +3941,12 @@ impl Lowerer {
                 self.lower_assign(s, op, target, value);
             }
             // the value is worked out first, it may move a local that would be dropped otherwise
+            ast.Stmt.Give(value) => {
+                v = self.lower_expr(value);
+                if !self.terminated() && self.ty(value) != type.VOID {
+                    self.store(self.gives[len(self.gives) - 1], v);
+                }
+            }
             ast.Stmt.Return(value) => {
                 self.lower_return(value);
             }

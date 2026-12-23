@@ -133,6 +133,41 @@ func main() {
 true false
 ```
 
+A `match` is also a value. Each arm gives what comes after its `=>`, or the last thing in its block when that has
+no `;`. The same goes for `if` and `if let`. A side may also leave with `return` instead of giving a value:
+
+```nili
+func size(n: int) -> String {
+    word = match n {
+        0 => "nothing",
+        1..=9 => "a few",
+        _ => {
+            print("that is a lot");
+            "many"
+        }
+    };
+    return f"{n} is {word}";
+}
+
+func double(n: Option[int]) -> int {
+    x = if let Some(x) = n { x } else { return 0; };
+    return x * 2;
+}
+
+func main() {
+    print(size(3));
+    print(size(50));
+    print(double(Some(4)), double(None));
+}
+```
+
+```output
+3 is a few
+that is a lot
+50 is many
+8 0
+```
+
 ## Generic types
 
 Structs and enums can take types too. `Option[T]` and `Result[T, E]`, which come with the language, are

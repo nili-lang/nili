@@ -219,6 +219,11 @@ func is_anonymous(name: &String) -> bool {
     return len(name) > 5 && name.slice(0, 5) == "func.";
 }
 
+struct Given {
+    ty: int,
+    any: bool,
+}
+
 func note() -> Note {
     return Note { ty: type.UNKNOWN, module_tok: -1, module_index: -1, is_variant: false, is_move: false, builtin_len: false, shows: false,
                   lends: false, target: -1, resolved: type.UNKNOWN, helper: Helper.NoHelper, variant: 0, to_slice: false,
@@ -365,8 +370,10 @@ pub struct Sema {
     warnings: Vec[Error],
     // the show method of each struct or enum with impl Show that a printed value holds, by type
     show_methods: Map[int, int],
-    // how many ? were checked, check_expr marks the expressions a new one is in
+    // how many ? and jumps were checked, check_expr marks the expressions a new one is in
     tries: int,
+    // the if and match values around here
+    gives: Vec[Given],
     // the field check_ident is reached for, when it is the base of one: a moved part is only a problem for itself
     part_name: int,
     // place reached for the base of a field, the moved parts are checked by the field
@@ -502,6 +509,7 @@ pub func new(tree: ast.Tree) -> Sema {
         reach_stack: Vec.new(),
         func_values: Vec.new(),
         body_loans: Vec.new(),
+        gives: Vec.new(),
         lent_globals: Vec.new(),
         repeats: 0,
         poisoned: Vec.new(),
@@ -1965,8 +1973,8 @@ impl Sema {
             ast.Expr.Format(start, count) => {
                 copy = ast.Expr.Format(self.clone_list(start, count, true), count);
             }
-            ast.Expr.Choose(c, a, b) => {
-                copy = ast.Expr.Choose(self.clone_expr(c), self.clone_expr(a), self.clone_expr(b));
+            ast.Expr.Choice(s) => {
+                copy = ast.Expr.Choice(self.clone_stmt(s));
             }
             ast.Expr.Spec(value, spec) => {
                 copy = ast.Expr.Spec(self.clone_expr(value), spec);
@@ -2103,6 +2111,9 @@ impl Sema {
             ast.Stmt.Return(value) => {
                 copy = ast.Stmt.Return(self.clone_opt(value));
             }
+            ast.Stmt.Give(value) => {
+                copy = ast.Stmt.Give(self.clone_expr(value));
+            }
             ast.Stmt.Expr(e) => {
                 copy = ast.Stmt.Expr(self.clone_expr(e));
             }
@@ -2187,7 +2198,7 @@ impl Sema {
             ast.Expr.Format(start, count) => {
                 return true;
             }
-            ast.Expr.Choose(c, a, b) => {
+            ast.Expr.Choice(s) => {
                 return true;
             }
             ast.Expr.Show(value) => {
@@ -2533,24 +2544,172 @@ impl Sema {
         return true;
     }
 
-    // both sides go where the if goes, so an owned value moves in from whichever side runs. a variable
-    // moved on one side counts as moved after it, like in an if statement
-    func check_choose(mut self, scope: int, e: int, c: int, a: int, b: int, expected: int) -> bool {
-        if !self.check_value(scope, c, type.BOOL) {
+    // an if or match value: every side ends with a value of one type, or leaves
+    func check_choice(mut self, scope: int, e: int, s: int, expected: int) -> bool {
+        // some calls look at an argument twice, what moved the first time is gone
+        if self.notes[e].ty != type.UNKNOWN {
+            return true;
+        }
+        self.gives.push(Given { ty: expected, any: false });
+        ok = self.check_stmt(scope, s, self.return_type);
+        given = self.gives[len(self.gives) - 1];
+        self.gives.pop();
+        if !ok {
             return false;
         }
-        if !self.check_value(scope, a, expected) {
-            return false;
+        without = self.without_value(s);
+        if without >= 0 {
+            self.fail_stmt(without, String.from("no value here, an if or match value needs one on every side"));
+            return self.help(String.from("end each block with an expression without a ;, and cover the rest with else or _"));
         }
-        t = self.ty(a);
-        if t == type.VOID {
-            return self.fail_expr(a, String.from("an if value needs a value on each side"));
+        self.notes[e].ty = type.VOID;
+        if given.any {
+            self.notes[e].ty = given.ty;
         }
-        if !self.not_kept_ref(a) || !self.check_value(scope, b, t) || !self.not_kept_ref(b) {
-            return false;
-        }
-        self.notes[e].ty = t;
         return true;
+    }
+
+    // each side goes where the whole thing goes, so an owned value moves in from whichever side runs
+    func check_give(mut self, scope: int, value: int) -> bool {
+        at = len(self.gives) - 1;
+        want = self.gives[at].ty;
+        if !self.check_expr(scope, value, want) {
+            return false;
+        }
+        if self.leaves(value) {
+            return true;
+        }
+        if self.ty(value) == type.VOID {
+            return self.fail_expr(value, String.from("this gives no value, an if or match value needs one on every side"));
+        }
+        if !self.fits(scope, value, want) || !self.not_kept_ref(value) {
+            return false;
+        }
+        self.gives[at] = Given { ty: self.ty(value), any: true };
+        return true;
+    }
+
+    // the first part of s that gets to its end without giving a value, -1 when there is none
+    func without_value(&self, s: int) -> int {
+        match self.tree.stmts[s] {
+            ast.Stmt.Give(value) => {
+                return -1;
+            }
+            ast.Stmt.Break => {
+                return -1;
+            }
+            ast.Stmt.Continue => {
+                return -1;
+            }
+            ast.Stmt.If(cond, then, other) => {
+                if other < 0 {
+                    return s;
+                }
+                return max(self.without_value(then), self.without_value(other));
+            }
+            ast.Stmt.Match(value, start, count) => {
+                for i in 0..count {
+                    found = self.without_value(self.tree.arms[start + i].body);
+                    if found >= 0 {
+                        return found;
+                    }
+                }
+                return -1;
+            }
+            ast.Stmt.Block(start, count) => {
+                if count > 0 && !self.stmt_returns(s) {
+                    return self.without_value(self.list(start + count - 1));
+                }
+            }
+            _ => {}
+        }
+        if self.stmt_returns(s) {
+            return -1;
+        }
+        return s;
+    }
+
+    // changes_loan for every expression in a statement
+    func stmt_changes_loan(mut self, scope: int, l: Loan, s: int) -> int {
+        if s < 0 {
+            return -1;
+        }
+        mut parts: Vec[int] = Vec.new();
+        mut inner: Vec[int] = Vec.new();
+        match self.tree.stmts[s] {
+            // s = x; gives an s from outside a new value
+            ast.Stmt.Var(is_pub, is_mut, name, type_at, value, align_tok) => {
+                if l.loose && self.lookup(scope, name) == l.sym {
+                    return value;
+                }
+                parts.push(value);
+            }
+            ast.Stmt.Assign(op, target, value) => {
+                if self.hits(scope, l, target) {
+                    return target;
+                }
+                parts.push(target);
+                parts.push(value);
+            }
+            ast.Stmt.Return(value) => {
+                parts.push(value);
+            }
+            ast.Stmt.Give(value) => {
+                parts.push(value);
+            }
+            ast.Stmt.Expr(value) => {
+                parts.push(value);
+            }
+            ast.Stmt.If(cond, then, other) => {
+                parts.push(cond);
+                inner.push(then);
+                inner.push(other);
+            }
+            ast.Stmt.While(cond, body) => {
+                parts.push(cond);
+                inner.push(body);
+            }
+            ast.Stmt.For(var, start, end, step, inclusive, body) => {
+                parts.push(start);
+                parts.push(end);
+                parts.push(step);
+                inner.push(body);
+            }
+            ast.Stmt.Match(value, start, count) => {
+                parts.push(value);
+                for i in 0..count {
+                    inner.push(self.tree.arms[start + i].body);
+                }
+            }
+            ast.Stmt.Defer(body) => {
+                inner.push(body);
+            }
+            ast.Stmt.Ikwid(body) => {
+                inner.push(body);
+            }
+            ast.Stmt.Undo(body) => {
+                inner.push(body);
+            }
+            ast.Stmt.Block(start, count) => {
+                for i in 0..count {
+                    inner.push(self.list(start + i));
+                }
+            }
+            _ => {}
+        }
+        for part in parts {
+            found = self.changes_loan(scope, l, part);
+            if found >= 0 {
+                return found;
+            }
+        }
+        for part in inner {
+            found = self.stmt_changes_loan(scope, l, part);
+            if found >= 0 {
+                return found;
+            }
+        }
+        return -1;
     }
 
     // a function named where a value goes is a value of its function type. only plain nili functions are:
@@ -2661,7 +2820,10 @@ impl Sema {
         defers = self.defer_depth;
         self.loop_depth = 0;
         self.defer_depth = 0;
+        // a ? or return in there does not leave the function around it
+        tries = self.tries;
         ok = self.check_func_body(scope, decl, sym);
+        self.tries = tries;
         self.loop_depth = loops;
         self.defer_depth = defers;
         self.lambda_stack.pop();
@@ -4137,10 +4299,8 @@ impl Sema {
                     parts.push(self.list(start + i));
                 }
             }
-            ast.Expr.Choose(cond, a, b) => {
-                parts.push(cond);
-                parts.push(a);
-                parts.push(b);
+            ast.Expr.Choice(s) => {
+                return self.stmt_changes_loan(scope, l, s);
             }
             ast.Expr.Spec(value, spec) => {
                 parts.push(value);
@@ -5356,8 +5516,8 @@ impl Sema {
             ast.Expr.Format(start, count) => {
                 return self.check_format(scope, e, start, count);
             }
-            ast.Expr.Choose(c, a, b) => {
-                return self.check_choose(scope, e, c, a, b, expected);
+            ast.Expr.Choice(s) => {
+                return self.check_choice(scope, e, s, expected);
             }
             // only check_format meets one
             ast.Expr.Spec(value, spec) => {
@@ -5548,7 +5708,7 @@ impl Sema {
             ast.Expr.Format(start, count) => {
                 return true;
             }
-            ast.Expr.Choose(c, a, b) => {
+            ast.Expr.Choice(s) => {
                 return true;
             }
             ast.Expr.Show(value) => {
@@ -5778,9 +5938,11 @@ impl Sema {
 
     // a value that goes somewhere, owned values are moved there
     func check_value(mut self, scope: int, value: int, expected: int) -> bool {
-        if !self.check_expr(scope, value, expected) {
-            return false;
-        }
+        return self.check_expr(scope, value, expected) && self.fits(scope, value, expected);
+    }
+
+    // moves a checked value to where expected is wanted
+    func fits(mut self, scope: int, value: int, expected: int) -> bool {
         if self.lend_func(value, expected) {
             return true;
         }
@@ -5837,6 +5999,18 @@ impl Sema {
         }
     }
 
+    // whether nothing after e can run
+    func leaves(&self, e: int) -> bool {
+        match self.tree.exprs[e] {
+            ast.Expr.Choice(s) => {
+                return self.stmt_returns(s);
+            }
+            _ => {
+                return self.is_builtin_panic(e);
+            }
+        }
+    }
+
     func is_builtin_panic(&self, e: int) -> bool {
         if self.panic_overridden {
             return false;
@@ -5875,7 +6049,10 @@ impl Sema {
             }
             // a panic never comes back, so it ends a path like a return
             ast.Stmt.Expr(e) => {
-                return self.is_builtin_panic(e);
+                return self.leaves(e);
+            }
+            ast.Stmt.Give(e) => {
+                return self.leaves(e);
             }
             // sema made sure some arm runs, so it returns when all of them do
             ast.Stmt.Match(value, start, count) => {
@@ -7681,17 +7858,23 @@ impl Sema {
                 if !self.check_jump(s, "break") {
                     return false;
                 }
+                self.tries += 1;
                 self.note_break();
                 return true;
             }
             ast.Stmt.Continue => {
+                self.tries += 1;
                 return self.check_jump(s, "continue") && self.check_next_round(s);
             }
             ast.Stmt.Assign(op, target, value) => {
                 return self.check_assign(scope, s, op, target, value);
             }
             ast.Stmt.Return(value) => {
+                self.tries += 1;
                 return self.check_return(scope, s, value, current);
+            }
+            ast.Stmt.Give(value) => {
+                return self.check_give(scope, value);
             }
             ast.Stmt.Defer(body) => {
                 return self.check_defer(scope, s, body, current);

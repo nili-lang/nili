@@ -1,0 +1,16 @@
+struct P { a: String }
+impl Eq for P { func eq(&self, o: &P) -> bool { return self.a == o.a; } }
+struct Q { a: String }
+func s(n: int) -> String { return f"s{n}"; }
+func v(n: int) -> Vec[String] { mut l: Vec[String] = Vec.new(); l.push(s(n)); return l; }
+func m(n: int) -> Map[String, int] { mut l: Map[String, int] = Map.new(); l.insert(s(n), 5); return l; }
+func bad(n: int) -> Option[String] { if n > 0 { return None; } return Some(s(n)); }
+func a(n: int) -> Option[bool] { return Some(s(1) == bad(n)?); }
+func b(n: int) -> Option[bool] { return Some(v(1) == v(match bad(n) { Some(x) => len(x), None => return None })); }
+func c(n: int) -> Option[bool] { return Some(P { a: s(1) } == P { a: bad(n)? }); }
+func d(n: int) -> Option[bool] { return Some(v(0).contains(bad(n)?)); }
+func e(n: int) -> Option[bool] { return Some(m(0).contains(bad(n)?)); }
+func f(n: int) -> Option[int] { return Some(m(0)[bad(n)?]); }
+func g(n: int) -> Option[bool] { return Some(Q { a: s(1) } == Q { a: bad(n)? }); }
+func h(n: int) -> Option[bool] { return Some(s(100).starts_with(bad(n)?)); }
+func main() { for n in 0..2 { print(a(n), b(n), c(n), d(n), e(n), f(n), g(n), h(n)); } }

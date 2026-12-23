@@ -14,10 +14,15 @@ tests/parse/align_open.nili:1:13: error: expected '(' after align
    |             ^
 exit 1
 == tests/parse/arm_open.nili
-tests/parse/arm_open.nili:1:29: error: expected '{' after '=>'
- 1 | func f() { match x { E.A => 1 } }
-   |                             ^
-exit 1
+func f()
+  block
+    match
+      ident x
+      E.A =>
+        block
+          expr
+            literal 1
+exit 0
 == tests/parse/array_close.nili
 tests/parse/array_close.nili:1:12: error: expected ']' after array length
  1 | x: [int; 3 = 1;

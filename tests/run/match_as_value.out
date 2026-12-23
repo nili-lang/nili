@@ -1,0 +1,20 @@
+12 12 4 -1
+none a few some many
+10 -1
+ada nobody
+made 1 7 end
+Ok(1) Err("left early")
+a
+in out
+one
+[0, 4, 6]
+10
+5 [2]
+ten
+1 ten
+100 5
+two
+10 Ok(2)
+exit 101
+stderr:
+panic at tests/run/match_as_value.nili:79:14: not a number

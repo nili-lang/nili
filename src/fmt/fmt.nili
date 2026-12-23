@@ -106,6 +106,10 @@ func is_unary(before: token.Kind, k: token.Kind) -> bool {
     if k == token.Kind.Bang {
         return true;
     }
+    // after a } it is times or and: match x { ... } * 2. a - may start the next arm
+    if before == token.Kind.RightBrace && k != token.Kind.Minus {
+        return false;
+    }
     if k == token.Kind.Minus || k == token.Kind.Amp || k == token.Kind.Star {
         return !ends_value(before);
     }

@@ -19,6 +19,9 @@ pub struct Parser {
     pos: int,
     // in an if, while or for header `name {` starts the body, not a struct literal
     no_struct: bool,
+    // whether the statement read next may give a value, and where the last one that did is
+    gives: bool,
+    given: int,
     depth: int,
     expr_depth: Vec[int],
     // the first bad token reached. it was seen before any later failure, so its message wins
@@ -30,7 +33,7 @@ pub struct Parser {
 }
 
 pub func new() -> Parser {
-    return Parser { tree: ast.new_tree(), file: -1, pos: 0, no_struct: false, depth: 0, expr_depth: Vec.new(),
+    return Parser { tree: ast.new_tree(), file: -1, pos: 0, no_struct: false, gives: false, given: -1, depth: 0, expr_depth: Vec.new(),
                     bad: -1, fails: Vec.new(), end: 0 };
 }
 
@@ -174,7 +177,7 @@ impl Parser {
 
     func deepest_child(&self, e: ast.Expr) -> int {
         match e {
-            ast.Expr.Literal(t) | ast.Expr.Ident(t) | ast.Expr.Lambda(t) => { return 0; }
+            ast.Expr.Literal(t) | ast.Expr.Ident(t) | ast.Expr.Lambda(t) | ast.Expr.Choice(t) => { return 0; }
             ast.Expr.SizeOf(t, ty) => { return 0; }
             ast.Expr.Unary(op, child) => { return self.child_depth(child); }
             ast.Expr.Cast(t, child) => { return self.child_depth(child); }
@@ -184,7 +187,7 @@ impl Parser {
             ast.Expr.Ref(mut_ref, child) => { return self.child_depth(child); }
             ast.Expr.Binary(op, left, right) => { return max(self.child_depth(left), self.child_depth(right)); }
             ast.Expr.Index(left, right) => { return max(self.child_depth(left), self.child_depth(right)); }
-            ast.Expr.Slice(a, b, c) | ast.Expr.Choose(a, b, c) => {
+            ast.Expr.Slice(a, b, c) => {
                 return max(self.child_depth(a), max(self.child_depth(b), self.child_depth(c)));
             }
             ast.Expr.Call(callee, start, count) => {
@@ -538,9 +541,8 @@ impl Parser {
         if kind == token.Kind.KwFunc && self.next_kind() == token.Kind.LeftParen {
             return self.anonymous_func();
         }
-        if kind == token.Kind.KwIf {
-            self.advance();
-            return self.choose(at);
+        if kind == token.Kind.KwIf || kind == token.Kind.KwMatch {
+            return self.choice(at);
         }
         if kind == token.Kind.Integer || kind == token.Kind.Float || kind == token.Kind.String ||
            kind == token.Kind.Char || kind == token.Kind.KwTrue || kind == token.Kind.KwFalse {
@@ -1003,24 +1005,86 @@ impl Parser {
         return Ok(arm);
     }
 
-    // if c { a } else { b } where a value goes, each side one expression. else if goes on as another one
-    func choose(mut self, at: int) -> Result[int, Fail] {
-        self.enter()?;
-        defer self.depth -= 1;
-        cond = self.header()?;
-        self.expect(token.Kind.LeftBrace, "expected '{' after if condition")?;
-        a = self.nested()?;
-        self.expect(token.Kind.RightBrace, "expected '}' after the value, an if value holds one expression")?;
-        self.expect(token.Kind.KwElse, "an if value needs an else, for when the condition is false")?;
-        mut b = -1;
-        if self.eat(token.Kind.KwIf) {
-            b = self.choose(self.pos - 1)?;
-        } else {
-            self.expect(token.Kind.LeftBrace, "expected '{' or 'if' after 'else'")?;
-            b = self.nested()?;
-            self.expect(token.Kind.RightBrace, "expected '}' after the value, an if value holds one expression")?;
+    // if or match where a value goes
+    func choice(mut self, at: int) -> Result[int, Fail] {
+        given = self.given;
+        // a struct literal can start inside, even in an if header
+        saved = self.no_struct;
+        self.no_struct = false;
+        self.gives = true;
+        s = self.statement();
+        self.no_struct = saved;
+        self.given = given;
+        return self.add_expr(ast.Expr.Choice(s?), at);
+    }
+
+    func give(mut self, value: int, at: int) -> int {
+        self.given = at;
+        return self.add_stmt(ast.Stmt.Give(value), at);
+    }
+
+    // the block of one side of an if or match. where a value goes it may end with one, an expression without a ;
+    func side(mut self, gives: bool) -> Result[int, Fail] {
+        if !gives {
+            return self.block();
         }
-        return self.add_expr(ast.Expr.Choose(cond, a, b), at);
+        open = self.pos - 1;
+        mut stmts: Vec[int] = Vec.new();
+        while !self.check(token.Kind.RightBrace) && !self.check(token.Kind.Eof) {
+            at = self.pos;
+            given = self.given;
+            self.gives = true;
+            mut s = self.statement()?;
+            if self.kind_at(at) == token.Kind.KwIf || self.kind_at(at) == token.Kind.KwMatch {
+                // the value when nothing comes after it, a statement when something does
+                if self.check(token.Kind.RightBrace) {
+                    s = self.give(self.add_expr(ast.Expr.Choice(s), at)?, at);
+                } else if self.given != given {
+                    return Err(Fail { at: self.given, message: "only the last thing in a block is its value" });
+                }
+            }
+            stmts.push(s);
+        }
+        self.expect(token.Kind.RightBrace, "expected '}' after block")?;
+        count = len(stmts);
+        return Ok(self.add_stmt(ast.Stmt.Block(self.list(stmts), count), open));
+    }
+
+    // what comes after => in a match, a block or one thing up to the ,
+    func arm_body(mut self, gives: bool) -> Result[int, Fail] {
+        if self.eat(token.Kind.LeftBrace) {
+            return self.side(gives);
+        }
+        at = self.pos;
+        mut s = -1;
+        if self.eat(token.Kind.KwReturn) {
+            mut value = -1;
+            if !self.check(token.Kind.Comma) && !self.check(token.Kind.RightBrace) {
+                value = self.expression()?;
+            }
+            s = self.add_stmt(ast.Stmt.Return(value), at);
+        } else if self.eat(token.Kind.KwBreak) {
+            s = self.add_stmt(ast.Stmt.Break, at);
+        } else if self.eat(token.Kind.KwContinue) {
+            s = self.add_stmt(ast.Stmt.Continue, at);
+        } else {
+            e = self.expression()?;
+            op = self.cur();
+            if is_assign_op(op) {
+                self.advance();
+                s = self.add_stmt(ast.Stmt.Assign(op, e, self.expression()?), at);
+            } else if gives {
+                s = self.give(e, at);
+            } else {
+                s = self.add_stmt(ast.Stmt.Expr(e), at);
+            }
+        }
+        if !self.check(token.Kind.RightBrace) && !self.check(token.Kind.Comma) {
+            return Err(self.fail("expected ',' after the arm"));
+        }
+        mut stmts: Vec[int] = Vec.new();
+        stmts.push(s);
+        return Ok(self.add_stmt(ast.Stmt.Block(self.list(stmts), 1), at));
     }
 
     // a number, char, text or bool written in a pattern, a minus in front for negative numbers
@@ -1079,7 +1143,7 @@ impl Parser {
 
     // match value { pattern => { ... } ... }. patterns are enum variants, or values and ranges of them like
     // 1, 'a', "text", -3..=7, and | puts several in one arm
-    func match_stmt(mut self, start: int) -> Result[int, Fail] {
+    func match_stmt(mut self, start: int, gives: bool) -> Result[int, Fail] {
         entry_depth = self.depth;
         defer self.depth = entry_depth;
         value_at = self.pos;
@@ -1134,8 +1198,7 @@ impl Parser {
                 }
             }
             self.expect(token.Kind.FatArrow, "expected '=>' after pattern")?;
-            self.expect(token.Kind.LeftBrace, "expected '{' after '=>'")?;
-            body = self.block()?;
+            body = self.arm_body(gives)?;
             if values > 0 {
                 alt_count.push(values);
                 bodies.push(body);
@@ -1271,20 +1334,20 @@ impl Parser {
     }
 
     // if let PATTERN = value { a } else { b } is match value { PATTERN => { a } _ => { b } }
-    func if_let(mut self, start: int) -> Result[int, Fail] {
+    func if_let(mut self, start: int, gives: bool) -> Result[int, Fail] {
         self.advance();
         mut arm = self.pattern()?;
         self.expect(token.Kind.Equal, "expected '=' after the pattern")?;
         value = self.header()?;
         self.expect(token.Kind.LeftBrace, "expected '{' after if let")?;
-        arm.body = self.block()?;
+        arm.body = self.side(gives)?;
         mut other: Vec[int] = Vec.new();
         if self.eat(token.Kind.KwElse) {
             if self.eat(token.Kind.KwIf) {
-                other.push(self.if_stmt(self.pos - 1)?);
+                other.push(self.if_stmt(self.pos - 1, gives)?);
             } else {
                 self.expect(token.Kind.LeftBrace, "expected '{' or 'if' after 'else'")?;
-                other.push(self.block()?);
+                other.push(self.side(gives)?);
             }
         }
         return Ok(self.let_match(value, arm, self.block_of(other), start));
@@ -1299,22 +1362,22 @@ impl Parser {
         return self.add_stmt(ast.Stmt.Match(value, first, 2), start);
     }
 
-    func if_stmt(mut self, start: int) -> Result[int, Fail] {
+    func if_stmt(mut self, start: int, gives: bool) -> Result[int, Fail] {
         self.enter()?;
         defer self.depth -= 1;
         if self.is_let() {
-            return self.if_let(start);
+            return self.if_let(start, gives);
         }
         condition = self.header()?;
         self.expect(token.Kind.LeftBrace, "expected '{' after if condition")?;
-        then_at = self.block()?;
+        then_at = self.side(gives)?;
         mut else_at = -1;
         if self.eat(token.Kind.KwElse) {
             if self.eat(token.Kind.KwIf) {
-                else_at = self.if_stmt(self.pos - 1)?;
+                else_at = self.if_stmt(self.pos - 1, gives)?;
             } else {
                 self.expect(token.Kind.LeftBrace, "expected '{' or 'if' after 'else'")?;
-                else_at = self.block()?;
+                else_at = self.side(gives)?;
             }
         }
         return Ok(self.add_stmt(ast.Stmt.If(condition, then_at, else_at), start));
@@ -1375,7 +1438,7 @@ impl Parser {
         return Ok(self.add_stmt(ast.Stmt.Return(value), start));
     }
 
-    func expr_stmt(mut self) -> Result[int, Fail] {
+    func expr_stmt(mut self, gives: bool) -> Result[int, Fail] {
         start = self.pos;
         e = self.expression()?;
         op = self.cur();
@@ -1384,6 +1447,9 @@ impl Parser {
             value = self.expression()?;
             self.expect(token.Kind.Semicolon, "expected ';' after assignment")?;
             return Ok(self.add_stmt(ast.Stmt.Assign(op, e, value), start));
+        }
+        if gives && self.check(token.Kind.RightBrace) {
+            return Ok(self.give(e, start));
         }
         self.expect(token.Kind.Semicolon, "expected ';' after expression")?;
         return Ok(self.add_stmt(ast.Stmt.Expr(e), start));
@@ -1429,6 +1495,8 @@ impl Parser {
         self.enter()?;
         defer self.depth -= 1;
         start = self.pos;
+        gives = self.gives;
+        self.gives = false;
         if self.is_word_then("trait", token.Kind.Identifier) {
             return self.trait_decl(start);
         }
@@ -1478,13 +1546,13 @@ impl Parser {
             return self.enum_decl(start);
         }
         if self.eat(token.Kind.KwMatch) {
-            return self.match_stmt(start);
+            return self.match_stmt(start, gives);
         }
         if self.eat(token.Kind.KwMut) {
             return self.var_decl(true, start);
         }
         if self.eat(token.Kind.KwIf) {
-            return self.if_stmt(start);
+            return self.if_stmt(start, gives);
         }
         if self.eat(token.Kind.KwWhile) {
             return self.while_stmt(start);
@@ -1525,7 +1593,7 @@ impl Parser {
         if self.check(token.Kind.Identifier) && (next == token.Kind.Equal || next == token.Kind.Colon) {
             return self.var_decl(false, start);
         }
-        return self.expr_stmt();
+        return self.expr_stmt(gives);
     }
 
     // import a.b.c;

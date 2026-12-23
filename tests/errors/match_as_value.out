@@ -1,0 +1,38 @@
+tests/errors/match_as_value.nili:4:33: error: no value here, an if or match value needs one on every side
+ 4 | func a1(x: int) { y = match x { 1 => 2 }; print(y); }
+   |                                 ^
+   = help: end each block with an expression without a ;, and cover the rest with else or _
+tests/errors/match_as_value.nili:5:46: error: expected int, found str
+ 5 | func a2(x: int) { y = match x { 1 => 2, _ => "a" }; print(y); }
+   |                                              ^
+tests/errors/match_as_value.nili:6:48: error: no value here, an if or match value needs one on every side
+ 6 | func a3(x: int) { y = match x { 1 => 2, _ => { print(1); } }; print(y); }
+   |                                                ^
+   = help: end each block with an expression without a ;, and cover the rest with else or _
+tests/errors/match_as_value.nili:7:23: error: no value here, an if or match value needs one on every side
+ 7 | func a4(x: int) { y = if x > 1 { x }; print(y); }
+   |                       ^
+   = help: end each block with an expression without a ;, and cover the rest with else or _
+tests/errors/match_as_value.nili:8:82: error: cannot change 's' here, something before this still looks into it
+ 8 | func a5(x: int) { mut s = String.from("a"); f(s, match x { 1 => { s = String.from("b"); 1 } _ => 2 }); }
+   |                                                                                  ^
+   = help: work out the part that changes 's' first and keep it in a variable
+tests/errors/match_as_value.nili:9:51: error: slices can only be passed to functions, cannot keep []int
+ 9 | func a7(x: int) { mut a = [1, 2]; y = if x > 1 { a[0..1] } else { a[1..2] }; print(y); }
+   |                                                   ^
+   = help: the array may be gone before the slice is, slice it where it is needed or copy the items into a Vec
+tests/errors/match_as_value.nili:10:90: error: use of moved value 's'
+ 10 | func a8(x: int) { s = String.from("a"); t = match x { 1 => s, _ => String.new() }; print(s, t); }
+    |                                                                                          ^
+    = help: it was moved away before, give it a new value first or lend it with & where it moved
+tests/errors/match_as_value.nili:11:21: error: match is missing variant 'B'
+ 11 | func a9(e: E) { y = match e { E.A(s) => s }; print(y); }
+    |                     ^
+    = help: add an arm for B, or a _ arm for the rest
+tests/errors/match_as_value.nili:12:23: error: cannot assign void value
+ 12 | func b1(x: int) { y = match x { 1 => return, _ => panic("x") }; print(y); }
+    |                       ^
+tests/errors/match_as_value.nili:13:43: error: this gives no value, an if or match value needs one on every side
+ 13 | func b2(x: int) { y = match x { 1 => print(1), _ => 2 }; print(y); }
+    |                                           ^
+exit 1

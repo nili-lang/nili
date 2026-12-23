@@ -1,0 +1,14 @@
+enum E { A(String), B }
+func f(s: str, n: int) { print(s, n); }
+func g(v: []int, n: int) { print(v, n); }
+func a1(x: int) { y = match x { 1 => 2 }; print(y); }
+func a2(x: int) { y = match x { 1 => 2, _ => "a" }; print(y); }
+func a3(x: int) { y = match x { 1 => 2, _ => { print(1); } }; print(y); }
+func a4(x: int) { y = if x > 1 { x }; print(y); }
+func a5(x: int) { mut s = String.from("a"); f(s, match x { 1 => { s = String.from("b"); 1 } _ => 2 }); }
+func a7(x: int) { mut a = [1, 2]; y = if x > 1 { a[0..1] } else { a[1..2] }; print(y); }
+func a8(x: int) { s = String.from("a"); t = match x { 1 => s, _ => String.new() }; print(s, t); }
+func a9(e: E) { y = match e { E.A(s) => s }; print(y); }
+func b1(x: int) { y = match x { 1 => return, _ => panic("x") }; print(y); }
+func b2(x: int) { y = match x { 1 => print(1), _ => 2 }; print(y); }
+func main() {}

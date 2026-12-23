@@ -1,4 +1,5 @@
-tests/errors/if_value_else.nili:3:22: error: an if value needs an else, for when the condition is false
+tests/errors/if_value_else.nili:3:9: error: no value here, an if or match value needs one on every side
  3 |     x = if true { 1 };
-   |                      ^
+   |         ^
+   = help: end each block with an expression without a ;, and cover the rest with else or _
 exit 1

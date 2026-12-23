@@ -356,19 +356,31 @@ match shape {
 match c {
     'a' | 'e' | 'i' => { ... }       // | puts several patterns in one arm
     '0'..='9' => { ... }             // a range, .. leaves out its end
-    _ => { ... }
+    _ => stop(),                     // one thing needs no braces, a , ends it
 }
 if let Some(at) = find(x) { ... } else { ... }      // one pattern, its names only in the first block
 while let Some(top) = stack.pop() { ... }           // until the value stops matching
 defer cleanup();                // runs when the block ends, however it ends
 ```
 
-`if c { a } else { b }` where a value goes is a value too, like C's `c ? a : b`. Each side holds one
-expression, `else` can't be left out, and `else if` goes on the same way:
+`if`, `if let` and `match` are values too where a value goes. The last thing in a block, an expression without
+a `;`, is what it gives, and an arm without braces gives its expression:
 
 ```
 sign = if x > 0 { 1 } else if x < 0 { -1 } else { 0 };
+at = if let Some(i) = find(x) { i } else { return; };
+size = match shape {
+    Shape.Circle(r) => 3 * r * r,
+    Shape.Rect(w, h) => {
+        area = w * h;
+        area
+    }
+    _ => panic("no size"),
+};
 ```
+
+Every side gives the same type or leaves with `return`, `break`, `continue` or a panic. So `else` can't be left
+out, and a `match` on numbers or text needs a `_`. A reference or slice can't be given, like it can't be returned.
 
 `if let` and `while let` are a `match` with one pattern and `_`, so they take, lend and drop the value the
 same way.

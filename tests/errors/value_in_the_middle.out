@@ -1,0 +1,4 @@
+tests/errors/value_in_the_middle.nili:3:31: error: only the last thing in a block is its value
+ 3 |         if 2 > 1 { 5 } else { 6 }
+   |                               ^
+exit 1

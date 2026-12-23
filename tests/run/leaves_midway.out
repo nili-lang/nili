@@ -1,0 +1,3 @@
+Some(false) Some(false) Some(false) Some(true) Some(true) Some(5) Some(false) Some(false)
+None None None None None None None None
+exit 0

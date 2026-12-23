@@ -1,0 +1,6 @@
+func main() {
+    y = if 1 > 2 {
+        if 2 > 1 { 5 } else { 6 }
+        7
+    } else { 1 };
+}
