@@ -1,0 +1,137 @@
+// patterns inside patterns, values, structs, names and conditions
+enum Expr {
+    Num(int),
+    Neg(Box[Expr]),
+    Add(Box[Expr], Box[Expr]),
+    Mul(Box[Expr], Box[Expr]),
+}
+
+struct P {
+    x: int,
+    y: int,
+}
+
+struct User {
+    name: String,
+    at: P,
+    mail: Option[String],
+}
+
+enum E {
+    A(int, String),
+    B(String, int),
+    C(Option[String]),
+    D,
+}
+
+func simple(e: &Expr) -> String {
+    return match e {
+        Expr.Num(0) => String.from("zero"),
+        Expr.Num(n) if n < 0 => f"({n})",
+        Expr.Num(n) => f"{n}",
+        Expr.Neg(Neg(x)) => simple(x),
+        Expr.Neg(x) => f"-{simple(x)}",
+        Expr.Add(Num(0), x) | Expr.Add(x, Num(0)) | Expr.Mul(Num(1), x) | Expr.Mul(x, Num(1)) => simple(x),
+        Expr.Mul(Num(0), _) | Expr.Mul(_, Num(0)) => String.from("zero"),
+        Expr.Add(a, b) => f"{simple(a)} + {simple(b)}",
+        Expr.Mul(a, b) => f"{simple(a)} * {simple(b)}",
+    };
+}
+
+func num(n: int) -> Box[Expr] {
+    return box(Expr.Num(n));
+}
+
+func deep(o: Option[Option[int]]) -> int {
+    return match o {
+        Some(Some(1..=9)) => 1,
+        Some(Some(n)) => n,
+        Some(None) => -1,
+        None => -2,
+    };
+}
+
+func where_is(p: P) -> str {
+    return match p {
+        P { x: 0, y: 0 } => "origin",
+        P { x: 0, .. } | P { y: 0, .. } => "axis",
+        P { x, y } if x == y => "diagonal",
+        _ => "plane",
+    };
+}
+
+// every way out drops what no name took
+func own(e: E) -> String {
+    return match e {
+        E.A(1, _) => String.from("one"),
+        E.A(n, s) | E.B(s, n) if n > 5 => f"{s}{n}",
+        E.A(_, s) | E.B(s, _) | E.C(Some(s)) => s,
+        E.C(None) => String.from("none"),
+        E.D => String.from("d"),
+    };
+}
+
+func mail(u: User) -> String {
+    match u {
+        User { mail: Some(m), name, .. } => {
+            return f"{name} {m}";
+        }
+        User { at: P { x, .. }, name, mail: _ } if x > 1 => {
+            return f"{name} at {x}";
+        }
+        User { name, .. } => {
+            return name;
+        }
+    }
+}
+
+func text(s: &String) -> int {
+    return match s { "a" | "b" => 1, "c".."f" => 2, other => len(other) };
+}
+
+func bools(a: Option[bool]) -> int {
+    return match a { Some(true) => 1, Some(false) => 0, None => 2 };
+}
+
+func size[T](v: Option[T], n: Option[u8]) -> int {
+    return match n { Some(200) => 200, Some(n) => int(n), None => if v.is_some() { 1 } else { 0 } };
+}
+
+func main() {
+    print(simple(&Expr.Add(num(0), box(Expr.Mul(num(1), box(Expr.Neg(box(Expr.Neg(num(-4))))))))));
+    print(simple(&Expr.Add(num(2), box(Expr.Mul(num(3), box(Expr.Neg(num(0))))))));
+    print(simple(&Expr.Mul(num(3), num(0))), simple(&Expr.Mul(num(3), num(1))));
+    print(deep(Some(Some(4))), deep(Some(Some(40))), deep(Some(None)), deep(None));
+    print(where_is(P { x: 0, y: 0 }), where_is(P { x: 3, y: 0 }), where_is(P { x: 2, y: 2 }), where_is(P { x: 1, y: 2 }));
+    print(own(E.A(1, f"x{1}")), own(E.A(9, f"x{2}")), own(E.A(2, f"x{3}")), own(E.B(f"x{4}", 6)), own(E.B(f"x{5}", 5)));
+    print(own(E.C(Some(f"x{6}"))), own(E.C(None)), own(E.D));
+    print(mail(User { name: f"ada{1}", at: P { x: 1, y: 1 }, mail: Some(f"a{1}@b") }));
+    print(mail(User { name: f"bob{1}", at: P { x: 2, y: 1 }, mail: None }), mail(User { name: f"cem{1}", at: P { x: 0, y: 1 }, mail: None }));
+    print(text(&String.from("b")), text(&String.from("dd")), text(&String.from("hello")));
+    print(bools(Some(true)), bools(Some(false)), bools(None));
+    print(size(Some(1.5), None), size(Some("a"), Some(200)), size(Some(1), Some(7)));
+
+    // names and conditions on plain values
+    for i in -1..4 {
+        print(match i { 0 => String.from("zero"), n if n < 0 => f"under {n}", 1 | 2 => String.from("few"), n => f"{n} is many" });
+    }
+    s = String.from("kept");
+    match s {
+        "other" => {}
+        t if len(t) == 4 => print("four", t),
+        _ => {}
+    }
+    print(s);
+    match f"new {s}" { "x" => print("x"), t => { print(t); } }
+    if let Some(Ok(n)) = Some(half(8)) { print("half", n); }
+    mut list = Vec.from([3, 0, 5]);
+    while let Some(1..=9) = list.pop() { print("popped"); }
+    print(list);
+    mut p = P { x: 1, y: 2 };
+    match &mut p { P { x: 1, y } => print("y", y), _ => {} }
+}
+
+func half(n: int) -> Result[int, String] {
+    if n % 2 == 1 { return Err(String.from("odd")); }
+    return Ok(n / 2);
+}

@@ -1,0 +1,27 @@
+tests/errors/patterns_more.nili:3:58: error: unreachable arm after '_'
+ 3 | func a(n: Option[int]) { match n { Some(n) => {} m => {} None => {} } }
+   |                                                          ^
+tests/errors/patterns_more.nili:4:38: error: cannot move 's' out of a box
+ 4 | func b(t: T) { match t { T.Node(Leaf(s)) => print(s), _ => {} } }
+   |                                      ^
+   = help: match on a reference, like `match &x`, and clone what you need to keep
+tests/errors/patterns_more.nili:5:64: error: the condition of an arm cannot leave with ? or return
+ 5 | func c(n: Option[int]) -> Option[int] { match n { Some(x) if x > n? => {} _ => {} } return None; }
+   |                                                                ^
+tests/errors/patterns_more.nili:6:26: error: expected a P pattern, found 'Some'
+ 6 | func d(p: P) { match p { Some(x) => {} } }
+   |                          ^
+tests/errors/patterns_more.nili:7:33: error: field 'x' is already in this pattern
+ 7 | func e(p: P) { match p { P { x, x: y, .. } => {} } }
+   |                                 ^
+tests/errors/patterns_more.nili:8:29: error: cannot match on Vec[int]
+ 8 | func f(v: Vec[int]) { match v { x => {} } }
+   |                             ^
+tests/errors/patterns_more.nili:9:55: error: cannot change this, the match around it lends a part of 's'
+ 9 | func g() { mut s = String.from("a"); match s { t => { s = String.from("b"); print(t); } } }
+   |                                                       ^
+   = help: note what to change and do it after the match
+tests/errors/patterns_more.nili:10:59: error: no variant 'Som' in Option[int]
+ 10 | func h(x: Option[int]) { match x { some => {} } match x { Som(n) => {} _ => {} } }
+    |                                                           ^
+exit 1

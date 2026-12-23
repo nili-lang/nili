@@ -150,10 +150,9 @@ if ! "$nili" build "$tmp/value_arms_limit.nili" -o "$tmp/value_arms" ||
     echo "FAIL native value match within the nesting budget"
     failed=1
 fi
-value_match value_arms_overflow 400 0
-depth_error value_arms_overflow
-value_match nested_value_arms_overflow 140 140
-depth_error nested_value_arms_overflow
+# arms do not nest, so there may be any number of them
+value_match many_arms 1000 1000
+"$nili" -c "$tmp/many_arms.nili" || { echo "FAIL a match with many arms"; failed=1; }
 
 expression_depth_error() {
     input=$1

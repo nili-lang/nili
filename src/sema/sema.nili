@@ -1949,6 +1949,47 @@ impl Sema {
         return self.clone_expr(e);
     }
 
+    // the values in it are checked for the type of each copy
+    func clone_pat(mut self, p: int) -> int {
+        mut copy = self.tree.pats[p];
+        match self.tree.pats[p] {
+            ast.Pat.Value(low, high, inclusive) => {
+                a = self.clone_expr(low);
+                copy = ast.Pat.Value(a, self.clone_opt(high), inclusive);
+            }
+            ast.Pat.Variant(module, enum_name, variant, start, count) => {
+                mut inside: Vec[int] = Vec.new();
+                for i in 0..count {
+                    inside.push(self.clone_pat(self.list(start + i)));
+                }
+                copy = ast.Pat.Variant(module, enum_name, variant, self.add_list(&inside), count);
+            }
+            ast.Pat.Struct(module, name, start, count, rest) => {
+                mut inside: Vec[int] = Vec.new();
+                for i in 0..count {
+                    inside.push(self.list(start + 2 * i));
+                    inside.push(self.clone_pat(self.list(start + 2 * i + 1)));
+                }
+                copy = ast.Pat.Struct(module, name, self.add_list(&inside), count, rest);
+            }
+            ast.Pat.Or(start, count) => {
+                mut inside: Vec[int] = Vec.new();
+                for i in 0..count {
+                    inside.push(self.clone_pat(self.list(start + i)));
+                }
+                copy = ast.Pat.Or(self.add_list(&inside), count);
+            }
+            _ => {}
+        }
+        return self.add_pat(copy, self.tree.pat_at[p]);
+    }
+
+    func add_pat(mut self, p: ast.Pat, at: int) -> int {
+        self.tree.pats.push(p);
+        self.tree.pat_at.push(at);
+        return len(self.tree.pats) - 1;
+    }
+
     func clone_expr(mut self, e: int) -> int {
         at = self.tree.expr_at[e];
         mut copy = self.tree.exprs[e];
@@ -2068,14 +2109,15 @@ impl Sema {
             }
             ast.Stmt.Match(value, start, count) => {
                 v = self.clone_expr(value);
-                first = len(self.tree.arms);
-                mut bodies: Vec[int] = Vec.new();
+                mut arms: Vec[ast.Arm] = Vec.new();
                 for i in 0..count {
-                    bodies.push(self.clone_stmt(self.tree.arms[start + i].body));
+                    arm = self.tree.arms[start + i];
+                    pat = self.clone_pat(arm.pat);
+                    guard = self.clone_opt(arm.guard);
+                    arms.push(ast.Arm { pat: pat, guard: guard, body: self.clone_stmt(arm.body) });
                 }
-                for i in 0..count {
-                    mut arm = self.tree.arms[start + i];
-                    arm.body = bodies[i];
+                first = len(self.tree.arms);
+                for arm in arms {
                     self.tree.arms.push(arm);
                 }
                 copy = ast.Stmt.Match(v, first, count);
@@ -2678,6 +2720,7 @@ impl Sema {
             ast.Stmt.Match(value, start, count) => {
                 parts.push(value);
                 for i in 0..count {
+                    parts.push(self.tree.arms[start + i].guard);
                     inner.push(self.tree.arms[start + i].body);
                 }
             }
@@ -6785,16 +6828,16 @@ impl Sema {
         none: Vec[int] = Vec.new();
         call = self.add_expr(ast.Expr.Call(callee, self.add_list(&none), 0), next);
         mut binds: Vec[int] = Vec.new();
-        binds.push(var);
-        first = len(self.tree.arms);
-        self.tree.arms.push(ast.Arm { is_wildcard: false, module: -1, enum_name: -1,
-                                      variant: self.add_tok(token.Kind.Identifier, "Some", line, column),
-                                      bindings: self.add_list(&binds), binding_count: 1, body: body });
+        binds.push(self.add_pat(ast.Pat.Name(var), var));
+        some = self.add_tok(token.Kind.Identifier, "Some", line, column);
+        pat = self.add_pat(ast.Pat.Variant(-1, -1, some, self.add_list(&binds), 1), some);
         mut stop: Vec[int] = Vec.new();
         stop.push(self.add_stmt(ast.Stmt.Break, here, module));
-        self.tree.arms.push(ast.Arm { is_wildcard: true, module: -1, enum_name: -1,
-                                      variant: self.add_tok(token.Kind.Identifier, "_", line, column), bindings: 0,
-                                      binding_count: 0, body: self.add_stmt(ast.Stmt.Block(self.add_list(&stop), 1), here, module) });
+        rest = self.add_pat(ast.Pat.Any, some);
+        stopped = self.add_stmt(ast.Stmt.Block(self.add_list(&stop), 1), here, module);
+        first = len(self.tree.arms);
+        self.tree.arms.push(ast.Arm { pat: pat, guard: -1, body: body });
+        self.tree.arms.push(ast.Arm { pat: rest, guard: -1, body: stopped });
         matched = self.add_stmt(ast.Stmt.Match(call, first, 2), here, module);
         yes = self.add_tok(token.Kind.KwTrue, "true", line, column);
         mut inner: Vec[int] = Vec.new();
@@ -6889,104 +6932,591 @@ impl Sema {
         return self.check_loop_body(loop_scope, body, self.save_moves(loop_scope), false, current);
     }
 
-    // one arm, its bindings live in a scope of their own around the body
-    func check_arm(mut self, scope: int, arm: int, t: int, by_ref: bool, covered: &mut Vec[bool], current: int) -> bool {
-        arm_scope = self.new_scope(scope);
-        a = self.tree.arms[arm];
-        if !a.is_wildcard {
-            mut sym = -1;
-            if a.enum_name >= 0 && a.module >= 0 {
-                sym = self.lookup_in(a.module, a.enum_name);
-                if sym < 0 {
-                    return false;
+    // ---- patterns. t is the type of what a pattern meets
+
+    // the variant a pattern stands for, -1 when it is something else
+    func pat_variant(&self, p: int, t: int) -> int {
+        if self.kind(t) != type.Kind.Enum {
+            return -1;
+        }
+        match self.tree.pats[p] {
+            ast.Pat.Name(name) => {
+                return self.find_variant(t, name);
+            }
+            ast.Pat.Variant(module, enum_name, variant, start, count) => {
+                return self.find_variant(t, variant);
+            }
+            _ => {
+                return -1;
+            }
+        }
+    }
+
+    // a pattern that takes a value apart looks into a box by itself
+    func pat_type(&self, p: int, t: int) -> int {
+        if self.kind(t) != type.Kind.Box {
+            return t;
+        }
+        inside = self.elem(t);
+        match self.tree.pats[p] {
+            ast.Pat.Name(name) => {
+                if self.pat_variant(p, inside) < 0 {
+                    return t;
                 }
-            } else if a.enum_name >= 0 {
-                sym = self.lookup(scope, a.enum_name);
             }
-            if a.enum_name >= 0 && (sym < 0 || !self.symbols[sym].is_type || !self.symbol_names(sym, t)) {
-                return self.fail_tok(a.enum_name, f2("expected a ", self.tname(t), " pattern, found '",
-                                                     self.text(a.enum_name), "'"));
+            ast.Pat.Any => {
+                return t;
             }
-            v = self.check_variant_name(t, a.variant);
-            if v < 0 {
+            ast.Pat.Or(start, count) => {
+                return t;
+            }
+            _ => {}
+        }
+        return inside;
+    }
+
+    // the pattern for part i of a variant or struct, -1 when it is not written
+    func pat_part(&self, p: int, t: int, i: int) -> int {
+        match self.tree.pats[p] {
+            ast.Pat.Variant(module, enum_name, variant, start, count) => {
+                if i < count {
+                    return self.list(start + i);
+                }
+            }
+            ast.Pat.Struct(module, name, start, count, rest) => {
+                for k in 0..count {
+                    if self.text(self.list(start + 2 * k)) == self.types.infos[self.at(t)].field_names[i] {
+                        return self.list(start + 2 * k + 1);
+                    }
+                }
+            }
+            _ => {}
+        }
+        return -1;
+    }
+
+    // whether p gives a name to something, with owned only to what owns memory
+    func pat_binds(&self, p: int, whole: int, owned: bool) -> bool {
+        if p < 0 {
+            return false;
+        }
+        t = self.pat_type(p, whole);
+        match self.tree.pats[p] {
+            ast.Pat.Name(name) => {
+                return self.pat_variant(p, t) < 0 && (!owned || self.types.owned(t));
+            }
+            ast.Pat.Or(start, count) => {
+                for i in 0..count {
+                    if self.pat_binds(self.list(start + i), t, owned) {
+                        return true;
+                    }
+                }
+            }
+            ast.Pat.Variant(module, enum_name, variant, start, count) => {
+                v = self.pat_variant(p, t);
+                for i in 0..count {
+                    if self.pat_binds(self.list(start + i), self.part_type(t, v, i), owned) {
+                        return true;
+                    }
+                }
+            }
+            ast.Pat.Struct(module, name, start, count, rest) => {
+                for i in 0..self.types.field_count(t) {
+                    if self.pat_binds(self.pat_part(p, t, i), self.types.field_type(t, i), owned) {
+                        return true;
+                    }
+                }
+            }
+            _ => {}
+        }
+        return false;
+    }
+
+    // part i of variant v of an enum, or of a struct when v is -1
+    func part_type(&self, t: int, v: int, i: int) -> int {
+        a = self.at(t);
+        if v < 0 {
+            return self.types.infos[a].field_types[i];
+        }
+        return self.types.infos[a].field_types[self.types.infos[a].variant_starts[v] + i];
+    }
+
+    // the type name written in a pattern has to be the one that is matched
+    func check_pat_type(mut self, scope: int, module: int, name: int, t: int) -> bool {
+        mut sym = -1;
+        if module >= 0 {
+            sym = self.lookup_in(module, name);
+            if sym < 0 {
                 return false;
             }
-            info = self.at(t);
-            size = self.types.infos[info].variant_sizes[v];
-            if covered[v] {
-                return self.fail_tok(a.variant, f1("variant '", self.text(a.variant), "' is already matched"));
+        } else {
+            sym = self.lookup(scope, name);
+        }
+        if sym < 0 || !self.symbols[sym].is_type || !self.symbol_names(sym, t) {
+            return self.fail_tok(name, f2("expected a ", self.tname(t), " pattern, found '", self.text(name), "'"));
+        }
+        return true;
+    }
+
+    // checks a pattern and puts its names into scope. in_box is for a value that is taken out of the match, not lent
+    func check_pat(mut self, scope: int, p: int, whole: int, by_ref: bool, in_box: bool) -> bool {
+        t = self.pat_type(p, whole);
+        inner = in_box || (t != whole && !by_ref);
+        at = self.tree.pat_at[p];
+        match self.tree.pats[p] {
+            ast.Pat.Any => {
+                return true;
             }
-            if a.binding_count != size {
-                return self.fail_tok(a.variant, f3("variant '", self.text(a.variant), "' has ", to_string(size),
-                                                   " values, the pattern binds ", to_string(a.binding_count), ""));
-            }
-            covered[v] = true;
-            for b in 0..a.binding_count {
-                binding = self.list(a.bindings + b);
-                if !self.is_word(binding, "_") {
-                    field = self.types.infos[info].field_types[self.types.infos[info].variant_starts[v] + b];
-                    mut bound = field;
-                    if by_ref {
-                        bound = self.lent_type(field);
+            ast.Pat.Name(name) => {
+                v = self.pat_variant(p, t);
+                if v >= 0 {
+                    return self.check_part_count(t, v, name, 0);
+                }
+                first = int(self.tree.toks[name].text.bytes()[0]);
+                if first >= 65 && first <= 90 {
+                    if self.kind(t) == type.Kind.Enum {
+                        return self.check_variant_name(t, name) >= 0;
                     }
-                    mut bound_sym = symbol(binding, bound);
-                    bound_sym.is_param = true;
-                    if self.scope_add_symbol(arm_scope, bound_sym) < 0 {
+                    self.fail_tok(name, f1("'", self.text(name), "' would be a new name here, a pattern does not look one up"));
+                    return self.help(f1("compare in a condition: `n if n == ", self.text(name), " => ...`"));
+                }
+                mut bound = t;
+                if by_ref {
+                    bound = self.lent_type(t);
+                } else if in_box && self.types.owned(t) {
+                    self.fail_tok(name, f1("cannot move '", self.text(name), "' out of a box"));
+                    return self.help(String.from("match on a reference, like `match &x`, and clone what you need to keep"));
+                }
+                mut sym = symbol(name, bound);
+                sym.is_param = true;
+                return self.scope_add_symbol(scope, sym) >= 0;
+            }
+            ast.Pat.Value(low, high, inclusive) => {
+                mut want = t;
+                if t == type.STRING {
+                    want = type.STR;
+                }
+                if self.types.is_compound(want) || want == type.VOID {
+                    return self.fail_tok(at, f1("expected a ", self.tname(t), " pattern, found a value"));
+                }
+                return self.check_value(scope, low, want) && (high < 0 || self.check_value(scope, high, want));
+            }
+            ast.Pat.Variant(module, enum_name, variant, start, count) => {
+                if self.kind(t) != type.Kind.Enum {
+                    return self.fail_tok(at, f2("expected a ", self.tname(t), " pattern, found '", self.text(variant), "'"));
+                }
+                if enum_name >= 0 && !self.check_pat_type(scope, module, enum_name, t) {
+                    return false;
+                }
+                v = self.check_variant_name(t, variant);
+                if v < 0 || !self.check_part_count(t, v, variant, count) {
+                    return false;
+                }
+                for i in 0..count {
+                    if !self.check_pat(scope, self.list(start + i), self.part_type(t, v, i), by_ref, inner) {
                         return false;
                     }
                 }
+                return true;
+            }
+            ast.Pat.Struct(module, name, start, count, rest) => {
+                if self.kind(t) != type.Kind.Struct {
+                    return self.fail_tok(at, f2("expected a ", self.tname(t), " pattern, found '", self.text(name), "'"));
+                }
+                if !self.check_pat_type(scope, module, name, t) {
+                    return false;
+                }
+                info = self.at(t);
+                mut seen: Vec[int] = Vec.new();
+                for i in 0..count {
+                    field = self.list(start + 2 * i);
+                    k = self.find_field(t, field);
+                    if k < 0 {
+                        self.fail_tok(field, f2("no field '", self.text(field), "' in ", self.tname(t), ""));
+                        return self.suggest_field(t, field);
+                    }
+                    if seen.contains(k) {
+                        return self.fail_tok(field, f1("field '", self.text(field), "' is already in this pattern"));
+                    }
+                    seen.push(k);
+                    if !self.check_pat(scope, self.list(start + 2 * i + 1), self.types.field_type(t, k), by_ref, inner) {
+                        return false;
+                    }
+                }
+                for k in 0..self.types.field_count(t) {
+                    if !rest && !seen.contains(k) {
+                        self.fail_tok(at, f1("the pattern leaves out field '", self.types.infos[info].field_names[k], "'"));
+                        return self.help(String.from("write .. at the end when the other fields don't matter"));
+                    }
+                }
+                return true;
+            }
+            ast.Pat.Or(start, count) => {
+                mark = len(self.scopes[scope].syms);
+                if !self.check_pat(scope, self.list(start), t, by_ref, in_box) {
+                    return false;
+                }
+                // the other sides bind the same names, and the ones of the first are used
+                for i in 1..count {
+                    alt = self.list(start + i);
+                    side = self.new_scope(self.scopes[scope].parent);
+                    if !self.check_pat(side, alt, t, by_ref, in_box) {
+                        return false;
+                    }
+                    mut same = len(self.scopes[side].syms) == len(self.scopes[scope].syms) - mark;
+                    for k in mark..len(self.scopes[scope].syms) {
+                        sym = self.scopes[scope].syms[k];
+                        found = self.scope_find(side, self.symbols[sym].name);
+                        same = same && found >= 0 && self.symbols[found].ty == self.symbols[sym].ty;
+                    }
+                    if !same {
+                        self.fail_tok(self.tree.pat_at[alt], String.from("every side of a | has to give the same names, with the same types"));
+                        return self.help(String.from("use _ for what only one side has, or write two arms"));
+                    }
+                }
+                return true;
             }
         }
-        return self.check_stmt(arm_scope, a.body, current);
     }
 
-    // whether a name in the pattern is lent something the matched value owns
-    func arm_lends(&self, arm: int, t: int) -> bool {
-        a = self.tree.arms[arm];
-        if a.is_wildcard {
-            return false;
+    func check_part_count(mut self, t: int, v: int, name: int, count: int) -> bool {
+        size = self.types.infos[self.at(t)].variant_sizes[v];
+        if count != size {
+            return self.fail_tok(name, f3("variant '", self.text(name), "' has ", to_string(size),
+                                          " values, the pattern binds ", to_string(count), ""));
         }
-        info = self.at(t);
-        for v in 0..len(self.types.infos[info].variant_names) {
-            if self.types.infos[info].variant_names[v] != self.tree.toks[a.variant].text {
-                continue;
-            }
-            for b in 0..min(a.binding_count, self.types.infos[info].variant_sizes[v]) {
-                if !self.is_word(self.list(a.bindings + b), "_") &&
-                   self.types.owned(self.types.infos[info].field_types[self.types.infos[info].variant_starts[v] + b]) {
+        return true;
+    }
+
+    // whether outer takes every value inner does
+    func value_within(&self, inner: int, outer: int) -> bool {
+        if let ast.Pat.Value(a, b, takes_b) = self.tree.pats[inner] {
+            if let ast.Pat.Value(c, d, takes_d) = self.tree.pats[outer] {
+                if b < 0 && d < 0 && self.same_literal(a, c) {
                     return true;
                 }
+                low = self.known_int(a);
+                from = self.known_int(c);
+                if low.is_none() || from.is_none() {
+                    return false;
+                }
+                mut high = low;
+                if b >= 0 {
+                    high = self.known_int(b);
+                }
+                mut to = from;
+                if d >= 0 {
+                    to = self.known_int(d);
+                }
+                if high.is_none() || to.is_none() {
+                    return false;
+                }
+                last = high.unwrap() - int(b >= 0 && !takes_b);
+                end = to.unwrap() - int(d >= 0 && !takes_d);
+                return low.unwrap() >= from.unwrap() && last <= end;
             }
         }
         return false;
     }
 
-    // every variant needs an arm unless a `_` arm takes the rest
+    func same_literal(&self, a: int, b: int) -> bool {
+        match self.tree.exprs[a] {
+            ast.Expr.Literal(x) => {
+                if let ast.Expr.Literal(y) = self.tree.exprs[b] {
+                    return self.same(x, y);
+                }
+            }
+            _ => {}
+        }
+        return false;
+    }
+
+    // which of the finitely many ways to build a t the pattern is: a variant, false or true, 0 for a struct.
+    // -1 for one that takes any, -2 for a value of a type with too many to count
+    func pat_case(&self, p: int, t: int) -> int {
+        if p < 0 {
+            return -1;
+        }
+        match self.tree.pats[p] {
+            ast.Pat.Any => {
+                return -1;
+            }
+            ast.Pat.Value(low, high, inclusive) => {
+                if t == type.BOOL && high < 0 {
+                    return int(self.is_true(low));
+                }
+                return -2;
+            }
+            ast.Pat.Struct(module, name, start, count, rest) => {
+                return 0;
+            }
+            _ => {
+                return self.pat_variant(p, t);
+            }
+        }
+    }
+
+    func case_count(&self, t: int) -> int {
+        k = self.kind(t);
+        if k == type.Kind.Enum {
+            return len(self.types.infos[self.at(t)].variant_names);
+        }
+        if k == type.Kind.Struct {
+            return 1;
+        }
+        if t == type.BOOL {
+            return 2;
+        }
+        return -1;
+    }
+
+    func case_parts(&self, t: int, c: int) -> int {
+        k = self.kind(t);
+        if k == type.Kind.Enum {
+            return self.types.infos[self.at(t)].variant_sizes[c];
+        }
+        if k == type.Kind.Struct {
+            return self.types.field_count(t);
+        }
+        return 0;
+    }
+
+    // a value as a pattern, for the message about a missing one
+    func case_text(&self, t: int, c: int, parts: &Vec[String]) -> String {
+        k = self.kind(t);
+        if t == type.BOOL {
+            return if c == 1 { String.from("true") } else { String.from("false") };
+        }
+        a = self.at(t);
+        mut out = String.new();
+        mut plain = true;
+        for part in parts {
+            plain = plain && part == "_";
+        }
+        if k == type.Kind.Struct {
+            if plain {
+                return String.from("_");
+            }
+            out.push(self.tname(t));
+            out.push(" { ");
+        } else {
+            out.push(self.types.infos[a].variant_names[c]);
+            if plain {
+                return out;
+            }
+            out.push("(");
+        }
+        for i in 0..len(parts) {
+            if i > 0 {
+                out.push(", ");
+            }
+            if k == type.Kind.Struct {
+                out.push(self.types.infos[a].field_names[i]);
+                out.push(": ");
+            }
+            out.push(parts[i]);
+        }
+        out.push(if k == type.Kind.Struct { " }" } else { ")" });
+        return out;
+    }
+
+    // the row with its last pattern, which is one of case c, replaced by the patterns of its parts, the first last
+    func open_row(&self, row: &Vec[int], t: int, c: int) -> Vec[int] {
+        mut out = row.clone();
+        p = out.pop().unwrap();
+        parts = self.case_parts(t, c);
+        for i in 0..parts {
+            out.push(if p < 0 { -1 } else { self.pat_part(p, t, parts - 1 - i) });
+        }
+        return out;
+    }
+
+    // whether values fit q and none of the rows, and what one looks like. every row is a pattern for each of
+    // types, worked through from the last. -1 is a pattern that takes any
+    func left_over(&self, rows: &Vec[Vec[int]], q: &Vec[int], types: &Vec[int]) -> Option[Vec[String]] {
+        if len(types) == 0 {
+            if len(rows) > 0 {
+                return None;
+            }
+            return Some(Vec.new());
+        }
+        mut rest = types.clone();
+        whole = rest.pop().unwrap();
+        last = q[len(q) - 1];
+        if last >= 0 {
+            if let ast.Pat.Or(start, count) = self.tree.pats[last] {
+                for i in 0..count {
+                    mut one = q.clone();
+                    one[len(q) - 1] = self.list(start + i);
+                    if let Some(w) = self.left_over(rows, &one, types) {
+                        return Some(w);
+                    }
+                }
+                return None;
+            }
+        }
+        // a row with a | is a row for each side
+        mut all: Vec[Vec[int]] = Vec.new();
+        for row in rows {
+            p = row[len(row) - 1];
+            mut sides: Vec[int] = Vec.new();
+            if p >= 0 {
+                if let ast.Pat.Or(start, count) = self.tree.pats[p] {
+                    for i in 0..count {
+                        sides.push(self.list(start + i));
+                    }
+                }
+            }
+            if len(sides) == 0 {
+                sides.push(p);
+            }
+            for side in sides {
+                mut one = row.clone();
+                one[len(row) - 1] = side;
+                all.push(one);
+            }
+        }
+        mut t = whole;
+        if self.kind(t) == type.Kind.Box {
+            t = self.elem(t);
+        }
+
+        mut from = self.pat_case(last, t);
+        mut to = from;
+        count = self.case_count(t);
+        mut missing = -1;
+        if from == -1 && count >= 0 {
+            mut used: Vec[bool] = Vec.new();
+            for c in 0..count {
+                used.push(false);
+            }
+            for row in all {
+                c = self.pat_case(row[len(row) - 1], t);
+                if c >= 0 {
+                    used[c] = true;
+                }
+            }
+            for c in 0..count {
+                if !used[c] && missing < 0 {
+                    missing = c;
+                }
+            }
+            if missing < 0 {
+                from = 0;
+                to = count - 1;
+                if count == 0 {
+                    return None;
+                }
+            }
+        }
+        if from >= 0 {
+            for c in from..=to {
+                mut opened: Vec[Vec[int]] = Vec.new();
+                for row in all {
+                    k = self.pat_case(row[len(row) - 1], t);
+                    if k == -1 || k == c {
+                        opened.push(self.open_row(row, t, c));
+                    }
+                }
+                mut inner = rest.clone();
+                parts = self.case_parts(t, c);
+                for i in 0..parts {
+                    inner.push(self.part_type(t, if self.kind(t) == type.Kind.Enum { c } else { -1 }, parts - 1 - i));
+                }
+                if let Some(found) = self.left_over(&opened, &self.open_row(q, t, c), &inner) {
+                    mut w = found;
+                    mut texts: Vec[String] = Vec.new();
+                    for i in 0..parts {
+                        texts.push(w.pop().unwrap());
+                    }
+                    w.push(self.case_text(t, c, &texts));
+                    return Some(w);
+                }
+            }
+            return None;
+        }
+        mut shorter: Vec[Vec[int]] = Vec.new();
+        for row in all {
+            p = row[len(row) - 1];
+            if self.pat_case(p, t) == -1 || (last >= 0 && from == -2 && self.value_within(last, p)) {
+                mut one = row.clone();
+                one.pop();
+                shorter.push(one);
+            }
+        }
+        mut asked = q.clone();
+        asked.pop();
+        if let Some(found) = self.left_over(&shorter, &asked, &rest) {
+            mut w = found;
+            mut none: Vec[String] = Vec.new();
+            if missing >= 0 {
+                for i in 0..self.case_parts(t, missing) {
+                    none.push(String.from("_"));
+                }
+                w.push(self.case_text(t, missing, &none));
+            } else {
+                w.push(String.from("_"));
+            }
+            return Some(w);
+        }
+        return None;
+    }
+
+    // the arm never runs because the ones before it take everything it does
+    func fail_covered(mut self, p: int, t: int, any: bool) -> bool {
+        at = self.tree.pat_at[p];
+        if any {
+            return self.fail_tok(at, String.from("unreachable arm after '_'"));
+        }
+        if self.case_count(t) < 0 {
+            self.warn(at, String.from("this arm never runs, the ones before it take all of it"), String.new());
+            return true;
+        }
+        if let ast.Pat.Variant(module, enum_name, variant, start, count) = self.tree.pats[p] {
+            return self.fail_tok(variant, f1("variant '", self.text(variant), "' is already matched"));
+        }
+        return self.fail_tok(at, String.from("this arm never runs, the ones before it take all of it"));
+    }
+
+    // the condition of an arm. it may turn out false, so what it looks at has to stay as it is
+    func check_guard(mut self, scope: int, guard: int) -> bool {
+        before = self.save_moves(scope);
+        if !self.check_value(scope, guard, type.BOOL) {
+            return false;
+        }
+        for i in 0..len(before.syms) {
+            sym = before.syms[i];
+            if self.symbols[sym].moved != before.moved[i] || self.symbols[sym].moved_parts != before.parts[i] {
+                self.fail_expr(guard, f1("the condition of an arm cannot move '", self.text(self.symbols[sym].name), "'"));
+                return self.help(String.from("the next arm may still need it, lend it with & or clone it"));
+            }
+        }
+        if self.notes[guard].has_try {
+            return self.fail_expr(guard, String.from("the condition of an arm cannot leave with ? or return"));
+        }
+        return true;
+    }
+
+    // the arms are tried from the top. an enum or struct needs one for every value it can have, a match on numbers
+    // or text goes on after it when no arm fits
     func check_match(mut self, scope: int, s: int, value: int, start: int, count: int, current: int) -> bool {
         if !self.check_expr(scope, value, type.UNKNOWN) {
             return false;
         }
-        // through a & the arms only look, so nothing moves and owned parts are lent.
-        // shortcut: a &mut is refused, an arm could change the value its bindings look into
+        // through a & the arms only look, so nothing moves and owned parts are lent. text is only looked at too
+        // when it is kept somewhere. shortcut: through a &mut no arm can get an owned part, it could change the
+        // value its names look into
         vt = self.ty(value);
         is_ref = self.kind(vt) == type.Kind.Ref;
-        mut ref_mut = false;
-        mut by_ref = false;
         mut t = vt;
         if is_ref {
-            ref_mut = self.types.infos[self.at(vt)].mutable;
-            by_ref = !ref_mut && self.kind(self.elem(vt)) == type.Kind.Enum;
-            if by_ref {
-                t = self.elem(vt);
-            }
+            t = self.elem(vt);
         }
-        if self.kind(t) != type.Kind.Enum {
-            if is_ref && ref_mut {
-                return self.fail_expr(value, f1("cannot match through ", self.tname(vt), " yet, use a & reference"));
-            }
+        by_ref = is_ref || (t == type.STRING && !self.is_fresh(value));
+        k = self.kind(t);
+        if (self.types.is_compound(t) && k != type.Kind.Enum && k != type.Kind.Struct) || t == type.VOID {
             return self.fail_expr(value, f1("cannot match on ", self.tname(vt), ""));
         }
-        // the arms take the values out, so an owned enum is moved into the match
         self.stmt_flag[s] = by_ref;
         if !by_ref && (!self.take(scope, value) || !self.not_kept_ref(value)) {
             return false;
@@ -6999,46 +7529,72 @@ impl Sema {
         }
         moves = self.save_moves(scope);
         mut moved = self.no_moves(&moves);
-        variant_count = len(self.types.infos[self.at(t)].variant_names);
-        mut covered: Vec[bool] = Vec.new();
-        for i in 0..variant_count {
-            covered.push(false);
-        }
-
-        mut has_wildcard = false;
+        mut types: Vec[int] = Vec.new();
+        types.push(t);
+        mut rows: Vec[Vec[int]] = Vec.new();
+        mut any = false;
         for i in 0..count {
-            arm = start + i;
-            if has_wildcard {
-                return self.fail_stmt(self.tree.arms[arm].body, String.from("unreachable arm after '_'"));
-            }
-            has_wildcard = self.tree.arms[arm].is_wildcard;
+            arm = self.tree.arms[start + i];
             self.restore_moves(&moves);
-            lends = lent.sym >= 0 && self.arm_lends(arm, t);
+            arm_scope = self.new_scope(scope);
+            if !self.check_pat(arm_scope, arm.pat, t, by_ref, false) {
+                return false;
+            }
+            mut row: Vec[int] = Vec.new();
+            row.push(arm.pat);
+            if self.left_over(&rows, &row, &types).is_none() && !self.fail_covered(arm.pat, t, any) {
+                return false;
+            }
+            if arm.guard < 0 {
+                rows.push(row);
+                any = any || self.pat_case(arm.pat, t) == -1;
+            }
+            owned = self.pat_binds(arm.pat, t, true);
+            if by_ref && owned && is_ref && self.types.infos[self.at(vt)].mutable {
+                return self.fail_expr(value, f1("cannot match through ", self.tname(vt), " yet, use a & reference"));
+            }
+            lends = lent.sym >= 0 && owned;
             if lends {
                 self.body_loans.push(lent);
             }
-            ok = self.check_arm(scope, arm, t, by_ref, &mut covered, current);
+            ok = (arm.guard < 0 || self.check_guard(arm_scope, arm.guard)) && self.check_stmt(arm_scope, arm.body, current);
             if lends {
                 self.body_loans.pop();
             }
             if !ok {
                 return false;
             }
-            if !self.stmt_returns(self.tree.arms[arm].body) {
+            if !self.stmt_returns(arm.body) {
                 self.add_moves(&mut moved);
             }
         }
-        self.restore_moves(&moved);
 
-        if !has_wildcard {
-            for v in 0..variant_count {
-                if !covered[v] {
-                    self.fail_stmt(s, f1("match is missing variant '", self.types.infos[self.at(t)].variant_names[v], "'"));
-                    return self.help(f1("add an arm for ", self.types.infos[self.at(t)].variant_names[v],
-                                        ", or a _ arm for the rest"));
+        mut every: Vec[int] = Vec.new();
+        every.push(-1);
+        if let Some(found) = self.left_over(&rows, &every, &types) {
+            if self.case_count(t) >= 0 && t != type.BOOL {
+                if found[0] == "_" {
+                    self.fail_stmt(s, String.from("some values fit no arm of this match"));
+                    return self.help(String.from("add a _ arm for the rest"));
                 }
+                self.fail_stmt(s, f1("match is missing variant '", found[0], "'"));
+                return self.help(f1("add an arm for ", found[0], ", or a _ arm for the rest"));
             }
+            // nothing happens for the rest, written down as an arm so everyone after this sees a whole match
+            self.restore_moves(&moves);
+            self.add_moves(&mut moved);
+            at = self.tree.stmt_at[s];
+            none: Vec[int] = Vec.new();
+            rest = self.add_pat(ast.Pat.Any, at);
+            empty = self.add_stmt(ast.Stmt.Block(self.add_list(&none), 0), at, self.stmt_module[s]);
+            first = len(self.tree.arms);
+            for i in 0..count {
+                self.tree.arms.push(self.tree.arms[start + i]);
+            }
+            self.tree.arms.push(ast.Arm { pat: rest, guard: -1, body: empty });
+            self.tree.stmts[s] = ast.Stmt.Match(value, first, count + 1);
         }
+        self.restore_moves(&moved);
         return true;
     }
 

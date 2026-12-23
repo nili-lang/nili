@@ -49,12 +49,15 @@ tests/parse/assign_semicolon.nili:1:20: error: expected ';' after assignment
    |                    ^
 exit 1
 == tests/parse/binding.nili
-tests/parse/binding.nili:1:26: error: expected a name to bind
- 1 | func f() { match x { E.A(1) => {} } }
-   |                          ^
-exit 1
+func f()
+  block
+    match
+      ident x
+      E.A(1) =>
+        block
+exit 0
 == tests/parse/bindings_close.nili
-tests/parse/bindings_close.nili:1:28: error: expected ')' after bindings
+tests/parse/bindings_close.nili:1:28: error: expected ')' after the patterns
  1 | func f() { match x { E.A(a => {} } }
    |                            ^
 exit 1
@@ -148,9 +151,9 @@ tests/parse/extern_without_end.nili:2:1: error: expected ';' or '{' after extern
    | ^
 exit 1
 == tests/parse/fat_arrow.nili
-tests/parse/fat_arrow.nili:1:26: error: expected '=>' after pattern
+tests/parse/fat_arrow.nili:1:29: error: expected '=>' after pattern
  1 | func f() { match x { E.A {} } }
-   |                          ^
+   |                             ^
 exit 1
 == tests/parse/field_name.nili
 tests/parse/field_name.nili:1:18: error: expected field name after '.'
@@ -280,11 +283,9 @@ exit 1
 == tests/parse/pattern.nili
 func f()
   block
-    block
-      if
-        binary EQUAL_EQUAL
-          ident x
-          literal 1
+    match
+      ident x
+      1 =>
         block
 exit 0
 == tests/parse/pattern_module_variant.nili

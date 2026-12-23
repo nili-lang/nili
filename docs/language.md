@@ -85,7 +85,7 @@ repo with the same `list.txt`, set `NILI_PACKAGES` to its url.
 A raw NUL byte is not permitted in source, even in a comment. Use `\0` to write it in a literal.
 The parser limits recursive syntax to 256 active nesting frames; nested expressions, types and statements share
 that budget. An expression tree may also have at most 256 nodes on any path, including left-associative
-operator or postfix chains. Value `match` arms count towards the nesting budget as an `if`/`else` chain.
+operator or postfix chains.
 Exceeding either limit is a source error. A run of comments does not count as nesting.
 
 - **Comments.** `//` starts a comment that runs to the end of the line.
@@ -358,6 +358,11 @@ match c {
     '0'..='9' => { ... }             // a range, .. leaves out its end
     _ => stop(),                     // one thing needs no braces, a , ends it
 }
+match user {
+    User { name, at: P { x: 0, .. }, .. } => { ... }     // fields by name, .. leaves out the rest
+    User { mail: Some(m), .. } if m != "" => { ... }     // patterns go inside patterns, if adds a condition
+    other => { ... }                                     // a name takes the whole value
+}
 if let Some(at) = find(x) { ... } else { ... }      // one pattern, its names only in the first block
 while let Some(top) = stack.pop() { ... }           // until the value stops matching
 defer cleanup();                // runs when the block ends, however it ends
@@ -387,10 +392,15 @@ same way.
 
 - `break` and `continue` work in `while` and `for`.
 - The size of a step is worked out once, before the loop. When it is not more than 0 the program stops.
-- A `match` on an enum has to cover every variant, or end with `_`. A `match` on numbers, chars, bools or
-  text is tested from the top, like `if` and `else if`, and runs nothing when no arm fits. The value is read
-  once if it is made right there, like a call. Matching through `&` only looks at the value, and
-  owned parts are lent to the arm.
+- The arms of a `match` are tried from the top. On an enum or struct they have to cover every value, or end with
+  `_`. On numbers, chars, bools or text nothing runs when no arm fits. The value is worked out once.
+- Matching an enum or struct takes it apart: each name owns its part, and what got no name is freed. Matching
+  through `&` only looks, and owned parts are lent to the arm. Text that is kept in a variable is only looked at too.
+- A pattern looks into a `Box` by itself: `Expr.Neg(Num(n))`. Owned values can't be moved out of a box this way, match
+  on a reference and `clone()` them.
+- Every side of a `|` gives the same names with the same types. A condition after `if` can't move anything or use `?`,
+  and an arm with one doesn't count as covering its pattern.
+- A lowercase name in a pattern is always a new name. To compare with a variable write `n if n == limit`.
 - A `defer` can't return, break, move a value or use `?`.
 
 `undo { ... }` takes back what its block changed when the block fails, so nothing is left half done:

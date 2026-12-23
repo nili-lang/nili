@@ -1,4 +1,4 @@
-tests/errors/match_mixed.nili:7:9: error: a match takes either values or enum variants, not both
+tests/errors/match_mixed.nili:7:9: error: expected a E pattern, found a value
  7 |         1 => {}
    |         ^
 exit 1

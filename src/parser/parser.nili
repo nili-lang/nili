@@ -969,40 +969,96 @@ impl Parser {
         return Ok(self.add_stmt(ast.Stmt.Enum(false, name, tp, tp_count, first, count), start));
     }
 
-    // `_` or Enum.Variant with optional (name, ...) bindings, the body is filled in later
-    func pattern(mut self) -> Result[ast.Arm, Fail] {
-        first = self.expect(token.Kind.Identifier, "expected pattern")?;
-        mut arm = ast.Arm {
-            is_wildcard: false, module: -1, enum_name: -1, variant: first, bindings: 0, binding_count: 0, body: -1,
-        };
-        if self.tree.toks[first].text == "_" {
-            arm.is_wildcard = true;
-            return Ok(arm);
-        }
+    func add_pat(mut self, p: ast.Pat, at: int) -> int {
+        self.tree.pats.push(p);
+        self.tree.pat_at.push(at);
+        return len(self.tree.pats) - 1;
+    }
 
-        if self.eat(token.Kind.Dot) {
-            arm.enum_name = first;
-            arm.variant = self.expect(token.Kind.Identifier, "expected variant name")?;
+    // one or more patterns with | between them
+    func pattern(mut self) -> Result[int, Fail] {
+        self.enter()?;
+        defer self.depth -= 1;
+        at = self.pos;
+        first = self.one_pattern()?;
+        if !self.check(token.Kind.Pipe) {
+            return Ok(first);
         }
-        // module.Enum.Variant
-        if arm.enum_name >= 0 && self.eat(token.Kind.Dot) {
-            arm.module = arm.enum_name;
-            arm.enum_name = arm.variant;
-            arm.variant = self.expect(token.Kind.Identifier, "expected variant name")?;
+        mut alts: Vec[int] = Vec.new();
+        alts.push(first);
+        while self.eat(token.Kind.Pipe) {
+            alts.push(self.one_pattern()?);
         }
+        count = len(alts);
+        return Ok(self.add_pat(ast.Pat.Or(self.list(alts), count), at));
+    }
 
+    // _, name, 1, 'a'..='z', module.Enum.Variant(pattern, ...) or module.Struct { field: pattern, ... }
+    func one_pattern(mut self) -> Result[int, Fail] {
+        at = self.pos;
+        if self.is_value_pattern() {
+            low = self.pattern_value()?;
+            mut high = -1;
+            inclusive = self.check(token.Kind.DotDotEqual);
+            if self.eat(token.Kind.DotDotEqual) || self.eat(token.Kind.DotDot) {
+                high = self.pattern_value()?;
+            }
+            return Ok(self.add_pat(ast.Pat.Value(low, high, inclusive), at));
+        }
+        mut name = self.expect(token.Kind.Identifier, "expected pattern")?;
+        if self.tree.toks[name].text == "_" {
+            return Ok(self.add_pat(ast.Pat.Any, at));
+        }
+        mut enum_name = -1;
+        mut module = -1;
+        while module < 0 && self.eat(token.Kind.Dot) {
+            module = enum_name;
+            enum_name = name;
+            name = self.expect(token.Kind.Identifier, "expected variant name")?;
+        }
+        if self.check(token.Kind.LeftBrace) && module < 0 {
+            return self.struct_pattern(enum_name, name);
+        }
         if !self.eat(token.Kind.LeftParen) {
-            return Ok(arm);
+            if enum_name < 0 {
+                return Ok(self.add_pat(ast.Pat.Name(name), at));
+            }
+            return Ok(self.add_pat(ast.Pat.Variant(module, enum_name, name, 0, 0), at));
         }
-        mut names: Vec[int] = Vec.new();
-        names.push(self.expect(token.Kind.Identifier, "expected a name to bind")?);
+        mut inside: Vec[int] = Vec.new();
+        inside.push(self.pattern()?);
         while self.eat(token.Kind.Comma) {
-            names.push(self.expect(token.Kind.Identifier, "expected a name to bind")?);
+            inside.push(self.pattern()?);
         }
-        self.expect(token.Kind.RightParen, "expected ')' after bindings")?;
-        arm.binding_count = len(names);
-        arm.bindings = self.list(names);
-        return Ok(arm);
+        self.expect(token.Kind.RightParen, "expected ')' after the patterns")?;
+        count = len(inside);
+        return Ok(self.add_pat(ast.Pat.Variant(module, enum_name, name, self.list(inside), count), at));
+    }
+
+    // P { x, y: 0, .. }, x alone names the field and .. leaves out the rest
+    func struct_pattern(mut self, module: int, name: int) -> Result[int, Fail] {
+        self.advance();
+        mut fields: Vec[int] = Vec.new();
+        mut rest = false;
+        while !self.check(token.Kind.RightBrace) && !rest {
+            if self.eat(token.Kind.DotDot) {
+                rest = true;
+                break;
+            }
+            field = self.expect(token.Kind.Identifier, "expected field name")?;
+            fields.push(field);
+            if self.eat(token.Kind.Colon) {
+                fields.push(self.pattern()?);
+            } else {
+                fields.push(self.add_pat(ast.Pat.Name(field), field));
+            }
+            if !self.eat(token.Kind.Comma) {
+                break;
+            }
+        }
+        self.expect(token.Kind.RightBrace, "expected '}' after the fields of a pattern")?;
+        count = len(fields) / 2;
+        return Ok(self.add_pat(ast.Pat.Struct(module, name, self.list(fields), count, rest), name));
     }
 
     // if or match where a value goes
@@ -1111,188 +1167,28 @@ impl Parser {
         return self.add_expr(ast.Expr.Literal(at), at);
     }
 
-    // what reading again gives the same value: no calls, no ?, nothing that makes something new
-    func is_plain(&self, e: int) -> bool {
-        match self.tree.exprs[e] {
-            ast.Expr.Literal(t) => {
-                return true;
-            }
-            ast.Expr.Ident(t) => {
-                return true;
-            }
-            ast.Expr.Field(b, n) => {
-                return self.is_plain(b);
-            }
-            ast.Expr.Index(b, i) => {
-                return self.is_plain(b) && self.is_plain(i);
-            }
-            ast.Expr.Deref(o) => {
-                return self.is_plain(o);
-            }
-            ast.Expr.Unary(op, o) => {
-                return op != token.Kind.Question && self.is_plain(o);
-            }
-            ast.Expr.Binary(op, l, r) => {
-                return self.is_plain(l) && self.is_plain(r);
-            }
-            _ => {
-                return false;
-            }
-        }
-    }
-
-    // match value { pattern => { ... } ... }. patterns are enum variants, or values and ranges of them like
-    // 1, 'a', "text", -3..=7, and | puts several in one arm
+    // match value { pattern if condition => { ... } ... }
     func match_stmt(mut self, start: int, gives: bool) -> Result[int, Fail] {
-        entry_depth = self.depth;
-        defer self.depth = entry_depth;
-        value_at = self.pos;
         value = self.header()?;
-        value_end = self.pos;
         self.expect(token.Kind.LeftBrace, "expected '{' after match value")?;
         mut arms: Vec[ast.Arm] = Vec.new();
-        // value arms: each alternative is a low and a high, -1 for a single value, and whether .. takes its end
-        mut lows: Vec[int] = Vec.new();
-        mut highs: Vec[int] = Vec.new();
-        mut inclusive: Vec[bool] = Vec.new();
-        mut alt_count: Vec[int] = Vec.new();
-        mut bodies: Vec[int] = Vec.new();
-        mut wildcard_body = -1;
-        mut variant_at = -1;
-        mut value_pattern_at = -1;
         while !self.check(token.Kind.RightBrace) {
-            arm_at = self.pos;
-            if wildcard_body >= 0 {
-                return Err(Fail { at: arm_at, message: "unreachable arm after '_'" });
-            }
-            mut alts: Vec[ast.Arm] = Vec.new();
-            mut values = 0;
-            if self.is_value_pattern() {
-                // Each value arm becomes an if whose else contains every later arm.
-                self.enter()?;
-                value_pattern_at = arm_at;
-                while true {
-                    lows.push(self.pattern_value()?);
-                    mut high = -1;
-                    mut takes_end = false;
-                    if self.eat(token.Kind.DotDotEqual) {
-                        high = self.pattern_value()?;
-                        takes_end = true;
-                    } else if self.eat(token.Kind.DotDot) {
-                        high = self.pattern_value()?;
-                    }
-                    highs.push(high);
-                    inclusive.push(takes_end);
-                    values += 1;
-                    if !self.eat(token.Kind.Pipe) {
-                        break;
-                    }
-                }
-            } else {
-                alts.push(self.pattern()?);
-                while self.eat(token.Kind.Pipe) {
-                    alts.push(self.pattern()?);
-                }
-                if !alts[0].is_wildcard || len(alts) > 1 {
-                    variant_at = arm_at;
-                }
+            pat = self.pattern()?;
+            mut guard = -1;
+            if self.eat(token.Kind.KwIf) {
+                guard = self.header()?;
             }
             self.expect(token.Kind.FatArrow, "expected '=>' after pattern")?;
-            body = self.arm_body(gives)?;
-            if values > 0 {
-                alt_count.push(values);
-                bodies.push(body);
-            } else if len(alts) == 1 && alts[0].is_wildcard {
-                wildcard_body = body;
-            }
-            // each variant of a | gets the same body
-            for alt in alts {
-                mut arm = alt;
-                arm.body = body;
-                arms.push(arm);
-            }
+            arms.push(ast.Arm { pat: pat, guard: guard, body: self.arm_body(gives)? });
             self.eat(token.Kind.Comma);
         }
         self.expect(token.Kind.RightBrace, "expected '}' after match arms")?;
-        if variant_at >= 0 && value_pattern_at >= 0 {
-            return Err(Fail { at: value_pattern_at, message: "a match takes either values or enum variants, not both" });
-        }
-        if value_pattern_at >= 0 {
-            return self.value_match(start, value, value_at, value_end, &lows, &highs, &inclusive, &alt_count,
-                                    &bodies, wildcard_body);
-        }
-
         first = len(self.tree.arms);
         count = len(arms);
         for arm in arms {
             self.tree.arms.push(arm);
         }
         return Ok(self.add_stmt(ast.Stmt.Match(value, first, count), start));
-    }
-
-    // a match on values is an if else chain on the value. a plain place is read again for each test, anything
-    // else goes into a hidden variable first so it runs once
-    func value_match(mut self, start: int, value: int, value_at: int, value_end: int, lows: &Vec[int],
-                     highs: &Vec[int], inclusive: &Vec[bool], alt_count: &Vec[int], bodies: &Vec[int],
-                     wildcard_body: int) -> Result[int, Fail] {
-        plain = self.is_plain(value);
-        mut stmts: Vec[int] = Vec.new();
-        mut hidden = -1;
-        if !plain {
-            mut text = String.from("match.");
-            text.push(to_string(len(self.tree.stmts)));
-            hidden = self.extra_token(token.Kind.Identifier, text, self.tree.toks[value_at].line,
-                                      self.tree.toks[value_at].column);
-            stmts.push(self.add_stmt(ast.Stmt.Var(false, false, hidden, -1, value, -1), value_at));
-        }
-        mut chain = wildcard_body;
-        mut alt = len(lows);
-        mut arm = len(bodies);
-        while arm > 0 {
-            arm -= 1;
-            mut test = -1;
-            for k in 0..alt_count[arm] {
-                alt -= 1;
-                low = lows[alt];
-                at = self.tree.expr_at[low];
-                mut one = -1;
-                if highs[alt] < 0 {
-                    one = self.add_expr(ast.Expr.Binary(token.Kind.EqualEqual, self.subject(plain, hidden, value_at, value_end)?, low), at)?;
-                } else {
-                    mut upper = token.Kind.Less;
-                    if inclusive[alt] {
-                        upper = token.Kind.LessEqual;
-                    }
-                    above = self.add_expr(ast.Expr.Binary(token.Kind.GreaterEqual, self.subject(plain, hidden, value_at, value_end)?, low), at)?;
-                    below = self.add_expr(ast.Expr.Binary(upper, self.subject(plain, hidden, value_at, value_end)?, highs[alt]), at)?;
-                    one = self.add_expr(ast.Expr.Binary(token.Kind.AndAnd, above, below), at)?;
-                }
-                if test < 0 {
-                    test = one;
-                } else {
-                    test = self.add_expr(ast.Expr.Binary(token.Kind.PipePipe, one, test), at)?;
-                }
-            }
-            chain = self.add_stmt(ast.Stmt.If(test, bodies[arm], chain), self.tree.expr_at[test]);
-        }
-        stmts.push(chain);
-        count = len(stmts);
-        return Ok(self.add_stmt(ast.Stmt.Block(self.list(stmts), count), start));
-    }
-
-    // the value a test looks at: the hidden variable, or the plain place parsed once more
-    func subject(mut self, plain: bool, hidden: int, value_at: int, value_end: int) -> Result[int, Fail] {
-        if !plain {
-            return self.add_expr(ast.Expr.Ident(hidden), hidden);
-        }
-        saved = self.pos;
-        self.pos = value_at;
-        e = self.header()?;
-        self.pos = saved;
-        if e < 0 || value_end < 0 {
-            return Err(self.fail("expected match value"));
-        }
-        return Ok(e);
     }
 
     // impl Name { func ... }
@@ -1336,11 +1232,11 @@ impl Parser {
     // if let PATTERN = value { a } else { b } is match value { PATTERN => { a } _ => { b } }
     func if_let(mut self, start: int, gives: bool) -> Result[int, Fail] {
         self.advance();
-        mut arm = self.pattern()?;
+        pat = self.pattern()?;
         self.expect(token.Kind.Equal, "expected '=' after the pattern")?;
         value = self.header()?;
         self.expect(token.Kind.LeftBrace, "expected '{' after if let")?;
-        arm.body = self.side(gives)?;
+        body = self.side(gives)?;
         mut other: Vec[int] = Vec.new();
         if self.eat(token.Kind.KwElse) {
             if self.eat(token.Kind.KwIf) {
@@ -1350,15 +1246,14 @@ impl Parser {
                 other.push(self.side(gives)?);
             }
         }
-        return Ok(self.let_match(value, arm, self.block_of(other), start));
+        return Ok(self.let_match(value, pat, body, self.block_of(other), start));
     }
 
-    func let_match(mut self, value: int, arm: ast.Arm, other: int, start: int) -> int {
+    func let_match(mut self, value: int, pat: int, body: int, other: int, start: int) -> int {
         first = len(self.tree.arms);
-        self.tree.arms.push(arm);
-        self.tree.arms.push(ast.Arm {
-            is_wildcard: true, module: -1, enum_name: -1, variant: -1, bindings: 0, binding_count: 0, body: other,
-        });
+        rest = self.add_pat(ast.Pat.Any, start);
+        self.tree.arms.push(ast.Arm { pat: pat, guard: -1, body: body });
+        self.tree.arms.push(ast.Arm { pat: rest, guard: -1, body: other });
         return self.add_stmt(ast.Stmt.Match(value, first, 2), start);
     }
 
@@ -1387,14 +1282,14 @@ impl Parser {
         // while let PATTERN = value { body } runs body while value matches, a new value each time round
         if self.is_let() {
             self.advance();
-            mut arm = self.pattern()?;
+            pat = self.pattern()?;
             self.expect(token.Kind.Equal, "expected '=' after the pattern")?;
             value = self.header()?;
             self.expect(token.Kind.LeftBrace, "expected '{' after while let")?;
-            arm.body = self.block()?;
+            inside = self.block()?;
             mut stop: Vec[int] = Vec.new();
             stop.push(self.add_stmt(ast.Stmt.Break, start));
-            matched = self.let_match(value, arm, self.block_of(stop), start);
+            matched = self.let_match(value, pat, inside, self.block_of(stop), start);
             yes = self.extra_token(token.Kind.KwTrue, String.from("true"), self.tree.toks[start].line,
                                    self.tree.toks[start].column);
             always = self.add_expr(ast.Expr.Literal(yes), yes)?;

@@ -1,0 +1,12 @@
+struct P { x: int, name: String }
+enum T { Leaf(String), Node(Box[T]) }
+func a(n: Option[int]) { match n { Some(n) => {} m => {} None => {} } }
+func b(t: T) { match t { T.Node(Leaf(s)) => print(s), _ => {} } }
+func c(n: Option[int]) -> Option[int] { match n { Some(x) if x > n? => {} _ => {} } return None; }
+func d(p: P) { match p { Some(x) => {} } }
+func e(p: P) { match p { P { x, x: y, .. } => {} } }
+func f(v: Vec[int]) { match v { x => {} } }
+func g() { mut s = String.from("a"); match s { t => { s = String.from("b"); print(t); } } }
+func h(x: Option[int]) { match x { some => {} } match x { Som(n) => {} _ => {} } }
+func i(n: int) { match n { 1..=5 => {} 3 => {} _ => {} } }
+func main() {}

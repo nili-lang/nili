@@ -94,8 +94,10 @@ done
 cp tests/fmt/messy.nili "$tmp/messy.nili"
 "$nili" fmt --check "$tmp/messy.nili" 2>/dev/null && { echo "FAIL fmt --check passed a messy file"; failed=1; }
 "$nili" fmt "$tmp/messy.nili" && cmp -s "$tmp/messy.nili" tests/fmt/messy.want || { echo "FAIL fmt output"; diff tests/fmt/messy.want "$tmp/messy.nili"; failed=1; }
-cp tests/fmt/step.nili "$tmp/step.nili"
-"$nili" fmt "$tmp/step.nili" && cmp -s "$tmp/step.nili" tests/fmt/step.want || { echo "FAIL fmt of a step"; failed=1; }
+for f in step patterns; do
+    cp tests/fmt/$f.nili "$tmp/$f.nili"
+    "$nili" fmt "$tmp/$f.nili" && cmp -s "$tmp/$f.nili" tests/fmt/$f.want || { echo "FAIL fmt of $f"; failed=1; }
+done
 "$nili" fmt --check "$tmp/messy.nili" tests/fmt/messy.want || { echo "FAIL fmt is not stable"; failed=1; }
 
 # nili lsp answers an editor. shortcut: not on windows, where stdout turns \n into \r\n and breaks the header

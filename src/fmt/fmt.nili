@@ -133,8 +133,9 @@ func spaced(before: token.Kind, a: token.Kind, b: token.Kind) -> bool {
     if b == token.Kind.DotDot || b == token.Kind.DotDotEqual {
         return !ends_value(a);
     }
+    // but P { x, .. } does
     if a == token.Kind.DotDot || a == token.Kind.DotDotEqual {
-        return false;
+        return b == token.Kind.RightBrace;
     }
     if is_unary(before, a) {
         return false;

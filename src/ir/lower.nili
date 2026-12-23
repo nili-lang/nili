@@ -25,6 +25,20 @@ struct Binding {
 }
 
 // an owned value made for an expression whose later part may return with ?, kept where that return drops it
+// a part of a matched value: the slot it starts from, the type there, and the fields on the way, -1 for into a box
+struct Part {
+    slot: ir.SlotRef,
+    ty: int,
+    by_ref: bool,
+    steps: Vec[int],
+}
+
+// which side of the | pattern pat it was
+struct Side {
+    pat: int,
+    slot: ir.SlotRef,
+}
+
 struct Held {
     slot: ir.SlotRef,
     flag: ir.SlotRef,
@@ -639,8 +653,12 @@ impl Lowerer {
     }
 
     // the newest binding now holds an owned value, globals are never dropped so they get no flag
-    func own(mut self, t: int) {
-        last = len(self.bindings) - 1;
+    func own(mut self) {
+        self.own_binding(len(self.bindings) - 1);
+    }
+
+    func own_binding(mut self, last: int) {
+        t = self.slot_type(self.bindings[last].slot);
         if !self.owned(t) || self.bindings[last].slot.is_global {
             return;
         }
@@ -3416,7 +3434,7 @@ impl Lowerer {
             }
         }
         self.store(slot, v);
-        self.own(t);
+        self.own();
     }
 
     // the value runs first, then the target is read for compound ops
@@ -3687,38 +3705,6 @@ impl Lowerer {
         self.drop_at(step);
     }
 
-    // the address of a field of the matched value, which is in slot or, by_ref, behind the reference in slot
-    func match_field(mut self, slot: ir.SlotRef, t: int, by_ref: bool, field: int, address: int) -> ir.Operand {
-        mut base = ir.none();
-        if by_ref {
-            base = self.load(slot, t);
-        } else {
-            base = self.emit_addr(slot, t);
-        }
-        dst = self.temp(address);
-        self.op2(ir.Op.Field, dst, base, ir.int_operand(type.INT, uint(field)));
-        return dst;
-    }
-
-    // a binding through a reference: a copy of a plain value, the inside of a box, or the address of anything else owned
-    func lent_field(mut self, slot: ir.SlotRef, t: int, field: int, field_type: int) -> ir.Operand {
-        is_box = self.kind(field_type) == type.Kind.Box;
-        if self.owned(field_type) && !is_box {
-            r = self.s.types.ref(field_type, false);
-            return self.match_field(slot, t, true, field, r);
-        }
-        mut read_type = field_type;
-        if is_box {
-            read_type = self.s.types.ref(self.s.types.elem(field_type), false);
-        }
-        p = self.ptr(field_type);
-        mut read = ir.instr(ir.Op.Read);
-        read.a = self.match_field(slot, t, true, field, p);
-        read.dst = self.temp(read_type);
-        self.emit(read);
-        return read.dst;
-    }
-
     // moving a field out takes the whole variable: its other owned fields go now and the variable is not dropped later
     // the field goes and an empty value is left in its place, which the variable drops as nothing.
     // sema keeps the field from being used until it gets a new value
@@ -3780,91 +3766,313 @@ impl Lowerer {
         return self.read_field(slot, t, 1 + self.s.types.infos[a].variant_starts[good], self.s.types.infos[a].elem);
     }
 
-    // the value is copied into a hidden slot once, then a chain of tag tests picks the arm.
-    // the last arm needs no test because sema made sure the match covers everything.
-    // by_ref keeps the reference instead and the arms look through it
+    // ---- match. the value goes into a hidden slot once, by_ref only its address. the arms are tried from the top,
+    // each tests its pattern part by part and goes on to the next arm when one does not fit
+
+    // the address of the part of the value that steps lead to
+    func part_at(mut self, at: &Part) -> ir.Operand {
+        mut base = ir.none();
+        mut t = at.ty;
+        if at.by_ref {
+            base = self.load(at.slot, self.slot_type(at.slot));
+        } else {
+            base = self.emit_addr(at.slot, t);
+        }
+        for step in at.steps {
+            if step < 0 {
+                t = self.s.types.elem(t);
+                mut read = ir.instr(ir.Op.Read);
+                read.a = base;
+                read.dst = self.temp(self.s.types.ref(t, false));
+                self.emit(read);
+                base = read.dst;
+                continue;
+            }
+            mut field = step;
+            if self.kind(t) == type.Kind.Enum {
+                field -= 1;
+            }
+            t = self.s.types.infos[self.at(t)].field_types[field];
+            next = self.temp(self.ptr(t));
+            self.op2(ir.Op.Field, next, base, ir.int_operand(type.INT, uint(step)));
+            base = next;
+        }
+        return base;
+    }
+
+    func read_part(mut self, at: &Part, t: int) -> ir.Operand {
+        mut read = ir.instr(ir.Op.Read);
+        read.a = self.part_at(at);
+        read.dst = self.temp(t);
+        self.emit(read);
+        return read.dst;
+    }
+
+    // part i of variant v, or of a struct when v is -1
+    func inside(&self, at: &Part, t: int, v: int, i: int) -> Part {
+        mut steps = at.steps.clone();
+        if v < 0 {
+            steps.push(i);
+        } else {
+            steps.push(1 + self.s.types.infos[self.at(t)].variant_starts[v] + i);
+        }
+        return Part { slot: at.slot, ty: at.ty, by_ref: at.by_ref, steps: steps };
+    }
+
+    func same_part(&self, at: &Part) -> Part {
+        return Part { slot: at.slot, ty: at.ty, by_ref: at.by_ref, steps: at.steps.clone() };
+    }
+
+    // at itself, or what is in the box there when the pattern looks into it
+    func unboxed(&self, at: &Part, p: int, whole: int) -> Part {
+        mut to = self.same_part(at);
+        if self.s.pat_type(p, whole) != whole {
+            to.steps.push(-1);
+        }
+        return to;
+    }
+
+    // goes on when test holds and to fail when not
+    func need(mut self, test: ir.Operand, fail: int) {
+        next = self.new_block();
+        self.br(test, next, fail);
+        self.block = next;
+    }
+
+    func compare_part(mut self, op: ir.Op, at: &Part, t: int, value: int, fail: int) {
+        test = self.temp(type.BOOL);
+        self.op2(op, test, self.read_part(at, t), self.lower_expr(value));
+        self.need(test, fail);
+    }
+
+    // which side of a | fits is kept when the sides bind names, sides has a slot for each such |
+    func test_pat(mut self, p: int, whole: int, at: &Part, fail: int, sides: &mut Vec[Side]) {
+        t = self.s.pat_type(p, whole);
+        part = self.unboxed(at, p, whole);
+        v = self.s.pat_variant(p, t);
+        if v >= 0 && self.s.case_count(t) > 1 {
+            mut tag = self.same_part(&part);
+            mut read = ir.instr(ir.Op.Read);
+            address = self.temp(self.ptr(type.INT));
+            self.op2(ir.Op.Field, address, self.part_at(&tag), ir.int_operand(type.INT, 0));
+            read.a = address;
+            read.dst = self.temp(type.INT);
+            self.emit(read);
+            test = self.temp(type.BOOL);
+            self.op2(ir.Op.Eq, test, read.dst, ir.int_operand(type.INT, uint(v)));
+            self.need(test, fail);
+        }
+        match self.s.tree.pats[p] {
+            ast.Pat.Value(low, high, inclusive) => {
+                if high < 0 {
+                    self.compare_part(ir.Op.Eq, &part, t, low, fail);
+                } else {
+                    self.compare_part(ir.Op.Ge, &part, t, low, fail);
+                    self.compare_part(if inclusive { ir.Op.Le } else { ir.Op.Lt }, &part, t, high, fail);
+                }
+            }
+            ast.Pat.Variant(module, enum_name, variant, start, count) => {
+                for i in 0..count {
+                    self.test_pat(self.list(start + i), self.s.part_type(t, v, i), &self.inside(&part, t, v, i), fail, sides);
+                }
+            }
+            ast.Pat.Struct(module, name, start, count, rest) => {
+                for i in 0..self.s.types.field_count(t) {
+                    inner = self.s.pat_part(p, t, i);
+                    if inner >= 0 {
+                        self.test_pat(inner, self.s.part_type(t, -1, i), &self.inside(&part, t, -1, i), fail, sides);
+                    }
+                }
+            }
+            ast.Pat.Or(start, count) => {
+                mut slot = ir.SlotRef { is_global: false, index: -1 };
+                if self.keeps_side(p, whole, at) {
+                    slot = self.hidden_slot(type.INT);
+                    sides.push(Side { pat: p, slot: slot });
+                }
+                done = self.new_block();
+                for i in 0..count {
+                    mut next = fail;
+                    if i < count - 1 {
+                        next = self.new_block();
+                    }
+                    self.test_pat(self.list(start + i), t, &part, next, sides);
+                    if slot.index >= 0 {
+                        self.store(slot, ir.int_operand(type.INT, uint(i)));
+                    }
+                    self.jmp(done);
+                    self.block = next;
+                }
+                self.block = done;
+            }
+            _ => {}
+        }
+    }
+
+    // whether it matters later which side of a | it was
+    func keeps_side(&self, p: int, t: int, at: &Part) -> bool {
+        return self.s.pat_binds(p, t, false) || (!at.by_ref && self.owned(t));
+    }
+
+    // whether p has a | whose side matters, so it is tested even when it is known to fit
+    func has_side(&self, p: int, whole: int, at: &Part) -> bool {
+        if p < 0 {
+            return false;
+        }
+        t = self.s.pat_type(p, whole);
+        match self.s.tree.pats[p] {
+            ast.Pat.Or(start, count) => {
+                return self.keeps_side(p, whole, at);
+            }
+            ast.Pat.Variant(module, enum_name, variant, start, count) => {
+                v = self.s.pat_variant(p, t);
+                for i in 0..count {
+                    if self.has_side(self.list(start + i), self.s.part_type(t, v, i), at) {
+                        return true;
+                    }
+                }
+            }
+            ast.Pat.Struct(module, name, start, count, rest) => {
+                for i in 0..self.s.types.field_count(t) {
+                    if self.has_side(self.s.pat_part(p, t, i), self.s.part_type(t, -1, i), at) {
+                        return true;
+                    }
+                }
+            }
+            _ => {}
+        }
+        return false;
+    }
+
+    // each name of the pattern gets its part, or with drops what no name took is let go
+    func take_parts(mut self, p: int, whole: int, at: &Part, mark: int, drops: bool, sides: &Vec[Side]) {
+        if p < 0 {
+            if drops && self.owned(whole) {
+                self.drop_at(self.part_at(at));
+            }
+            return;
+        }
+        t = self.s.pat_type(p, whole);
+        part = self.unboxed(at, p, whole);
+        v = self.s.pat_variant(p, t);
+        if t != whole && drops {
+            // names cannot take owned things out of a box, so all of it goes
+            if self.owned(whole) {
+                self.drop_at(self.part_at(at));
+            }
+            return;
+        }
+        match self.s.tree.pats[p] {
+            ast.Pat.Name(name) => {
+                if v < 0 && !drops {
+                    self.bind_part(name, t, &part, mark);
+                }
+            }
+            ast.Pat.Variant(module, enum_name, variant, start, count) => {
+                for i in 0..count {
+                    self.take_parts(self.list(start + i), self.s.part_type(t, v, i), &self.inside(&part, t, v, i), mark, drops, sides);
+                }
+            }
+            ast.Pat.Struct(module, name, start, count, rest) => {
+                for i in 0..self.s.types.field_count(t) {
+                    self.take_parts(self.s.pat_part(p, t, i), self.s.part_type(t, -1, i), &self.inside(&part, t, -1, i), mark, drops, sides);
+                }
+            }
+            ast.Pat.Or(start, count) => {
+                for side in sides {
+                    if side.pat != p {
+                        continue;
+                    }
+                    done = self.new_block();
+                    for i in 0..count {
+                        next = self.new_block();
+                        test = self.temp(type.BOOL);
+                        self.op2(ir.Op.Eq, test, self.load(side.slot, type.INT), ir.int_operand(type.INT, uint(i)));
+                        self.need(test, next);
+                        self.take_parts(self.list(start + i), t, &part, mark, drops, sides);
+                        self.jmp(done);
+                        self.block = next;
+                    }
+                    self.emit(ir.instr(ir.Op.Unreachable));
+                    self.block = done;
+                }
+            }
+            _ => {
+                if drops && self.owned(t) {
+                    self.drop_at(self.part_at(&part));
+                }
+            }
+        }
+    }
+
+    // a name through a reference gets a copy of a plain value, the inside of a box, or the address of anything else
+    // owned. it owns nothing, so it is never dropped
+    func bind_part(mut self, name: int, t: int, at: &Part, mark: int) {
+        mut value = ir.none();
+        if at.by_ref && self.owned(t) {
+            lent = self.s.lent_type(t);
+            if self.kind(t) == type.Kind.Box {
+                value = self.read_part(at, lent);
+            } else {
+                value = self.part_at(at);
+                value.ty = lent;
+            }
+        } else {
+            value = self.read_part(at, t);
+        }
+        // the sides of a | share their names
+        for i in mark..len(self.bindings) {
+            if self.bindings[i].name >= 0 && self.s.same(self.bindings[i].name, name) {
+                self.store(self.bindings[i].slot, value);
+                return;
+            }
+        }
+        slot = self.declare_slot(name, value.ty);
+        self.store(slot, value);
+    }
+
     func lower_match(mut self, s: int, value: int, start: int, count: int) {
         by_ref = self.s.stmt_flag[s];
-        vt = self.ty(value);
-        mut et = vt;
-        if by_ref {
-            et = self.s.types.elem(vt);
+        mut t = self.ty(value);
+        is_ref = self.kind(t) == type.Kind.Ref;
+        if is_ref {
+            t = self.s.types.elem(t);
         }
-        a = self.at(et);
-        v = self.lower_expr(value);
-        slot = self.hidden_slot(vt);
-        self.store(slot, v);
+        mut got = ir.none();
+        if by_ref && !is_ref {
+            got = self.lower_address(value);
+        } else {
+            got = self.lower_expr(value);
+        }
+        at = Part { slot: self.hidden_slot(got.ty), ty: t, by_ref: by_ref, steps: Vec.new() };
+        self.store(at.slot, got);
         end_block = self.new_block();
 
         // an enum without variants has no values, so nothing can reach here
         if count == 0 {
             self.emit(ir.instr(ir.Op.Unreachable));
-            self.block = end_block;
-            return;
         }
-
-        mut arm_blocks: Vec[int] = Vec.new();
-        for i in 0..count {
-            arm_blocks.push(self.new_block());
-        }
-        for i in 0..count {
-            arm = self.s.tree.arms[start + i];
-            if arm.is_wildcard || i == count - 1 {
-                self.jmp(arm_blocks[i]);
-                break;
-            }
-            variant = self.variant_index(et, arm.variant);
-            int_ptr = self.ptr(type.INT);
-            mut read_tag = ir.instr(ir.Op.Read);
-            read_tag.a = self.match_field(slot, vt, by_ref, 0, int_ptr);
-            read_tag.dst = self.temp(type.INT);
-            self.emit(read_tag);
-            next_block = self.new_block();
-            test = self.temp(type.BOOL);
-            self.op2(ir.Op.Eq, test, read_tag.dst, ir.int_operand(type.INT, uint(variant)));
-            self.br(test, arm_blocks[i], next_block);
-            self.block = next_block;
-        }
-
         for i in 0..count {
             arm = self.s.tree.arms[start + i];
             mark = len(self.bindings);
-            self.block = arm_blocks[i];
+            mut sides: Vec[Side] = Vec.new();
+            next = self.new_block();
+            // sema made sure some arm fits, so the last one needs no test
+            if i < count - 1 || self.has_side(arm.pat, t, &at) {
+                self.test_pat(arm.pat, t, &at, next, &mut sides);
+            }
             self.scope_depth += 1;
-
-            // the matched value was moved in, so bindings take its parts and the rest is dropped here
-            if !by_ref && arm.is_wildcard && self.owned(vt) {
-                whole = self.emit_addr(slot, vt);
-                self.drop_at(whole);
+            self.take_parts(arm.pat, t, &at, mark, false, &sides);
+            if arm.guard >= 0 {
+                self.need(self.lower_condition(arm.guard), next);
             }
-
-            mut first = 0;
-            if !arm.is_wildcard {
-                first = self.s.types.infos[a].variant_starts[self.variant_index(et, arm.variant)];
-            }
-            for b in 0..arm.binding_count {
-                name = self.list(arm.bindings + b);
-                ft = self.s.types.infos[a].field_types[first + b];
-                field = 1 + first + b;
-                if self.named(name, "_") {
-                    if !by_ref && self.owned(ft) {
-                        self.drop_field(slot, vt, field, ft);
-                    }
-                    continue;
+            // the matched value was moved in, so the names own their parts and the rest is dropped here
+            if !by_ref && self.owned(t) {
+                for b in mark..len(self.bindings) {
+                    self.own_binding(b);
                 }
-                // a lent binding owns nothing, so it is never dropped
-                if by_ref {
-                    lent = self.lent_field(slot, vt, field, ft);
-                    bound = self.declare_slot(name, lent.ty);
-                    self.store(bound, lent);
-                    continue;
-                }
-                part = self.read_field(slot, vt, field, ft);
-                bound = self.declare_slot(name, ft);
-                self.store(bound, part);
-                self.own(ft);
+                self.take_parts(arm.pat, t, &at, mark, true, &sides);
             }
-
             self.lower_stmt(arm.body);
             if !self.terminated() {
                 self.drop_from(mark);
@@ -3874,6 +4082,10 @@ impl Lowerer {
             if !self.terminated() {
                 self.jmp(end_block);
             }
+            self.block = next;
+        }
+        if count > 0 {
+            self.emit(ir.instr(ir.Op.Unreachable));
         }
         self.block = end_block;
     }
@@ -4025,7 +4237,7 @@ impl Lowerer {
             }
             slot = self.declare_slot(name, arg.ty);
             self.store(slot, arg);
-            self.own(arg.ty);
+            self.own();
         }
 
         // mut self arrives as an address, reads and writes of self go through it

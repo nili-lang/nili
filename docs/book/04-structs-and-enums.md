@@ -133,6 +133,42 @@ func main() {
 true false
 ```
 
+Patterns go inside patterns. A number, text or `true` fits only itself, a name takes whatever is there, a struct is
+taken apart by its fields, and `if` adds a condition:
+
+```nili
+struct Point {
+    x: int,
+    y: int,
+}
+
+func describe(p: Option[Point]) {
+    match p {
+        Some(Point { x: 0, y: 0 }) => print("the middle"),
+        Some(Point { x, y }) if x == y => print("on the diagonal at", x),
+        Some(Point { x, .. }) => print("somewhere at x", x),
+        None => print("nowhere"),
+    }
+}
+
+func main() {
+    describe(Some(Point { x: 0, y: 0 }));
+    describe(Some(Point { x: 3, y: 3 }));
+    describe(Some(Point { x: 5, y: 1 }));
+    describe(None);
+}
+```
+
+```output
+the middle
+on the diagonal at 3
+somewhere at x 5
+nowhere
+```
+
+`match` still makes sure that every value has an arm, also deep inside. An arm with a condition doesn't count,
+since the condition may be false.
+
 A `match` is also a value. Each arm gives what comes after its `=>`, or the last thing in its block when that has
 no `;`. The same goes for `if` and `if let`. A side may also leave with `return` instead of giving a value:
 

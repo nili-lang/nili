@@ -238,24 +238,24 @@ bb0:
   store e, arg0
   %0: E = load e
   store .tmp, %0
-  %1: *E = addr .tmp
-  %2: *int = field %1, 0
-  %3: int = read %2
+  %2: *E = addr .tmp
+  %1: *int = field %2, 0
+  %3: int = read %1
   %4: bool = eq %3, 1
-  br %4, bb2, bb4
+  br %4, bb3, bb2
 bb1:
   ret 0
 bb2:
+  jmp bb1
+bb3:
   %5: *E = addr .tmp
   %6: *int = field %5, 1
   %7: int = read %6
   store n, %7
   %8: int = load n
   ret %8
-bb3:
-  jmp bb1
 bb4:
-  jmp bb3
+  unreachable
 
 func g() -> E
 bb0:

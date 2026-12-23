@@ -75,7 +75,8 @@ It prints `tea, cake cost 75`. `main` returns nothing or an `int` exit code from
   `continue`, `do { } while c;`. `if`, `if let` and `match` are also expressions, each side
   ends with a value without a `;` or leaves: `n = match o { Some(x) => x, None => return };`.
 - `match x { 1 | 2 => { } 'a'..='z' => { } _ => { } }`. `1 => f(),` works without braces. On an enum, cover every variant or
-  end with `_`. Patterns do not nest: `Some(Some(x))` is not allowed, match twice.
+  end with `_`. Patterns nest and take names and conditions: `Some(Some(n)) if n > 2 =>`, `Point { x: 0, .. } =>`,
+  `Ok(1 | 2) =>`, `other =>`. A name is always a new one, compare with a variable in the condition.
 - `if let Some(n) = parse_int(s) { } else { }` and `while let Some(x) = stack.pop() { }`.
 - f strings: `f"{name} is {age}"`, `{x:.2}`, `{n:5}`, `{n:05}`, `{s:<8}`, `{n:x}`. They make a `String`.
 - `defer close();` runs when the block ends.
@@ -293,5 +294,4 @@ func test_double() {
 | `x as float`, `1 + 2.5` | `float(x)`, `1.0 + 2.5` |
 | `s = v[0]` for owned items | `v[0].clone()` or `v.remove(0)` |
 | storing `&x` in a struct | store an index into a `Vec`, or own the value |
-| `Some(Some(x))` as a pattern | match one level at a time |
 | `for (i, x) in ...` | `for i in 0..len(v) { x = v[i]; }` for copied items |

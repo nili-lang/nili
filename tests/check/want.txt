@@ -1500,10 +1500,7 @@ tests/check/error_403.nili:1:43: error: references can only be passed to functio
    = help: a reference only lives for the call it is passed to, keep the value itself or where to find it
 exit 1
 == tests/check/error_405.nili
-tests/check/error_405.nili:1:45: error: cannot match through &mut E yet, use a & reference
- 1 | enum E { A(int) } func f(e: &mut E) { match e { E.A(n) => {} } }
-   |                                             ^
-exit 1
+exit 0
 == tests/check/error_407.nili
 tests/check/error_407.nili:1:127: error: use of moved value 's'
  1 | struct S { v: Vec[int] } impl S { func take(self) -> int { return 1; } } func f() { s = S { v: Vec.new() }; a = s.take(); b = s.take(); }

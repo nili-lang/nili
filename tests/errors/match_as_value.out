@@ -1,6 +1,6 @@
-tests/errors/match_as_value.nili:4:33: error: no value here, an if or match value needs one on every side
+tests/errors/match_as_value.nili:4:23: error: no value here, an if or match value needs one on every side
  4 | func a1(x: int) { y = match x { 1 => 2 }; print(y); }
-   |                                 ^
+   |                       ^
    = help: end each block with an expression without a ;, and cover the rest with else or _
 tests/errors/match_as_value.nili:5:46: error: expected int, found str
  5 | func a2(x: int) { y = match x { 1 => 2, _ => "a" }; print(y); }

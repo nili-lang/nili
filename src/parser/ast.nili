@@ -168,14 +168,26 @@ pub struct Variant {
     negative: bool,
 }
 
-// _ or module.Enum.Variant(a, b), the parts not written are -1
+// what an arm of a match looks for, into pats
+pub enum Pat {
+    // _
+    Any,
+    // a name for what is there. a bare name that is a variant of the enum matched means that variant
+    Name(int),
+    // low, high or -1 for one value, whether .. takes its end
+    Value(int, int, bool),
+    // module, enum name, variant, the patterns inside start, count. the parts not written are -1
+    Variant(int, int, int, int, int),
+    // module, struct name, field name and pattern pairs start, count of pairs, whether .. leaves some out
+    Struct(int, int, int, int, bool),
+    // a | b, start, count
+    Or(int, int),
+}
+
 pub struct Arm {
-    is_wildcard: bool,
-    module: int,
-    enum_name: int,
-    variant: int,
-    bindings: int,
-    binding_count: int,
+    pat: int,
+    // the condition after if, -1 when there is none
+    guard: int,
     body: int,
 }
 
@@ -244,6 +256,9 @@ pub struct Tree {
     funcs: Vec[Func],
     variants: Vec[Variant],
     arms: Vec[Arm],
+    pats: Vec[Pat],
+    // the token each one starts at
+    pat_at: Vec[int],
     lists: Vec[int],
     // the statements at the top of the files and the file each one is in
     top: Vec[int],
@@ -272,6 +287,8 @@ pub func new_tree() -> Tree {
         funcs: Vec.new(),
         variants: Vec.new(),
         arms: Vec.new(),
+        pats: Vec.new(),
+        pat_at: Vec.new(),
         lists: Vec.new(),
         top: Vec.new(),
         top_file: Vec.new(),
@@ -581,29 +598,81 @@ impl Printer {
     func arm(mut self, t: &Tree, at: int, depth: int) {
         a = t.arms[at];
         self.indent(depth);
-        if a.is_wildcard {
-            self.out.push("_");
-        } else {
-            self.module(t, a.module);
-            if a.enum_name >= 0 {
-                self.tok(t, a.enum_name);
-                self.out.push(".");
+        self.pat(t, a.pat);
+        self.out.push(" =>\n");
+        if a.guard >= 0 {
+            self.expr(t, a.guard, depth + 1);
+        }
+        self.stmt(t, a.body, depth + 1);
+    }
+
+    func pat_value(mut self, t: &Tree, e: int) {
+        match t.exprs[e] {
+            Expr.Unary(op, number) => {
+                self.out.push("-");
+                self.pat_value(t, number);
             }
-            self.tok(t, a.variant);
-            for b in 0..a.binding_count {
-                if b == 0 {
-                    self.out.push("(");
-                } else {
-                    self.out.push(", ");
+            Expr.Literal(tok) => {
+                self.tok(t, tok);
+            }
+            _ => {}
+        }
+    }
+
+    func pat(mut self, t: &Tree, at: int) {
+        match t.pats[at] {
+            Pat.Any => {
+                self.out.push("_");
+            }
+            Pat.Name(name) => {
+                self.tok(t, name);
+            }
+            Pat.Value(low, high, inclusive) => {
+                self.pat_value(t, low);
+                if high >= 0 {
+                    self.out.push(if inclusive { "..=" } else { ".." });
+                    self.pat_value(t, high);
                 }
-                self.tok(t, t.lists[a.bindings + b]);
             }
-            if a.binding_count > 0 {
-                self.out.push(")");
+            Pat.Variant(module, enum_name, variant, start, count) => {
+                self.module(t, module);
+                if enum_name >= 0 {
+                    self.tok(t, enum_name);
+                    self.out.push(".");
+                }
+                self.tok(t, variant);
+                for i in 0..count {
+                    self.out.push(if i == 0 { "(" } else { ", " });
+                    self.pat(t, t.lists[start + i]);
+                }
+                if count > 0 {
+                    self.out.push(")");
+                }
+            }
+            Pat.Struct(module, name, start, count, rest) => {
+                self.module(t, module);
+                self.tok(t, name);
+                self.out.push(" {");
+                for i in 0..count {
+                    self.out.push(if i == 0 { " " } else { ", " });
+                    self.tok(t, t.lists[start + 2 * i]);
+                    self.out.push(": ");
+                    self.pat(t, t.lists[start + 2 * i + 1]);
+                }
+                if rest {
+                    self.out.push(" ..");
+                }
+                self.out.push(" }");
+            }
+            Pat.Or(start, count) => {
+                for i in 0..count {
+                    if i > 0 {
+                        self.out.push(" | ");
+                    }
+                    self.pat(t, t.lists[start + i]);
+                }
             }
         }
-        self.out.push(" =>\n");
-        self.stmt(t, a.body, depth + 1);
     }
 
     func stmt(mut self, t: &Tree, at: int, depth: int) {

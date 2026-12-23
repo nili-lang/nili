@@ -1,4 +1,4 @@
-tests/errors/match_value_type.nili:5:9: error: mismatched types int and char
+tests/errors/match_value_type.nili:5:9: error: expected int, found char
  5 |         'a' => {}
    |         ^
 exit 1

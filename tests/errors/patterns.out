@@ -1,0 +1,39 @@
+tests/errors/patterns.nili:3:16: error: match is missing variant 'A(_, None)'
+ 3 | func a(e: E) { match e { E.A(1, _) => {} E.B(_) => {} E.C => {} } }
+   |                ^
+   = help: add an arm for A(_, None), or a _ arm for the rest
+tests/errors/patterns.nili:4:17: error: match is missing variant 'A(_, Some(false))'
+ 4 | func b(e: &E) { match e { E.A(_, Some(true)) => {} E.A(_, None) => {} E.B(_) => {} E.C => {} } }
+   |                 ^
+   = help: add an arm for A(_, Some(false)), or a _ arm for the rest
+tests/errors/patterns.nili:5:58: error: every side of a | has to give the same names, with the same types
+ 5 | func c(e: E) { match e { E.B(s) => print(s), E.A(n, _) | E.C => print(1) } }
+   |                                                          ^
+   = help: use _ for what only one side has, or write two arms
+tests/errors/patterns.nili:6:26: error: the pattern leaves out field 'name'
+ 6 | func d(p: P) { match p { P { x } => print(x) } }
+   |                          ^
+   = help: write .. at the end when the other fields don't matter
+tests/errors/patterns.nili:7:33: error: no field 'nam' in P
+ 7 | func e(p: P) { match p { P { x, nam: y, .. } => print(x) } }
+   |                                 ^
+   = help: did you mean 'name'?
+tests/errors/patterns.nili:8:16: error: some values fit no arm of this match
+ 8 | func f(p: P) { match p { P { x: 1, .. } => {} } }
+   |                ^
+   = help: add a _ arm for the rest
+tests/errors/patterns.nili:9:46: error: the condition of an arm cannot move 'name'
+ 9 | func g(p: P) { match p { P { x, name } if eat(name) => {} _ => {} } }
+   |                                              ^
+   = help: the next arm may still need it, lend it with & or clone it
+tests/errors/patterns.nili:10:28: error: 'MAX' would be a new name here, a pattern does not look one up
+ 10 | func h(n: int) { match n { MAX => {} _ => {} } }
+    |                            ^
+    = help: compare in a condition: `n if n == MAX => ...`
+tests/errors/patterns.nili:11:41: error: expected int, found str
+ 11 | func i(n: Option[int]) { match n { Some("a") => {} _ => {} } }
+    |                                         ^
+tests/errors/patterns.nili:12:50: error: variant 'Some' is already matched
+ 12 | func j(n: Option[int]) { match n { Some(_) => {} Some(1) => {} _ => {} } }
+    |                                                  ^
+exit 1
