@@ -80,6 +80,8 @@ pub struct Lowerer {
     // the show function made for a struct or enum without its own Show, by type, and the same for ==
     show_funcs: Map[int, int],
     eq_funcs: Map[int, int],
+    hash_funcs: Map[int, int],
+    key_funcs: Map[int, int],
     // where the statement being lowered starts, for instructions with no place of their own
     stmt_line: int,
     stmt_column: int,
@@ -112,6 +114,8 @@ pub func new(s: sema.Sema) -> Lowerer {
         file: 0,
         show_funcs: Map.new(),
         eq_funcs: Map.new(),
+        hash_funcs: Map.new(),
+        key_funcs: Map.new(),
         stmt_line: 0,
         stmt_column: 0,
         block: 0,
@@ -1327,6 +1331,9 @@ impl Lowerer {
         if self.ty(e) != type.VOID {
             i.dst = self.temp(self.ty(e));
         }
+        if self.kind(self.ty(base)) == type.Kind.Map {
+            i.target = self.key_func(e, self.s.types.infos[self.at(self.ty(base))].key);
+        }
         self.emit(i);
         return i;
     }
@@ -1777,6 +1784,7 @@ impl Lowerer {
                 // a map finds the value for the key and panics when there is none
                 if self.kind(self.ty(base)) == type.Kind.Map {
                     mut at = self.at_expr(ir.Op.MapAt, e);
+                    at.target = self.key_func(e, self.s.types.infos[self.at(self.ty(base))].key);
                     at.a = self.lower_sequence(base);
                     at.b = self.lower_expr(index);
                     at.dst = self.temp(p);
@@ -2479,6 +2487,9 @@ impl Lowerer {
         if k == type.Kind.Vec {
             return self.equal_vecs(e, a, b, t);
         }
+        if k == type.Kind.Map {
+            return self.equal_maps(e, a, b, t);
+        }
         if k == type.Kind.Struct {
             mut all = ir.bool_operand(true);
             for i in 0..self.s.types.field_count(t) {
@@ -2771,6 +2782,7 @@ impl Lowerer {
         found.a = p;
         found.b = read.dst;
         found.dst = self.temp(self.ptr(value));
+        found.target = self.key_func(e, key);
         self.emit(found);
         self.show_at(e, out, found.dst, value, true);
         step = self.temp(type.INT);
@@ -2979,6 +2991,301 @@ impl Lowerer {
         self.jmp(test);
         self.block = done;
         return self.load(all, type.BOOL);
+    }
+
+    // as many entries, and each key of a has an equal value in b
+    func equal_maps(mut self, e: int, a: ir.Operand, b: ir.Operand, t: int) -> ir.Operand {
+        key = self.s.types.infos[self.at(t)].key;
+        value = self.s.types.elem(t);
+        target = self.key_func(e, key);
+        slot = Vec.from([type.INT, key, value]);
+        entry = self.s.types.tuple(&slot);
+        entries = self.s.types.slice(entry);
+        mut lens: Vec[ir.Operand] = Vec.new();
+        for side in [a, b] {
+            mut read = ir.instr(ir.Op.Read);
+            read.a = side;
+            read.dst = self.temp(t);
+            self.emit(read);
+            mut n = ir.instr(ir.Op.Len);
+            n.a = read.dst;
+            n.dst = self.temp(type.INT);
+            self.emit(n);
+            lens.push(n.dst);
+        }
+        all = self.hidden_slot(type.BOOL);
+        same_length = self.temp(type.BOOL);
+        self.op2(ir.Op.Eq, same_length, lens[0], lens[1]);
+        self.store(all, same_length);
+        mut list = ir.instr(ir.Op.MapEntries);
+        list.a = a;
+        list.dst = self.temp(entries);
+        self.emit(list);
+        mut count = ir.instr(ir.Op.Len);
+        count.a = list.dst;
+        count.dst = self.temp(type.INT);
+        self.emit(count);
+        at = self.hidden_slot(type.INT);
+        self.store(at, ir.int_operand(type.INT, 0));
+        test = self.new_block();
+        body = self.new_block();
+        used = self.new_block();
+        there = self.new_block();
+        step = self.new_block();
+        done = self.new_block();
+        self.jmp(test);
+        self.block = test;
+        i = self.load(at, type.INT);
+        more = self.temp(type.BOOL);
+        self.op2(ir.Op.Lt, more, i, count.dst);
+        go = self.temp(type.BOOL);
+        self.op2(ir.Op.And, go, more, self.load(all, type.BOOL));
+        self.br(go, body, done);
+        self.block = body;
+        mut item = self.at_expr(ir.Op.Index, e);
+        item.a = list.dst;
+        item.b = i;
+        item.dst = self.temp(self.ptr(entry));
+        self.emit(item);
+        flag_at = self.temp(self.ptr(type.INT));
+        self.op2(ir.Op.Field, flag_at, item.dst, ir.int_operand(type.INT, 0));
+        mut flag = ir.instr(ir.Op.Read);
+        flag.a = flag_at;
+        flag.dst = self.temp(type.INT);
+        self.emit(flag);
+        empty = self.temp(type.BOOL);
+        self.op2(ir.Op.Eq, empty, flag.dst, ir.int_operand(type.INT, 0));
+        self.br(empty, step, used);
+        self.block = used;
+        key_at = self.temp(self.ptr(key));
+        self.op2(ir.Op.Field, key_at, item.dst, ir.int_operand(type.INT, 1));
+        mut k = ir.instr(ir.Op.Read);
+        k.a = key_at;
+        k.dst = self.temp(key);
+        self.emit(k);
+        mut has = ir.instr(ir.Op.MapContains);
+        has.a = b;
+        has.b = k.dst;
+        has.target = target;
+        has.dst = self.temp(type.BOOL);
+        self.emit(has);
+        self.store(all, has.dst);
+        self.br(has.dst, there, step);
+        self.block = there;
+        mut found = self.at_expr(ir.Op.MapAt, e);
+        found.a = b;
+        found.b = k.dst;
+        found.target = target;
+        found.dst = self.temp(self.ptr(value));
+        self.emit(found);
+        mine = self.temp(self.ptr(value));
+        self.op2(ir.Op.Field, mine, item.dst, ir.int_operand(type.INT, 2));
+        self.store(all, self.equal_at(e, mine, found.dst, value));
+        self.jmp(step);
+        self.block = step;
+        next = self.temp(type.INT);
+        self.op2(ir.Op.Add, next, i, ir.int_operand(type.INT, 1));
+        self.store(at, next);
+        self.jmp(test);
+        self.block = done;
+        return self.load(all, type.BOOL);
+    }
+
+    // a new function to write into, with its params as operands
+    func helper_func(mut self, name: String, params: Vec[int], result: int) -> int {
+        self.m.funcs.push(ir.Function {
+            name: name,
+            is_init: false,
+            is_extern: false,
+            is_export: false,
+            return_type: result,
+            line: 0,
+            column: 0,
+            params: params,
+            slots: Vec.new(),
+            blocks: Vec.new(),
+            temp_count: 0,
+        });
+        return len(self.m.funcs) - 1;
+    }
+
+    func param(&self, i: int, t: int) -> ir.Operand {
+        mut p = ir.operand(ir.OperandKind.Param, t);
+        p.index = i;
+        return p;
+    }
+
+    // key(a, b, same) for a map whose keys have more than one part: the hash of a, or whether a and b are the same
+    func key_func(mut self, e: int, t: int) -> int {
+        if self.kind(t) == type.Kind.Basic {
+            return 0;
+        }
+        if self.key_funcs.contains(t) {
+            return self.key_funcs[t];
+        }
+        f = self.helper_func(f"key.{t}", Vec.from([self.ptr(t), self.ptr(t), type.INT]), type.INT);
+        self.key_funcs.insert(t, f);
+        outer = self.cur;
+        outer_block = self.block;
+        self.cur = f;
+        self.block = self.new_block();
+        a = self.param(0, self.ptr(t));
+        hash = self.new_block();
+        compare = self.new_block();
+        yes = self.new_block();
+        no = self.new_block();
+        wants_hash = self.temp(type.BOOL);
+        self.op2(ir.Op.Eq, wants_hash, self.param(2, type.INT), ir.int_operand(type.INT, 0));
+        self.br(wants_hash, hash, compare);
+        self.block = hash;
+        self.op1(ir.Op.Ret, self.hash_at(e, ir.int_operand(type.INT, 1), a, t));
+        self.block = compare;
+        self.br(self.equal_at(e, a, self.param(1, self.ptr(t)), t), yes, no);
+        self.block = yes;
+        self.op1(ir.Op.Ret, ir.int_operand(type.INT, 1));
+        self.block = no;
+        self.op1(ir.Op.Ret, ir.int_operand(type.INT, 0));
+        self.cur = outer;
+        self.block = outer_block;
+        return f;
+    }
+
+    // hash with the value at p of type t mixed in
+    func hash_at(mut self, e: int, hash: ir.Operand, p: ir.Operand, t: int) -> ir.Operand {
+        k = self.kind(t);
+        if k == type.Kind.Basic {
+            mut args: Vec[ir.Operand] = Vec.new();
+            args.push(hash);
+            if t == type.STR || t == type.STRING {
+                mut read = ir.instr(ir.Op.Read);
+                read.a = p;
+                read.dst = self.temp(t);
+                self.emit(read);
+                args.push(read.dst);
+                return self.runtime(e, "nili_key_text", &args, type.INT);
+            }
+            args.push(p);
+            args.push(ir.int_operand(type.INT, uint(type.bytes(t))));
+            return self.runtime(e, "nili_key_bytes", &args, type.INT);
+        }
+        if k == type.Kind.Struct || k == type.Kind.Enum {
+            mut call = self.at_expr(ir.Op.Call, e);
+            call.target = self.hash_func(e, t);
+            call.dst = self.temp(type.INT);
+            result = call.dst;
+            args = Vec.from([hash, p]);
+            self.emit_args(call, &args);
+            return result;
+        }
+        if k == type.Kind.Box {
+            mut read = ir.instr(ir.Op.Read);
+            read.a = p;
+            read.dst = self.temp(t);
+            self.emit(read);
+            return self.hash_at(e, hash, read.dst, self.s.types.elem(t));
+        }
+        // an array or a Vec, the length goes in as well
+        elem = self.s.types.elem(t);
+        mut count = ir.int_operand(type.INT, 0);
+        if k == type.Kind.Array {
+            count = ir.int_operand(type.INT, uint(self.s.types.infos[self.at(t)].length));
+        } else {
+            mut read = ir.instr(ir.Op.Read);
+            read.a = p;
+            read.dst = self.temp(t);
+            self.emit(read);
+            mut n = ir.instr(ir.Op.Len);
+            n.a = read.dst;
+            n.dst = self.temp(type.INT);
+            self.emit(n);
+            count = n.dst;
+        }
+        held = self.hidden_slot(type.INT);
+        start = self.temp(type.INT);
+        self.op2(ir.Op.WrapAdd, start, hash, count);
+        self.store(held, start);
+        at = self.hidden_slot(type.INT);
+        self.store(at, ir.int_operand(type.INT, 0));
+        test = self.new_block();
+        body = self.new_block();
+        done = self.new_block();
+        self.jmp(test);
+        self.block = test;
+        i = self.load(at, type.INT);
+        more = self.temp(type.BOOL);
+        self.op2(ir.Op.Lt, more, i, count);
+        self.br(more, body, done);
+        self.block = body;
+        mut item = self.at_expr(ir.Op.Index, e);
+        item.a = p;
+        item.b = i;
+        item.dst = self.temp(self.ptr(elem));
+        self.emit(item);
+        self.store(held, self.hash_at(e, self.load(held, type.INT), item.dst, elem));
+        next = self.temp(type.INT);
+        self.op2(ir.Op.Add, next, i, ir.int_operand(type.INT, 1));
+        self.store(at, next);
+        self.jmp(test);
+        self.block = done;
+        return self.load(held, type.INT);
+    }
+
+    // hash(h, a) for a struct or an enum, made once per type
+    func hash_func(mut self, e: int, t: int) -> int {
+        if self.hash_funcs.contains(t) {
+            return self.hash_funcs[t];
+        }
+        f = self.helper_func(f"hash.{t}", Vec.from([type.INT, self.ptr(t)]), type.INT);
+        self.hash_funcs.insert(t, f);
+        outer = self.cur;
+        outer_block = self.block;
+        self.cur = f;
+        self.block = self.new_block();
+        a = self.param(1, self.ptr(t));
+        mut hash = self.param(0, type.INT);
+        info = self.at(t);
+        if self.kind(t) == type.Kind.Struct {
+            for i in 0..self.s.types.field_count(t) {
+                hash = self.hash_field(e, hash, a, i, self.s.types.field_type(t, i));
+            }
+        } else {
+            hash = self.hash_field(e, hash, a, 0, type.INT);
+            tag_at = self.temp(self.ptr(type.INT));
+            self.op2(ir.Op.Field, tag_at, a, ir.int_operand(type.INT, 0));
+            mut tag = ir.instr(ir.Op.Read);
+            tag.a = tag_at;
+            tag.dst = self.temp(type.INT);
+            self.emit(tag);
+            for v in 0..len(self.s.types.infos[info].variant_names) {
+                size = self.s.types.infos[info].variant_sizes[v];
+                if size == 0 {
+                    continue;
+                }
+                this = self.new_block();
+                next = self.new_block();
+                is_this = self.temp(type.BOOL);
+                self.op2(ir.Op.Eq, is_this, tag.dst, ir.int_operand(type.INT, uint(v)));
+                self.br(is_this, this, next);
+                self.block = this;
+                mut inner = hash;
+                start = self.s.types.infos[info].variant_starts[v];
+                for i in 0..size {
+                    inner = self.hash_field(e, inner, a, 1 + start + i, self.s.types.infos[info].field_types[start + i]);
+                }
+                self.op1(ir.Op.Ret, inner);
+                self.block = next;
+            }
+        }
+        self.op1(ir.Op.Ret, hash);
+        self.cur = outer;
+        self.block = outer_block;
+        return f;
+    }
+
+    func hash_field(mut self, e: int, hash: ir.Operand, a: ir.Operand, i: int, t: int) -> ir.Operand {
+        at = self.temp(self.ptr(t));
+        self.op2(ir.Op.Field, at, a, ir.int_operand(type.INT, uint(i)));
+        return self.hash_at(e, hash, at, t);
     }
 
     // eq(a, b) for a struct or an enum, made once per type
@@ -3269,7 +3576,7 @@ impl Lowerer {
                 }
                 lk = self.kind(self.ty(left));
                 if (op == token.Kind.EqualEqual || op == token.Kind.BangEqual) &&
-                   (lk == type.Kind.Struct || lk == type.Kind.Array || lk == type.Kind.Vec || lk == type.Kind.Box ||
+                   (lk == type.Kind.Struct || lk == type.Kind.Array || lk == type.Kind.Vec || lk == type.Kind.Map || lk == type.Kind.Box ||
                     (lk == type.Kind.Enum && self.s.types.field_count(self.ty(left)) > 0)) {
                     return self.lower_equal_parts(op == token.Kind.EqualEqual, e, left, right);
                 }

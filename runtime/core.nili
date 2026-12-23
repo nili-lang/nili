@@ -725,7 +725,8 @@ extern func nili_vec_copy(file: *u8, line: u32, column: u32, out: *Text, data: *
 }
 
 // Map is {entries, len, cap}. an entry is {int used, key, value} and size bytes long, the key always starts at
-// byte 8. kind 0 keys are compared as key_size bytes, kind 1 (String) and 2 (str) by their text
+// byte 8. kind 0 keys are compared as key_size bytes, kind 1 (String) and 2 (str) by their text. any other kind is
+// the address of the function for a key of more parts, see ask_key
 ikwid func word_at(at: *u8) -> int {
     word: *int = ptr_from(uint(at));
     return word.read();
@@ -768,10 +769,38 @@ ikwid func key_hash(data: *u8, count: int) -> u64 {
     return hash_bytes(data, count);
 }
 
+// the hash of the key at a when b is null, else whether both are the same
+ikwid func ask_key(kind: int, a: *u8, b: *u8, same: int) -> int {
+    mut held = kind;
+    at: *func(*u8, *u8, int) -> int = ptr_from(uint(ptr_to(held)));
+    ask = at.read();
+    return ask(a, b, same);
+}
+
+ikwid func hash_of(kind: int, data: *u8, count: int) -> u64 {
+    if kind > 2 {
+        return u64(ask_key(kind, data, data, 0));
+    }
+    return key_hash(data, count);
+}
+
+// what a key's function builds its hash with, part by part
+extern func nili_key_bytes(file: *u8, line: u32, column: u32, hash: int, data: *u8, count: int) -> int {
+    ikwid {
+        return int(mix(u64(hash) ^ key_hash(data, count)));
+    }
+}
+
+extern func nili_key_text(file: *u8, line: u32, column: u32, hash: int, data: *u8, count: int) -> int {
+    ikwid {
+        return int(mix(u64(hash) ^ hash_bytes(data, count)));
+    }
+}
+
 struct Key { bytes: *u8, count: int }
 
 ikwid func entry_key(entry: *u8, kind: int, key_size: int) -> Key {
-    if kind == 0 {
+    if kind == 0 || kind > 2 {
         return Key { bytes: entry.offset(8), count: key_size };
     }
     return Key { bytes: ptr_from(uint(word_at(entry.offset(8)))), count: word_at(entry.offset(16)) };
@@ -804,6 +833,13 @@ ikwid func map_probe(m: *Text, size: int, kind: int, key_size: int, data: *u8, c
             return entry;
         }
         other = entry_key(entry, kind, key_size);
+        if kind > 2 {
+            if ask_key(kind, other.bytes, data, 1) != 0 {
+                return entry;
+            }
+            i = wrapping_add(i, 1) & mask;
+            continue;
+        }
         if other.count == count && memcmp(other.bytes, data, uint(count)) == 0 {
             return entry;
         }
@@ -833,7 +869,7 @@ ikwid func map_grow(file: *u8, line: u32, column: u32, m: *Text, size: int, kind
         entry = old.offset(i * size);
         if word_at(entry) != 0 {
             key = entry_key(entry, kind, key_size);
-            memcpy(map_probe(m, size, kind, key_size, key.bytes, key.count, key_hash(key.bytes, key.count)), entry,
+            memcpy(map_probe(m, size, kind, key_size, key.bytes, key.count, hash_of(kind, key.bytes, key.count)), entry,
                    uint(size));
         }
     }
@@ -850,7 +886,7 @@ extern func nili_map_slot(file: *u8, line: u32, column: u32, m: *Text, size: int
         if m.len.read() >= cap - cap / 4 {
             map_grow(file, line, column, m, size, kind, key_size);
         }
-        entry = map_probe(m, size, kind, key_size, data, count, key_hash(data, count));
+        entry = map_probe(m, size, kind, key_size, data, count, hash_of(kind, data, count));
         used: *int = ptr_from(uint(entry));
         if used.read() == 0 {
             fresh.write(1);
@@ -868,7 +904,7 @@ extern func nili_map_find(m: *Text, size: int, kind: int, key_size: int, data: *
         if m.cap.read() == 0 {
             return ptr_from(0);
         }
-        entry = map_probe(m, size, kind, key_size, data, count, key_hash(data, count));
+        entry = map_probe(m, size, kind, key_size, data, count, hash_of(kind, data, count));
         if word_at(entry) == 0 {
             return ptr_from(0);
         }
@@ -892,7 +928,7 @@ extern func nili_map_remove(m: *Text, size: int, kind: int, key_size: int, data:
         while word_at(entry_at(entries, i, size)) != 0 {
             next = entry_at(entries, i, size);
             key = entry_key(next, kind, key_size);
-            home = key_hash(key.bytes, key.count) & mask;
+            home = hash_of(kind, key.bytes, key.count) & mask;
             mut stays = hole < home || home <= i;
             if hole <= i {
                 stays = hole < home && home <= i;

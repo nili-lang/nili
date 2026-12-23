@@ -2116,7 +2116,10 @@ impl Codegen {
             } else if key == type.STR {
                 key_kind = 2;
             }
-            kind = llvm.LLVMConstInt(t64, key_kind, 0);
+            mut kind = llvm.LLVMConstInt(t64, key_kind, 0);
+            if self.kind(key) != type.Kind.Basic {
+                kind = llvm.LLVMBuildPtrToInt(bu, self.funcs[at.target], t64, "");
+            }
             key_size = llvm.LLVMSizeOf(self.llvm_type(key));
             file = self.source_name;
             line = self.i32_const(at.line);
@@ -2218,6 +2221,13 @@ impl Codegen {
                 args.push(kind);
                 args.push(key_size);
                 self.call_runtime("nili_map_keys", self.void_type(), &args);
+                // the runtime gives a String its own text, any other key gets its copy here
+                if self.owned(key) && key != type.STRING {
+                    parts = self.vec_parts(result);
+                    c = self.items_start(parts.length);
+                    self.call_copy(key, self.item_at(self.llvm_type(key), parts.ptr, c.index), line, column);
+                    self.items_end(c, parts.length);
+                }
                 return llvm.LLVMBuildLoad2(bu, self.vec_type, result, "");
             }
 
@@ -2933,6 +2943,11 @@ impl Codegen {
                         calls[any].push(at.target);
                     } else if at.op == ir.Op.Call && !at.is_builtin && at.target >= 0 {
                         calls[i].push(at.target);
+                    } else if at.op == ir.Op.MapAt || at.op == ir.Op.MapInsert || at.op == ir.Op.MapGet ||
+                              at.op == ir.Op.MapContains || at.op == ir.Op.MapRemove {
+                        if self.kind(self.l.s.types.infos[self.at(self.elem(at.a.ty))].key) != type.Kind.Basic {
+                            calls[i].push(at.target);
+                        }
                     } else if at.op == ir.Op.Call && !at.is_builtin {
                         any = like(&mut calls, &mut kinds, at.arg_count, self.elem(at.a.ty));
                         calls[i].push(any);

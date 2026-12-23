@@ -138,6 +138,12 @@ pub func is_float(t: int) -> bool {
     return t == FLOAT || t == F32;
 }
 
+pub func bytes(t: int) -> int {
+    if t == BOOL { return 1; }
+    if t == CHAR { return 4; }
+    return bits(t) / 8;
+}
+
 pub func bits(t: int) -> int {
     if t == I8 || t == U8 { return 8; }
     if t == I16 || t == U16 { return 16; }

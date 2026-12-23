@@ -129,7 +129,7 @@ Exceeding either limit is a source error. A run of comments does not count as ne
 | `[T; n]` | an array of `n` items |
 | `[]T` | a read only view into an array |
 | `Vec[T]` | an owned, growable list |
-| `Map[K, V]` | an owned hash map, the keys are integers, `char`, `bool`, `str` or `String` |
+| `Map[K, V]` | an owned hash map, see below for what can be a key |
 | `Box[T]` | an owned value on the heap, recursive types go through one |
 | `Option[T]`, `Result[T, E]` | `None`/`Some(x)` and `Ok(x)`/`Err(e)` |
 | `&T`, `&mut T` | a reference, written only as a parameter type, also in a function type |
@@ -443,7 +443,8 @@ From loosest to tightest:
   sign of a signed integer. Shifting by the width of the type or more stops the program.
 - **Comparing with `==`.** Works on numbers, `bool`, `char`, text, pointers, and on structs, enums, arrays,
   `Vec`s and `Box`es made of those, which compare field by field, value by value and item by item. Two enum
-  values are equal when they are the same variant with equal values. A `Map` is compared by hand.
+  values are equal when they are the same variant with equal values. Two `Map`s are equal when they have the same keys
+  with equal values, in any order.
 - **Text.** `String` and `str` compare with each other in any mix, `<` and `>` included.
 - **Indexes.** An index is an `int` or a `uint`.
 - **Slices.** `a[i..j]`, `a[..j]` and `a[i..]` slice an array or a slice. A slice is lent like a
@@ -631,6 +632,8 @@ Methods of the builtin types:
   - `contains(x)`
   - `as_ptr() -> *T`, needs `ikwid`
 - **`Map[K, V]`.**
+  - Keys are integers, `char`, `bool`, `str`, `String`, and tuples, structs, enums, arrays, `Vec`s and boxes of them:
+    `Map[(int, int), Tile]`. No floats, and no type with an `impl Eq`. Looking for a key only lends it, `insert` keeps it.
   - `Map.new()`
   - `insert(k, v)`, `remove(k) -> Option[V]`, `clear()`
   - `contains(k)`, `keys() -> Vec[K]`

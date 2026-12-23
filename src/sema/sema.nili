@@ -483,6 +483,8 @@ pub struct Sema {
     made_owners: Map[int, int],
     // bounds of types that were written before the impls were known
     late_bounds: Vec[LateBound],
+    // map types from then, origin is the key
+    late_keys: Vec[LateBound],
     traits_known: bool,
     // the traits used as a type: the trait's stmt and the symbol of that type
     trait_values: Map[int, int],
@@ -575,6 +577,7 @@ pub func new(tree: ast.Tree) -> Sema {
         trait_owners: Vec.new(),
         made_owners: Map.new(),
         late_bounds: Vec.new(),
+        late_keys: Vec.new(),
         traits_known: false,
         trait_values: Map.new(),
         extern_procs: Map.new(),
@@ -1450,6 +1453,54 @@ impl Sema {
         return t;
     }
 
+    func check_key(mut self, name: int, key: int) -> bool {
+        mut seen: Vec[int] = Vec.new();
+        bad = self.not_a_key(key, &mut seen);
+        if bad == type.UNKNOWN {
+            return true;
+        }
+        self.fail_tok(name, f1("", self.tname(key), " cannot be a Map key"));
+        if type.is_float(bad) {
+            return self.help(String.from("a float is hardly ever exactly the same twice, use a rounded int"));
+        }
+        if self.has_impl(bad, "Eq") {
+            return self.help(f1("", self.tname(bad), " has its own ==, a Map finds keys by all their parts"));
+        }
+        return self.help(f1("keys are made of integers, char, bool, text, and structs, enums, tuples, arrays and Vecs of them, not ",
+                            self.tname(bad), ""));
+    }
+
+    // the type inside t that a Map cannot look for, UNKNOWN when it can look for all of it
+    func not_a_key(mut self, t: int, seen: &mut Vec[int]) -> int {
+        k = self.kind(t);
+        if k == type.Kind.Basic {
+            if type.is_float(t) || t == type.VOID || t == type.FUNC {
+                return t;
+            }
+            return type.UNKNOWN;
+        }
+        if k == type.Kind.Array || k == type.Kind.Vec || k == type.Kind.Box {
+            return self.not_a_key(self.elem(t), seen);
+        }
+        if k != type.Kind.Struct && k != type.Kind.Enum {
+            return t;
+        }
+        if self.has_impl(t, "Eq") {
+            return t;
+        }
+        if seen.contains(t) {
+            return type.UNKNOWN;
+        }
+        seen.push(t);
+        for i in 0..self.types.field_count(t) {
+            bad = self.not_a_key(self.types.field_type(t, i), seen);
+            if bad != type.UNKNOWN {
+                return bad;
+            }
+        }
+        return type.UNKNOWN;
+    }
+
     // Option, Result and Box are builtin, the rest come from the program
     func resolve_generic(mut self, scope: int, module: int, name: int, args: int, arg_count: int) -> int {
         if module >= 0 && self.module_type(-1, module, name, true) == FAIL {
@@ -1492,9 +1543,9 @@ impl Sema {
 
         // keys are hashed and compared by their bytes or their text
         key = resolved[0];
-        plain_key = type.is_integer(key) || key == type.CHAR || key == type.BOOL;
-        if self.is_word(name, "Map") && !plain_key && key != type.STR && key != type.STRING {
-            self.fail_tok(name, f1("Map keys must be integers, char, bool, str or String, found ", self.tname(key), ""));
+        if self.is_word(name, "Map") && !self.traits_known {
+            self.late_keys.push(LateBound { at: name, module: self.module, origin: key, args: Vec.new() });
+        } else if self.is_word(name, "Map") && !self.check_key(name, key) {
             return FAIL;
         }
 
@@ -3465,7 +3516,7 @@ impl Sema {
         if k == type.Kind.Basic || k == type.Kind.Ptr || k == type.Kind.Func {
             return true;
         }
-        if k == type.Kind.Array || k == type.Kind.Vec || k == type.Kind.Box {
+        if k == type.Kind.Array || k == type.Kind.Vec || k == type.Kind.Box || k == type.Kind.Map {
             return self.equatable_in(self.elem(t), seen);
         }
         if k == type.Kind.Struct || k == type.Kind.Enum {
@@ -4124,10 +4175,21 @@ impl Sema {
 
     // a key that only looks something up is read, and a String map takes a str too
     func check_map_key(mut self, scope: int, arg: int, key: int) -> bool {
-        if key != type.STRING {
+        if key == type.STRING {
+            return self.check_text_key(scope, arg);
+        }
+        if !self.types.owned(key) {
             return self.check_value(scope, arg, key);
         }
-        return self.check_text_key(scope, arg);
+        // looking only lends the key
+        if !self.check_expr(scope, arg, key) || !self.deref_ref(arg) {
+            return false;
+        }
+        if self.ty(arg) != key {
+            self.fail_expr(arg, f2("expected ", self.tname(key), ", found ", self.tname(self.ty(arg)), ""));
+            return self.mismatch_help(key, self.ty(arg));
+        }
+        return true;
     }
 
     // the methods of Map, insert takes the key and the value, the rest only look the key up
@@ -11354,6 +11416,12 @@ impl Sema {
         self.traits_known = true;
         for k in 0..len(self.tree.trait_impls) / 2 {
             if !self.check_trait_impl(k) {
+                return false;
+            }
+        }
+        for i in 0..len(self.late_keys) {
+            self.module = self.late_keys[i].module;
+            if !self.check_key(self.late_keys[i].at, self.late_keys[i].origin) {
                 return false;
             }
         }

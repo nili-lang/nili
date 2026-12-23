@@ -1135,10 +1135,7 @@ tests/check/error_308.nili:1:23: error: cannot box a void value
    |                       ^
 exit 1
 == tests/check/error_309.nili
-tests/check/error_309.nili:1:45: error: operator not supported for Map[int, int]
- 1 | func f(m: Map[int, int]) -> bool { return m == m; }
-   |                                             ^
-exit 1
+exit 0
 == tests/check/error_310.nili
 tests/check/error_310.nili:1:99: error: use of moved value 'p'
  1 | struct P { b: Box[int] } impl P { func take(self) { } } func f() { p = P { b: box(1) }; p.take(); p.take(); }
@@ -1515,10 +1512,7 @@ tests/check/error_409.nili:1:20: error: no method 'push' in str
    = help: did you mean 'push'?
 exit 1
 == tests/check/error_411.nili
-tests/check/error_411.nili:1:64: error: operator not supported for S
- 1 | enum S { A(Map[int, int]), B } func f(s: S) -> bool { return s == S.B; }
-   |                                                                ^
-exit 1
+exit 0
 == tests/check/error_413.nili
 tests/check/error_413.nili:1:60: error: expected *u8, found *int
  1 | ikwid func f() { v: Vec[int] = Vec.new(); p: *u8 = v.as_ptr(); }
@@ -1553,9 +1547,10 @@ tests/check/error_422.nili:1:114: error: 's' is kept by the function, pass a str
    = help: the function keeps the str after it returns, a lent String would be freed under it
 exit 1
 == tests/check/error_425.nili
-tests/check/error_425.nili:1:11: error: Map keys must be integers, char, bool, str or String, found float
+tests/check/error_425.nili:1:11: error: float cannot be a Map key
  1 | func f(m: Map[float, int]) {}
    |           ^
+   = help: a float is hardly ever exactly the same twice, use a rounded int
 exit 1
 == tests/check/error_426.nili
 tests/check/error_426.nili:1:23: error: cannot infer the type of Map.new(), write the Map type out

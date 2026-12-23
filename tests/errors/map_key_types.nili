@@ -1,0 +1,9 @@
+struct P { x: float }
+struct Q { n: int }
+impl Eq for Q { func eq(&self, o: &Q) -> bool { return true; } }
+struct R { f: func(int) -> int }
+func a() { m: Map[(int, float), int] = Map.new(); print(len(m)); }
+func b() { m: Map[Q, int] = Map.new(); print(len(m)); }
+func c() { m: Map[R, int] = Map.new(); print(len(m)); }
+func d() { mut m: Map[(int, int), int] = Map.new(); m.insert((1, 2), 1); print(m[(1, "x")]); }
+func main() {}

@@ -1,0 +1,16 @@
+tests/errors/map_key_types.nili:5:15: error: (int, float) cannot be a Map key
+ 5 | func a() { m: Map[(int, float), int] = Map.new(); print(len(m)); }
+   |               ^
+   = help: a float is hardly ever exactly the same twice, use a rounded int
+tests/errors/map_key_types.nili:6:15: error: Q cannot be a Map key
+ 6 | func b() { m: Map[Q, int] = Map.new(); print(len(m)); }
+   |               ^
+   = help: Q has its own ==, a Map finds keys by all their parts
+tests/errors/map_key_types.nili:7:15: error: R cannot be a Map key
+ 7 | func c() { m: Map[R, int] = Map.new(); print(len(m)); }
+   |               ^
+   = help: keys are made of integers, char, bool, text, and structs, enums, tuples, arrays and Vecs of them, not func(int) -> int
+tests/errors/map_key_types.nili:8:86: error: expected int, found str
+ 8 | func d() { mut m: Map[(int, int), int] = Map.new(); m.insert((1, 2), 1); print(m[(1, "x")]); }
+   |                                                                                      ^
+exit 1
