@@ -1,0 +1,52 @@
+// the methods of Vec, Option and Result that are functions in std, and slices of a Vec
+struct Person { name: String, age: int }
+struct Team { people: Vec[Person] }
+
+func sum(s: []int) -> int {
+    mut n = 0;
+    for x in s { n += x; }
+    return n;
+}
+func longest(names: []String) -> int {
+    mut n = 0;
+    for x in names { n = max(n, len(x)); }
+    return n;
+}
+func half(n: int) -> Result[int, String] {
+    if n % 2 != 0 { return Err(f"{n} is odd"); }
+    return Ok(n / 2);
+}
+
+func main() {
+    nums = Vec.from([5, 2, 8, 1]);
+    print(nums.map(func(n: &int) -> int { return n * 10; }).filter(func(n: &int) -> bool { return *n > 10; }), nums);
+    print(nums.last(), nums.any(func(n: &int) -> bool { return *n == 8; }), nums.all(func(n: &int) -> bool { return *n > 1; }));
+    print(nums.fold(0, func(a: int, n: &int) -> int { return a + n; }), nums.index_of(&8), nums.max_at());
+    mut team = Team { people: Vec.from([Person { name: String.from("ada"), age: 36 }, Person { name: String.from("bo"), age: 7 }]) };
+    limit = 10;
+    adults = team.people.filter(func(p: &Person) -> bool { return p.age > limit; });
+    names = team.people.map(func(p: &Person) -> String { return p.name.to_upper(); });
+    print(adults, names.join("+"), len(team.people));
+    team.people.sort_by(func(a: &Person, b: &Person) -> bool { return a.age < b.age; });
+    team.people.extend(adults);
+    print(team.people.last().name, team.people.last().age, len(team.people), team.people.find(func(p: &Person) -> bool { return p.age > 30; }));
+    mut m = nums.clone();
+    m.sort();
+    m.reverse();
+    m.extend(Vec.from(nums[1..3]));
+    m.retain(func(n: &int) -> bool { return *n != 5; });
+    print(m, m.contains(8), Vec.from([(1, 2)]).contains(&(1, 2)));
+
+    print(sum(nums[1..]), sum(nums[..2]), sum(nums[4..]), longest(names[..]), longest(names[1..]));
+    for x in nums[1..3] { print(x); }
+    for i, name in names[1..] { print(i, name); }
+    copy = Vec.from(names[..1]);
+    print(copy, names);
+
+    some = Some(4);
+    none: Option[int] = None;
+    print(some.map(func(n: int) -> String { return f"<{n}>"; }), none.map(func(n: int) -> int { return n + 1; }), some.expect("no"));
+    print(half(4).map(func(n: int) -> int { return n + 1; }), half(3).map_err(func(e: String) -> int { return len(e); }));
+    print(half(8).expect("half"));
+    print(half(5).expect("half of 5"));
+}

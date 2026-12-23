@@ -542,6 +542,11 @@ func load(path: str, builds: bool) -> Result[ast.Tree, int] {
     if loader.load(main_path) < 0 {
         return Err(1);
     }
+    for path in sema.std_methods(&loader.parser.tree) {
+        if loader.load(path) < 0 {
+            return Err(1);
+        }
+    }
     // a kernel has the runtime inside its one object, other programs link it
     if freestanding && builds && loader.load(RUNTIME_PATH) < 0 {
         return Err(1);
@@ -1640,7 +1645,7 @@ func std_docs(name: &String) -> Report {
         wanted = String.new();
     }
     mut list = String.from("the std modules, nili docs <name> shows what one has:\n");
-    for m in ["c", "http", "json", "math", "os", "random", "text", "thread", "vec"] {
+    for m in ["c", "http", "json", "math", "os", "random", "set", "text", "thread", "vec"] {
         source = runtime_text.std_source(m);
         if wanted == m {
             mut text = String.from("import std.");

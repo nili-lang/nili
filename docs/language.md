@@ -645,6 +645,21 @@ Methods of the builtin types:
 - **`Option` and `Result`.**
   - `is_some()`, `is_none()`, `is_ok()`, `is_err()`
   - `unwrap()`, `unwrap_or(x)`, `ok_or(e) -> Result[T, E]` on an `Option`
+  - `expect(text)`, what is inside, or a panic with `text` and the error of an `Err`
+  - `map(f)`, with `f` of what is in a `Some` or an `Ok`, and `map_err(f)` for an `Err`
+
+Everything in [`std.vec`](#the-standard-library) is a method of `Vec` too, and `join(sep)` of a `Vec[String]`. No
+import is needed, and they go one after another:
+
+```nili
+names = people.filter(func(p: &Person) -> bool { return p.age > 17; })
+              .map(func(p: &Person) -> String { return p.name.to_upper(); });
+print(names.join(", "), names.last());
+```
+
+`v.last()` is the item `v[len(v) - 1]`, so an empty `Vec` panics. `v[a..b]` is a slice of a `Vec`, for a call that takes
+a `[]T` or for a `for`, and `Vec.from(v[a..b])` a copy of those items. The `Vec` can't change while something looks
+at a slice of it.
 
 `Vec.new()`, `Map.new()`, `None`, `Ok(x)` and `Err(e)` take their type from where they go. Write the type out
 when there is nothing to take it from: `v: Vec[int] = Vec.new();`.
@@ -660,12 +675,16 @@ own imports can use.
   - `max_at(&v)` and `min_at(&v) -> Option[int]` for a `T: Ord`
   - `reverse(&mut v)`
   - `map(&v, f) -> Vec[U]`
-  - `retain(&mut v, keep)`
+  - `retain(&mut v, keep)`, and `filter(&v, keep) -> Vec[T]`, a new one with copies
+  - `extend(&mut v, more)`, which moves the items of the `Vec` `more` to the end
   - `find(&v, test) -> Option[int]`
   - `any`, `all` and `count` with a test
   - `fold(&v, start, step)`
 
   Each one takes a function that gets `&T`.
+- `std.set`: a `set.Set[T]` holds each value once, `T` is anything a `Map` key can be. `set.new()` and
+  `set.from(v)`, then `insert(x) -> bool`, true for a new one, `contains(&x)`, `remove(&x)`, `len()`, `clear()`,
+  `values() -> Vec[T]`, and with another set `union(&s)`, `common(&s)` and `without(&s)`. `==` works.
 - `std.text`: `join(&parts, sep)`, `repeat(text, n)`, `pad_left(text, width)` and `pad_right(text, width)`,
   `lines(text)`, `from_bytes(&bytes) -> Result[String, String]`, `to_hex(&bytes)` and
   `from_hex(text) -> Result[Vec[u8], String]`.

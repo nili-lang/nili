@@ -1,0 +1,3 @@
+mut G: Vec[int] = Vec.new();
+func a(x: []int) { G.push(1); print(x[0]); }
+func main() { G.push(4); a(G[0..1]); }

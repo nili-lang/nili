@@ -2039,7 +2039,11 @@ impl Codegen {
                 // from copies an array value, clone the items of another vec
                 mut data = self.nothing;
                 mut length = self.nothing;
-                if at.op == ir.Op.VecFrom {
+                is_slice = self.kind(at.a.ty) == type.Kind.Slice;
+                if is_slice {
+                    data = llvm.LLVMBuildExtractValue(bu, a, 0, "");
+                    length = llvm.LLVMBuildExtractValue(bu, a, 1, "");
+                } else if at.op == ir.Op.VecFrom {
                     data = self.entry_alloca(llvm.LLVMTypeOf(a));
                     llvm.LLVMBuildStore(bu, a, data);
                     length = llvm.LLVMConstInt(t64, u64(self.l.s.types.infos[self.at(at.a.ty)].length), 0);
@@ -2055,6 +2059,12 @@ impl Codegen {
                 args.push(length);
                 args.push(size);
                 self.call_runtime("nili_vec_copy", void, &args);
+                if is_slice && self.owned(elem) {
+                    parts = self.vec_parts(result);
+                    c = self.items_start(parts.length);
+                    self.call_copy(elem, self.item_at(item, parts.ptr, c.index), line, column);
+                    self.items_end(c, parts.length);
+                }
                 return llvm.LLVMBuildLoad2(bu, self.vec_type, result, "");
             }
             self.fail("not a vec op");

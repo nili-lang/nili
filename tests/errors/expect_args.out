@@ -1,0 +1,8 @@
+tests/errors/expect_args.nili:2:51: error: an f string can't show E
+ 2 | func a(x: Result[int, E]) -> int { return x.expect("no"); }
+   |                                                   ^
+   = help: add impl Show for E { func show(&self) -> String { ... } }
+tests/errors/expect_args.nili:5:19: error: expected 1 arguments, got 0
+ 5 |     print(x.expect(), x.expect(3), x.exect("a"));
+   |                   ^
+exit 1

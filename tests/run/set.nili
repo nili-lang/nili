@@ -1,0 +1,21 @@
+// std.set
+import std.set;
+
+func main() {
+    mut a = set.from(Vec.from([1, 2, 3, 2]));
+    print(a.len(), a.insert(3), a.insert(4), a.contains(&4), a.contains(&9), a.remove(&1), a.remove(&1));
+    b = set.from(Vec.from([3, 9]));
+    mut all = a.union(&b).values();
+    all.sort();
+    print(all, a.common(&b).values(), b.without(&a).values(), a == b, a == a.clone());
+    mut words: set.Set[String] = set.new();
+    for w in "the cat and the dog and".words() {
+        if !words.insert(w.clone()) { print("again", w); }
+    }
+    print(words.len(), words.contains(&String.from("cat")));
+    mut spots: set.Set[(int, int)] = set.new();
+    spots.insert((1, 2));
+    print(spots.contains(&(1, 2)), spots.contains(&(2, 1)));
+    spots.clear();
+    print(spots.len());
+}

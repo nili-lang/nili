@@ -1,0 +1,5 @@
+import std.set;
+func main() {
+    s: set.Set[float] = set.new();
+    print(s.len());
+}

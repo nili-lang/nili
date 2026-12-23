@@ -3405,6 +3405,13 @@ impl Lowerer {
         } else {
             mut n = ir.instr(ir.Op.Len);
             n.a = i.a;
+            if self.kind(bt) == type.Kind.Vec {
+                mut read = ir.instr(ir.Op.Read);
+                read.a = i.a;
+                read.dst = self.temp(bt);
+                self.emit(read);
+                n.a = read.dst;
+            }
             n.dst = self.temp(type.INT);
             self.emit(n);
             i.c = n.dst;

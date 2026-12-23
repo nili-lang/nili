@@ -1,0 +1,33 @@
+tests/errors/vec_slices.nili:6:50: error: cannot borrow 'v' as mutable while it is also borrowed
+ 6 | func f1() { mut v = Vec.from([1, 2]); b(v[0..1], &mut v); }
+   |                                                  ^
+   = help: one call can change 'v' or look at it, not both, copy what it reads into a variable first
+tests/errors/vec_slices.nili:7:58: error: cannot change or move 'v' while a for loop goes over its items
+ 7 | func f2() { mut v = Vec.from([1, 2]); for x in v[0..1] { v.push(x); } }
+   |                                                          ^
+   = help: the loop lends each item, note what to change and do it after the loop
+tests/errors/vec_slices.nili:8:61: error: cannot change or move 'v' while a for loop goes over its items
+ 8 | func f3() { mut v = Vec.from([1, 2]); for i, x in v[0..1] { v.push(x + i); } }
+   |                                                             ^
+   = help: the loop lends each item, note what to change and do it after the loop
+tests/errors/vec_slices.nili:9:40: error: slices can only be passed to functions, cannot keep []int
+ 9 | func f4() { v = Vec.from([1, 2]); s = v[0..1]; }
+   |                                        ^
+   = help: the array may be gone before the slice is, slice it where it is needed or copy the items into a Vec
+tests/errors/vec_slices.nili:10:23: error: last() looks into a Vec that stays, this one is gone after the call
+ 10 | func f5() { print(make().last()); }
+    |                       ^
+    = help: put it in a variable first, or take the item out with pop()
+tests/errors/vec_slices.nili:11:35: error: cannot call a mut method on immutable 'v'
+ 11 | func f6() { v = Vec.from([1, 2]); v.sort(); }
+    |                                   ^
+    = help: declare it as `mut v = ...` to change it
+tests/errors/vec_slices.nili:12:43: error: no method 'mapp' in Vec[int]
+ 12 | func f7() { v = Vec.from([1, 2]); print(v.mapp(add)); }
+    |                                           ^
+    = help: did you mean 'map'?
+tests/errors/vec_slices.nili:13:77: error: cannot borrow 'q' as mutable while it is also borrowed
+ 13 | func f8() { r = Vec.from([Vec.from([1])]); mut q = r.clone(); b(q[0][0..1], &mut q[0]); }
+    |                                                                             ^
+    = help: one call can change 'q' or look at it, not both, copy what it reads into a variable first
+exit 1

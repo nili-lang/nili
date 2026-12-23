@@ -249,6 +249,26 @@ pub func retain[T](v: &mut Vec[T], keep: &func(&T) -> bool) {
     }
 }
 
+// a new Vec with a copy of the items keep says yes to, in order
+pub func filter[T](v: &Vec[T], keep: &func(&T) -> bool) -> Vec[T] {
+    mut out: Vec[T] = Vec.new();
+    for i in 0..len(v) {
+        if keep(&v[i]) {
+            out.push(v[i].clone());
+        }
+    }
+    return out;
+}
+
+// moves the items of more to the end of v
+pub func extend[T](v: &mut Vec[T], more: Vec[T]) {
+    mut rest = more;
+    reverse(&mut rest);
+    while let Some(x) = rest.pop() {
+        v.push(x);
+    }
+}
+
 // the position of the first item test says yes to
 pub func find[T](v: &Vec[T], test: &func(&T) -> bool) -> Option[int] {
     for i in 0..len(v) {

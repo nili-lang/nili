@@ -1,0 +1,25 @@
+// what the methods of Option and Result that take a function do, x.map(f) needs no import
+
+// f of what is inside, None stays None
+pub func option_map[T, U](x: Option[T], f: &func(T) -> U) -> Option[U] {
+    match x {
+        Some(v) => { return Some(f(v)); }
+        None => { return None; }
+    }
+}
+
+// f of what an Ok holds, an Err stays as it is
+pub func result_map[T, E, U](x: Result[T, E], f: &func(T) -> U) -> Result[U, E] {
+    match x {
+        Ok(v) => { return Ok(f(v)); }
+        Err(e) => { return Err(e); }
+    }
+}
+
+// f of what an Err holds, an Ok stays as it is
+pub func result_map_err[T, E, F](x: Result[T, E], f: &func(E) -> F) -> Result[T, F] {
+    match x {
+        Ok(v) => { return Ok(v); }
+        Err(e) => { return Err(f(e)); }
+    }
+}

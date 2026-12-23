@@ -1,0 +1,6 @@
+struct E { x: func(int) -> int }
+func a(x: Result[int, E]) -> int { return x.expect("no"); }
+func main() {
+    x = Some(1);
+    print(x.expect(), x.expect(3), x.exect("a"));
+}

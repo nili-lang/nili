@@ -1,0 +1,5 @@
+tests/errors/vec_slice_global.nili:3:27: error: this changes global 'G' while a part of it is lent
+ 3 | func main() { G.push(4); a(G[0..1]); }
+   |                           ^
+   = help: copy what is needed out of 'G' first, or pass it along and change it only through that
+exit 1

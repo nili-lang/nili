@@ -1403,9 +1403,10 @@ tests/check/error_382.nili:1:42: warning: unused variable 'w'
    = help: remove it, or name it _w to keep it
 exit 0
 == tests/check/error_383.nili
-tests/check/error_383.nili:1:48: error: cannot search a Vec[[int; 1]], its items cannot be compared
+tests/check/error_383.nili:1:48: error: expected &[int; 1], found [int; 1]
  1 | func f() { v = Vec.from([[1]]); b = v.contains([1]); }
    |                                                ^
+   = help: lend it with & in front, or &mut when the function changes it
 exit 1
 == tests/check/error_384.nili
 tests/check/error_384.nili:1:32: error: references can only be passed to functions, cannot keep [&int; 1]
@@ -1414,22 +1415,25 @@ tests/check/error_384.nili:1:32: error: references can only be passed to functio
    = help: a reference only lives for the call it is passed to, keep the value itself or where to find it
 exit 1
 == tests/check/error_385.nili
-tests/check/error_385.nili:1:36: error: cannot slice Vec[int]
+tests/check/error_385.nili:1:36: error: slices can only be passed to functions, cannot keep []int
  1 | func f() { v = Vec.from([1]); s = v[..]; }
    |                                    ^
+   = help: the array may be gone before the slice is, slice it where it is needed or copy the items into a Vec
 exit 1
 == tests/check/error_386.nili
-tests/check/error_386.nili:1:41: error: cannot slice inside a Box, Vec or Map, it may move or be freed
+tests/check/error_386.nili:1:41: error: slices can only be passed to functions, cannot keep []int
  1 | func f() { v = Vec.from([[1]]); s = v[0][..]; }
    |                                         ^
+   = help: the array may be gone before the slice is, slice it where it is needed or copy the items into a Vec
 exit 1
 == tests/check/error_387.nili
-tests/check/error_387.nili:1:31: error: cannot slice inside a Box, Vec or Map, it may move or be freed
+tests/check/error_387.nili:1:31: error: slices can only be passed to functions, cannot keep []int
  1 | func f() { b = box([1]); s = b[..]; }
    |                               ^
+   = help: the array may be gone before the slice is, slice it where it is needed or copy the items into a Vec
 exit 1
 == tests/check/error_388.nili
-tests/check/error_388.nili:1:25: error: Vec.from needs an array, found int
+tests/check/error_388.nili:1:25: error: Vec.from needs an array or a slice, found int
  1 | func f() { v = Vec.from(1); }
    |                         ^
 exit 1

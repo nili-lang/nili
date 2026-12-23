@@ -1,0 +1,14 @@
+mut G: Vec[int] = Vec.new();
+func a(x: []int) { G.push(1); print(x[0]); }
+func b(x: []int, v: &mut Vec[int]) { v.push(1); print(x[0]); }
+func add(v: &mut Vec[int]) -> int { v.push(1); return 1; }
+func make() -> Vec[int] { return Vec.new(); }
+func f1() { mut v = Vec.from([1, 2]); b(v[0..1], &mut v); }
+func f2() { mut v = Vec.from([1, 2]); for x in v[0..1] { v.push(x); } }
+func f3() { mut v = Vec.from([1, 2]); for i, x in v[0..1] { v.push(x + i); } }
+func f4() { v = Vec.from([1, 2]); s = v[0..1]; }
+func f5() { print(make().last()); }
+func f6() { v = Vec.from([1, 2]); v.sort(); }
+func f7() { v = Vec.from([1, 2]); print(v.mapp(add)); }
+func f8() { r = Vec.from([Vec.from([1])]); mut q = r.clone(); b(q[0][0..1], &mut q[0]); }
+func main() { }

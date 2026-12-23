@@ -1,0 +1,82 @@
+// a Set[T] holds each value once. T is anything that can be a Map key
+
+pub struct Set[T] {
+    private items: Map[T, bool],
+}
+
+pub func new[T]() -> Set[T] {
+    return Set { items: Map.new() };
+}
+
+// a set of what is in v
+pub func from[T](v: Vec[T]) -> Set[T] {
+    mut s: Set[T] = new();
+    for x in v {
+        s.insert(x.clone());
+    }
+    return s;
+}
+
+impl Set[T] {
+    // true when x was not there yet
+    func insert(mut self, x: T) -> bool {
+        if self.items.contains(&x) {
+            return false;
+        }
+        self.items.insert(x, true);
+        return true;
+    }
+
+    func contains(&self, x: &T) -> bool {
+        return self.items.contains(x);
+    }
+
+    // true when x was there
+    func remove(mut self, x: &T) -> bool {
+        return self.items.remove(x).is_some();
+    }
+
+    func len(&self) -> int {
+        return len(self.items);
+    }
+
+    func clear(mut self) {
+        self.items.clear();
+    }
+
+    // everything in it, in no order
+    func values(&self) -> Vec[T] {
+        return self.items.keys();
+    }
+
+    // what is in either
+    func union(&self, other: &Set[T]) -> Set[T] {
+        mut out = self.clone();
+        for x in other.values() {
+            out.insert(x.clone());
+        }
+        return out;
+    }
+
+    // what is in both
+    func common(&self, other: &Set[T]) -> Set[T] {
+        mut out: Set[T] = new();
+        for x in self.values() {
+            if other.contains(&x) {
+                out.insert(x.clone());
+            }
+        }
+        return out;
+    }
+
+    // what is in this one and not in other
+    func without(&self, other: &Set[T]) -> Set[T] {
+        mut out: Set[T] = new();
+        for x in self.values() {
+            if !other.contains(&x) {
+                out.insert(x.clone());
+            }
+        }
+        return out;
+    }
+}

@@ -1,0 +1,5 @@
+std/set.nili:4:20: error: float cannot be a Map key
+ 4 |     private items: Map[T, bool],
+   |                    ^
+   = help: a float is hardly ever exactly the same twice, use a rounded int
+exit 1
