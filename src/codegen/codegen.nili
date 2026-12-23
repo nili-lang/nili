@@ -433,6 +433,40 @@ pub func host_cpu() -> String {
     }
 }
 
+// this machine's cpu features as llvm wants them for a target machine, like +avx2,+bmi2. the cpu name
+// alone turns features on that a vm may have switched off, so a native build asks for both
+pub func host_cpu_features() -> String {
+    ikwid {
+        raw = llvm.LLVMGetHostCPUFeatures();
+        text = from_c(raw);
+        llvm.LLVMDisposeMessage(raw);
+        cs = text.chars();
+        mut out = String.new();
+        mut i = 0;
+        while i < len(cs) {
+            if cs[i] == '"' {
+                mut key = String.new();
+                mut j = i + 1;
+                while j < len(cs) && cs[j] != '"' {
+                    key.push_char(cs[j]);
+                    j += 1;
+                }
+                if j + 5 < len(cs) && cs[j + 1] == ':' && cs[j + 2] == 't' && cs[j + 3] == 'r' && cs[j + 4] == 'u' && cs[j + 5] == 'e' {
+                    if len(out) > 0 {
+                        out.push(",");
+                    }
+                    out.push("+");
+                    out.push(key);
+                }
+                i = j + 1;
+            } else {
+                i += 1;
+            }
+        }
+        return out;
+    }
+}
+
 pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
     nothing = null_ptr();
     mut g = Codegen {
@@ -4114,7 +4148,7 @@ impl Codegen {
         ikwid {
             init_targets();
             mut triple = host_triple();
-            mut features = "";
+            mut features = String.new();
             if self.freestanding {
                 mut bare = String.new();
                 for c in triple.chars() {
@@ -4130,7 +4164,7 @@ impl Codegen {
                 if arch != "" {
                     bare = String.from(arch);
                 }
-                features = kernel_features(&bare);
+                features = String.from(kernel_features(&bare));
                 if features == "" {
                     mut message = String.from("cannot build a kernel for ");
                     message.push(bare);
@@ -4160,6 +4194,7 @@ impl Codegen {
             mut cpu = String.from("generic");
             if self.march_native && !self.freestanding {
                 cpu = host_cpu();
+                features = host_cpu_features();
             }
             machine = llvm.LLVMCreateTargetMachine(target[0], triple, cpu, features,
                                                    i32(level), i32(llvm.RELOC_PIC),
