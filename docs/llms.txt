@@ -99,8 +99,8 @@ It prints `tea, cake cost 75`. `main` returns nothing or an `int` exit code from
   work on text.
 - `len(s)` counts bytes, not chars. `s.chars()` is a `Vec[char]`, `s.bytes()` a `Vec[u8]`.
 - Methods: `push(s) push_char(c) contains(s) find(s) -> Option[int] slice(start, end) clone() starts_with(s)
-  ends_with(s) trim() split(sep) -> Vec[String] words() -> Vec[String] chars() bytes()`. `slice` takes byte
-  positions. There is no `to_upper`, `replace` or `len()` method: write those by hand, and use `len(s)`.
+  ends_with(s) trim() split(sep) -> Vec[String] words() -> Vec[String] chars() bytes() replace(old, new) to_upper()
+  to_lower()`. `slice` takes byte positions. There is no `len()` method: use `len(s)`.
 - `to_string(x)` turns a number, bool or char into a `String`. `parse_int(s)` and `parse_float(s)` give an
   `Option`.
 - Text compares with `==` and `<` in any mix of `str` and `String`.

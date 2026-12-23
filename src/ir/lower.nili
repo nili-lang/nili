@@ -192,6 +192,9 @@ func string_function(name: str) -> str {
     if name == "trim" { return "nili_string_trim"; }
     if name == "split" { return "nili_string_split"; }
     if name == "words" { return "nili_string_words"; }
+    if name == "replace" { return "nili_string_replace"; }
+    if name == "to_upper" { return "nili_string_to_upper"; }
+    if name == "to_lower" { return "nili_string_to_lower"; }
     return "";
 }
 

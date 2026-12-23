@@ -9905,6 +9905,12 @@ impl Sema {
         self.add_string_method("trim", 1, &none, type.STRING);
         self.add_string_method("split", 1, &text, pieces);
         self.add_string_method("words", 1, &none, pieces);
+        mut two: Vec[int] = Vec.new();
+        two.push(type.STR);
+        two.push(type.STR);
+        self.add_string_method("replace", 1, &two, type.STRING);
+        self.add_string_method("to_upper", 1, &none, type.STRING);
+        self.add_string_method("to_lower", 1, &none, type.STRING);
     }
 
     // input, files and arguments, all in the runtime

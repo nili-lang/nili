@@ -1,0 +1,3 @@
+exit 101
+stderr:
+panic at tests/run/replace_empty.nili:2:14: replace of an empty string

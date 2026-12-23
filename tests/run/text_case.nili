@@ -1,0 +1,12 @@
+// replace, to_upper and to_lower
+func main() {
+    s = String.from("a-b--c-");
+    print(s.replace("-", "+"), s.replace("--", ""), s.replace("x", "y"), "aaa".replace("aa", "b"), "".replace("a", "b") == "");
+    print(s, "abc".replace("abc", ""), "çay".replace("ç", "ş"));
+    print("Hello, World 1!".to_upper(), "Hello, World 1!".to_lower(), "".to_upper() == "");
+    print("çğıöşüß éÿ".to_upper(), "ÇĞIİÖŞÜ ÉŸ".to_lower());
+    print("привет ёж".to_upper(), "ΑΒΓ Ώρα".to_lower(), "日本語".to_upper(), "nə ơn ước".to_upper(), "NƏ ƠN ƯỚC".to_lower());
+    mut t = "a b".to_upper().replace("B", "bee");
+    t.push("!");
+    print(t);
+}
