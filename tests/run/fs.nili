@@ -10,6 +10,7 @@ func work(dir: str) -> Result[int, String] {
     for line in fs.open(name)? { print(f"[{line}]"); }
     mut f = fs.open(name)?;
     print(f.read(5)? == "one\nt", f.read_line()?, f.read(0)? == "", f.read(100)? == "\nlast", f.read(9)? == "", f.read_line()?);
+    f.close()?;
 
     big = f"{dir}/a/big.txt";
     mut out = fs.create(big)?;
@@ -25,6 +26,7 @@ func work(dir: str) -> Result[int, String] {
         if part == "" { break; }
         size += len(part);
     }
+    parts.close()?;
     print(n, last, size == len(read_file(big)?));
 
     fs.rename(big, f"{dir}/a/şey.txt")?;

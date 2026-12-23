@@ -717,6 +717,7 @@ own imports can use.
   - `append(path, text)` writes at the end of a file, a new one when it is not there
   - `open(path) -> Result[File, String]` for a file too big to read at once: `for line in fs.open(path)? { }`, or
     `f.read_line()? -> Option[String]` and `f.read(max)?`, which gives empty text at the end
+  - Windows does not rename or remove a file that is still open, `f.close()?` it first.
   - `create(path) -> Result[File, String]`, then `f.write(text)?`. `f.close()?` says whether all of it reached the
     file. A `File` closes itself when it goes away
 - `std.json`:
