@@ -161,6 +161,49 @@ BOX_ORIGIN = -4;
 OPTION_ORIGIN = -5;
 RESULT_ORIGIN = -6;
 
+// the trait behind an operator, "" for one that types cannot have
+func operator_trait(op: token.Kind) -> str {
+    match op {
+        token.Kind.Plus => { return "Add"; }
+        token.Kind.Minus => { return "Sub"; }
+        token.Kind.Star => { return "Mul"; }
+        token.Kind.Slash => { return "Div"; }
+        token.Kind.Percent => { return "Rem"; }
+        _ => { return ""; }
+    }
+}
+
+func trait_method(word: str) -> str {
+    if word == "Add" { return "add"; }
+    if word == "Sub" { return "sub"; }
+    if word == "Mul" { return "mul"; }
+    if word == "Div" { return "div"; }
+    if word == "Rem" { return "rem"; }
+    if word == "Index" { return "at"; }
+    return "";
+}
+
+func operator_method(op: token.Kind) -> str {
+    return trait_method(operator_trait(op));
+}
+
+// + for +=
+func plain_op(op: token.Kind) -> token.Kind {
+    match op {
+        token.Kind.PlusEqual => { return token.Kind.Plus; }
+        token.Kind.MinusEqual => { return token.Kind.Minus; }
+        token.Kind.StarEqual => { return token.Kind.Star; }
+        token.Kind.SlashEqual => { return token.Kind.Slash; }
+        token.Kind.PercentEqual => { return token.Kind.Percent; }
+        token.Kind.AmpEqual => { return token.Kind.Amp; }
+        token.Kind.PipeEqual => { return token.Kind.Pipe; }
+        token.Kind.CaretEqual => { return token.Kind.Caret; }
+        token.Kind.LessLessEqual => { return token.Kind.LessLess; }
+        token.Kind.GreaterGreaterEqual => { return token.Kind.GreaterGreater; }
+        _ => { return op; }
+    }
+}
+
 struct LateBound {
     at: int,
     module: int,
@@ -3440,6 +3483,134 @@ impl Sema {
         return false;
     }
 
+    func has_operator(mut self, t: int, op: token.Kind) -> bool {
+        k = self.kind(t);
+        word = operator_trait(op);
+        return word != "" && (k == type.Kind.Struct || k == type.Kind.Enum) && self.has_impl(t, word);
+    }
+
+    // a + b is a.add(b), or a.add(&b) when the method takes a reference. a is checked already
+    func operator_call(mut self, scope: int, e: int, base: int, method: str, arg: int) -> bool {
+        at = self.tree.expr_at[e];
+        name = self.add_tok(token.Kind.Identifier, method, self.tok_line(at), self.tok_column(at));
+        m = self.find_method_for(self.ty(base), name);
+        if m < 0 {
+            return self.had_error == false && self.fail_expr(e, f1("no method '", self.text(name), "'"));
+        }
+        want = self.pool[self.symbols[m].params];
+        mut given = arg;
+        if self.kind(want) == type.Kind.Ref {
+            if !self.check_expr(scope, arg, self.elem(want)) || !self.deref_ref(arg) {
+                return false;
+            }
+            self.notes[arg].checked = true;
+            given = self.add_expr(ast.Expr.Ref(false, arg), self.tree.expr_at[arg]);
+        }
+        self.notes[base].checked = true;
+        call = self.made_call(self.add_expr(ast.Expr.Field(base, name), at), given);
+        self.tree.exprs[e] = self.tree.exprs[call];
+        self.notes[e] = note();
+        return self.check_expr_at(scope, e, type.UNKNOWN);
+    }
+
+    func has_index(mut self, t: int) -> bool {
+        k = self.kind(t);
+        return (k == type.Kind.Struct || k == type.Kind.Enum) && self.has_impl(t, "Index");
+    }
+
+    // g[i] = v is g.set(i, v) for a g with an impl Index, and g[i] += v is g.set(i, g.at(i) + v)
+    func set_index(mut self, scope: int, s: int, op: token.Kind, target: int, value: int) -> Option[bool] {
+        mut any = false;
+        for k in 0..len(self.tree.trait_impls) / 2 {
+            any = any || self.is_word(self.tree.trait_impls[2 * k + 1], "Index");
+        }
+        if !any {
+            return None;
+        }
+        if let ast.Expr.Index(base, index) = self.tree.exprs[target] {
+            if self.place_root(base) < 0 {
+                return None;
+            }
+            // only for its type, the real one is checked as part of the call
+            tried = self.clone_expr(base);
+            if !self.check_expr(scope, tried, type.UNKNOWN) || !self.auto_deref(tried) {
+                return Some(false);
+            }
+            if !self.has_index(self.ty(tried)) {
+                return None;
+            }
+            at = self.tree.expr_at[target];
+            mut given = value;
+            if op != token.Kind.Equal {
+                if !self.reads_twice(target) {
+                    return Some(false);
+                }
+                old = self.clone_expr(target);
+                given = self.add_expr(ast.Expr.Binary(plain_op(op), old, value), at);
+            }
+            name = self.add_tok(token.Kind.Identifier, "set", self.tok_line(at), self.tok_column(at));
+            if self.find_method_for(self.ty(tried), name) < 0 {
+                self.fail_expr(target, f1("", self.tname(self.ty(tried)), " has no way to change what [ ] finds"));
+                return Some(self.help(String.from("add func set(mut self, at: ..., value: ...) to its impl Index")));
+            }
+            mut args: Vec[int] = Vec.new();
+            args.push(index);
+            args.push(given);
+            call = self.add_expr(ast.Expr.Call(self.add_expr(ast.Expr.Field(base, name), at), self.add_list(&args), 2), at);
+            self.tree.stmts[s] = ast.Stmt.Expr(call);
+            return Some(self.check_stmt(scope, s, self.return_type));
+        }
+        return None;
+    }
+
+    // x += y became x = x + y, what is called to find x would run two times
+    func reads_twice(mut self, target: int) -> bool {
+        mut at = target;
+        while at >= 0 {
+            mut next = -1;
+            match self.tree.exprs[at] {
+                ast.Expr.Index(base, index) => {
+                    if self.may_act(index) {
+                        self.fail_expr(index, String.from("this would run two times here"));
+                        return self.help(String.from("put it in a variable first"));
+                    }
+                    next = base;
+                }
+                ast.Expr.Field(base, name) => {
+                    next = base;
+                }
+                ast.Expr.Deref(operand) => {
+                    next = operand;
+                }
+                _ => {}
+            }
+            at = next;
+        }
+        return true;
+    }
+
+    // anything but names, fields, literals and the operators on them
+    func may_act(&self, e: int) -> bool {
+        match self.tree.exprs[e] {
+            ast.Expr.Ident(t) => { return false; }
+            ast.Expr.Literal(t) => { return false; }
+            ast.Expr.Field(base, name) => { return self.may_act(base); }
+            ast.Expr.Index(base, index) => { return self.may_act(base) || self.may_act(index); }
+            ast.Expr.Binary(op, left, right) => { return self.may_act(left) || self.may_act(right); }
+            ast.Expr.Unary(op, operand) => { return op == token.Kind.Question || self.may_act(operand); }
+            ast.Expr.Deref(operand) => { return self.may_act(operand); }
+            ast.Expr.Struct(module, name, start, count) => {
+                for i in 0..count {
+                    if self.may_act(self.list(start + 2 * i + 1)) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            _ => { return true; }
+        }
+    }
+
     func check_binary(mut self, scope: int, e: int, op: token.Kind, left: int, right: int, expected: int) -> bool {
         if op == token.Kind.AndAnd || op == token.Kind.PipePipe {
             if !self.check_value(scope, left, type.BOOL) || !self.check_value(scope, right, type.BOOL) {
@@ -3464,8 +3635,13 @@ impl Sema {
             hint = expected;
         }
         // a reference is looked through, so a lent value compares and adds like the value
-        if !self.check_expr(scope, first, hint) || !self.deref_ref(first) ||
-           !self.check_expr(scope, second, self.ty(first)) || !self.deref_ref(second) {
+        if !self.check_expr(scope, first, hint) || !self.deref_ref(first) {
+            return false;
+        }
+        if is_arithmetic && first == left && self.has_operator(self.ty(left), op) {
+            return self.operator_call(scope, e, left, operator_method(op), right);
+        }
+        if !self.check_expr(scope, second, self.ty(first)) || !self.deref_ref(second) {
             return false;
         }
 
@@ -3531,6 +3707,10 @@ impl Sema {
         }
         if !allowed {
             self.fail_expr(e, f1("operator not supported for ", self.tname(l), ""));
+            if is_arithmetic && operator_trait(op) != "" && (k == type.Kind.Struct || k == type.Kind.Enum) && !self.types.is_tuple(l) {
+                return self.help(f3("add impl ", String.from(operator_trait(op)), " for ", self.tname(l), " with func ",
+                                    String.from(operator_method(op)), "(&self, other: &T) -> T"));
+            }
             if l == type.STRING || l == type.STR {
                 return self.help(String.from("text has no +, put it together with f\"{a}{b}\" or push onto a mut String"));
             }
@@ -5608,8 +5788,19 @@ impl Sema {
             self.notes[e].ty = self.elem(t);
             return self.check_pair(scope, base, index, true);
         }
+        if self.has_index(t) && !base_checked {
+            return self.operator_call(scope, e, base, "at", index);
+        }
         if !self.is_sequence(t) && self.kind(t) != type.Kind.Vec {
-            return self.fail_expr(e, f1("cannot index ", self.tname(t), ""));
+            if self.has_index(t) {
+                self.fail_expr(e, String.from("cannot change this in place, at gives a copy"));
+                return self.help(String.from("take it into a variable, change that and put it back with x[i] = value"));
+            }
+            self.fail_expr(e, f1("cannot index ", self.tname(t), ""));
+            if self.kind(t) == type.Kind.Struct && !self.types.is_tuple(t) {
+                return self.help(f1("add impl Index for ", self.tname(t), " with func at(&self, at: int) -> T"));
+            }
+            return false;
         }
         if !self.check_position(scope, index) {
             return false;
@@ -7135,6 +7326,9 @@ impl Sema {
     }
 
     func check_assign(mut self, scope: int, s: int, op: token.Kind, target: int, value: int) -> bool {
+        if let Some(done) = self.set_index(scope, s, op, target, value) {
+            return done;
+        }
         // p.a = v gives a moved p.a its value back, the value is checked with p.a still gone
         part = self.direct_part(scope, target);
         mut parts = 0;
@@ -7152,6 +7346,14 @@ impl Sema {
         mut allowed = is_numeric(self.ty(target));
         if is_bit_op(op) {
             allowed = type.is_integer(self.ty(target));
+        }
+        if op != token.Kind.Equal && self.has_operator(self.ty(target), plain_op(op)) {
+            if !self.reads_twice(target) {
+                return false;
+            }
+            sum = self.add_expr(ast.Expr.Binary(plain_op(op), self.clone_expr(target), value), self.tree.stmt_at[s]);
+            self.tree.stmts[s] = ast.Stmt.Assign(token.Kind.Equal, target, sum);
+            return self.check_assign(scope, s, token.Kind.Equal, target, sum);
         }
         if op != token.Kind.Equal && !allowed {
             self.fail_stmt(s, f1("operator not supported for ", self.tname(self.ty(target)), ""));
@@ -10708,7 +10910,12 @@ impl Sema {
 
     // Show, Eq and Ord come with the language, numbers and text have them already
     func builtin_trait(&self, name: int) -> bool {
-        return self.is_word(name, "Show") || self.is_word(name, "Eq") || self.is_word(name, "Ord") || self.is_word(name, "Iter");
+        for word in ["Show", "Eq", "Ord", "Iter"] {
+            if self.is_word(name, word) {
+                return true;
+            }
+        }
+        return trait_method(self.tree.toks[name].text) != "" && self.find_trait(name) < 0;
     }
 
     // shortcut: a trait is found by its name in any file, mod.Trait is not read, upgrade when two files clash
@@ -10816,6 +11023,9 @@ impl Sema {
             return true;
         }
         if word == "Show" && self.holds_shown(t) {
+            return true;
+        }
+        if is_numeric(t) && trait_method(word) != "" && word != "Index" {
             return true;
         }
         if word == "Eq" && self.equatable(t) {
@@ -11244,6 +11454,8 @@ impl Sema {
                 method = "cmp";
                 sig = "func cmp(&self, other: &T) -> int, below zero when self comes first";
                 ret = type.INT;
+            } else if trait_method(self.tree.toks[trait_name].text) != "" {
+                return self.check_operator_impl(trait_name, name, start, count);
             } else if self.is_word(trait_name, "Iter") {
                 method = "next";
                 sig = "func next(mut self) -> Option[T], None once there are no more";
@@ -11351,6 +11563,30 @@ impl Sema {
         if taken {
             return self.fail_tok(self.tree.trait_impls[2 * k + 1],
                                  f2("method '", self.text(method), "' is already declared for ", self.text(self.symbols[owner].name), ""));
+        }
+        return true;
+    }
+
+    // impl Add has func add(&self, x: T) -> U with any T and U, impl Index the same with at, and set if it can change
+    func check_operator_impl(mut self, trait_name: int, name: int, start: int, count: int) -> bool {
+        method = trait_method(self.tree.toks[trait_name].text);
+        sig = f"func {method}(&self, x: T) -> U";
+        m = self.impl_method_named(start, count, method);
+        if m < 0 {
+            return self.fail_tok(name, f2("impl ", self.text(trait_name), " for ", self.text(name), f1(" needs ", sig, "")));
+        }
+        f = self.func_of(m);
+        if self.tree.funcs[f].self_kind != ast.SelfKind.Ref || self.tree.funcs[f].param_count != 1 ||
+           self.tree.funcs[f].type_param_count != 0 || self.tree.funcs[f].ret < 0 {
+            return self.fail_tok(self.tree.funcs[f].name, f1("for ", self.text(trait_name), f1(" this has to be ", sig, "")));
+        }
+        set = self.impl_method_named(start, count, "set");
+        if method == "at" && set >= 0 {
+            g = self.func_of(set);
+            if self.tree.funcs[g].self_kind != ast.SelfKind.Mut || self.tree.funcs[g].param_count != 2 ||
+               self.tree.funcs[g].type_param_count != 0 {
+                return self.fail_tok(self.tree.funcs[g].name, String.from("for Index this has to be func set(mut self, x: T, value: U)"));
+            }
         }
         return true;
     }

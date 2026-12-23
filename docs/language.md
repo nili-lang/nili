@@ -365,6 +365,32 @@ Four traits come with the language:
 
 Numbers, `char` and text have `Show`, `Eq` and `Ord` already, `bool` has `Show` and `Eq`.
 
+### Operators
+
+`impl Add for V` with a `func add` gives `V` a `+`. `Sub`, `Mul`, `Div` and `Rem` do it for `-`, `*`, `/` and `%`, with
+`sub`, `mul`, `div` and `rem`. The method takes `&self` and one more value of any type, and gives back any type:
+
+```
+impl Add for V { func add(&self, o: &V) -> V { return V { x: self.x + o.x }; } }
+impl Mul for V { func mul(&self, by: float) -> V { return V { x: self.x * by }; } }
+
+c = (a + b) * 2.0;     // nothing is moved, both sides are lent
+c += a;                // c = c + a
+```
+
+The left side decides, so there is a `v * 2.0` here but no `2.0 * v`.
+
+`impl Index` is for `[ ]`. `x[i]` is `x.at(i)`, a copy, and with a `set` there is `x[i] = v` and `x[i] += v` too:
+
+```
+impl Index for Grid {
+    func at(&self, p: (int, int)) -> int { return self.cells[p.1 * self.w + p.0]; }
+    func set(mut self, p: (int, int), v: int) { self.cells[p.1 * self.w + p.0] = v; }
+}
+
+grid[(2, 1)] = 5;
+```
+
 ### A trait as a type
 
 The name of a trait can be a type too. A `Shape` holds a value of any type with an `impl Shape`, and calling a method

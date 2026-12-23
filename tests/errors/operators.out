@@ -1,0 +1,36 @@
+tests/errors/operators.nili:13:32: error: expected &V, found &W
+ 13 | func a() { print((V { x: 1 } + W { x: 1 }).x); }
+    |                                ^
+tests/errors/operators.nili:14:30: error: operator not supported for W
+ 14 | func b() { print((W { x: 1 } + W { x: 1 }).x); }
+    |                              ^
+    = help: add impl Add for W with func add(&self, other: &T) -> T
+tests/errors/operators.nili:15:30: error: operator not supported for V
+ 15 | func c() { print((V { x: 1 } - V { x: 1 }).x); }
+    |                              ^
+    = help: add impl Sub for V with func sub(&self, other: &T) -> T
+tests/errors/operators.nili:16:45: error: cannot change this in place, at gives a copy
+ 16 | func d() { mut g = G { items: Vec.new() }; g[0].x = 1; }
+    |                                             ^
+    = help: take it into a variable, change that and put it back with x[i] = value
+tests/errors/operators.nili:17:57: error: cannot change this in place, at gives a copy
+ 17 | func e() { mut g = G { items: Vec.new() }; change(&mut g[0]); }
+    |                                                         ^
+    = help: take it into a variable, change that and put it back with x[i] = value
+tests/errors/operators.nili:18:33: error: R has no way to change what [ ] finds
+ 18 | func f() { mut r = R { n: 1 }; r[0] = 1; }
+    |                                 ^
+    = help: add func set(mut self, at: ..., value: ...) to its impl Index
+tests/errors/operators.nili:19:50: error: this would run two times here
+ 19 | func g() { mut g = G { items: Vec.new() }; g[next()] += V { x: 1 }; }
+    |                                                  ^
+    = help: put it in a variable first
+tests/errors/operators.nili:20:40: error: cannot call a mut method on immutable 'g'
+ 20 | func h() { g = G { items: Vec.new() }; g[0] = V { x: 1 }; }
+    |                                        ^
+    = help: declare it as `mut g = ...` to change it
+tests/errors/operators.nili:21:28: error: cannot index W
+ 21 | func i() { print(W { x: 1 }[0]); }
+    |                            ^
+    = help: add impl Index for W with func at(&self, at: int) -> T
+exit 1

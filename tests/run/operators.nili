@@ -1,0 +1,79 @@
+// impl Add and the others for + - * / %, impl Index for [ ]
+struct V { x: float, y: float }
+impl Add for V { func add(&self, o: &V) -> V { return V { x: self.x + o.x, y: self.y + o.y }; } }
+impl Sub for V { func sub(&self, o: &V) -> V { return V { x: self.x - o.x, y: self.y - o.y }; } }
+impl Mul for V { func mul(&self, by: float) -> V { return V { x: self.x * by, y: self.y * by }; } }
+impl Show for V { func show(&self) -> String { return f"({self.x} {self.y})"; } }
+
+struct Poly { parts: Vec[int] }
+impl Add for Poly {
+    func add(&self, o: &Poly) -> Poly {
+        mut out: Vec[int] = Vec.new();
+        for i in 0..max(len(self.parts), len(o.parts)) {
+            a = if i < len(self.parts) { self.parts[i] } else { 0 };
+            b = if i < len(o.parts) { o.parts[i] } else { 0 };
+            out.push(a + b);
+        }
+        return Poly { parts: out };
+    }
+}
+
+struct Grid { w: int, cells: Vec[int] }
+impl Index for Grid {
+    func at(&self, p: (int, int)) -> int { return self.cells[p.1 * self.w + p.0]; }
+    func set(mut self, p: (int, int), value: int) { self.cells[p.1 * self.w + p.0] = value; }
+}
+
+struct Names { list: Vec[String] }
+impl Index for Names {
+    func at(&self, name: &String) -> int {
+        for i, n in self.list {
+            if n == name {
+                return i;
+            }
+        }
+        return -1;
+    }
+}
+
+struct Pair[T] { a: T, b: T }
+impl Add for Pair[T: Add] { func add(&self, o: &Pair[T]) -> Pair[T] { return Pair { a: self.a + o.a, b: self.b + o.b }; } }
+
+struct World { grid: Grid, speed: V }
+
+func sum[T: Add](xs: &Vec[T], zero: T) -> T {
+    mut all = zero;
+    for x in xs {
+        all += x;
+    }
+    return all;
+}
+
+func main() {
+    a = V { x: 1.0, y: 2.0 };
+    b = V { x: 0.5, y: 0.5 };
+    print(a + b, a - b, a * 2.0, (a + b) * 2.0 - a);
+    mut c = a + b;
+    c += a;
+    c *= 0.5;
+    print(c);
+
+    p = Poly { parts: Vec.from([1, 2]) };
+    q = Poly { parts: Vec.from([1, 1, 1]) };
+    mut r = p + q + p;
+    r += q;
+    print(r, p, q);
+
+    mut w = World { grid: Grid { w: 2, cells: Vec.from([0, 0, 0, 0]) }, speed: a };
+    w.grid[(1, 0)] = 5;
+    w.grid[(1, 0)] += 2;
+    x = 1;
+    w.grid[(x, x)] -= w.grid[(1, 0)];
+    w.speed += b;
+    print(w, w.grid[(1, 1)] + 1);
+
+    names = Names { list: Vec.from([String.from("ada"), String.from("bob")]) };
+    print(names[String.from("bob")]);
+    print(Pair { a: 1, b: 2 } + Pair { a: 3, b: 4 }, (Pair { a: a, b: b } + Pair { a: a.clone(), b: b.clone() }).a);
+    print(sum(&Vec.from([1, 2, 3]), 0), sum(&Vec.from([p.clone(), q.clone()]), Poly { parts: Vec.new() }));
+}

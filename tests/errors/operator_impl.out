@@ -1,0 +1,4 @@
+tests/errors/operator_impl.nili:2:23: error: for Add this has to be func add(&self, x: T) -> U
+ 2 | impl Add for V { func add(self, o: V) -> V { return o; } }
+   |                       ^
+exit 1

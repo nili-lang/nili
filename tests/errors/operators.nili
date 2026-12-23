@@ -1,0 +1,22 @@
+struct V { x: int }
+struct W { x: int }
+struct G { items: Vec[V] }
+struct R { n: int }
+impl Add for V { func add(&self, o: &V) -> V { return V { x: self.x + o.x }; } }
+impl Index for G {
+    func at(&self, i: int) -> V { return self.items[i]; }
+    func set(mut self, i: int, v: V) { self.items[i] = v; }
+}
+impl Index for R { func at(&self, i: int) -> int { return i; } }
+func next() -> int { return 0; }
+func change(v: &mut V) {}
+func a() { print((V { x: 1 } + W { x: 1 }).x); }
+func b() { print((W { x: 1 } + W { x: 1 }).x); }
+func c() { print((V { x: 1 } - V { x: 1 }).x); }
+func d() { mut g = G { items: Vec.new() }; g[0].x = 1; }
+func e() { mut g = G { items: Vec.new() }; change(&mut g[0]); }
+func f() { mut r = R { n: 1 }; r[0] = 1; }
+func g() { mut g = G { items: Vec.new() }; g[next()] += V { x: 1 }; }
+func h() { g = G { items: Vec.new() }; g[0] = V { x: 1 }; }
+func i() { print(W { x: 1 }[0]); }
+func main() {}

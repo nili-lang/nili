@@ -89,7 +89,7 @@ It prints `tea, cake cost 75`. `main` returns nothing or an `int` exit code from
 - `func f(a: int, b: int = 2)`, called `f(1)` or `f(1, b: 3)`. Struct fields have defaults the same way: `n: int = 0`.
   `private n: int` is a field only its own file can use. `P { x, y }` uses the variables x and y, `P { x: 3, ..p }` takes the rest from p.
 - `import std.json as j;` gives an import another name.
-- There are no classes, no exceptions, no null, no operator overloading, no `+` on text.
+- There are no classes, no exceptions, no null, no `+` on text.
 
 ## Text
 
@@ -180,6 +180,8 @@ func main() {
   `func f[T: Named](x: &T)`. Built in: `Show` (`func show(&self) -> String`, used by print and f strings),
   `Eq` (`==`), `Ord` (`func cmp(&self, other: &T) -> int`, for `<`), `Iter` (`func next(mut self) ->
   Option[T]`, for `for`). `bool` has no `Ord`.
+- Operators: `impl Add for V { func add(&self, o: &V) -> V {..} }`, and `Sub`, `Mul`, `Div`, `Rem`. `impl Index for G` has
+  `func at(&self, i: K) -> T` for `g[i]` and `func set(mut self, i: K, v: T)` for `g[i] = v`.
 - A trait is a type as well: `shapes: Vec[Shape] = Vec.from([Rect { .. }, Circle { .. }]);`, no box needed. It is an enum of all
   types with the impl: `match &s { Shape.Rect(r) => {..} _ => {} }`. `&Rect` is not `&Shape`, use `[T: Shape]` there.
 - Traits can be for built in types: `impl Double for int`, `impl Size for Vec[T]`. In them `self` is a reference, `*self * 2`.

@@ -1,0 +1,3 @@
+struct V { x: int }
+impl Add for V { func add(self, o: V) -> V { return o; } }
+func main() {}
