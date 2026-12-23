@@ -263,6 +263,8 @@ fetches its newest version, then `import name.module;` uses `module.nili` of it.
 - `std.cli`: `mut a = cli.new("about");`, `a.flag("all", "a", "help") -> bool`, `a.text(name, short, help, "x")`,
   `a.number(name, short, help, 4)`, `a.value(name, short, help) -> Option[String]`, then `a.argument(name, help)`,
   `a.rest(name, help) -> Vec[String]`, and `a.done();`, which handles `--help` and mistakes.
+- `std.regex`: `r = regex.new("(\\d+)-(\\d+)")?`, `r.matches(t)`, `r.find(t) -> Option[Match]`, `r.find_all(t)`,
+  `r.replace(t, "$2-$1")`, `r.split(t)`. `Match { start, end, text, groups: Vec[Option[String]] }`. No look ahead, no `\1`.
 - `std.time`: `sleep(ms)`, `now() -> Time` (`year month day hour minute second ms offset`), `t.format("%Y-%m-%d %H:%M")`,
   `t.plus(2 * time.HOUR)`, `t.weekday()` (1 is monday), `t.since_1970()` in ms, `time.parse(text) -> Option[Time]`,
   `time.date(y, m, d)`, `time.utc(ms)`.

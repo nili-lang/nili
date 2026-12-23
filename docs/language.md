@@ -739,6 +739,14 @@ own imports can use.
     is missing or something is left over
   - `--out x`, `--out=x`, `-o x`, `-o=x` and `-xv` for two flags all work, and nothing after `--` is an option. A value
     that starts with `-` needs the `=`
+- `std.regex`: `r = regex.new("(\\w+)@(\\w+)")?`, the error says where the pattern is wrong
+  - `r.matches(text)` whether it is anywhere, `r.find(text) -> Option[Match]`, `r.find_all(text) -> Vec[Match]`. A
+    `Match` has `start` and `end` in bytes, `text`, and `groups`, an `Option[String]` for each `( )`
+  - `r.replace(text, "$2 at $1")`, where `$0` is the whole match and `$$` a `$`, and `r.split(text)`
+  - It knows `. [a-z] [^a-z] \d \w \s \D \W \S \b \B ^ $ | ( ) (?: ) * + ? {2} {2,} {2,5}`, a `?` after one of those
+    for as few as possible, and at the start `(?i)` for any case, `(?m)` for `^` and `$` at every line and `(?s)` for a
+    `.` that takes line ends too. There is no looking ahead or back and no `\1`
+  - A search takes time in step with the text, so a pattern like `(a*)*b` can't make it hang
 - `std.time`:
   - `sleep(ms)` waits, `now() -> Time` is now as the clocks here show it, `now_ms()` milliseconds since 1970
   - a `Time` has `year`, `month`, `day`, `hour`, `minute`, `second`, `ms` and `offset`, the minutes it is ahead of utc.

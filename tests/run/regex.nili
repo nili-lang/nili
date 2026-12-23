@@ -1,0 +1,44 @@
+// std.regex
+import std.regex;
+
+func show(pattern: str, text: str) {
+    match regex.new(pattern) {
+        Ok(r) => {
+            if let Some(m) = r.find(text) { print(pattern, "->", m.text, m.start, m.end, m.groups); } else { print(pattern, "-> none"); }
+        }
+        Err(e) => { print(pattern, "error:", e); }
+    }
+}
+
+func main() {
+    show("b+", "aabbbc");
+    show("(\\w+)@(\\w+)\\.com", "mail ada@site.com now");
+    show("a|ab", "ab");
+    show("(a)|(b)", "b");
+    show("^\\s*$", "  ");
+    show("x{2,3}?", "xxxx");
+    show("x{2,3}", "xxxx");
+    show("a{,2}", "a{,2}");
+    show("[^a-c]+", "abcçşd");
+    show("ş.", "aşkı");
+    show("(?i)ÇAY[a-z]", "bir çayX");
+    show("(?i)[^k]", "Kk");
+    show("(?m)^b$", "a\nb\nc");
+    show("a.c", "a\nc");
+    show("(?s)a.c", "a\nc");
+    show("\\bcat\\b", "concat cat");
+    show("[\\W\\d]+", "ab 12!c");
+    show("[]a-]+", "x-]a");
+    show("(a*)*", "b");
+    show("(?:ab)+?(c)?", "ababc");
+    show("\\x41\\u{1f600}", "A😀");
+    show("", "abc");
+    for bad in ["(", ")", "a**", "*a", "[a", "[z-a]", "\\q", "\\", "a{3,1}", "a{1001}", "(?<n>a)", "\\u{d800}", "(?ia", "((a{900}){900}){900}"] { show(bad, ""); }
+    r = regex.new("(\\d+)-(\\d+)").unwrap();
+    print(r.replace("1-2, 30-40", "$2:$1 $$ $0 $3"), r.split("a1-2b3-4"), len(r.find_all("1-2 3-4 5-")), r.groups);
+    print(regex.new("").unwrap().replace("çb", "."), regex.new(",\\s*").unwrap().split("a, b,c,"), r.matches("x"), r.matches("9-9"));
+    // this one takes forever where a search tries every way
+    mut long = String.new();
+    for _i in 0..5000 { long.push("a"); }
+    print(regex.new("(a*)*b").unwrap().matches(long), regex.new("(a|a)*$").unwrap().find(long).unwrap().end);
+}

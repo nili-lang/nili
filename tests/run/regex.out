@@ -1,0 +1,41 @@
+b+ -> bbb 2 5 []
+(\w+)@(\w+)\.com -> ada@site.com 5 17 [Some("ada"), Some("site")]
+a|ab -> a 0 1 []
+(a)|(b) -> b 0 1 [None, Some("b")]
+^\s*$ ->    0 2 []
+x{2,3}? -> xx 0 2 []
+x{2,3} -> xxx 0 3 []
+a{,2} -> a{,2} 0 5 []
+[^a-c]+ -> çşd 3 8 []
+ş. -> şk 1 4 []
+(?i)ÇAY[a-z] -> çayX 4 9 []
+(?i)[^k] -> none
+(?m)^b$ -> b 2 3 []
+a.c -> none
+(?s)a.c -> a
+c 0 3 []
+\bcat\b -> cat 7 10 []
+[\W\d]+ ->  12! 2 6 []
+[]a-]+ -> -]a 1 4 []
+(a*)* ->  0 0 [None]
+(?:ab)+?(c)? -> ab 0 2 [None]
+\x41\u{1f600} -> A😀 0 5 []
+ ->  0 0 []
+( error: a ( without its ) at 2
+) error: a ) without its ( at 1
+a** error: two repeats after each other at 4
+*a error: nothing to repeat at 1
+[a error: a [ without its ] at 3
+[z-a] error: a range the wrong way round at 5
+\q error: \q is not known at 2
+\ error: a \ with nothing after it at 2
+a{3,1} error: a repeat that can't be at 7
+a{1001} error: a repeat that can't be at 8
+(?<n>a) error: only i, m and s go here at 3
+\u{d800} error: not a character at 9
+(?ia error: only i, m and s go here at 4
+((a{900}){900}){900} error: the pattern is too large
+2:1 $ 1-2 $3, 40:30 $ 30-40 $3 ["a", "b", ""] 2 2
+.ç.b. ["a", "b", "c", ""] false true
+false 5000
+exit 0

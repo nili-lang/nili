@@ -1,0 +1,702 @@
+// regular expressions. a search takes time in step with the text and the pattern, whatever they are, so a pattern or
+// a text from outside can't make it hang
+//
+// it knows . [a-z] [^a-z] \d \w \s \D \W \S \b \B ^ $ | ( ) (?: ) * + ? {2} {2,} {2,5}, a ? after one of those for as
+// few as possible, \n \t \r \xff \u{1f600}, and at the start (?i) for any case, (?m) for ^ and $ at every line and
+// (?s) for a . that takes line ends too
+
+// what one place in the program does
+enum Op {
+    One(char),
+    Any,
+    // one of a class, by its place in classes
+    Of(int),
+    // goes on at both, the first one is tried first
+    Split(int, int),
+    Jump(int),
+    // remembers where it is in a slot
+    Save(int),
+    Edge(Edge),
+    Done,
+}
+
+enum Edge { Start, End, Word, NotWord }
+
+enum Node {
+    One(char),
+    Any,
+    Of(int),
+    Seq(Vec[Node]),
+    Either(Vec[Node]),
+    // least, most or -1, as few as possible
+    Repeat(Box[Node], int, int, bool),
+    Group(Box[Node], int),
+    Edge(Edge),
+}
+
+struct Class {
+    ranges: Vec[(char, char)],
+    negated: bool,
+}
+
+pub struct Regex {
+    // how many groups there are, the whole match not counted
+    groups: int,
+    private ops: Vec[Op],
+    private classes: Vec[Class],
+    private any_case: bool,
+    private lines: bool,
+    private dot_all: bool,
+}
+
+// where it matched, in bytes, so text.slice(m.start, m.end) is m.text
+pub struct Match {
+    start: int,
+    end: int,
+    text: String,
+    // what each ( ) got, None for one that was not used
+    groups: Vec[Option[String]],
+}
+
+// more than this is refused
+MOST_OPS = 20000;
+MOST_REPEAT = 1000;
+MOST_DEPTH = 200;
+
+struct Reader {
+    cs: Vec[char],
+    pos: int,
+    depth: int,
+    groups: int,
+    classes: Vec[Class],
+    any_case: bool,
+}
+
+func low(c: char) -> char {
+    n = int(c);
+    if n < 128 {
+        return if n >= 65 && n <= 90 { char(n + 32) } else { c };
+    }
+    small = f"{c}".to_lower().chars();
+    return if len(small) == 1 { small[0] } else { c };
+}
+
+func is_word(c: char) -> bool {
+    n = int(c);
+    return (n >= 48 && n <= 57) || (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || n == 95;
+}
+
+impl Reader {
+    func peek(&self) -> char {
+        return if self.pos < len(self.cs) { self.cs[self.pos] } else { '\0' };
+    }
+
+    func more(&self) -> bool {
+        return self.pos < len(self.cs);
+    }
+
+    func eat(mut self, c: char) -> bool {
+        if self.more() && self.cs[self.pos] == c {
+            self.pos += 1;
+            return true;
+        }
+        return false;
+    }
+
+    func fail(&self, what: str) -> String {
+        return f"{what} at {self.pos + 1}";
+    }
+
+    func either(mut self) -> Result[Node, String] {
+        self.depth += 1;
+        if self.depth > MOST_DEPTH {
+            return Err(self.fail("too many groups in each other"));
+        }
+        mut sides = Vec.from([self.seq()?]);
+        while self.eat('|') {
+            sides.push(self.seq()?);
+        }
+        self.depth -= 1;
+        return Ok(if len(sides) == 1 { sides.remove(0) } else { Node.Either(sides) });
+    }
+
+    func seq(mut self) -> Result[Node, String] {
+        mut parts: Vec[Node] = Vec.new();
+        while self.more() && self.peek() != '|' && self.peek() != ')' {
+            parts.push(self.repeated()?);
+        }
+        return Ok(Node.Seq(parts));
+    }
+
+    func repeated(mut self) -> Result[Node, String] {
+        mut node = self.atom()?;
+        mut times = 0;
+        while true {
+            mut least = 0;
+            mut most = -1;
+            if self.eat('*') {
+            } else if self.eat('+') {
+                least = 1;
+            } else if self.eat('?') {
+                most = 1;
+            } else if let Some((a, b)) = self.counts() {
+                least = a;
+                most = b;
+            } else {
+                return Ok(node);
+            }
+            times += 1;
+            if times > 1 {
+                return Err(self.fail("two repeats after each other"));
+            }
+            if least > MOST_REPEAT || most > MOST_REPEAT || (most >= 0 && most < least) {
+                return Err(self.fail("a repeat that can't be"));
+            }
+            node = Node.Repeat(box(node), least, most, self.eat('?'));
+        }
+        return Ok(node);
+    }
+
+    // {2}, {2,} or {2,5}, anything else is only a {
+    func counts(mut self) -> Option[(int, int)] {
+        start = self.pos;
+        if self.eat('{') {
+            least = self.count();
+            mut most = least;
+            if self.eat(',') {
+                most = self.count();
+                if least.is_some() && self.eat('}') {
+                    return Some((least.unwrap(), most.unwrap_or(-1)));
+                }
+            } else if least.is_some() && self.eat('}') {
+                return Some((least.unwrap(), least.unwrap()));
+            }
+        }
+        self.pos = start;
+        return None;
+    }
+
+    func count(mut self) -> Option[int] {
+        mut n = 0;
+        start = self.pos;
+        while self.peek() >= '0' && self.peek() <= '9' {
+            n = min(n * 10 + int(self.peek()) - 48, MOST_REPEAT + 1);
+            self.pos += 1;
+        }
+        return if self.pos == start { None } else { Some(n) };
+    }
+
+    func atom(mut self) -> Result[Node, String] {
+        c = self.peek();
+        self.pos += 1;
+        match c {
+            '(' => {
+                mut group = 0;
+                if self.eat('?') {
+                    if !self.eat(':') {
+                        return Err(self.fail("only (?: is known here"));
+                    }
+                } else {
+                    self.groups += 1;
+                    group = self.groups;
+                }
+                inner = self.either()?;
+                if !self.eat(')') {
+                    return Err(self.fail("a ( without its )"));
+                }
+                return Ok(if group == 0 { inner } else { Node.Group(box(inner), group) });
+            }
+            '.' => { return Ok(Node.Any); }
+            '^' => { return Ok(Node.Edge(Edge.Start)); }
+            '$' => { return Ok(Node.Edge(Edge.End)); }
+            '*' | '+' | '?' => {
+                self.pos -= 1;
+                return Err(self.fail("nothing to repeat"));
+            }
+            '[' => { return self.class(); }
+            '\\' => {
+                if self.eat('b') {
+                    return Ok(Node.Edge(Edge.Word));
+                }
+                if self.eat('B') {
+                    return Ok(Node.Edge(Edge.NotWord));
+                }
+                if let Some(class) = self.letter_class() {
+                    self.classes.push(class);
+                    return Ok(Node.Of(len(self.classes) - 1));
+                }
+                return Ok(Node.One(self.cased(self.escaped()?)));
+            }
+            _ => { return Ok(Node.One(self.cased(c))); }
+        }
+    }
+
+    func cased(&self, c: char) -> char {
+        return if self.any_case { low(c) } else { c };
+    }
+
+    // \d and the like, after the \
+    func letter_class(mut self) -> Option[Class] {
+        c = self.peek();
+        mut ranges: Vec[(char, char)] = Vec.new();
+        match c {
+            'd' | 'D' => { ranges = Vec.from([('0', '9')]); }
+            'w' | 'W' => { ranges = Vec.from([('0', '9'), ('A', 'Z'), ('_', '_'), ('a', 'z')]); }
+            's' | 'S' => { ranges = Vec.from([('\t', '\r'), (' ', ' ')]); }
+            _ => { return None; }
+        }
+        self.pos += 1;
+        return Some(Class { ranges: ranges, negated: c == 'D' || c == 'W' || c == 'S' });
+    }
+
+    // the character after a \
+    func escaped(mut self) -> Result[char, String] {
+        if !self.more() {
+            return Err(self.fail("a \\ with nothing after it"));
+        }
+        c = self.peek();
+        self.pos += 1;
+        match c {
+            'n' => { return Ok('\n'); }
+            't' => { return Ok('\t'); }
+            'r' => { return Ok('\r'); }
+            'x' | 'u' => {
+                braces = c == 'u';
+                if braces && !self.eat('{') {
+                    return Err(self.fail("\\u needs { }"));
+                }
+                mut code = 0;
+                mut digits = 0;
+                while digits < if braces { 6 } else { 2 } {
+                    let Some(digit) = "0123456789abcdef".find(f"{low(self.peek())}") else { break; };
+                    if !self.more() {
+                        break;
+                    }
+                    code = code * 16 + digit;
+                    digits += 1;
+                    self.pos += 1;
+                }
+                if digits == 0 || (!braces && digits < 2) || (braces && !self.eat('}')) || code > 0x10FFFF ||
+                   (code >= 0xD800 && code < 0xE000) {
+                    return Err(self.fail("not a character"));
+                }
+                return Ok(char(code));
+            }
+            _ => {
+                if is_word(c) {
+                    self.pos -= 1;
+                    return Err(self.fail(f"\\{c} is not known"));
+                }
+                return Ok(c);
+            }
+        }
+    }
+
+    func class(mut self) -> Result[Node, String] {
+        mut class = Class { ranges: Vec.new(), negated: self.eat('^') };
+        mut first = true;
+        while first || self.peek() != ']' {
+            if !self.more() {
+                return Err(self.fail("a [ without its ]"));
+            }
+            first = false;
+            let Some(from) = self.class_part(&mut class)? else { continue; };
+            mut to = from;
+            if self.peek() == '-' && self.pos + 1 < len(self.cs) && self.cs[self.pos + 1] != ']' {
+                self.pos += 1;
+                let Some(end) = self.class_part(&mut class)? else {
+                    return Err(self.fail("a range has to end in a character"));
+                };
+                to = end;
+            }
+            if to < from {
+                return Err(self.fail("a range the wrong way round"));
+            }
+            class.ranges.push((from, to));
+        }
+        self.pos += 1;
+        self.classes.push(class);
+        return Ok(Node.Of(len(self.classes) - 1));
+    }
+
+    // a character in [ ], or None after \d and the like went into class
+    func class_part(mut self, class: &mut Class) -> Result[Option[char], String] {
+        c = self.peek();
+        self.pos += 1;
+        if c != '\\' {
+            return Ok(Some(c));
+        }
+        if let Some(part) = self.letter_class() {
+            mut next = 0;
+            for r in part.ranges {
+                let (from, to) = r;
+                if part.negated {
+                    // the ranges are in order, so what is between them is what they leave out
+                    class.ranges.push((char(next), char(int(from) - 1)));
+                    next = int(to) + 1;
+                } else {
+                    class.ranges.push((from, to));
+                }
+            }
+            if part.negated {
+                class.ranges.push((char(next), char(0x10FFFF)));
+            }
+            return Ok(None);
+        }
+        return Ok(Some(self.escaped()?));
+    }
+}
+
+// the regex for a pattern, or what is wrong with it and where
+pub func new(pattern: str) -> Result[Regex, String] {
+    mut r = Reader { cs: pattern.chars(), pos: 0, depth: 0, groups: 0, classes: Vec.new(), any_case: false };
+    mut out = Regex { groups: 0, ops: Vec.new(), classes: Vec.new(), any_case: false, lines: false, dot_all: false };
+    if pattern.starts_with("(?") && len(r.cs) > 2 && r.cs[2] != ':' {
+        r.pos = 2;
+        while r.more() && !r.eat(')') {
+            match r.peek() {
+                'i' => { out.any_case = true; }
+                'm' => { out.lines = true; }
+                's' => { out.dot_all = true; }
+                _ => { return Err(r.fail("only i, m and s go here")); }
+            }
+            r.pos += 1;
+        }
+    }
+    r.any_case = out.any_case;
+    node = r.either()?;
+    if r.more() {
+        return Err(r.fail("a ) without its ("));
+    }
+    out.groups = r.groups;
+    out.classes = r.classes;
+    out.ops.push(Op.Save(0));
+    out.emit(&node)?;
+    out.ops.push(Op.Save(1));
+    out.ops.push(Op.Done);
+    return Ok(out);
+}
+
+// the threads of one step: which op each is at, and its slots one after the other
+struct Threads {
+    at: Vec[int],
+    slots: Vec[int],
+    // the step an op was added in last
+    seen: Vec[int],
+}
+
+impl Regex {
+    func emit(mut self, node: &Node) -> Result[bool, String] {
+        if len(self.ops) > MOST_OPS {
+            return Err(String.from("the pattern is too large"));
+        }
+        match node {
+            Node.One(c) => { self.ops.push(Op.One(c)); }
+            Node.Any => { self.ops.push(Op.Any); }
+            Node.Of(i) => { self.ops.push(Op.Of(i)); }
+            Node.Edge(e) => { self.ops.push(Op.Edge(e)); }
+            Node.Seq(parts) => {
+                for p in parts {
+                    self.emit(p)?;
+                }
+            }
+            Node.Either(sides) => {
+                mut ends: Vec[int] = Vec.new();
+                for i in 0..len(sides) {
+                    split = len(self.ops);
+                    if i + 1 < len(sides) {
+                        self.ops.push(Op.Split(split + 1, 0));
+                    }
+                    self.emit(&sides[i])?;
+                    if i + 1 < len(sides) {
+                        ends.push(len(self.ops));
+                        self.ops.push(Op.Jump(0));
+                        self.ops[split] = Op.Split(split + 1, len(self.ops));
+                    }
+                }
+                for e in ends {
+                    self.ops[e] = Op.Jump(len(self.ops));
+                }
+            }
+            Node.Group(inner, i) => {
+                self.ops.push(Op.Save(2 * i));
+                self.emit(inner)?;
+                self.ops.push(Op.Save(2 * i + 1));
+            }
+            Node.Repeat(inner, least, most, few) => {
+                for _i in 0..least {
+                    self.emit(inner)?;
+                }
+                if most < 0 {
+                    split = len(self.ops);
+                    self.ops.push(Op.Jump(0));
+                    self.emit(inner)?;
+                    self.ops.push(Op.Jump(split));
+                    self.ops[split] = way(split + 1, len(self.ops), few);
+                    return Ok(true);
+                }
+                mut splits: Vec[int] = Vec.new();
+                for _i in least..most {
+                    splits.push(len(self.ops));
+                    self.ops.push(Op.Jump(0));
+                    self.emit(inner)?;
+                }
+                for s in splits {
+                    self.ops[s] = way(s + 1, len(self.ops), few);
+                }
+            }
+        }
+        return Ok(true);
+    }
+
+    func takes(&self, class: int, c: char) -> bool {
+        for r in self.classes[class].ranges {
+            if c >= r.0 && c <= r.1 {
+                return !self.classes[class].negated;
+            }
+        }
+        return self.classes[class].negated;
+    }
+
+    // a class with (?i) takes c when it takes it in either case
+    func fits(&self, class: int, c: char) -> bool {
+        if !self.any_case {
+            return self.takes(class, c);
+        }
+        up = f"{c}".to_upper().chars();
+        hit = self.takes(class, low(c)) != self.classes[class].negated ||
+              (len(up) == 1 && self.takes(class, up[0]) != self.classes[class].negated);
+        return hit != self.classes[class].negated;
+    }
+
+    func on_edge(&self, e: Edge, cs: &Vec[char], pos: int) -> bool {
+        match e {
+            Edge.Start => { return pos == 0 || (self.lines && cs[pos - 1] == '\n'); }
+            Edge.End => { return pos == len(cs) || (self.lines && cs[pos] == '\n'); }
+            _ => {}
+        }
+        before = pos > 0 && is_word(cs[pos - 1]);
+        after = pos < len(cs) && is_word(cs[pos]);
+        return (before != after) == (e == Edge.Word);
+    }
+
+    // puts the ops that take a character, and are reached from first without one, into list in the order to try them
+    func add(&self, list: &mut Threads, first: int, cs: &Vec[char], pos: int, slots: &mut Vec[int], todo: &mut Vec[(int, int)]) {
+        // an op to go on at and -1, or -1 - a slot and what to put back into it
+        todo.push((first, -1));
+        while let Some((next, old)) = todo.pop() {
+            if next < 0 {
+                slots[-1 - next] = old;
+                continue;
+            }
+            mut at = next;
+            while list.seen[at] != pos {
+                list.seen[at] = pos;
+                match self.ops[at] {
+                    Op.Jump(to) => { at = to; }
+                    Op.Split(a, b) => { todo.push((b, -1)); at = a; }
+                    Op.Save(s) => {
+                        todo.push((-1 - s, slots[s]));
+                        slots[s] = pos;
+                        at += 1;
+                    }
+                    Op.Edge(e) => {
+                        if !self.on_edge(e, cs, pos) {
+                            break;
+                        }
+                        at += 1;
+                    }
+                    _ => {
+                        list.at.push(at);
+                        for s in slots {
+                            list.slots.push(s);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    func threads(&self) -> Threads {
+        mut seen: Vec[int] = Vec.new();
+        for _i in 0..len(self.ops) {
+            seen.push(-1);
+        }
+        return Threads { at: Vec.new(), slots: Vec.new(), seen: seen };
+    }
+
+    // the slots of the first match from start on, empty when there is none
+    func search(&self, cs: &Vec[char], start: int, only_whether: bool) -> Vec[int] {
+        width = 2 * (self.groups + 1);
+        mut none: Vec[int] = Vec.new();
+        for _i in 0..width {
+            none.push(-1);
+        }
+        mut now = self.threads();
+        mut next = self.threads();
+        mut slots = none.clone();
+        mut best: Vec[int] = Vec.new();
+        mut todo: Vec[(int, int)] = Vec.new();
+        mut pos = start;
+        // a pattern that starts with a letter only has to look where that letter is
+        mut first = '\0';
+        if let Op.One(c) = self.ops[1] {
+            first = c;
+        }
+        while true {
+            if first != '\0' && !self.any_case && len(now.at) == 0 && len(best) == 0 {
+                while pos < len(cs) && cs[pos] != first {
+                    pos += 1;
+                }
+            }
+            if len(best) == 0 {
+                self.add(&mut now, 0, cs, pos, &mut slots, &mut todo);
+            }
+            if len(now.at) == 0 && len(best) > 0 {
+                break;
+            }
+            mut c = if pos < len(cs) { cs[pos] } else { '\0' };
+            plain = c;
+            if self.any_case {
+                c = low(c);
+            }
+            for i in 0..len(now.at) {
+                at = now.at[i];
+                mut goes = false;
+                match self.ops[at] {
+                    Op.One(want) => { goes = want == c; }
+                    Op.Any => { goes = self.dot_all || c != '\n'; }
+                    Op.Of(class) => { goes = self.fits(class, plain); }
+                    Op.Done => {
+                        best.clear();
+                        for s in 0..width {
+                            best.push(now.slots[i * width + s]);
+                        }
+                        // the ones after it are second choice
+                        break;
+                    }
+                    _ => {}
+                }
+                if goes && pos < len(cs) {
+                    for s in 0..width {
+                        slots[s] = now.slots[i * width + s];
+                    }
+                    self.add(&mut next, at + 1, cs, pos + 1, &mut slots, &mut todo);
+                }
+            }
+            if pos >= len(cs) || (only_whether && len(best) > 0) {
+                break;
+            }
+            for s in 0..width {
+                slots[s] = -1;
+            }
+            was = now;
+            now = next;
+            next = was;
+            next.at.clear();
+            next.slots.clear();
+            pos += 1;
+        }
+        return best;
+    }
+
+    // whether it is anywhere in text. ^ and $ around the pattern ask for all of it
+    func matches(&self, text: str) -> bool {
+        return len(self.search(&text.chars(), 0, true)) > 0;
+    }
+
+    // the first match
+    func find(&self, text: str) -> Option[Match] {
+        mut all = self.up_to(text, 1);
+        return all.pop();
+    }
+
+    // every match, none in another
+    func find_all(&self, text: str) -> Vec[Match] {
+        return self.up_to(text, 9223372036854775807);
+    }
+
+    func up_to(&self, text: str, most: int) -> Vec[Match] {
+        cs = text.chars();
+        // where each character starts in bytes
+        mut starts: Vec[int] = Vec.new();
+        mut at = 0;
+        for c in cs {
+            starts.push(at);
+            n = int(c);
+            at += 1 + int(n >= 0x80) + int(n >= 0x800) + int(n >= 0x10000);
+        }
+        starts.push(at);
+        mut out: Vec[Match] = Vec.new();
+        mut pos = 0;
+        while pos <= len(cs) && len(out) < most {
+            slots = self.search(&cs, pos, false);
+            if len(slots) == 0 {
+                break;
+            }
+            mut groups: Vec[Option[String]] = Vec.new();
+            for g in 1..self.groups + 1 {
+                if slots[2 * g] < 0 || slots[2 * g + 1] < 0 {
+                    groups.push(None);
+                } else {
+                    groups.push(Some(text.slice(starts[slots[2 * g]], starts[slots[2 * g + 1]])));
+                }
+            }
+            start = starts[slots[0]];
+            end = starts[slots[1]];
+            out.push(Match { start: start, end: end, text: text.slice(start, end), groups: groups });
+            pos = slots[1] + int(slots[1] == slots[0]);
+        }
+        return out;
+    }
+
+    // text with every match replaced. $1 in with is what the first ( ) got, $0 the whole match and $$ a $
+    func replace(&self, text: str, with: str) -> String {
+        mut out = String.new();
+        mut done = 0;
+        parts = with.chars();
+        for m in self.find_all(text) {
+            out.push(text.slice(done, m.start));
+            mut i = 0;
+            while i < len(parts) {
+                if parts[i] == '$' && i + 1 < len(parts) {
+                    i += 1;
+                    n = int(parts[i]) - 48;
+                    if parts[i] == '$' {
+                        out.push("$");
+                    } else if n == 0 {
+                        out.push(m.text);
+                    } else if n > 0 && n <= min(9, len(m.groups)) {
+                        out.push(m.groups[n - 1].clone().unwrap_or(String.new()));
+                    } else {
+                        out.push_char('$');
+                        out.push_char(parts[i]);
+                    }
+                } else {
+                    out.push_char(parts[i]);
+                }
+                i += 1;
+            }
+            done = m.end;
+        }
+        out.push(text.slice(done, len(text)));
+        return out;
+    }
+
+    // what is between the matches
+    func split(&self, text: str) -> Vec[String] {
+        mut out: Vec[String] = Vec.new();
+        mut done = 0;
+        for m in self.find_all(text) {
+            out.push(text.slice(done, m.start));
+            done = m.end;
+        }
+        out.push(text.slice(done, len(text)));
+        return out;
+    }
+}
+
+func way(inside: int, after: int, few: bool) -> Op {
+    return if few { Op.Split(after, inside) } else { Op.Split(inside, after) };
+}
