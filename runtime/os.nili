@@ -209,6 +209,145 @@ extern func nili_cores() -> int {
     }
 }
 
+// the pool std.thread hands its parts to, made once on the first job that wants threads. the parts wait
+// in a queue under the lock, whoever is free takes the next one, and the one that asked helps until its
+// job's parts are all done, which also keeps a job asked from inside a part from waiting on workers that
+// are all busy with the job that asked for it. the threads run until the program ends, there is nothing to join
+struct PoolPart { f: *u8, start: int, end: int, job: int }
+
+// the lock of the queue, made in nili_set_args on the main thread before any other thread exists, so
+// asking for the pool from several threads at once cannot make it twice
+mut pool_at: *u8 = ptr_from(0);
+mut pool_queue: Vec[PoolPart] = Vec.new();
+mut pool_left: Vec[int] = Vec.new();
+mut pool_free_ids: Vec[int] = Vec.new();
+mut pool_started = false;
+
+ikwid func lock_pool() {
+    lock(pool_at);
+}
+
+ikwid func unlock_pool() {
+    unlock(pool_at);
+}
+
+// waits until woken, with the lock released while waiting and held again on return
+ikwid func wait_pool() {
+    wait_lock(pool_at);
+}
+
+ikwid func wake_pool() {
+    wake_lock(pool_at);
+}
+
+// entry is the caller's thread start, which sets that caller's stack limit before anything else
+extern func nili_pool_start(entry: *u8) {
+    ikwid {
+        lock_pool();
+        if !pool_started {
+            pool_started = true;
+            // a thread that cannot start leaves the work to the ones that did, or to the caller alone
+            for t in 0..max(0, cores() - 1) {
+                nili_thread_start(entry, ptr_from(0));
+            }
+        }
+        unlock_pool();
+    }
+}
+
+// the job id for count parts queued next, a finished job's id is handed out again
+extern func nili_pool_begin(count: int) -> int {
+    ikwid {
+        lock_pool();
+        mut job = 0;
+        if len(pool_free_ids) > 0 {
+            job = pool_free_ids.pop().unwrap();
+            pool_left[job] = count;
+        } else {
+            job = len(pool_left);
+            pool_left.push(count);
+        }
+        unlock_pool();
+        return job;
+    }
+}
+
+extern func nili_pool_add(job: int, f: *u8, start: int, end: int) {
+    ikwid {
+        lock_pool();
+        pool_queue.push(PoolPart { f: f, start: start, end: end, job: job });
+        unlock_pool();
+    }
+}
+
+extern func nili_pool_release(job: int) {
+    ikwid {
+        lock_pool();
+        pool_free_ids.push(job);
+        unlock_pool();
+    }
+}
+
+ikwid func run_pool_func(f: &func(int), start: int, end: int) {
+    for i in start..end {
+        f(i);
+    }
+}
+
+ikwid func run_pool_part(part: PoolPart) {
+    run_pool_func(ptr_from(uint(part.f)), part.start, part.end);
+}
+
+// one part done, anyone waiting on its job is woken when it is the last one
+ikwid func pool_done(job: int) {
+    lock_pool();
+    pool_left[job] -= 1;
+    if pool_left[job] == 0 {
+        wake_pool();
+    }
+    unlock_pool();
+}
+
+// the loop pool threads run, entry in std.thread calls this and never comes back
+extern func nili_pool_work() {
+    ikwid {
+        while true {
+            lock_pool();
+            while len(pool_queue) == 0 {
+                wait_pool();
+            }
+            part = pool_queue.pop().unwrap();
+            unlock_pool();
+            run_pool_part(part);
+            pool_done(part.job);
+        }
+    }
+}
+
+// helps with the queue until job's parts are all done
+extern func nili_pool_wait(job: int) {
+    ikwid {
+        // the parts are in, any worker waiting for work can come and take them
+        wake_pool();
+        while true {
+            lock_pool();
+            if pool_left[job] == 0 {
+                unlock_pool();
+                return;
+            }
+            if len(pool_queue) > 0 {
+                part = pool_queue.pop().unwrap();
+                unlock_pool();
+                run_pool_part(part);
+                pool_done(part.job);
+            } else {
+                wait_pool();
+                unlock_pool();
+            }
+        }
+    }
+}
+
 // for std.os, which gives it a nul ended text
 extern func nili_eprint(text: *u8) {
     ikwid {
@@ -236,6 +375,8 @@ extern func nili_set_args(count: i32, values: *uint) {
             recording = !is_null(record_path) && byte_at(record_path, 0) != 0;
         }
         tape_args();
+        // the thread pool's lock, made here so any thread can ask for the pool first without racing to make it
+        pool_at = nili_shared_new(0);
         // nili test and nili mcp set it for the programs they run, so one that never ends doesn't hang them
         limit = getenv("NILI_STOP_AFTER\0".as_ptr());
         if !is_null(limit) {

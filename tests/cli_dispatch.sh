@@ -21,7 +21,7 @@ for args in build_options freestanding linker; do
     printf '%s\n' "$@" > "$tmp/want"
     diff -u "$tmp/want" "$tmp/got"
 done
-for option in -O4 --freestanding -l; do
+for option in -O4 --freestanding -l --march=foo; do
     set -- "$option"
     if [ "$option" = --freestanding ]; then
         set -- "$@" --invalid
@@ -32,6 +32,11 @@ for option in -O4 --freestanding -l; do
     grep -q '^usage: nili' "$tmp/got"
     test ! -e "$tmp/no-build"
 done
+
+"$nili" build "$tmp/args.nili" -o "$tmp/native" --march=native
+"$tmp/native" a b > "$tmp/got"
+printf 'a\nb\n' > "$tmp/want"
+diff -u "$tmp/want" "$tmp/got"
 
 status=0
 "$nili" > "$tmp/got" 2>&1 || status=$?

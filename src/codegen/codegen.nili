@@ -135,6 +135,8 @@ pub struct Codegen {
     level: int,
     // -g: dwarf line tables and functions, so a debugger can step through the nili source
     debug: bool,
+    // --march=native: code for this machine's cpu instead of generic. the result then only runs on this cpu or a newer one
+    march_native: bool,
     di: *u8,
     di_files: Vec[*u8],
     di_type: *u8,
@@ -418,6 +420,19 @@ pub func host_triple() -> String {
     }
 }
 
+// this machine's cpu as llvm names it, like znver5. generic when llvm does not know one
+pub func host_cpu() -> String {
+    ikwid {
+        raw = llvm.LLVMGetHostCPUName();
+        cpu = from_c(raw);
+        llvm.LLVMDisposeMessage(raw);
+        if len(cpu) == 0 {
+            return String.from("generic");
+        }
+        return cpu;
+    }
+}
+
 pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
     nothing = null_ptr();
     mut g = Codegen {
@@ -428,6 +443,7 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         entry_name: String.new(),
         level: 2,
         debug: false,
+        march_native: false,
         di: nothing,
         di_files: Vec.new(),
         di_type: nothing,
@@ -2029,6 +2045,14 @@ impl Codegen {
                 self.call_runtime("nili_vec_remove", void, &args);
                 return llvm.LLVMBuildLoad2(bu, item, slot, "");
             }
+            if at.op == ir.Op.VecReserve {
+                mut args = three(file, line, column);
+                args.push(a);
+                args.push(size);
+                args.push(b);
+                self.call_runtime("nili_vec_reserve", void, &args);
+                return self.nothing;
+            }
             if at.op == ir.Op.VecClear {
                 parts = self.vec_parts(a);
                 if self.owned(elem) {
@@ -2114,6 +2138,183 @@ impl Codegen {
         }
     }
 
+    // the murmur3 finalizer the runtime mixes a key hash with, see mix in core.nili
+    func map_mix(mut self, value: *u8) -> *u8 {
+        ikwid {
+            bu = self.builder;
+            t64 = self.i64_type();
+            shift = self.i64_const(33);
+            mut x = llvm.LLVMBuildXor(bu, value, llvm.LLVMBuildLShr(bu, value, shift, ""), "");
+            x = llvm.LLVMBuildMul(bu, x, llvm.LLVMConstInt(t64, 0xff51afd7ed558ccd, 0), "");
+            x = llvm.LLVMBuildXor(bu, x, llvm.LLVMBuildLShr(bu, x, shift, ""), "");
+            x = llvm.LLVMBuildMul(bu, x, llvm.LLVMConstInt(t64, 0xc4ceb9fe1a85ec53, 0), "");
+            x = llvm.LLVMBuildXor(bu, x, llvm.LLVMBuildLShr(bu, x, shift, ""), "");
+            return x;
+        }
+    }
+
+    // key_hash and hash_bytes from the runtime, done here so the probe below needs no call.
+    // the two must agree bit for bit: entries one side makes are found by the other
+    func map_hash(mut self, data: *u8, count: *u8) -> *u8 {
+        ikwid {
+            bu = self.builder;
+            t64 = self.i64_type();
+            i8 = llvm.LLVMInt8TypeInContext(self.context);
+            zero = self.i64_const(0);
+            eight = self.i64_const(8);
+            start = llvm.LLVMBuildXor(bu, llvm.LLVMConstInt(t64, 0x9e3779b97f4a7c15, 0), count, "");
+            before = llvm.LLVMGetInsertBlock(bu);
+            head = self.new_block("map.hash");
+            chunk = self.new_block("map.hash.chunk");
+            tail_start = self.new_block("map.hash.tail");
+            llvm.LLVMBuildBr(bu, head);
+
+            llvm.LLVMPositionBuilderAtEnd(bu, head);
+            index = llvm.LLVMBuildPhi(bu, t64, "");
+            hash = llvm.LLVMBuildPhi(bu, t64, "");
+            more = llvm.LLVMBuildICmp(bu, i32(llvm.INT_SLE), llvm.LLVMBuildAdd(bu, index, eight, ""), count, "");
+            llvm.LLVMBuildCondBr(bu, more, chunk, tail_start);
+
+            llvm.LLVMPositionBuilderAtEnd(bu, chunk);
+            indices = one(index);
+            word_at = llvm.LLVMBuildGEP2(bu, i8, data, indices.as_ptr(), 1, "");
+            word = llvm.LLVMBuildLoad2(bu, t64, word_at, "");
+            llvm.LLVMSetAlignment(word, 1);
+            next_hash = self.map_mix(llvm.LLVMBuildXor(bu, hash, word, ""));
+            next = llvm.LLVMBuildAdd(bu, index, eight, "");
+            llvm.LLVMBuildBr(bu, head);
+            values = two(zero, next);
+            froms = two(before, chunk);
+            llvm.LLVMAddIncoming(index, values.as_ptr(), froms.as_ptr(), 2);
+            hvalues = two(start, next_hash);
+            llvm.LLVMAddIncoming(hash, hvalues.as_ptr(), froms.as_ptr(), 2);
+
+            llvm.LLVMPositionBuilderAtEnd(bu, tail_start);
+            has_tail = llvm.LLVMBuildICmp(bu, i32(llvm.INT_SLT), index, count, "");
+            tail = self.new_block("map.hash.bytes");
+            tail_done = self.new_block("map.hash.done");
+            llvm.LLVMBuildBr(bu, tail);
+
+            llvm.LLVMPositionBuilderAtEnd(bu, tail);
+            tail_word = llvm.LLVMBuildPhi(bu, t64, "");
+            tail_shift = llvm.LLVMBuildPhi(bu, t64, "");
+            tail_index = llvm.LLVMBuildPhi(bu, t64, "");
+            left = llvm.LLVMBuildICmp(bu, i32(llvm.INT_SLT), tail_index, count, "");
+            tail_body = self.new_block("map.hash.byte");
+            llvm.LLVMBuildCondBr(bu, left, tail_body, tail_done);
+
+            llvm.LLVMPositionBuilderAtEnd(bu, tail_body);
+            bindices = one(tail_index);
+            byte_at = llvm.LLVMBuildGEP2(bu, i8, data, bindices.as_ptr(), 1, "");
+            raw = llvm.LLVMBuildLoad2(bu, i8, byte_at, "");
+            llvm.LLVMSetAlignment(raw, 1);
+            byte = llvm.LLVMBuildZExt(bu, raw, t64, "");
+            merged = llvm.LLVMBuildOr(bu, tail_word, llvm.LLVMBuildShl(bu, byte, tail_shift, ""), "");
+            next_shift = llvm.LLVMBuildAdd(bu, tail_shift, eight, "");
+            next_index = llvm.LLVMBuildAdd(bu, tail_index, self.i64_const(1), "");
+            llvm.LLVMBuildBr(bu, tail);
+            tvalues = two(zero, merged);
+            tshifts = two(zero, next_shift);
+            tindices = two(index, next_index);
+            tfroms = two(tail_start, tail_body);
+            llvm.LLVMAddIncoming(tail_word, tvalues.as_ptr(), tfroms.as_ptr(), 2);
+            llvm.LLVMAddIncoming(tail_shift, tshifts.as_ptr(), tfroms.as_ptr(), 2);
+            llvm.LLVMAddIncoming(tail_index, tindices.as_ptr(), tfroms.as_ptr(), 2);
+
+            llvm.LLVMPositionBuilderAtEnd(bu, tail_done);
+            mixed = self.map_mix(llvm.LLVMBuildXor(bu, hash, tail_word, ""));
+            return llvm.LLVMBuildSelect(bu, has_tail, mixed, hash, "");
+        }
+    }
+
+    // the probe of map_probe in the runtime, done here so a lookup needs no call.
+    // word is the key as one word for an 8 byte basic key, nothing otherwise, and b the key as passed.
+    // for_insert: an empty entry is marked used and fresh_at says 1 there, 0 at a found one.
+    // the entry for the key, an empty one where it would go on insert, nothing on a miss or an empty map
+    func map_probe_inline(mut self, a: *u8, entry: *u8, data: *u8, length: *u8, key: int, b: *u8, word: *u8,
+                          key_size: *u8, fresh_at: *u8, for_insert: bool) -> *u8 {
+        ikwid {
+            bu = self.builder;
+            t64 = self.i64_type();
+            p = self.ptr_type();
+            parts = self.vec_parts(a);
+            cap = llvm.LLVMBuildLoad2(bu, t64, self.part(self.vec_type, a, 2), "");
+            result = self.entry_alloca(p);
+            llvm.LLVMBuildStore(bu, llvm.LLVMConstNull(p), result);
+            mut hash = self.nothing;
+            if is_null(word) {
+                hash = self.map_hash(data, length);
+            } else {
+                // 0x9e3779b97f4a7c15 ^ 8, the one mix of an 8 byte key in key_hash
+                hash = self.map_mix(llvm.LLVMBuildXor(bu, word, llvm.LLVMConstInt(t64, 0x9e3779b97f4a7c1d, 0), ""));
+            }
+            mask = llvm.LLVMBuildSub(bu, cap, self.i64_const(1), "");
+            start = llvm.LLVMBuildAnd(bu, hash, mask, "");
+            before = llvm.LLVMGetInsertBlock(bu);
+            loop = self.new_block("map.probe");
+            check = self.new_block("map.cmp");
+            step = self.new_block("map.step");
+            empty = self.new_block("map.empty");
+            found = self.new_block("map.found");
+            done = self.new_block("map.done");
+            if for_insert {
+                llvm.LLVMBuildBr(bu, loop);
+            } else {
+                llvm.LLVMBuildCondBr(bu, llvm.LLVMBuildICmp(bu, i32(llvm.INT_NE), cap, self.i64_const(0), ""), loop, done);
+            }
+
+            llvm.LLVMPositionBuilderAtEnd(bu, loop);
+            index = llvm.LLVMBuildPhi(bu, t64, "");
+            slot = self.item_at(entry, parts.ptr, index);
+            llvm.LLVMBuildCondBr(bu, self.is_used(entry, slot), check, empty);
+
+            llvm.LLVMPositionBuilderAtEnd(bu, check);
+            mut equal = self.nothing;
+            if !is_null(word) {
+                here = llvm.LLVMBuildLoad2(bu, t64, self.part(entry, slot, 1), "");
+                equal = llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), here, word, "");
+            } else if key == type.STRING || key == type.STR {
+                entry_value = llvm.LLVMBuildLoad2(bu, self.llvm_type(key), self.part(entry, slot, 1), "");
+                equal = self.compare(ir.Op.Eq, key, entry_value, b);
+            } else {
+                mut cargs = three(self.part(entry, slot, 1), data, key_size);
+                same = llvm.LLVMBuildCall2(bu, self.memcmp_type, self.memcmp_func, cargs.as_ptr(), 3, "");
+                equal = llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), same, self.i32_const(0), "");
+            }
+            llvm.LLVMBuildCondBr(bu, equal, found, step);
+
+            llvm.LLVMPositionBuilderAtEnd(bu, step);
+            next = llvm.LLVMBuildAnd(bu, llvm.LLVMBuildAdd(bu, index, self.i64_const(1), ""), mask, "");
+            llvm.LLVMBuildBr(bu, loop);
+            values = two(start, next);
+            froms = two(before, step);
+            llvm.LLVMAddIncoming(index, values.as_ptr(), froms.as_ptr(), 2);
+
+            llvm.LLVMPositionBuilderAtEnd(bu, empty);
+            mut empty_value = llvm.LLVMConstNull(p);
+            if for_insert {
+                empty_value = slot;
+                llvm.LLVMBuildStore(bu, self.i64_const(1), self.part(entry, slot, 0));
+                length_at = self.part(self.vec_type, a, 1);
+                llvm.LLVMBuildStore(bu, llvm.LLVMBuildAdd(bu, llvm.LLVMBuildLoad2(bu, t64, length_at, ""), self.i64_const(1), ""),
+                                    length_at);
+                llvm.LLVMBuildStore(bu, self.i64_const(1), fresh_at);
+            }
+            llvm.LLVMBuildStore(bu, empty_value, result);
+            llvm.LLVMBuildBr(bu, done);
+
+            llvm.LLVMPositionBuilderAtEnd(bu, found);
+            if for_insert {
+                llvm.LLVMBuildStore(bu, self.i64_const(0), fresh_at);
+            }
+            llvm.LLVMBuildStore(bu, slot, result);
+            llvm.LLVMBuildBr(bu, done);
+
+            llvm.LLVMPositionBuilderAtEnd(bu, done);
+            return llvm.LLVMBuildLoad2(bu, p, result, "");
+        }
+    }
+
     // the map ops, the runtime finds the entries and the keys and values are stored and loaded here
     func emit_map(mut self, at: ir.Instr, a: *u8, b: *u8) -> *u8 {
         ikwid {
@@ -2135,6 +2336,8 @@ impl Codegen {
             if self.kind(key) != type.Kind.Basic {
                 kind = llvm.LLVMBuildPtrToInt(bu, self.funcs[at.target], t64, "");
             }
+            // a basic, String or str key is hashed and compared here, any other key goes through its own function in the runtime
+            inlineable = key == type.STRING || key == type.STR || self.kind(key) == type.Kind.Basic;
             key_size = llvm.LLVMSizeOf(self.llvm_type(key));
             file = self.source_name;
             line = self.i32_const(at.line);
@@ -2160,7 +2363,33 @@ impl Codegen {
                 args.push(data);
                 args.push(length);
                 args.push(fresh);
-                slot = self.call_runtime("nili_map_slot", p, &args);
+                mut slot = self.nothing;
+                if inlineable {
+                    // with room to spare the entry is found here, a full map grows in the runtime like before
+                    mut word = self.nothing;
+                    if key_kind == 0 && type.bytes(key) == 8 {
+                        word = llvm.LLVMBuildLoad2(bu, t64, data, "");
+                    }
+                    parts = self.vec_parts(a);
+                    cap = llvm.LLVMBuildLoad2(bu, t64, self.part(self.vec_type, a, 2), "");
+                    room = llvm.LLVMBuildICmp(bu, i32(llvm.INT_SLT), parts.length,
+                                              llvm.LLVMBuildSub(bu, cap, llvm.LLVMBuildSDiv(bu, cap, self.i64_const(4), ""), ""), "");
+                    slot_at = self.entry_alloca(p);
+                    grow = self.new_block("map.grow");
+                    probe = self.new_block("map.probe");
+                    merge = self.new_block("map.merge");
+                    llvm.LLVMBuildCondBr(bu, room, probe, grow);
+                    llvm.LLVMPositionBuilderAtEnd(bu, grow);
+                    llvm.LLVMBuildStore(bu, self.call_runtime("nili_map_slot", p, &args), slot_at);
+                    llvm.LLVMBuildBr(bu, merge);
+                    llvm.LLVMPositionBuilderAtEnd(bu, probe);
+                    llvm.LLVMBuildStore(bu, self.map_probe_inline(a, entry, data, length, key, b, word, key_size, fresh, true), slot_at);
+                    llvm.LLVMBuildBr(bu, merge);
+                    llvm.LLVMPositionBuilderAtEnd(bu, merge);
+                    slot = llvm.LLVMBuildLoad2(bu, p, slot_at, "");
+                } else {
+                    slot = self.call_runtime("nili_map_slot", p, &args);
+                }
 
                 put_key = llvm.LLVMAppendBasicBlockInContext(self.context, self.cur, "map.new");
                 replace = llvm.LLVMAppendBasicBlockInContext(self.context, self.cur, "map.old");
@@ -2190,11 +2419,20 @@ impl Codegen {
             }
 
             if at.op == ir.Op.MapGet || at.op == ir.Op.MapContains || at.op == ir.Op.MapAt {
-                mut args = three(a, size, kind);
-                args.push(key_size);
-                args.push(data);
-                args.push(length);
-                found = self.call_runtime("nili_map_find", p, &args);
+                mut found = self.nothing;
+                if inlineable {
+                    mut word = self.nothing;
+                    if key_kind == 0 && type.bytes(key) == 8 {
+                        word = llvm.LLVMBuildLoad2(bu, t64, data, "");
+                    }
+                    found = self.map_probe_inline(a, entry, data, length, key, b, word, key_size, self.nothing, false);
+                } else {
+                    mut args = three(a, size, kind);
+                    args.push(key_size);
+                    args.push(data);
+                    args.push(length);
+                    found = self.call_runtime("nili_map_find", p, &args);
+                }
                 if at.op == ir.Op.MapContains {
                     return llvm.LLVMBuildIsNotNull(bu, found, "");
                 }
@@ -2905,7 +3143,7 @@ impl Codegen {
                 self.emit_cut(self.elem(at.a.ty), a, b);
             } else if op == ir.Op.VecPush || op == ir.Op.VecPop || op == ir.Op.VecInsert || op == ir.Op.VecRemove ||
                       op == ir.Op.VecClear || op == ir.Op.VecContains || op == ir.Op.VecFrom || op == ir.Op.VecClone ||
-                      op == ir.Op.VecSwap {
+                      op == ir.Op.VecSwap || op == ir.Op.VecReserve {
                 result = self.emit_vec(at, a, b);
             } else if op == ir.Op.VecPtr {
                 // a Vec, a String and a str all start with their pointer
@@ -3061,7 +3299,8 @@ impl Codegen {
                     self.debug_slots(index);
                 }
                 // threads of std.thread start here, on a stack of 8 MB
-                if !is_null(self.stack_limit) && self.l.m.funcs[index].name == "nili_thread_part" {
+                if !is_null(self.stack_limit) && (self.l.m.funcs[index].name == "nili_thread_part" ||
+                                                  self.l.m.funcs[index].name == "nili_pool_part") {
                     size = self.i64_const(STACK_SIZE - STACK_SPARE);
                     llvm.LLVMBuildStore(self.builder, llvm.LLVMBuildSub(self.builder, self.stack_now(), size, ""),
                                         self.stack_limit);
@@ -3917,7 +4156,12 @@ impl Codegen {
                 return Target { machine: self.nothing, triple: triple };
             }
 
-            machine = llvm.LLVMCreateTargetMachine(target[0], triple, "generic", features,
+            // --march=native is for a program that runs on this machine. a kernel gets its arch in features instead
+            mut cpu = String.from("generic");
+            if self.march_native && !self.freestanding {
+                cpu = host_cpu();
+            }
+            machine = llvm.LLVMCreateTargetMachine(target[0], triple, cpu, features,
                                                    i32(level), i32(llvm.RELOC_PIC),
                                                    i32(llvm.CODE_MODEL_DEFAULT));
             if is_null(machine) {

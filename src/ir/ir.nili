@@ -62,7 +62,7 @@ pub enum Op {
     Eq, Ne, Lt, Le, Gt, Ge,
     Addr, Index, Read, Write, Field,
     Array, Struct, Fill, Slice, Len, Box, Drop,
-    VecPush, VecPop, VecInsert, VecRemove, VecClear, VecContains, VecFrom, VecClone, VecPtr,
+    VecPush, VecPop, VecInsert, VecRemove, VecClear, VecContains, VecFrom, VecClone, VecPtr, VecReserve,
     PtrRead, PtrWrite, PtrOffset, FuncAddr, SizeOf, AlignOf, Asm,
     MapInsert, MapGet, MapContains, MapRemove, MapKeys, MapClear, MapAt, MapEntries,
     Call, Ret, Jmp, Br, Unreachable,
@@ -300,6 +300,7 @@ func op_name(op: Op) -> str {
         Op.VecInsert => { return "vec.insert"; }
         Op.VecRemove => { return "vec.remove"; }
         Op.VecClear => { return "vec.clear"; }
+        Op.VecReserve => { return "vec.reserve"; }
         Op.VecContains => { return "vec.contains"; }
         Op.VecFrom => { return "vec.from"; }
         Op.VecClone => { return "vec.clone"; }

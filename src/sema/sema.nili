@@ -150,7 +150,7 @@ pub struct Instance {
     module: int,
 }
 
-VEC_METHODS = "push pop insert remove clear contains clone as_ptr swap";
+VEC_METHODS = "push pop insert remove clear contains clone as_ptr swap reserve";
 MAP_METHODS = "insert get contains remove keys clear";
 // a name that is looked up in the module of module_index, whatever is imported
 STD_NAME = -2;
@@ -4176,6 +4176,8 @@ impl Sema {
         counts.push(0);
         names.push("swap");
         counts.push(2);
+        names.push("reserve");
+        counts.push(1);
         wanted = self.method_args(name, &names, &counts);
         if wanted < 0 {
             self.fail_tok(name, f2("no method '", self.text(name), "' in ", self.tname(vec), ""));
@@ -4186,7 +4188,8 @@ impl Sema {
         }
 
         changes = self.is_word(name, "push") || self.is_word(name, "pop") || self.is_word(name, "insert") ||
-                  self.is_word(name, "remove") || self.is_word(name, "clear") || self.is_word(name, "swap");
+                  self.is_word(name, "remove") || self.is_word(name, "clear") || self.is_word(name, "swap") ||
+                  self.is_word(name, "reserve");
         // a fresh vec that is only read goes away after the call, so only as_ptr, which points into it, needs a name
         if changes {
             if !self.place(scope, base, PLACE_METHOD) {
@@ -4212,6 +4215,13 @@ impl Sema {
             self.notes[call].ty = elem;
         } else if self.is_word(name, "swap") {
             ok = self.check_position(scope, args[0]) && self.check_position(scope, args[1]);
+        } else if self.is_word(name, "reserve") {
+            if !self.check_expr(scope, args[0], type.INT) {
+                return false;
+            }
+            if self.ty(args[0]) != type.INT {
+                return self.fail_expr(args[0], f1("reserve count must be int, found ", self.tname(self.ty(args[0])), ""));
+            }
         } else if self.is_word(name, "contains") {
             ok = self.check_vec_contains(scope, args[0], elem);
             self.notes[call].ty = type.BOOL;

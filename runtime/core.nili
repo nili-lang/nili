@@ -478,6 +478,13 @@ extern func nili_vec_grow(file: *u8, line: u32, column: u32, items: *u8, cap: in
     }
 }
 
+// room for extra more items, the length does not change. the caller gets the same out of memory panic as a grow
+extern func nili_vec_reserve(file: *u8, line: u32, column: u32, v: *Text, size: int, extra: int) {
+    ikwid {
+        vec_reserve(file, line, column, v, size, extra);
+    }
+}
+
 // makes room at the end and returns where the new item goes
 extern func nili_vec_push(file: *u8, line: u32, column: u32, v: *Text, size: int) -> *u8 {
     ikwid {

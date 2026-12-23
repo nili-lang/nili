@@ -73,5 +73,20 @@ func main() -> int {
     u: Vec[uint] = Vec.from([1, 2]);
     print(u[1]);
 
+    mut grown: Vec[int] = Vec.new();
+    grown.reserve(100);
+    grown.reserve(0);
+    grown.reserve(-1);
+    print(len(grown));
+    for i in 0..200 {
+        grown.push(i);
+    }
+    grown.reserve(1000);
+    print(len(grown), grown[0], grown[199]);
+    mut named: Vec[String] = Vec.new();
+    named.reserve(3);
+    named.push(String.from("x"));
+    print(len(named), named[0]);
+
     return 0;
 }

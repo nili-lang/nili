@@ -637,6 +637,7 @@ Methods of the builtin types:
   - `Vec.new()`, `Vec.from([...])`
   - `push(x)`, `pop() -> Option[T]`, `insert(i, x)`, `remove(i) -> T`, `clear()`, `swap(i, j)`
   - `contains(x)`
+  - `reserve(extra)`, room for `extra` more items, the length does not change
   - `as_ptr() -> *T`, needs `ikwid`
 - **`Map[K, V]`.**
   - Keys are integers, `char`, `bool`, `str`, `String`, and tuples, structs, enums, arrays, `Vec`s and boxes of them:

@@ -1362,6 +1362,7 @@ impl Lowerer {
         if self.named(name, "insert") { op = ir.Op.VecInsert; }
         if self.named(name, "remove") { op = ir.Op.VecRemove; }
         if self.named(name, "clear") { op = ir.Op.VecClear; }
+        if self.named(name, "reserve") { op = ir.Op.VecReserve; }
         if self.named(name, "contains") { op = ir.Op.VecContains; }
         if self.named(name, "clone") { op = ir.Op.VecClone; }
         if self.named(name, "as_ptr") { op = ir.Op.VecPtr; }

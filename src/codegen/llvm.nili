@@ -211,6 +211,7 @@ pub extern func LLVMInitializeRISCVTargetMC();
 pub extern func LLVMInitializeRISCVAsmPrinter();
 pub extern func LLVMInitializeRISCVAsmParser();
 pub extern func LLVMGetDefaultTargetTriple() -> *u8;
+pub extern func LLVMGetHostCPUName() -> *u8;
 pub extern func LLVMGetTargetFromTriple(triple: str, target: **u8, message: **u8) -> i32;
 pub extern func LLVMCreateTargetMachine(target: *u8, triple: str, cpu: str, features: str, level: i32, reloc: i32,
                                         model: i32) -> *u8;

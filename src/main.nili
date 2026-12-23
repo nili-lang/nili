@@ -34,6 +34,8 @@ mut target_arch = String.new();
 mut opt_level = 2;
 // -g for build and run: dwarf so gdb and lldb can step through the source
 mut debug_info = false;
+// --march=native for build: code for this machine's cpu, which then will not run on an older one
+mut march_native = false;
 
 // nili lsp: errors are kept here instead of printed, and the file the editor has open is read from its text
 struct Diag {
@@ -710,6 +712,64 @@ func cached_runtime() -> String {
     return path;
 }
 
+// where this program's object is kept in the cache, empty when there is no cache. the key is the compiler
+// build, every file the program is made of with its path, and the flags that change the object, so a
+// different program or a different compiler never reads back an object that is not its own
+func program_object_path(g: &mut codegen.Codegen) -> String {
+    dir = platform.cache_dir();
+    if dir == "" {
+        return String.new();
+    }
+    mut h = text_hash(runtime_text.BUILD, text_hash(codegen.host_triple(), 14695981039346656037));
+    for i in 0..len(g.l.s.tree.files) {
+        h = text_hash(g.l.s.tree.files[i].path, h);
+        h = text_hash(g.l.s.tree.files[i].source, h);
+    }
+    h = text_hash(g.entry_name, h);
+    mut flags: u64 = u64(g.level + 1);
+    if g.march_native {
+        flags = flags ^ 0x100;
+    }
+    if g.debug {
+        flags = flags ^ 0x10000;
+    }
+    h = wrapping_mul(h ^ flags, 1099511628211);
+    mut path = dir.clone();
+    path.push("/nili-object-");
+    path.push(platform.hex8(h >> 32));
+    path.push(platform.hex8(h));
+    path.push(".o");
+    return path;
+}
+
+// keeps a copy of the object at object_path under path, made under a new name and moved into place like the runtime
+func store_program_object(path: &String, object_path: &String) {
+    if len(path) == 0 || platform.exists(path) {
+        return;
+    }
+    dir = platform.cache_dir();
+    if !platform.is_windows() && !platform.make_dir(&dir) {
+        return;
+    }
+    partial = platform.create_new(&dir, ".o");
+    if partial == "" {
+        return;
+    }
+    mut stored = false;
+    match read_file(object_path.clone()) {
+        Ok(bytes) => {
+            match write_file(partial.clone(), bytes) {
+                Ok(n) => { stored = true; }
+                Err(e) => {}
+            }
+        }
+        Err(e) => {}
+    }
+    if !stored || !platform.move_file(&partial, path) {
+        platform.delete(&partial);
+    }
+}
+
 // the object goes through cc with the runtime next to it, it only lives in the temp dir until then
 func build(g: &mut codegen.Codegen, out_path: str) -> int {
     // the dwarf of a mac program stays in its object, which lldb finds through the path the linker wrote down
@@ -723,8 +783,19 @@ func build(g: &mut codegen.Codegen, out_path: str) -> int {
     if object_path == "" {
         return 1;
     }
+    // a program built before with the same files and flags links its object from the cache instead of building it again
+    cache_path = if keep { String.new() } else { program_object_path(g) };
+    mut from_cache = false;
+    if len(cache_path) > 0 && platform.exists(&cache_path) {
+        object_path = cache_path.clone();
+        from_cache = true;
+    }
     mut status = 1;
-    if g.object(object_path, "") {
+    made = from_cache || g.object(object_path, "");
+    if made {
+        if !from_cache && len(cache_path) > 0 {
+            store_program_object(&cache_path, &object_path);
+        }
         cached = cached_runtime();
         if cached != "" {
             status = link_object(&object_path, &cached, out_path);
@@ -738,7 +809,7 @@ func build(g: &mut codegen.Codegen, out_path: str) -> int {
             }
         }
     }
-    if !keep {
+    if !keep && !from_cache {
         platform.delete(&object_path);
     }
     return status;
@@ -794,6 +865,7 @@ func check_entry(path: str, mode: str, out_path: str, entry: str) -> int {
             mut g = codegen.new(l, path, freestanding && mode == "b");
             g.level = opt_level;
             g.debug = debug_info;
+            g.march_native = march_native;
             if entry != "main" {
                 g.entry_name = String.from(entry);
             }
@@ -2404,6 +2476,7 @@ func build_options(count: int, first: int, skip: int) -> bool {
         flag = arg(i);
         match flag {
             "-g" => { debug_info = true; }
+            "--march=native" => { march_native = true; }
             "-O0" => { opt_level = 0; }
             "-O1" => { opt_level = 1; }
             "-O2" => { opt_level = 2; }
@@ -2652,7 +2725,7 @@ func main() -> int {
     put(2, "usage: nili check [--json] <file>, the errors without building\n");
     put(2, "       nili test [--json] <file> [name], runs every func test_name() in it, or those with name in theirs\n");
     put(2, "       nili -t|-p|-c|-i|-l <file>\n");
-    put(2, "       nili build <file> -o <out> [-O0..-O3] [-g] [-Ldir -lname -Wl,opt -static lib.a...]\n");
+    put(2, "       nili build <file> -o <out> [-O0..-O3] [-g] [--march=native] [-Ldir -lname -Wl,opt -static lib.a...]\n");
     put(2, "       nili build <file> -o <out.o> --freestanding [--target x86_64|aarch64|riscv64]\n");
     put(2, "       nili run <file> [args...]\n");
     put(2, "       nili run|build|test|check, without a file they work on the project: main in nili.toml, or main.nili\n");

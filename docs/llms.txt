@@ -108,7 +108,8 @@ It prints `tea, cake cost 75`. `main` returns nothing or an `int` exit code from
 ## Collections
 
 - `Vec[T]`: `v: Vec[int] = Vec.new();` or `Vec.from([1, 2, 3])`. `push(x) pop() -> Option[T] insert(i, x)
-  remove(i) -> T clear() swap(i, j) contains(x)`. `len(v)`, `v[i]`, `v[i] = x`, `v[i].field += 1`.
+  remove(i) -> T clear() swap(i, j) contains(x) reserve(extra)`. `reserve(extra)` makes room for `extra` more
+  items without changing the length, so pushes after it do not grow the Vec again. `len(v)`, `v[i]`, `v[i] = x`, `v[i].field += 1`.
   Without an import: `last()`, `map(f) filter(f) any(f) all(f) count(f) find(f) fold(start, f)` with a
   `func(x: &T) -> ...`, `sort() sort_by(less) reverse() retain(f) extend(other_vec) index_of(&x)`, and `join(sep)`
   on a `Vec[String]`. `v.map(f).filter(g)` works.
