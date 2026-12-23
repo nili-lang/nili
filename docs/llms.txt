@@ -78,6 +78,8 @@ It prints `tea, cake cost 75`. `main` returns nothing or an `int` exit code from
   end with `_`. Patterns nest and take names and conditions: `Some(Some(n)) if n > 2 =>`, `Point { x: 0, .. } =>`,
   `Ok(1 | 2) =>`, `other =>`. A name is always a new one, compare with a variable in the condition.
 - `if let Some(n) = parse_int(s) { } else { }` and `while let Some(x) = stack.pop() { }`.
+  `let Some(n) = parse_int(s) else { return; }` keeps `n` after it, the else has to leave. `let` is only for patterns.
+- `outer: for ... { ... break outer; }`, `continue outer;` too.
 - f strings: `f"{name} is {age}"`, `{x:.2}`, `{n:5}`, `{n:05}`, `{s:<8}`, `{n:x}`. They make a `String`.
 - `defer close();` runs when the block ends.
 - There are no tuples, no classes, no exceptions, no null, no operator overloading, no `+` on text.

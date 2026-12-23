@@ -22,6 +22,8 @@ pub struct Parser {
     // whether the statement read next may give a value, and where the last one that did is
     gives: bool,
     given: int,
+    // the loop the last do while made
+    looped: int,
     depth: int,
     expr_depth: Vec[int],
     // the first bad token reached. it was seen before any later failure, so its message wins
@@ -33,7 +35,7 @@ pub struct Parser {
 }
 
 pub func new() -> Parser {
-    return Parser { tree: ast.new_tree(), file: -1, pos: 0, no_struct: false, gives: false, given: -1, depth: 0, expr_depth: Vec.new(),
+    return Parser { tree: ast.new_tree(), file: -1, pos: 0, no_struct: false, gives: false, given: -1, looped: -1, depth: 0, expr_depth: Vec.new(),
                     bad: -1, fails: Vec.new(), end: 0 };
 }
 
@@ -1120,9 +1122,9 @@ impl Parser {
             }
             s = self.add_stmt(ast.Stmt.Return(value), at);
         } else if self.eat(token.Kind.KwBreak) {
-            s = self.add_stmt(ast.Stmt.Break, at);
+            s = self.add_stmt(ast.Stmt.Break(self.label()), at);
         } else if self.eat(token.Kind.KwContinue) {
-            s = self.add_stmt(ast.Stmt.Continue, at);
+            s = self.add_stmt(ast.Stmt.Continue(self.label()), at);
         } else {
             e = self.expression()?;
             op = self.cur();
@@ -1219,7 +1221,48 @@ impl Parser {
         return Ok(s);
     }
 
-    // let is only a word, and only means something right after if or while
+    // break outer; the name of a loop around it, -1 when there is none
+    func label(mut self) -> int {
+        if self.eat(token.Kind.Identifier) {
+            return self.pos - 1;
+        }
+        return -1;
+    }
+
+    // outer: for ... or outer: while ... or outer: do ...
+    func is_label(&self) -> bool {
+        if !self.check(token.Kind.Identifier) || self.next_kind() != token.Kind.Colon || self.pos + 3 >= len(self.tree.toks) {
+            return false;
+        }
+        after = self.tree.toks[self.pos + 2].kind;
+        return after == token.Kind.KwFor || after == token.Kind.KwWhile ||
+               (self.tree.toks[self.pos + 2].text == "do" && self.tree.toks[self.pos + 3].kind == token.Kind.LeftBrace);
+    }
+
+    // let pattern = value; or let pattern = value else { }, the names stay after it
+    func let_stmt(mut self, start: int) -> Result[int, Fail] {
+        self.advance();
+        if self.check(token.Kind.KwMut) || (self.check(token.Kind.Identifier) && self.next_kind() == token.Kind.Colon) {
+            return Err(Fail { at: start, message: "a variable needs no let, write `x = 1;` or `mut x = 1;`" });
+        }
+        pat = self.pattern()?;
+        if let ast.Pat.Name(name) = self.tree.pats[pat] {
+            return Err(Fail { at: start, message: "a variable needs no let, write `x = 1;` or `mut x = 1;`" });
+        }
+        self.expect(token.Kind.Equal, "expected '=' after the pattern")?;
+        value = self.expression()?;
+        mut other = -1;
+        if self.eat(token.Kind.KwElse) {
+            self.expect(token.Kind.LeftBrace, "expected '{' after 'else'")?;
+            other = self.block()?;
+            self.eat(token.Kind.Semicolon);
+        } else {
+            self.expect(token.Kind.Semicolon, "expected ';' or 'else' after the value")?;
+        }
+        return Ok(self.add_stmt(ast.Stmt.Let(pat, value, other), start));
+    }
+
+    // let is only a word, and only means something at the start of a statement or right after if or while
     func is_let(&self) -> bool {
         return self.check(token.Kind.Identifier) && self.tree.toks[self.pos].text == "let";
     }
@@ -1288,7 +1331,7 @@ impl Parser {
             self.expect(token.Kind.LeftBrace, "expected '{' after while let")?;
             inside = self.block()?;
             mut stop: Vec[int] = Vec.new();
-            stop.push(self.add_stmt(ast.Stmt.Break, start));
+            stop.push(self.add_stmt(ast.Stmt.Break(-1), start));
             matched = self.let_match(value, pat, inside, self.block_of(stop), start);
             yes = self.extra_token(token.Kind.KwTrue, String.from("true"), self.tree.toks[start].line,
                                    self.tree.toks[start].column);
@@ -1380,6 +1423,8 @@ impl Parser {
         inner.push(clear);
         inner.push(body);
         looped = self.add_stmt(ast.Stmt.While(test, self.block_of(inner)), start);
+        // a label in front belongs to the loop in here
+        self.looped = looped;
         mut outer: Vec[int] = Vec.new();
         outer.push(flag);
         outer.push(looped);
@@ -1392,6 +1437,20 @@ impl Parser {
         start = self.pos;
         gives = self.gives;
         self.gives = false;
+        if self.is_label() {
+            self.advance();
+            self.advance();
+            s = self.statement()?;
+            mut loop = s;
+            if let ast.Stmt.Block(first, count) = self.tree.stmts[s] {
+                loop = self.looped;
+            }
+            self.tree.labels.insert(loop, start);
+            return Ok(s);
+        }
+        if self.is_let() && (self.next_kind() == token.Kind.Identifier || self.next_kind() == token.Kind.KwMut) {
+            return self.let_stmt(start);
+        }
         if self.is_word_then("trait", token.Kind.Identifier) {
             return self.trait_decl(start);
         }
@@ -1460,12 +1519,14 @@ impl Parser {
             return Ok(self.add_stmt(ast.Stmt.Defer(body), start));
         }
         if self.eat(token.Kind.KwBreak) {
+            label = self.label();
             self.expect(token.Kind.Semicolon, "expected ';' after break")?;
-            return Ok(self.add_stmt(ast.Stmt.Break, start));
+            return Ok(self.add_stmt(ast.Stmt.Break(label), start));
         }
         if self.eat(token.Kind.KwContinue) {
+            label = self.label();
             self.expect(token.Kind.Semicolon, "expected ';' after continue")?;
-            return Ok(self.add_stmt(ast.Stmt.Continue, start));
+            return Ok(self.add_stmt(ast.Stmt.Continue(label), start));
         }
         if self.eat(token.Kind.KwReturn) {
             return self.return_stmt(start);

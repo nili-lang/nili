@@ -1,0 +1,77 @@
+struct P {
+    name: String,
+    at: Option[int],
+    n: int,
+}
+
+func made(n: int) -> P {
+    return P { name: f"p{n}", at: if n > 1 { Some(n * 10) } else { None }, n: n };
+}
+
+func at(n: int) -> String {
+    let P { name, at: Some(x), .. } = made(n) else {
+        return f"none for {n}";
+    };
+    return f"{name} {x}";
+}
+
+func sum(words: &Vec[String]) -> int {
+    mut total = 0;
+    for w in words {
+        let Some(n) = parse_int(w) else { continue; }
+        if n < 0 { break; }
+        total += n;
+    }
+    return total;
+}
+
+func either(r: Result[String, String]) -> String {
+    let Ok(s) | Err(s) = r;
+    return s;
+}
+
+func grid() {
+    outer: for y in 0..4 {
+        for x in 0..4 {
+            s = f"{x}{y}";
+            if x > y { continue outer; }
+            if y == 3 { break outer; }
+            print(s);
+        }
+        print("full row");
+    }
+    mut n = 0;
+    up: while true {
+        do {
+            n += 1;
+            if n == 3 { continue up; }
+            if n > 5 { break up; }
+        } while true;
+    }
+    print(n);
+    words = Vec.from(["a b", "c stop d", "e"]);
+    lines: for w in words {
+        for part in w.split(" ") {
+            if part == "stop" { break lines; }
+            print(part);
+        }
+    }
+    twice: do {
+        for i in 0..3 { if i == n - 5 { break twice; } print("i", i); }
+    } while true;
+}
+
+func main() {
+    print(at(1));
+    print(at(2));
+    print(sum(&Vec.from([String.from("4"), String.from("x"), String.from("5"), String.from("-1"), String.from("9")])));
+    print(either(Ok(f"ok{1}")), either(Err(f"err{1}")));
+    let P { name, n, .. } = made(7);
+    print(name, n);
+    grid();
+    p = made(3);
+    let P { n: m, at: Some(1..=30), .. } = &p else { panic("no"); };
+    print(m, p.name);
+    let P { n: 4, .. } = p else { print("not four"); return; };
+    print("four");
+}

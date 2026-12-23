@@ -365,6 +365,8 @@ match user {
 }
 if let Some(at) = find(x) { ... } else { ... }      // one pattern, its names only in the first block
 while let Some(top) = stack.pop() { ... }           // until the value stops matching
+let Some(at) = find(x) else { return; }             // the names stay after it, the else has to leave
+let P { x, y } = p;                                 // no else when the pattern takes every value
 defer cleanup();                // runs when the block ends, however it ends
 ```
 
@@ -390,7 +392,8 @@ out, and a `match` on numbers or text needs a `_`. A reference or slice can't be
 `if let` and `while let` are a `match` with one pattern and `_`, so they take, lend and drop the value the
 same way.
 
-- `break` and `continue` work in `while` and `for`.
+- `break` and `continue` work in `while` and `for`. A loop can have a name for them: `rows: for ... { for ... {
+  break rows; } }`.
 - The size of a step is worked out once, before the loop. When it is not more than 0 the program stops.
 - The arms of a `match` are tried from the top. On an enum or struct they have to cover every value, or end with
   `_`. On numbers, chars, bools or text nothing runs when no arm fits. The value is worked out once.

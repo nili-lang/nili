@@ -223,8 +223,11 @@ pub enum Stmt {
     // var token, start, end, step, inclusive, body. without an end it goes over the items of start. a step is -1
     // when there is none, one with a minus in front counts down
     For(int, int, int, int, bool, int),
-    Break,
-    Continue,
+    // the label of the loop, -1 for the innermost
+    Break(int),
+    Continue(int),
+    // let pattern = value else { }, else is -1 when it is not written
+    Let(int, int, int),
     // op, target, value
     Assign(token.Kind, int, int),
     Return(int),
@@ -257,6 +260,8 @@ pub struct Tree {
     variants: Vec[Variant],
     arms: Vec[Arm],
     pats: Vec[Pat],
+    // the name in front of a loop, by its statement
+    labels: Map[int, int],
     // the token each one starts at
     pat_at: Vec[int],
     lists: Vec[int],
@@ -288,6 +293,7 @@ pub func new_tree() -> Tree {
         variants: Vec.new(),
         arms: Vec.new(),
         pats: Vec.new(),
+        labels: Map.new(),
         pat_at: Vec.new(),
         lists: Vec.new(),
         top: Vec.new(),
@@ -595,6 +601,15 @@ impl Printer {
         }
     }
 
+    func jump(mut self, t: &Tree, word: str, label: int) {
+        self.out.push(word);
+        if label >= 0 {
+            self.out.push(" ");
+            self.tok(t, label);
+        }
+        self.out.push("\n");
+    }
+
     func arm(mut self, t: &Tree, at: int, depth: int) {
         a = t.arms[at];
         self.indent(depth);
@@ -677,6 +692,10 @@ impl Printer {
 
     func stmt(mut self, t: &Tree, at: int, depth: int) {
         self.indent(depth);
+        if t.labels.contains(at) {
+            self.tok(t, t.labels[at]);
+            self.out.push(": ");
+        }
         match t.stmts[at] {
             Stmt.Var(is_pub, is_mut, name, type_at, value, align_tok) => {
                 if is_pub {
@@ -818,11 +837,20 @@ impl Printer {
                 }
                 self.stmt(t, body, depth + 1);
             }
-            Stmt.Break => {
-                self.out.push("break\n");
+            Stmt.Break(label) => {
+                self.jump(t, "break", label);
             }
-            Stmt.Continue => {
-                self.out.push("continue\n");
+            Stmt.Continue(label) => {
+                self.jump(t, "continue", label);
+            }
+            Stmt.Let(pat, value, other) => {
+                self.out.push("let ");
+                self.pat(t, pat);
+                self.out.push("\n");
+                self.expr(t, value, depth + 1);
+                if other >= 0 {
+                    self.stmt(t, other, depth + 1);
+                }
             }
             Stmt.Defer(body) => {
                 self.out.push("defer\n");

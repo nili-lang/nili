@@ -56,6 +56,8 @@ struct Site {
 }
 
 struct Loop {
+    // the name in front, -1 for none
+    label: int,
     continue_block: int,
     break_block: int,
     // bindings from here on live inside the loop and are dropped by break and continue
@@ -3539,7 +3541,7 @@ impl Lowerer {
         self.block = merge;
     }
 
-    func lower_while(mut self, cond: int, body: int) {
+    func lower_while(mut self, s: int, cond: int, body: int) {
         cond_block = self.new_block();
         body_block = self.new_block();
         exit_block = self.new_block();
@@ -3547,7 +3549,7 @@ impl Lowerer {
         self.block = cond_block;
         c = self.lower_condition(cond);
         self.br(c, body_block, exit_block);
-        self.loops.push(Loop { continue_block: cond_block, break_block: exit_block, mark: len(self.bindings) });
+        self.loops.push(Loop { label: self.s.label_of(s), continue_block: cond_block, break_block: exit_block, mark: len(self.bindings) });
         self.block = body_block;
         self.lower_stmt(body);
         self.loops.pop();
@@ -3559,7 +3561,7 @@ impl Lowerer {
 
     // the end is kept in a hidden slot because temps never cross blocks.
     // an inclusive range and one with a step stop before stepping past the end, so ..=max does not wrap
-    func lower_for(mut self, var: int, start: int, end: int, step: int, inclusive: bool, body: int) {
+    func lower_for(mut self, s: int, var: int, start: int, end: int, step: int, inclusive: bool, body: int) {
         t = self.ty(start);
         first = self.lower_expr(start);
         last = self.lower_expr(end);
@@ -3624,7 +3626,7 @@ impl Lowerer {
 
         self.block = body_block;
         self.scope_depth += 1;
-        self.loops.push(Loop { continue_block: step_block, break_block: exit_block, mark: len(self.bindings) });
+        self.loops.push(Loop { label: self.s.label_of(s), continue_block: step_block, break_block: exit_block, mark: len(self.bindings) });
         self.lower_stmt(body);
         self.loops.pop();
         self.scope_depth -= 1;
@@ -4031,7 +4033,8 @@ impl Lowerer {
         self.store(slot, value);
     }
 
-    func lower_match(mut self, s: int, value: int, start: int, count: int) {
+    // the value of a match or let, in a slot of its own
+    func matched(mut self, s: int, value: int) -> Part {
         by_ref = self.s.stmt_flag[s];
         mut t = self.ty(value);
         is_ref = self.kind(t) == type.Kind.Ref;
@@ -4046,6 +4049,41 @@ impl Lowerer {
         }
         at = Part { slot: self.hidden_slot(got.ty), ty: t, by_ref: by_ref, steps: Vec.new() };
         self.store(at.slot, got);
+        return at;
+    }
+
+    // the names go into the block around it, what got no name is dropped right away
+    func lower_let(mut self, s: int, pat: int, value: int, other: int) {
+        at = self.matched(s, value);
+        t = at.ty;
+        mark = len(self.bindings);
+        mut sides: Vec[Side] = Vec.new();
+        fail = self.new_block();
+        self.test_pat(pat, t, &at, fail, &mut sides);
+        fits = self.block;
+        self.block = fail;
+        if other < 0 {
+            self.emit(ir.instr(ir.Op.Unreachable));
+        } else {
+            if !at.by_ref && self.owned(t) {
+                self.drop_at(self.part_at(&at));
+            }
+            self.lower_stmt(other);
+        }
+        self.block = fits;
+        self.take_parts(pat, t, &at, mark, false, &sides);
+        if !at.by_ref && self.owned(t) {
+            for b in mark..len(self.bindings) {
+                self.own_binding(b);
+            }
+            self.take_parts(pat, t, &at, mark, true, &sides);
+        }
+    }
+
+    func lower_match(mut self, s: int, value: int, start: int, count: int) {
+        at = self.matched(s, value);
+        t = at.ty;
+        by_ref = at.by_ref;
         end_block = self.new_block();
 
         // an enum without variants has no values, so nothing can reach here
@@ -4090,8 +4128,12 @@ impl Lowerer {
         self.block = end_block;
     }
 
-    func lower_jump(mut self, is_break: bool) {
-        l = self.loops[len(self.loops) - 1];
+    func lower_jump(mut self, is_break: bool, label: int) {
+        mut n = len(self.loops) - 1;
+        while label >= 0 && (self.loops[n].label < 0 || !self.s.same(self.loops[n].label, label)) {
+            n -= 1;
+        }
+        l = self.loops[n];
         mut target = l.continue_block;
         if is_break {
             target = l.break_block;
@@ -4120,6 +4162,9 @@ impl Lowerer {
             ast.Stmt.Var(is_pub, is_mut, name, t, value, align) => {
                 self.lower_var_decl(s, name, value, align);
             }
+            ast.Stmt.Let(pat, value, other) => {
+                self.lower_let(s, pat, value, other);
+            }
             ast.Stmt.Match(value, start, count) => {
                 self.lower_match(s, value, start, count);
             }
@@ -4127,10 +4172,10 @@ impl Lowerer {
                 self.lower_if(cond, then_stmt, else_stmt);
             }
             ast.Stmt.While(cond, body) => {
-                self.lower_while(cond, body);
+                self.lower_while(s, cond, body);
             }
             ast.Stmt.For(var, start, end, step, inclusive, body) => {
-                self.lower_for(var, start, end, step, inclusive, body);
+                self.lower_for(s, var, start, end, step, inclusive, body);
             }
             ast.Stmt.Defer(body) => {
                 mut b = no_binding();
@@ -4143,11 +4188,11 @@ impl Lowerer {
             ast.Stmt.Undo(body) => {
                 self.lower_undo(s, body);
             }
-            ast.Stmt.Break => {
-                self.lower_jump(true);
+            ast.Stmt.Break(label) => {
+                self.lower_jump(true, label);
             }
-            ast.Stmt.Continue => {
-                self.lower_jump(false);
+            ast.Stmt.Continue(label) => {
+                self.lower_jump(false, label);
             }
             ast.Stmt.Assign(op, target, value) => {
                 self.lower_assign(s, op, target, value);

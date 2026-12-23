@@ -1,0 +1,35 @@
+tests/errors/let_else.nili:2:26: error: not every value fits this pattern
+ 2 | func a(o: Option[int]) { let Some(x) = o; print(x); }
+   |                          ^
+   = help: say what happens to the rest: `else { return; }`
+tests/errors/let_else.nili:3:47: error: the else of a let has to leave, the names after it have no value there
+ 3 | func b(o: Option[int]) { let Some(x) = o else { print(1); }; print(x); }
+   |                                               ^
+   = help: end it with return, break, continue or panic
+tests/errors/let_else.nili:4:44: error: a let cannot lend, its names would look into something that may change
+ 4 | func c(o: &Option[String]) { let Some(x) = o else { return; }; print(x); }
+   |                                            ^
+   = help: give it the value itself, like `x.clone()`, or use if let
+tests/errors/let_else.nili:5:55: error: undefined name 'x'
+ 5 | func d(o: Option[int]) { let Some(x) = o else { print(x); return; }; }
+   |                                                       ^
+tests/errors/let_else.nili:6:34: error: no loop around this is named 'outer'
+ 6 | func e() { for i in 0..3 { break outer; } }
+   |                                  ^
+   = help: name it in front, like `outer: for ...`
+tests/errors/let_else.nili:7:70: error: no loop around this is named 'outer'
+ 7 | func f() { outer: for i in 0..3 { f = func() { for k in 0..2 { break outer; } }; f(); } }
+   |                                                                      ^
+   = help: name it in front, like `outer: for ...`
+tests/errors/let_else.nili:8:58: error: use of moved value 'o'
+ 8 | func g(o: Option[String]) { let Some(x) = o else { print(o.is_some()); return; }; print(x); }
+   |                                                          ^
+   = help: it was moved away before, give it a new value first or lend it with & where it moved
+tests/errors/let_else.nili:9:92: error: 's' is moved inside a loop
+ 9 | func h() { s = String.from("a"); outer: for i in 0..3 { for k in 0..3 { t = s; if k == 1 { continue outer; } break outer; } } }
+   |                                                                                            ^
+   = help: the next round would find it gone, move it after the loop or give it a new value in the loop
+tests/errors/let_else.nili:11:20: error: expected a P pattern, found 'Q'
+ 11 | func j(p: P) { let Q { x } = p; print(x); }
+    |                    ^
+exit 1

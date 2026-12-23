@@ -1,0 +1,12 @@
+struct P { x: int, name: String }
+func a(o: Option[int]) { let Some(x) = o; print(x); }
+func b(o: Option[int]) { let Some(x) = o else { print(1); }; print(x); }
+func c(o: &Option[String]) { let Some(x) = o else { return; }; print(x); }
+func d(o: Option[int]) { let Some(x) = o else { print(x); return; }; }
+func e() { for i in 0..3 { break outer; } }
+func f() { outer: for i in 0..3 { f = func() { for k in 0..2 { break outer; } }; f(); } }
+func g(o: Option[String]) { let Some(x) = o else { print(o.is_some()); return; }; print(x); }
+func h() { s = String.from("a"); outer: for i in 0..3 { for k in 0..3 { t = s; if k == 1 { continue outer; } break outer; } } }
+func i(p: P) { let P { x, .. } = p else { return; }; print(x); }
+func j(p: P) { let Q { x } = p; print(x); }
+func main() {}

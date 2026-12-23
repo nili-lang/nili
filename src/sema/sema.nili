@@ -245,6 +245,7 @@ struct Moves {
 
 // a loop being checked: what was moved where it starts, and what a break can leave moved behind it
 struct Loop {
+    label: int,
     start: Moves,
     after: Moves,
 }
@@ -2156,6 +2157,11 @@ impl Sema {
             ast.Stmt.Give(value) => {
                 copy = ast.Stmt.Give(self.clone_expr(value));
             }
+            ast.Stmt.Let(pat, value, other) => {
+                p = self.clone_pat(pat);
+                v = self.clone_expr(value);
+                copy = ast.Stmt.Let(p, v, self.clone_body(other));
+            }
             ast.Stmt.Expr(e) => {
                 copy = ast.Stmt.Expr(self.clone_expr(e));
             }
@@ -2164,7 +2170,9 @@ impl Sema {
             }
             _ => {}
         }
-        return self.add_stmt(copy, at, self.stmt_module[s]);
+        made = self.add_stmt(copy, at, self.stmt_module[s]);
+        self.same_label(s, made);
+        return made;
     }
 }
 
@@ -2637,10 +2645,10 @@ impl Sema {
             ast.Stmt.Give(value) => {
                 return -1;
             }
-            ast.Stmt.Break => {
+            ast.Stmt.Break(label) => {
                 return -1;
             }
-            ast.Stmt.Continue => {
+            ast.Stmt.Continue(label) => {
                 return -1;
             }
             ast.Stmt.If(cond, then, other) => {
@@ -2701,6 +2709,10 @@ impl Sema {
             }
             ast.Stmt.Expr(value) => {
                 parts.push(value);
+            }
+            ast.Stmt.Let(pat, value, other) => {
+                parts.push(value);
+                inner.push(other);
             }
             ast.Stmt.If(cond, then, other) => {
                 parts.push(cond);
@@ -6612,15 +6624,15 @@ impl Sema {
 
     // start is what was moved before the condition, that is looked at again on every round.
     // a loop that is not forever may run zero times, so what it gives a new value can still be gone after it
-    func check_loop_body(mut self, scope: int, body: int, start: Moves, forever: bool, current: int) -> bool {
+    func check_loop_body(mut self, loop: int, scope: int, body: int, start: Moves, forever: bool, current: int) -> bool {
         mut after = self.no_moves(&start);
         if !forever {
             self.add_moves(&mut after);
         }
-        self.loops.push(Loop { start: start, after: after });
+        self.loops.push(Loop { label: self.label_of(loop), start: start, after: after });
         self.loop_depth += 1;
         self.repeats += 1;
-        ok = self.check_stmt(scope, body, current) && self.check_next_round(body);
+        ok = self.check_stmt(scope, body, current) && self.check_next_round(body, len(self.loops) - 1);
         self.repeats -= 1;
         self.loop_depth -= 1;
         if let Some(done) = self.loops.pop() {
@@ -6632,8 +6644,7 @@ impl Sema {
     }
 
     // a value moved in a loop would be gone on the next round, s is the body or a continue
-    func check_next_round(mut self, s: int) -> bool {
-        n = len(self.loops) - 1;
+    func check_next_round(mut self, s: int, n: int) -> bool {
         for i in 0..len(self.loops[n].start.syms) {
             id = self.loops[n].start.syms[i];
             if (self.symbols[id].moved && !self.loops[n].start.moved[i]) ||
@@ -6646,8 +6657,7 @@ impl Sema {
     }
 
     // what is moved at a break is still moved after the loop
-    func note_break(mut self) {
-        n = len(self.loops) - 1;
+    func note_break(mut self, n: int) {
         for i in 0..len(self.loops[n].after.syms) {
             id = self.loops[n].after.syms[i];
             if self.symbols[id].moved {
@@ -6786,6 +6796,7 @@ impl Sema {
             wrap = self.add_stmt(ast.Stmt.Block(self.add_list(&inner), 2), self.tree.stmt_at[s], self.stmt_module[s]);
             loop_var = self.add_tok(token.Kind.Identifier, "for.index", line, column);
             loop = self.add_stmt(ast.Stmt.For(loop_var, zero, end, -1, false, wrap), self.tree.stmt_at[s], self.stmt_module[s]);
+            self.same_label(s, loop);
             parts.push(loop);
             mut lent = false;
             if held >= 0 {
@@ -6832,7 +6843,7 @@ impl Sema {
         some = self.add_tok(token.Kind.Identifier, "Some", line, column);
         pat = self.add_pat(ast.Pat.Variant(-1, -1, some, self.add_list(&binds), 1), some);
         mut stop: Vec[int] = Vec.new();
-        stop.push(self.add_stmt(ast.Stmt.Break, here, module));
+        stop.push(self.add_stmt(ast.Stmt.Break(-1), here, module));
         rest = self.add_pat(ast.Pat.Any, some);
         stopped = self.add_stmt(ast.Stmt.Block(self.add_list(&stop), 1), here, module);
         first = len(self.tree.arms);
@@ -6844,6 +6855,7 @@ impl Sema {
         inner.push(matched);
         loop = self.add_stmt(ast.Stmt.While(self.add_expr(ast.Expr.Literal(yes), yes),
                                             self.add_stmt(ast.Stmt.Block(self.add_list(&inner), 1), here, module)), here, module);
+        self.same_label(s, loop);
         parts.push(loop);
         return self.check_stmt(block, loop, current);
     }
@@ -6929,7 +6941,7 @@ impl Sema {
         if self.scope_add_symbol(loop_scope, sym) < 0 {
             return false;
         }
-        return self.check_loop_body(loop_scope, body, self.save_moves(loop_scope), false, current);
+        return self.check_loop_body(s, loop_scope, body, self.save_moves(loop_scope), false, current);
     }
 
     // ---- patterns. t is the type of what a pattern meets
@@ -7497,15 +7509,83 @@ impl Sema {
         return true;
     }
 
-    // the arms are tried from the top. an enum or struct needs one for every value it can have, a match on numbers
-    // or text goes on after it when no arm fits
-    func check_match(mut self, scope: int, s: int, value: int, start: int, count: int, current: int) -> bool {
-        if !self.check_expr(scope, value, type.UNKNOWN) {
+    // the names of a let that failed, using them is no error of its own
+    func poison(mut self, p: int) {
+        match self.tree.pats[p] {
+            ast.Pat.Name(name) => {
+                self.poisoned.push(self.text(name));
+            }
+            ast.Pat.Variant(module, enum_name, variant, start, count) => {
+                for i in 0..count {
+                    self.poison(self.list(start + i));
+                }
+            }
+            ast.Pat.Struct(module, name, start, count, rest) => {
+                for i in 0..count {
+                    self.poison(self.list(start + 2 * i + 1));
+                }
+            }
+            ast.Pat.Or(start, count) => {
+                self.poison(self.list(start));
+            }
+            _ => {}
+        }
+    }
+
+    // let pattern = value else { }: the names stay until the end of the block around it, so they can't be lent
+    func check_let(mut self, scope: int, s: int, pat: int, value: int, other: int, current: int) -> bool {
+        if scope == self.module_scope(self.module) {
+            return self.fail_stmt(s, String.from("let goes inside a function"));
+        }
+        t = self.check_matched(scope, s, value);
+        if t == FAIL {
             return false;
         }
-        // through a & the arms only look, so nothing moves and owned parts are lent. text is only looked at too
-        // when it is kept somewhere. shortcut: through a &mut no arm can get an owned part, it could change the
-        // value its names look into
+        by_ref = self.stmt_flag[s];
+        if other >= 0 {
+            moves = self.save_moves(scope);
+            if !self.check_stmt(scope, other, current) {
+                return false;
+            }
+            if self.without_value(other) >= 0 {
+                self.fail_stmt(other, String.from("the else of a let has to leave, the names after it have no value there"));
+                return self.help(String.from("end it with return, break, continue or panic"));
+            }
+            self.restore_moves(&moves);
+        }
+        if !self.check_pat(scope, pat, t, by_ref, false) {
+            return false;
+        }
+        if by_ref && self.pat_binds(pat, t, true) {
+            self.fail_expr(value, String.from("a let cannot lend, its names would look into something that may change"));
+            return self.help(String.from("give it the value itself, like `x.clone()`, or use if let"));
+        }
+        mut types: Vec[int] = Vec.new();
+        types.push(t);
+        mut every: Vec[int] = Vec.new();
+        every.push(-1);
+        mut rows: Vec[Vec[int]] = Vec.new();
+        mut row: Vec[int] = Vec.new();
+        row.push(pat);
+        rows.push(row);
+        left = self.left_over(&rows, &every, &types);
+        if left.is_none() && other >= 0 {
+            self.warn(self.tree.stmt_at[other], String.from("this else never runs, the pattern takes every value"), String.from("remove it"));
+        }
+        if left.is_some() && other < 0 {
+            self.fail_stmt(s, String.from("not every value fits this pattern"));
+            return self.help(String.from("say what happens to the rest: `else { return; }`"));
+        }
+        return true;
+    }
+
+    // the type patterns meet. through a & they only look, so nothing moves and owned parts are lent, and text that
+    // is kept somewhere is only looked at too: stmt_flag says so. shortcut: through a &mut no arm can get an owned
+    // part, it could change the value its names look into
+    func check_matched(mut self, scope: int, s: int, value: int) -> int {
+        if !self.check_expr(scope, value, type.UNKNOWN) {
+            return FAIL;
+        }
         vt = self.ty(value);
         is_ref = self.kind(vt) == type.Kind.Ref;
         mut t = vt;
@@ -7515,12 +7595,26 @@ impl Sema {
         by_ref = is_ref || (t == type.STRING && !self.is_fresh(value));
         k = self.kind(t);
         if (self.types.is_compound(t) && k != type.Kind.Enum && k != type.Kind.Struct) || t == type.VOID {
-            return self.fail_expr(value, f1("cannot match on ", self.tname(vt), ""));
+            self.fail_expr(value, f1("cannot match on ", self.tname(vt), ""));
+            return FAIL;
         }
         self.stmt_flag[s] = by_ref;
         if !by_ref && (!self.take(scope, value) || !self.not_kept_ref(value)) {
+            return FAIL;
+        }
+        return t;
+    }
+
+    // the arms are tried from the top. an enum or struct needs one for every value it can have, a match on numbers
+    // or text goes on after it when no arm fits
+    func check_match(mut self, scope: int, s: int, value: int, start: int, count: int, current: int) -> bool {
+        t = self.check_matched(scope, s, value);
+        if t == FAIL {
             return false;
         }
+        vt = self.ty(value);
+        is_ref = self.kind(vt) == type.Kind.Ref;
+        by_ref = self.stmt_flag[s];
 
         mut lent = Loan { sym: -1, place: value, loose: false };
         if by_ref {
@@ -8238,14 +8332,40 @@ impl Sema {
         return true;
     }
 
-    func check_jump(mut self, s: int, word: str) -> bool {
+    // the loop a break or continue goes to, -1 when there is none
+    func check_jump(mut self, s: int, word: str, label: int) -> int {
+        n = len(self.loops);
+        for i in 0..self.loop_depth {
+            if label < 0 || (self.loops[n - 1 - i].label >= 0 && self.same(self.loops[n - 1 - i].label, label)) {
+                return n - 1 - i;
+            }
+        }
         if self.loop_depth > 0 {
-            return true;
+            self.fail_tok(label, f1("no loop around this is named '", self.text(label), "'"));
+            self.help(f1("name it in front, like `", self.text(label), ": for ...`"));
+            return -1;
         }
         if self.defer_depth > 0 {
-            return self.fail_stmt(s, f1("cannot ", word, " out of a defer"));
+            self.fail_stmt(s, f1("cannot ", word, " out of a defer"));
+            return -1;
         }
-        return self.fail_stmt(s, f1("", word, " outside loop"));
+        self.fail_stmt(s, f1("", word, " outside loop"));
+        return -1;
+    }
+
+    // the name in front of a loop, -1 for none
+    func label_of(&self, s: int) -> int {
+        if self.tree.labels.contains(s) {
+            return self.tree.labels[s];
+        }
+        return -1;
+    }
+
+    // a loop that s became, or a copy of it, goes by the same name
+    func same_label(mut self, s: int, loop: int) {
+        if self.tree.labels.contains(s) {
+            self.tree.labels.insert(loop, self.tree.labels[s]);
+        }
     }
 
     func check_block(mut self, scope: int, start: int, count: int, current: int) -> bool {
@@ -8279,6 +8399,9 @@ impl Sema {
                         match self.tree.stmts[inner] {
                             ast.Stmt.Var(is_pub, is_mut, name, type_at, value, align_tok) => {
                                 self.poisoned.push(self.text(name));
+                            }
+                            ast.Stmt.Let(pat, value, other) => {
+                                self.poison(pat);
                             }
                             _ => {}
                         }
@@ -8403,24 +8526,26 @@ impl Sema {
                 before = self.save_moves(scope);
                 self.repeats += 1;
                 ok = self.check_value(scope, cond, type.BOOL) &&
-                     self.check_loop_body(scope, body, before, self.is_true(cond), current);
+                     self.check_loop_body(s, scope, body, before, self.is_true(cond), current);
                 self.repeats -= 1;
                 return ok;
             }
             ast.Stmt.For(var, start, end, step, inclusive, body) => {
                 return self.check_for(scope, s, var, start, end, step, body, current);
             }
-            ast.Stmt.Break => {
-                if !self.check_jump(s, "break") {
+            ast.Stmt.Break(label) => {
+                n = self.check_jump(s, "break", label);
+                if n < 0 {
                     return false;
                 }
                 self.tries += 1;
-                self.note_break();
+                self.note_break(n);
                 return true;
             }
-            ast.Stmt.Continue => {
+            ast.Stmt.Continue(label) => {
+                n = self.check_jump(s, "continue", label);
                 self.tries += 1;
-                return self.check_jump(s, "continue") && self.check_next_round(s);
+                return n >= 0 && self.check_next_round(s, n);
             }
             ast.Stmt.Assign(op, target, value) => {
                 return self.check_assign(scope, s, op, target, value);
@@ -8431,6 +8556,9 @@ impl Sema {
             }
             ast.Stmt.Give(value) => {
                 return self.check_give(scope, value);
+            }
+            ast.Stmt.Let(pat, value, other) => {
+                return self.check_let(scope, s, pat, value, other, current);
             }
             ast.Stmt.Defer(body) => {
                 return self.check_defer(scope, s, body, current);
@@ -9690,10 +9818,10 @@ impl Sema {
             ast.Stmt.Return(value) => {
                 return true;
             }
-            ast.Stmt.Break => {
+            ast.Stmt.Break(label) => {
                 return true;
             }
-            ast.Stmt.Continue => {
+            ast.Stmt.Continue(label) => {
                 return true;
             }
             _ => {
