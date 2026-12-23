@@ -851,8 +851,8 @@ func build(g: &mut codegen.Codegen, out_path: str) -> int {
             store_program_object(&cache_path, &object_path);
         }
         status = link_program(&object_path, out_path);
-        if from_cache && status != 0 {
-            // the cached object may have been pruned or replaced since it was found: build it here and link that instead
+        if from_cache && status != 0 && !platform.exists(&cache_path) {
+            // another build pruned the cached object since it was found: build it here and link that instead
             rebuilt = temp_file(".o");
             if rebuilt != "" {
                 if g.object(rebuilt, "") {
