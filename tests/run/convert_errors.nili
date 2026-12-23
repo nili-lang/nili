@@ -1,0 +1,64 @@
+struct Bad {
+    line: int,
+    why: String,
+}
+
+impl Show for Bad {
+    func show(&self) -> String {
+        return f"line {self.line}: {self.why}";
+    }
+}
+
+enum AppError {
+    Io(String),
+    Parse(Bad),
+    Code(int),
+    Empty,
+}
+
+func read(n: int) -> Result[String, String] {
+    return if n == 0 { Err(f"no file {n}") } else { Ok(f"text {n}") };
+}
+
+func parse(s: String, n: int) -> Result[int, Bad] {
+    return if n == 1 { Err(Bad { line: 3, why: f"odd {s}" }) } else { Ok(len(s)) };
+}
+
+func code(n: int) -> Result[int, int] {
+    return if n == 2 { Err(42) } else { Ok(n) };
+}
+
+func load(n: int) -> Result[int, AppError] {
+    s = f"kept {n}";
+    size = parse(read(n)?, n)?;
+    c = code(n)?;
+    return Ok(size + c + len(s));
+}
+
+func text(n: int) -> Result[String, String] {
+    a = f"a{n}";
+    r = f"{parse(read(n)?, n)?} {code(n)?}";
+    x = Vec.from([4, 5]);
+    i = find(&x, n).ok_or(f"no {n} in {x}")?;
+    return Ok(f"{r} {i} {a}");
+}
+
+func find(v: &Vec[int], x: int) -> Option[int] {
+    for i in 0..len(v) {
+        if v[i] == x { return Some(i); }
+    }
+    return None;
+}
+
+func first(words: &Vec[String]) -> Result[String, String] {
+    mut w = words.clone();
+    return Ok(w.pop().ok_or("nothing")?);
+}
+
+func main() {
+    for n in 0..4 { print(load(n)); }
+    for n in 0..5 { print(text(n)); }
+    none: Vec[String] = Vec.new();
+    print(first(&none), first(&Vec.from([f"w{1}"])));
+    print(Some(1).ok_or("x"), Some(f"s{1}").ok_or(3).is_ok());
+}

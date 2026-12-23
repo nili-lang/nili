@@ -198,6 +198,8 @@ pub struct Note {
     changes_self: bool,
     // a ? somewhere inside, which may return before the expression is done
     has_try: bool,
+    // was checked before it was put where it is now
+    checked: bool,
 }
 
 pub enum Helper {
@@ -229,7 +231,7 @@ struct Given {
 func note() -> Note {
     return Note { ty: type.UNKNOWN, module_tok: -1, module_index: -1, is_variant: false, is_move: false, builtin_len: false, shows: false,
                   lends: false, target: -1, resolved: type.UNKNOWN, helper: Helper.NoHelper, variant: 0, to_slice: false,
-                  packed: false, lambda: -1, sym: -1, changes_self: false, has_try: false };
+                  packed: false, lambda: -1, sym: -1, changes_self: false, has_try: false, checked: false };
 }
 
 // the moved flags of every visible variable, so branches can be checked from the same start
@@ -2432,7 +2434,120 @@ impl Sema {
         return self.help(String.from("nili cannot check this, wrap it in ikwid { } once you know it is safe"));
     }
 
-    // x? is the value inside a Some or Ok, a None or an Err is returned as it is
+    // the one variant of an enum that holds only a value of type inside, -1 when there is none or more than one
+    func error_variant(&self, t: int, inside: int) -> int {
+        if self.kind(t) != type.Kind.Enum {
+            return -1;
+        }
+        a = self.at(t);
+        mut found = -1;
+        for v in 0..len(self.types.infos[a].variant_names) {
+            if self.types.infos[a].variant_sizes[v] == 1 && self.part_type(t, v, 0) == inside {
+                if found >= 0 {
+                    return -1;
+                }
+                found = v;
+            }
+        }
+        return found;
+    }
+
+    // e becomes match value { first(name) => a, second(name) => b }, a and b are statements. a name of "" is for a
+    // variant that holds nothing
+    func made_match(mut self, scope: int, e: int, value: int, first: str, name: str, a: int, second: str, other: str,
+                    b: int, expected: int) -> bool {
+        at = self.tree.expr_at[e];
+        one = self.made_arm(at, first, name, a);
+        two = self.made_arm(at, second, other, b);
+        start = len(self.tree.arms);
+        self.tree.arms.push(one);
+        self.tree.arms.push(two);
+        s = self.add_stmt(ast.Stmt.Match(value, start, 2), at, self.module);
+        self.tree.exprs[e] = ast.Expr.Choice(s);
+        self.notes[e] = note();
+        return self.check_choice(scope, e, s, expected);
+    }
+
+    func made_arm(mut self, at: int, variant: str, name: str, body: int) -> ast.Arm {
+        line = self.tok_line(at);
+        column = self.tok_column(at);
+        mut inside: Vec[int] = Vec.new();
+        if name != "" {
+            t = self.add_tok(token.Kind.Identifier, name, line, column);
+            inside.push(self.add_pat(ast.Pat.Name(t), t));
+        }
+        v = self.add_tok(token.Kind.Identifier, variant, line, column);
+        count = len(inside);
+        mut stmts: Vec[int] = Vec.new();
+        stmts.push(body);
+        block = self.add_stmt(ast.Stmt.Block(self.add_list(&stmts), 1), at, self.module);
+        return ast.Arm { pat: self.add_pat(ast.Pat.Variant(-1, -1, v, self.add_list(&inside), count), v), guard: -1, body: block };
+    }
+
+    // callee(arg)
+    func made_call(mut self, callee: int, arg: int) -> int {
+        mut args: Vec[int] = Vec.new();
+        args.push(arg);
+        return self.add_expr(ast.Expr.Call(callee, self.add_list(&args), 1), self.tree.expr_at[callee]);
+    }
+
+    // x? where the function has another error type: match x { Ok(v) => v, Err(e) => return Err(the error made from e) }
+    func convert_error(mut self, scope: int, e: int, value: int, into: int, variant: int) -> bool {
+        at = self.tree.expr_at[e];
+        line = self.tok_line(at);
+        column = self.tok_column(at);
+        mut error = self.made_ident("try.error", line, column);
+        if variant >= 0 {
+            // the enum may have no name in this file, so it gets one here that no one can write
+            text = f"try.{into}";
+            t = self.add_tok(token.Kind.Identifier, text, line, column);
+            if self.scope_find(0, t) < 0 {
+                mut named = symbol(t, into);
+                named.is_type = true;
+                self.scope_add_symbol(0, named);
+            }
+            name = self.types.infos[self.at(into)].variant_names[variant].clone();
+            v = self.add_tok(token.Kind.Identifier, name, line, column);
+            enum_name = self.add_expr(ast.Expr.Ident(t), t);
+            error = self.made_call(self.add_expr(ast.Expr.Field(enum_name, v), at), error);
+        } else {
+            mut parts: Vec[int] = Vec.new();
+            parts.push(error);
+            error = self.add_expr(ast.Expr.Format(self.add_list(&parts), 1), at);
+        }
+        failed = self.made_call(self.made_ident("Err", line, column), error);
+        good = self.add_stmt(ast.Stmt.Give(self.made_ident("try.value", line, column)), at, self.module);
+        bad = self.add_stmt(ast.Stmt.Return(failed), at, self.module);
+        return self.made_match(scope, e, value, "Ok", "try.value", good, "Err", "try.error", bad, type.UNKNOWN);
+    }
+
+    // x.ok_or(e) is match x { Some(v) => Ok(v), None => Err(e) }, so e is only worked out when it is needed
+    func check_ok_or(mut self, scope: int, call: int, base: int, t: int, arg: int) -> bool {
+        // only for its type, it is checked for real where it is used
+        before = self.save_moves(scope);
+        tried = self.clone_expr(arg);
+        if !self.check_value(scope, tried, type.UNKNOWN) {
+            return false;
+        }
+        error = self.ty(tried);
+        if error == type.VOID {
+            return self.fail_expr(arg, String.from("cannot assign void value"));
+        }
+        self.restore_moves(&before);
+        at = self.tree.expr_at[call];
+        line = self.tok_line(at);
+        column = self.tok_column(at);
+        result = self.types.result(self.elem(t), error);
+        some = self.made_call(self.made_ident("Ok", line, column), self.made_ident("try.value", line, column));
+        none = self.made_call(self.made_ident("Err", line, column), arg);
+        good = self.add_stmt(ast.Stmt.Give(some), at, self.module);
+        bad = self.add_stmt(ast.Stmt.Give(none), at, self.module);
+        self.notes[base].checked = true;
+        return self.made_match(scope, call, base, "Some", "try.value", good, "None", "", bad, result);
+    }
+
+    // x? is the value inside a Some or Ok, a None or an Err is returned as it is, or turned into the error the
+    // function gives
     func check_try(mut self, scope: int, e: int, operand: int) -> bool {
         if !self.check_expr(scope, operand, type.UNKNOWN) {
             return false;
@@ -2450,11 +2565,29 @@ impl Sema {
         fits = self.types.is_compound(ret) && self.generic_of(ret) == g &&
                (g == type.Generic.Option || self.types.infos[self.at(ret)].error == error);
         if !fits {
+            gives_result = self.types.is_compound(ret) && self.generic_of(ret) == type.Generic.Result;
             if g == type.Generic.Option {
-                return self.fail_expr(e, String.from("? on an Option needs the function to return an Option"));
+                self.fail_expr(e, String.from("? on an Option needs the function to return an Option"));
+                if gives_result {
+                    return self.help(String.from("say what the error is when there is none: `x.ok_or(\"why\")?`"));
+                }
+                return false;
             }
-            return self.fail_expr(e, f1("? on a Result needs the function to return a Result with error ",
-                                        self.tname(error), ""));
+            if gives_result {
+                into = self.types.infos[self.at(ret)].error;
+                variant = self.error_variant(into, error);
+                if into == type.STRING || variant >= 0 {
+                    self.notes[operand].checked = true;
+                    return self.convert_error(scope, e, operand, into, variant);
+                }
+            }
+            self.fail_expr(e, f1("? on a Result needs the function to return a Result with error ",
+                                 self.tname(error), ""));
+            if gives_result {
+                return self.help(f1("an error becomes a String by itself, or an enum with one variant that holds just a ",
+                                    self.tname(error), ""));
+            }
+            return false;
         }
         self.notes[e].ty = self.elem(t);
         self.tries += 1;
@@ -3378,6 +3511,10 @@ impl Sema {
         is_option = self.generic_of(t) == type.Generic.Option;
         args = self.call_args(call);
 
+        if is_option && self.is_word(name, "ok_or") && len(args) == 1 {
+            return self.check_ok_or(scope, call, base, t, args[0]);
+        }
+
         mut wanted = -1;
         mut is_check = false;
         if (self.is_word(name, "is_some") || self.is_word(name, "is_none")) && is_option {
@@ -3408,7 +3545,7 @@ impl Sema {
             self.fail_tok(name, f2("no method '", self.text(name), "' in ", self.tname(self.ty(base)), ""));
             mut names = "is_ok is_err unwrap unwrap_or";
             if is_option {
-                names = "is_some is_none unwrap unwrap_or";
+                names = "is_some is_none unwrap unwrap_or ok_or";
             }
             if self.closest_word(name, names) != "" {
                 return self.suggest_word(name, names);
@@ -5546,6 +5683,9 @@ impl Sema {
     // expected is only a hint for integer literals, callers compare the result
     func check_expr(mut self, scope: int, e: int, expected: int) -> bool {
         before = self.tries;
+        if self.notes[e].checked {
+            return true;
+        }
         ok = self.check_expr_at(scope, e, expected);
         if self.tries > before {
             self.notes[e].has_try = true;

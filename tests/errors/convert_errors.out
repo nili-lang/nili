@@ -1,0 +1,20 @@
+tests/errors/convert_errors.nili:5:49: error: ? on a Result needs the function to return a Result with error int
+ 5 | func a() -> Result[int, Two] { return Ok(fails()?); }
+   |                                                 ^
+   = help: an error becomes a String by itself, or an enum with one variant that holds just a int
+tests/errors/convert_errors.nili:6:47: error: ? on a Result needs the function to return a Result with error S
+ 6 | func b() -> Result[int, int] { return Ok(bad()?); }
+   |                                               ^
+   = help: an error becomes a String by itself, or an enum with one variant that holds just a S
+tests/errors/convert_errors.nili:7:60: error: ? on an Option needs the function to return an Option
+ 7 | func c(o: Option[int]) -> Result[int, String] { return Ok(o?); }
+   |                                                            ^
+   = help: say what the error is when there is none: `x.ok_or("why")?`
+tests/errors/convert_errors.nili:8:41: error: ? on an Option needs the function to return an Option
+ 8 | func d(o: Option[int]) -> int { return o?; }
+   |                                         ^
+tests/errors/convert_errors.nili:9:34: error: no method 'ok_or' in Option[int]
+ 9 | func e(o: Option[int]) { print(o.ok_or()); }
+   |                                  ^
+   = help: did you mean 'ok_or'?
+exit 1

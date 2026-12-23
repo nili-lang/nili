@@ -1538,6 +1538,7 @@ exit 1
 tests/check/error_418.nili:1:93: error: ? on a Result needs the function to return a Result with error int
  1 | func f() -> Result[int, int] { return Ok(1); } func g() -> Result[int, bool] { return Ok(f()?); }
    |                                                                                             ^
+   = help: an error becomes a String by itself, or an enum with one variant that holds just a int
 exit 1
 == tests/check/error_421.nili
 tests/check/error_421.nili:1:95: error: 's' is kept by the function, pass a str or make it take String

@@ -1,0 +1,10 @@
+enum Two { A(int), B(int), C }
+struct S { x: int }
+func fails() -> Result[int, int] { return Err(1); }
+func bad() -> Result[int, S] { return Err(S { x: 1 }); }
+func a() -> Result[int, Two] { return Ok(fails()?); }
+func b() -> Result[int, int] { return Ok(bad()?); }
+func c(o: Option[int]) -> Result[int, String] { return Ok(o?); }
+func d(o: Option[int]) -> int { return o?; }
+func e(o: Option[int]) { print(o.ok_or()); }
+func main() {}

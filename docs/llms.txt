@@ -111,7 +111,8 @@ It prints `tea, cake cost 75`. `main` returns nothing or an `int` exit code from
 - `x.clone()` copies anything, with everything it owns: a `Vec[String]`, a `Map`, your own structs and enums.
 - `Option[T]` is `Some(x)` or `None`, `Result[T, E]` is `Ok(x)` or `Err(e)`. Methods: `is_some is_none is_ok
   is_err unwrap unwrap_or(x)`. `x?` returns `None` or the `Err` from the current function, which must return
-  the same kind.
+  an `Option` or a `Result`. An error of another type becomes a `String`, or the one variant of an enum error that holds
+  just that type (`enum AppError { Io(String), Parse(ParseError) }`). `option.ok_or("why")?` in a function with a `Result`.
 - An empty `Vec.new()`, `Map.new()` or `None` needs its type written somewhere: `v: Vec[String] = Vec.new();`.
 
 ## Structs, enums, methods, traits

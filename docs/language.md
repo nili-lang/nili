@@ -335,7 +335,9 @@ From loosest to tightest:
   reference: it goes straight into a call or a `for`, and can't be kept in a variable or a struct or returned. It
   can't be made inside a `Box`, a `Vec` or a `Map`, because what they hold can move.
 - **`x?`.** Gives the value inside a `Some` or an `Ok`. On `None` or `Err` it returns that from the current
-  function, which has to return the same kind of `Option`, or a `Result` with the same error type.
+  function, which has to return an `Option` too, or a `Result`. An error of another type is turned into the
+  function's: into a `String` the way `print` shows it, or into the one variant of an enum that holds just that
+  type. An `Option` becomes a `Result` with `x.ok_or(error)?`.
 
 ## Control flow
 
@@ -515,7 +517,7 @@ Methods of the builtin types:
   `Vec[String]` takes them the same way.
 - **`Option` and `Result`.**
   - `is_some()`, `is_none()`, `is_ok()`, `is_err()`
-  - `unwrap()`, `unwrap_or(x)`
+  - `unwrap()`, `unwrap_or(x)`, `ok_or(e) -> Result[T, E]` on an `Option`
 
 `Vec.new()`, `Map.new()`, `None`, `Ok(x)` and `Err(e)` take their type from where they go. Write the type out
 when there is nothing to take it from: `v: Vec[int] = Vec.new();`.

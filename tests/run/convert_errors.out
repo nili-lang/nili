@@ -1,0 +1,12 @@
+Err(Io("no file 0"))
+Err(Parse(line 3: odd text 1))
+Err(Code(42))
+Ok(15)
+Err("no file 0")
+Err("line 3: odd text 1")
+Err("42")
+Err("no 3 in [4, 5]")
+Ok("6 4 0 a4")
+Err("nothing") Ok("w1")
+Ok(1) true
+exit 0

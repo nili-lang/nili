@@ -154,6 +154,42 @@ cannot open b.txt: No such file or directory
 
 ## Taking it back with undo
 
+The errors do not have to be the same type. When the function gives a `String` error, `?` makes one out of any other,
+the way `print` would show it. When it gives an enum, `?` puts the error into the variant that holds that type. An
+`Option` has no error, so `ok_or` says what it should be:
+
+```nili
+enum LoadError {
+    Missing(String),
+    BadLine(int),
+}
+
+func line_of(text: str) -> Result[int, int] {
+    if text == "" {
+        return Err(7);
+    }
+    return Ok(len(text));
+}
+
+func load(names: &Vec[String], text: str) -> Result[int, LoadError] {
+    mut left = names.clone();
+    name = left.pop().ok_or(String.from("no names"))?;
+    return Ok(line_of(text)? + len(name));
+}
+
+func main() {
+    print(load(&Vec.from([String.from("ada")]), "four"));
+    print(load(&Vec.from([String.from("ada")]), ""));
+    print(load(&Vec.new(), "four"));
+}
+```
+
+```output
+Ok(7)
+Err(BadLine(7))
+Err(Missing("no names"))
+```
+
 `?` leaves a function in the middle, and what it changed before that stays changed. Money can leave one account
 and never reach the other. `undo { ... }` puts all of it back when the block fails:
 
