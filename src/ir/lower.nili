@@ -3512,23 +3512,45 @@ impl Lowerer {
     }
 
     // the end is kept in a hidden slot because temps never cross blocks.
-    // an inclusive range stops before stepping past its end, so ..=max does not wrap
-    func lower_for(mut self, var: int, start: int, end: int, inclusive: bool, body: int) {
+    // an inclusive range and one with a step stop before stepping past the end, so ..=max does not wrap
+    func lower_for(mut self, var: int, start: int, end: int, step: int, inclusive: bool, body: int) {
         t = self.ty(start);
         first = self.lower_expr(start);
         last = self.lower_expr(end);
         end_slot = self.hidden_slot(t);
+        size = self.s.step_size(step);
+        down = size != step;
+        mut step_slot = end_slot;
+        if step >= 0 {
+            step_slot = self.hidden_slot(t);
+            self.store(step_slot, self.lower_expr(size));
+            good = self.new_block();
+            bad = self.new_block();
+            some = self.temp(type.BOOL);
+            self.op2(ir.Op.Gt, some, self.load(step_slot, t), ir.int_operand(t, 0));
+            self.br(some, good, bad);
+            self.block = bad;
+            mut fail = self.at_expr(ir.Op.Call, size);
+            fail.is_builtin = true;
+            fail.builtin = ir.Builtin.Panic;
+            mut args: Vec[ir.Operand] = Vec.new();
+            args.push(self.message("the step of a loop has to be more than 0"));
+            self.emit_args(fail, &args);
+            self.emit(ir.instr(ir.Op.Unreachable));
+            self.block = good;
+        }
 
         mark = len(self.bindings);
         self.scope_depth += 1;
         var_slot = self.declare_slot(var, t);
         self.scope_depth -= 1;
 
-        // only ..= needs a step block that checks for the end before adding one
+        // ..= and a step need a block that checks for the end before going on
+        careful = inclusive || step >= 0;
         cond_block = self.new_block();
         body_block = self.new_block();
         mut step_block = 0;
-        if inclusive {
+        if careful {
             step_block = self.new_block();
         }
         inc_block = self.new_block();
@@ -3536,7 +3558,7 @@ impl Lowerer {
         self.store(end_slot, last);
         self.store(var_slot, first);
         self.jmp(cond_block);
-        if !inclusive {
+        if !careful {
             step_block = inc_block;
         }
 
@@ -3547,6 +3569,9 @@ impl Lowerer {
         mut op = ir.Op.Lt;
         if inclusive {
             op = ir.Op.Le;
+        }
+        if down {
+            op = if inclusive { ir.Op.Ge } else { ir.Op.Gt };
         }
         self.op2(op, test, now, limit);
         self.br(test, body_block, exit_block);
@@ -3562,7 +3587,20 @@ impl Lowerer {
             self.jmp(step_block);
         }
 
-        if inclusive {
+        if step >= 0 {
+            // what is left as an unsigned number, which it always fits into
+            self.block = step_block;
+            left = self.temp(t);
+            if down {
+                self.op2(ir.Op.WrapSub, left, self.load(var_slot, t), self.load(end_slot, t));
+            } else {
+                self.op2(ir.Op.WrapSub, left, self.load(end_slot, t), self.load(var_slot, t));
+            }
+            at_end = self.temp(type.BOOL);
+            op = if inclusive { ir.Op.Lt } else { ir.Op.Le };
+            self.op2(op, at_end, self.as_uint(left), self.as_uint(self.load(step_slot, t)));
+            self.br(at_end, exit_block, inc_block);
+        } else if inclusive {
             self.block = step_block;
             at = self.load(var_slot, t);
             stop = self.load(end_slot, t);
@@ -3576,10 +3614,27 @@ impl Lowerer {
         next = self.temp(t);
         // the var is below the end here and cannot change in the body, so adding one never wraps.
         // no overflow check lets llvm vectorize the loop
-        self.op2(ir.Op.WrapAdd, next, again, ir.int_operand(t, 1));
+        if step < 0 {
+            self.op2(ir.Op.WrapAdd, next, again, ir.int_operand(t, 1));
+        } else if down {
+            self.op2(ir.Op.WrapSub, next, again, self.load(step_slot, t));
+        } else {
+            self.op2(ir.Op.WrapAdd, next, again, self.load(step_slot, t));
+        }
         self.store(var_slot, next);
         self.jmp(cond_block);
         self.block = exit_block;
+    }
+
+    func as_uint(mut self, a: ir.Operand) -> ir.Operand {
+        if a.ty == type.UINT {
+            return a;
+        }
+        mut convert = ir.instr(ir.Op.Convert);
+        convert.a = a;
+        convert.dst = self.temp(type.UINT);
+        self.emit(convert);
+        return convert.dst;
     }
 
     // reads field `field` of the value in slot, field 0 of an enum is its tag
@@ -3834,8 +3889,8 @@ impl Lowerer {
             ast.Stmt.While(cond, body) => {
                 self.lower_while(cond, body);
             }
-            ast.Stmt.For(var, start, end, inclusive, body) => {
-                self.lower_for(var, start, end, inclusive, body);
+            ast.Stmt.For(var, start, end, step, inclusive, body) => {
+                self.lower_for(var, start, end, step, inclusive, body);
             }
             ast.Stmt.Defer(body) => {
                 mut b = no_binding();

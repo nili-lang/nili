@@ -255,6 +255,10 @@ func layout(toks: &Vec[Tok]) -> String {
         mut before = token.Kind.Error;
         if i >= 2 {
             before = toks[i - 2].kind;
+            // 10..0 step -1, two names or values in a row, so step is not a value here
+            if i >= 3 && toks[i - 2].text == "step" && ends_value(toks[i - 3].kind) {
+                before = token.Kind.Error;
+            }
         }
 
         // the rest of the line before: a comment there keeps the spaces in front of it

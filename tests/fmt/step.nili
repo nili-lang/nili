@@ -1,0 +1,50 @@
+func show(from: int, to: int, by: int) {
+    mut up: Vec[int] = Vec.new();
+    for i in from..to  step   by { up.push(i); }
+    mut last: Vec[int] = Vec.new();
+    for i in from..=to  step   by { last.push(i); }
+    print(up, last);
+}
+
+func down(from: uint, to: uint, by: uint) {
+    mut v: Vec[uint] = Vec.new();
+    for i in from..to step  - by { v.push(i); }
+    mut last: Vec[uint] = Vec.new();
+    for i in from..=to step  - by { last.push(i); }
+    print(v, last);
+}
+
+func main() {
+    show(0, 10, 3);
+    show(0, 9, 3);
+    show(5, 5, 1);
+    show(6, 5, 1);
+    down(10, 0, 1);
+    down(10, 0, 4);
+    down(8, 0, 4);
+    down(0, 0, 1);
+
+    // neither end wraps around
+    max = 9223372036854775807;
+    min = -9223372036854775808;
+    for i in max - 5..=max step 2 { print(i); }
+    for i in min + 5..=min step  - 2 { print(i); }
+    for i in min..max step max { print(i); }
+    for i in max..min step  - max { print(i); }
+
+    for i in 10..0 step  - 1 {
+        if i % 2 == 0 { continue; }
+        if i < 4 { break; }
+        print(i);
+    }
+    mut composite = [false; 30];
+    for i in 2..30 {
+        if composite[i] { continue; }
+        print(i);
+        for j in i * i..30 step i { composite[j] = true; }
+    }
+    // step is still a name like any other
+    step = 2;
+    for i in 0..step * 2 step step { print(i); }
+    show(0, 10, arg_count() - 1);
+}

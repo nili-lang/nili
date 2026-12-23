@@ -71,7 +71,7 @@ It prints `tea, cake cost 75`. `main` returns nothing or an `int` exit code from
 - Numbers: `int uint float` are 64 bit, also `i8 i16 i32 u8 u16 u32 f32`. They never convert by themselves:
   write `float(n)`, `int(x)`, `u8(c)`. Float to int saturates. Overflow and division by zero stop the program.
 - `bool` with `true false && || !`. `char` is one unicode code point, `'a'`, and `int(c)` is its code.
-- `if a { } else if b { } else { }`, `while c { }`, `for i in 0..n { }` (`..=` includes n), `break`,
+- `if a { } else if b { } else { }`, `while c { }`, `for i in 0..n { }` (`..=` includes n, `0..n step 2`, `n..0 step -1`), `break`,
   `continue`, `do { } while c;`. `if c { a } else { b }` is also an expression.
 - `match x { 1 | 2 => { } 'a'..='z' => { } _ => { } }`. Every arm has braces. On an enum, cover every variant or
   end with `_`. Patterns do not nest: `Some(Some(x))` is not allowed, match twice.

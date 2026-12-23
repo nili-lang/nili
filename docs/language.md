@@ -344,6 +344,8 @@ if x > 0 { ... } else if x < 0 { ... } else { ... }
 while running { ... }
 do { ... } while again;          // the body runs once before the first test
 for i in 0..10 { ... }          // 0 to 9, ..= includes the end
+for i in 0..10 step 3 { ... }   // 0 3 6 9
+for i in 10..0 step -1 { ... }  // 10 to 1, only a minus right after step counts down
 for c in text { ... }           // the chars of a str or String
 for item in items { ... }       // an array, slice, Vec or &Vec, owned items are lent
 match shape {
@@ -372,6 +374,7 @@ sign = if x > 0 { 1 } else if x < 0 { -1 } else { 0 };
 same way.
 
 - `break` and `continue` work in `while` and `for`.
+- The size of a step is worked out once, before the loop. When it is not more than 0 the program stops.
 - A `match` on an enum has to cover every variant, or end with `_`. A `match` on numbers, chars, bools or
   text is tested from the top, like `if` and `else if`, and runs nothing when no arm fits. The value is read
   once if it is made right there, like a call. Matching through `&` only looks at the value, and

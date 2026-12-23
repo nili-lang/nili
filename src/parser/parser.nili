@@ -1353,12 +1353,17 @@ impl Parser {
         // without a range it goes over the items of from
         inclusive = self.check(token.Kind.DotDotEqual);
         mut end = -1;
+        mut step = -1;
         if self.eat(token.Kind.DotDot) || self.eat(token.Kind.DotDotEqual) {
             end = self.header()?;
+            if self.check(token.Kind.Identifier) && self.tree.toks[self.pos].text == "step" {
+                self.advance();
+                step = self.header()?;
+            }
         }
         self.expect(token.Kind.LeftBrace, "expected '{' after for header")?;
         body = self.block()?;
-        return Ok(self.add_stmt(ast.Stmt.For(var, from, end, inclusive, body), start));
+        return Ok(self.add_stmt(ast.Stmt.For(var, from, end, step, inclusive, body), start));
     }
 
     func return_stmt(mut self, start: int) -> Result[int, Fail] {

@@ -2090,10 +2090,11 @@ impl Sema {
                 c = self.clone_expr(cond);
                 copy = ast.Stmt.While(c, self.clone_stmt(body));
             }
-            ast.Stmt.For(var, start, end, inclusive, body) => {
+            ast.Stmt.For(var, start, end, step, inclusive, body) => {
                 a = self.clone_expr(start);
                 b = self.clone_opt(end);
-                copy = ast.Stmt.For(var, a, b, inclusive, self.clone_stmt(body));
+                c = self.clone_opt(step);
+                copy = ast.Stmt.For(var, a, b, c, inclusive, self.clone_stmt(body));
             }
             ast.Stmt.Assign(op, target, value) => {
                 t = self.clone_expr(target);
@@ -6564,7 +6565,7 @@ impl Sema {
             inner.push(body);
             wrap = self.add_stmt(ast.Stmt.Block(self.add_list(&inner), 2), self.tree.stmt_at[s], self.stmt_module[s]);
             loop_var = self.add_tok(token.Kind.Identifier, "for.index", line, column);
-            loop = self.add_stmt(ast.Stmt.For(loop_var, zero, end, false, wrap), self.tree.stmt_at[s], self.stmt_module[s]);
+            loop = self.add_stmt(ast.Stmt.For(loop_var, zero, end, -1, false, wrap), self.tree.stmt_at[s], self.stmt_module[s]);
             parts.push(loop);
             mut lent = false;
             if held >= 0 {
@@ -6627,7 +6628,39 @@ impl Sema {
         return self.check_stmt(block, loop, current);
     }
 
-    func check_for(mut self, scope: int, s: int, var: int, start: int, end: int, body: int, current: int) -> bool {
+    // the step without the minus that makes it count down
+    func step_size(&self, step: int) -> int {
+        if step >= 0 {
+            if let ast.Expr.Unary(op, operand) = self.tree.exprs[step] {
+                if op == token.Kind.Minus {
+                    return operand;
+                }
+            }
+        }
+        return step;
+    }
+
+    func known_int(&self, e: int) -> Option[int] {
+        match self.tree.exprs[e] {
+            ast.Expr.Unary(op, operand) => {
+                if op == token.Kind.Minus {
+                    return Some(-self.known_int(operand)?);
+                }
+            }
+            ast.Expr.Literal(t) => {
+                if self.tree.toks[t].kind == token.Kind.Integer {
+                    v = int_value(self.tree.toks[t].text)?;
+                    if v >> 63 == 0 {
+                        return Some(int(v));
+                    }
+                }
+            }
+            _ => {}
+        }
+        return None;
+    }
+
+    func check_for(mut self, scope: int, s: int, var: int, start: int, end: int, step: int, body: int, current: int) -> bool {
         if end < 0 {
             return self.check_for_each(scope, s, var, start, body, current);
         }
@@ -6647,6 +6680,28 @@ impl Sema {
         }
         if !self.check_value(scope, second, t) {
             return false;
+        }
+        size = self.step_size(step);
+        if step >= 0 {
+            if !self.check_value(scope, size, t) {
+                return false;
+            }
+            if self.known_int(size) == Some(0) {
+                self.fail_expr(size, String.from("a step of 0 never gets to the end"));
+                return self.help(String.from("count up with step 2, down with step -1"));
+            }
+        }
+        // 10..0 is not an error because a range worked out while the program runs may be empty too
+        if let Some(from) = self.known_int(start) {
+            if let Some(to) = self.known_int(end) {
+                if size == step && from > to {
+                    self.warn(self.tree.expr_at[start], f"this goes over nothing, {from} is more than {to}",
+                              f"write {from}..{to} step -1 to count down");
+                } else if size != step && from < to {
+                    self.warn(self.tree.expr_at[start], f"this goes over nothing, {from} is less than {to} and it counts down",
+                              String.from("leave the minus out to count up"));
+                }
+            }
         }
         loop_scope = self.new_scope(scope);
         mut sym = symbol(var, t);
@@ -7619,8 +7674,8 @@ impl Sema {
                 self.repeats -= 1;
                 return ok;
             }
-            ast.Stmt.For(var, start, end, inclusive, body) => {
-                return self.check_for(scope, s, var, start, end, body, current);
+            ast.Stmt.For(var, start, end, step, inclusive, body) => {
+                return self.check_for(scope, s, var, start, end, step, body, current);
             }
             ast.Stmt.Break => {
                 if !self.check_jump(s, "break") {

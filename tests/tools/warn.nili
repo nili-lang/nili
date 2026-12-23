@@ -22,3 +22,12 @@ func quiet() {
     save();
     _ = save();
 }
+
+func empty() {
+    for i in 10..0 {
+        print(i);
+    }
+    for i in 0..=10 step -1 {
+        print(i);
+    }
+}

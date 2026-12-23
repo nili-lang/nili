@@ -208,8 +208,9 @@ pub enum Stmt {
     // condition, then, else
     If(int, int, int),
     While(int, int),
-    // var token, start, end, inclusive, body. without an end it goes over the items of start
-    For(int, int, int, bool, int),
+    // var token, start, end, step, inclusive, body. without an end it goes over the items of start. a step is -1
+    // when there is none, one with a minus in front counts down
+    For(int, int, int, int, bool, int),
     Break,
     Continue,
     // op, target, value
@@ -730,7 +731,7 @@ impl Printer {
                 self.expr(t, condition, depth + 1);
                 self.stmt(t, body, depth + 1);
             }
-            Stmt.For(var, start, end, inclusive, body) => {
+            Stmt.For(var, start, end, step, inclusive, body) => {
                 self.out.push("for ");
                 self.tok(t, var);
                 if end < 0 {
@@ -743,6 +744,9 @@ impl Printer {
                 self.expr(t, start, depth + 1);
                 if end >= 0 {
                     self.expr(t, end, depth + 1);
+                }
+                if step >= 0 {
+                    self.expr(t, step, depth + 1);
                 }
                 self.stmt(t, body, depth + 1);
             }
