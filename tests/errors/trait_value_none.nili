@@ -1,0 +1,3 @@
+trait Shape { func area(&self) -> int; }
+func f(s: &Shape) {}
+func main() {}

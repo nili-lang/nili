@@ -1,0 +1,9 @@
+pub trait Animal: Show {
+    func legs(&self) -> int;
+    func feed(mut self, food: Food) -> bool { return true; }
+}
+pub enum Food { Hay, Meat(int) }
+pub struct Cat { lives: int }
+impl Show for Cat { func show(&self) -> String { return f"cat({self.lives})"; } }
+impl Animal for Cat { func legs(&self) -> int { return 4; } }
+pub func first() -> Animal { return Cat { lives: 9 }; }

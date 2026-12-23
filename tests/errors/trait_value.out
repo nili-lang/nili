@@ -1,0 +1,17 @@
+tests/errors/trait_value.nili:11:25: error: expected Shape, found B
+ 11 | func one() { x: Shape = B {}; print(x.area()); }
+    |                         ^
+    = help: add impl Shape for B { ... }
+tests/errors/trait_value.nili:12:32: error: expected &Shape, found &A
+ 12 | func two() { a = A { x: 1 }; f(&a); }
+    |                                ^
+    = help: make the variable a Shape, or let the function take any type with [T: Shape]
+tests/errors/trait_value.nili:13:27: error: expected Shape, found Pair[int]
+ 13 | func three() { x: Shape = Pair { a: 1 }; print(x.area()); }
+    |                           ^
+    = help: a value of Shape cannot come from a generic impl, write one for Pair[int]
+tests/errors/trait_value.nili:14:69: error: no method 'eats' in Shape
+ 14 | func four() { x: Shape = A { x: 1 }; y: Shape = A { x: 1 }; print(x.eats(&y)); }
+    |                                                                     ^
+    = help: the trait has it, but one with Self in its types or without self needs to know the type, take a [T: ...] there
+exit 1

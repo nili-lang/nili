@@ -74,6 +74,8 @@ pub struct Info {
     variant_sizes: Vec[int],
     // a packed struct has no padding, its fields can sit on any byte
     is_packed: bool,
+    // an enum made of all types with an impl of a trait, field_names has a name for what each variant holds
+    is_trait: bool,
 }
 
 pub struct Types {
@@ -105,6 +107,7 @@ func info_of(kind: Kind, name: String) -> Info {
         variant_starts: Vec.new(),
         variant_sizes: Vec.new(),
         is_packed: false,
+        is_trait: false,
     };
 }
 

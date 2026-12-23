@@ -1,0 +1,27 @@
+import lib.animal;
+struct Bird { wings: int, seen: Vec[int] }
+impl Show for Bird { func show(&self) -> String { return f"bird {self.seen}"; } }
+impl Animal for Bird {
+    func legs(&self) -> int { return 2; }
+    func feed(mut self, food: animal.Food) -> bool {
+        match food { animal.Food.Meat(n) => { self.seen.push(n); } _ => {} }
+        return false;
+    }
+}
+struct Cat { n: int }
+impl Show for Cat { func show(&self) -> String { return String.from("other cat"); } }
+impl Animal for Cat { func legs(&self) -> int { return 3; } }
+func show_all[T: Show](x: &T) -> String { return f"<{x}>"; }
+func main() {
+    mut m: Map[String, animal.Animal] = Map.new();
+    m.insert(String.from("a"), Bird { wings: 2, seen: Vec.new() });
+    m.insert(String.from("b"), animal.first());
+    mut all: Vec[animal.Animal] = Vec.from([animal.first(), Bird { wings: 2, seen: Vec.new() }, Cat { n: 1 }]);
+    for mut a in all { a.feed(animal.Food.Meat(3)); }
+    for a in all { print(a, a.legs(), a.show(), show_all(a)); }
+    print(all, m["a"].legs(), all[1] == all[1], all[0] == all[2]);
+    f = func(a: &animal.Animal) -> int { return a.legs(); };
+    print(f(&all[2]));
+    o: Option[animal.Animal] = Some(Cat { n: 2 });
+    print(o);
+}

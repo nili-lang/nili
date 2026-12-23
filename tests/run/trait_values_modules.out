@@ -1,0 +1,7 @@
+cat(9) 4 cat(9) <cat(9)>
+bird [3] 2 bird [3] <bird [3]>
+other cat 3 other cat <other cat>
+[cat(9), bird [3], other cat] 2 true false
+3
+Some(other cat)
+exit 0

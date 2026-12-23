@@ -370,6 +370,10 @@ impl Lowerer {
         a = self.at(owner);
         for i in 0..len(self.s.types.infos[a].field_names) {
             if self.s.types.infos[a].field_names[i] == self.s.tree.toks[name].text {
+                // the tag comes first
+                if self.s.types.infos[a].is_trait {
+                    return i + 1;
+                }
                 return i;
             }
         }
@@ -2864,10 +2868,14 @@ impl Lowerer {
                 self.op2(ir.Op.Eq, same, tag, ir.int_operand(type.INT, uint(v)));
                 self.br(same, this, next);
                 self.block = this;
-                self.push_text(e, out, &self.s.types.infos[a].variant_names[v].clone());
+                // a shape is shown as the rect or circle it is
+                bare = self.s.types.infos[a].is_trait;
+                if !bare {
+                    self.push_text(e, out, &self.s.types.infos[a].variant_names[v].clone());
+                }
                 size = self.s.types.infos[a].variant_sizes[v];
                 start = self.s.types.infos[a].variant_starts[v];
-                if size > 0 {
+                if size > 0 && !bare {
                     self.push_text(e, out, "(");
                 }
                 for i in 0..size {
@@ -2879,7 +2887,7 @@ impl Lowerer {
                     self.op2(ir.Op.Field, field, p, ir.int_operand(type.INT, uint(1 + start + i)));
                     self.show_at(e, out, field, ft, true);
                 }
-                if size > 0 {
+                if size > 0 && !bare {
                     self.push_text(e, out, ")");
                 }
                 self.jmp(done);

@@ -1,0 +1,12 @@
+23.0
+rect 24.0 rect 24.0
+round ["grown 2.0"] round ["grown 2.0"]
+number 14.0 number 14.0
+rect 8.0 rect 8.0
+group of 2 16.0 group of 2 16.0
+Rect { w: 4.0, h: 6.0 } Group { items: [Circle { r: 2.0, tags: ["grown 2.0"] }, 4] }
+a rect 4.0
+1.0 round ["grown 3.0"] [Rect { w: 1.0, h: 1.0 }, Circle { r: 3.0, tags: ["grown 3.0"] }]
+Holder { shape: Rect { w: 5.0, h: 1.0 }, name: "x" } false 5.0x1.0!
+1.0x1.0.
+exit 0

@@ -1,0 +1,5 @@
+tests/errors/trait_value_none.nili:1:7: error: 'Shape' is used as a type, but no type implements it
+ 1 | trait Shape { func area(&self) -> int; }
+   |       ^
+   = help: add impl Shape for a type of the program
+exit 1

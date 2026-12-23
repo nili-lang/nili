@@ -1,0 +1,96 @@
+// a trait as a type: a Shape is any type with an impl of Shape
+trait Named { func name(&self) -> String; }
+trait Shape: Named {
+    func area(&self) -> float;
+    func grow(mut self, by: float);
+    func into_text(self, end: str) -> String;
+    func describe(&self) -> String { return f"{self.name()} {self.area():.1}"; }
+    func same(&self, other: &Self) -> bool { return self.area() == other.area(); }
+}
+
+struct Rect { w: float, h: float }
+struct Circle { r: float, tags: Vec[String] }
+struct Group { items: Vec[Shape] }
+
+impl Named for Rect { func name(&self) -> String { return String.from("rect"); } }
+impl Named for Circle { func name(&self) -> String { return String.from("circle"); } }
+impl Named for Group { func name(&self) -> String { return f"group of {len(self.items)}"; } }
+impl Named for int { func name(&self) -> String { return String.from("number"); } }
+
+impl Shape for Rect {
+    func area(&self) -> float { return self.w * self.h; }
+    func grow(mut self, by: float) { self.w *= by; self.h *= by; }
+    func into_text(self, end: str) -> String { return f"{self.w}x{self.h}{end}"; }
+}
+impl Shape for Circle {
+    func area(&self) -> float { return 3.0 * self.r * self.r; }
+    func grow(mut self, by: float) { self.r *= by; self.tags.push(f"grown {by}"); }
+    func into_text(self, end: str) -> String { return f"{len(self.tags)}{end}"; }
+    func describe(&self) -> String { return f"round {self.tags}"; }
+}
+impl Shape for Group {
+    func area(&self) -> float {
+        mut sum = 0.0;
+        for s in self.items {
+            sum += s.area();
+        }
+        return sum;
+    }
+    func grow(mut self, by: float) {
+        for mut s in self.items {
+            s.grow(by);
+        }
+    }
+    func into_text(self, end: str) -> String { return String.from(end); }
+}
+impl Shape for int {
+    func area(&self) -> float { return float(*self); }
+    func grow(mut self, by: float) { self = int(float(self) * by); }
+    func into_text(self, end: str) -> String { return f"{self}{end}"; }
+}
+
+func pick(round: bool) -> Shape {
+    if round {
+        return Circle { r: 1.0, tags: Vec.new() };
+    }
+    return Rect { w: 1.0, h: 2.0 };
+}
+
+func total(shapes: &Vec[Shape]) -> float {
+    mut sum = 0.0;
+    for s in shapes {
+        sum += s.area();
+    }
+    return sum;
+}
+
+func tell[T: Shape](s: &T) -> String { return s.describe(); }
+
+struct Holder { shape: Shape, name: String }
+
+func main() {
+    mut shapes: Vec[Shape] = Vec.from([Rect { w: 2.0, h: 3.0 }, pick(true), 7]);
+    shapes.push(pick(false));
+    shapes.push(Group { items: Vec.from([pick(true), 2]) });
+    print(total(&shapes));
+    for mut s in shapes {
+        s.grow(2.0);
+    }
+    for s in shapes {
+        print(s.describe(), tell(s));
+    }
+    print(shapes[0], shapes[4]);
+    match &shapes[0] {
+        Shape.Rect(r) => { print("a rect", r.w); }
+        _ => { print("something else"); }
+    }
+    mut boxes: Vec[Box[Shape]] = Vec.new();
+    boxes.push(box(Rect { w: 1.0, h: 1.0 }));
+    boxes.push(box(pick(true)));
+    boxes[1].grow(3.0);
+    print(boxes[0].area(), boxes[1].describe(), boxes);
+    h = Holder { shape: Rect { w: 5.0, h: 1.0 }, name: String.from("x") };
+    print(h, h.shape.same(&pick(true)), h.shape.clone().into_text("!"));
+    s: Shape = if len(boxes) > 1 { Rect { w: 1.0, h: 1.0 } } else { pick(true) };
+    print(s.into_text("."));
+}

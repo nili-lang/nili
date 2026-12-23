@@ -180,6 +180,8 @@ func main() {
   `func f[T: Named](x: &T)`. Built in: `Show` (`func show(&self) -> String`, used by print and f strings),
   `Eq` (`==`), `Ord` (`func cmp(&self, other: &T) -> int`, for `<`), `Iter` (`func next(mut self) ->
   Option[T]`, for `for`). `bool` has no `Ord`.
+- A trait is a type as well: `shapes: Vec[Shape] = Vec.from([Rect { .. }, Circle { .. }]);`, no box needed. It is an enum of all
+  types with the impl: `match &s { Shape.Rect(r) => {..} _ => {} }`. `&Rect` is not `&Shape`, use `[T: Shape]` there.
 - Traits can be for built in types: `impl Double for int`, `impl Size for Vec[T]`. In them `self` is a reference, `*self * 2`.
 - A trait method can have a body for types that write none. `trait B: A` needs an `A` too. `trait Into[T]` with
   `impl Into[String] for X`, and bounds on structs and impls: `struct Sorted[T: Ord]`, `impl Show for Pair[A: Show, B]`.

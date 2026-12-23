@@ -363,8 +363,33 @@ Four traits come with the language:
 - `Iter`, with `func next(mut self) -> Option[T]`. `for x in it` takes `it` and calls `next` until it gives
   `None`. A struct literal there goes in parentheses: `for i in (Count { at: 0, end: 3 }) { }`.
 
-Numbers, `char` and text have `Show`, `Eq` and `Ord` already, `bool` has `Show` and `Eq`. Traits are only bounds for now: a value of "some
-type with Shape" can't be kept in a variable or a `Vec` without knowing the type.
+Numbers, `char` and text have `Show`, `Eq` and `Ord` already, `bool` has `Show` and `Eq`.
+
+### A trait as a type
+
+The name of a trait can be a type too. A `Shape` holds a value of any type with an `impl Shape`, and calling a method
+on it calls the one of the type inside:
+
+```
+mut shapes: Vec[Shape] = Vec.from([Rect { w: 2.0, h: 3.0 }, Circle { r: 1.0 }]);
+for s in shapes { print(s.area()); }
+
+match &shapes[0] {
+    Shape.Rect(r) => { print(r.w); }
+    _ => {}
+}
+```
+
+Behind it is an enum with a variant for each of those types, so there is no `box` to write, and a value takes the room
+of the biggest one. A `Shape` in one of its own types has to be in a `Vec` or a `Box`, like in any other enum. These
+can't be used on a `Shape`:
+
+- methods with `Self` in their types, or without `self`. A function with `[T: Shape]` can.
+- types from a generic impl. `impl Shape for Pair[A, B]` does not make a `Pair[int, str]` fit, `impl Shape for
+  Pair[int, str]` does.
+- a trait with types of its own, like `Into[T]`.
+
+A `&Rect` is not a `&Shape`. A function that only looks at one shape is better with `[T: Shape]`, which takes both.
 
 ## Expressions
 

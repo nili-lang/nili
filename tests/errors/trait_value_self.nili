@@ -1,0 +1,4 @@
+trait Shape { func area(&self) -> int; }
+struct Wrap { inner: Shape }
+impl Shape for Wrap { func area(&self) -> int { return self.inner.area(); } }
+func main() {}

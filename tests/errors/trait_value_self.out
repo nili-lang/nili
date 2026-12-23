@@ -1,0 +1,4 @@
+tests/errors/trait_value_self.nili:2:8: error: struct 'Wrap' contains itself
+ 2 | struct Wrap { inner: Shape }
+   |        ^
+exit 1

@@ -255,3 +255,54 @@ func main() {
 ```output
 one 1
 ```
+
+## Traits
+
+A trait is a list of methods a type can promise to have. `impl Shape for Rect` keeps that promise for `Rect`. A method
+with a body in the trait is there for every type that does not write its own:
+
+```nili
+trait Shape {
+    func area(&self) -> float;
+    func describe(&self) -> String {
+        return f"a shape of {self.area():.1}";
+    }
+}
+
+struct Rect { w: float, h: float }
+struct Circle { r: float }
+
+impl Shape for Rect {
+    func area(&self) -> float { return self.w * self.h; }
+}
+
+impl Shape for Circle {
+    func area(&self) -> float { return 3.14 * self.r * self.r; }
+    func describe(&self) -> String { return String.from("a round one"); }
+}
+
+func bigger[T: Shape](a: &T, b: &T) -> bool {
+    return a.area() > b.area();
+}
+
+func main() {
+    print(bigger(&Rect { w: 2.0, h: 3.0 }, &Rect { w: 1.0, h: 1.0 }));
+
+    shapes: Vec[Shape] = Vec.from([Rect { w: 2.0, h: 3.0 }, Circle { r: 1.0 }]);
+    for s in shapes {
+        print(s.describe());
+    }
+}
+```
+
+```output
+true
+a shape of 6.0
+a round one
+```
+
+`[T: Shape]` is for a function that works with any one type that is a shape. `Shape` on its own is a type for values
+that can be any of them, so one list can hold rects and circles.
+
+`Show` is a trait that `print` uses. Write `impl Show for Rect` with a `func show(&self) -> String`, and `print` shows a
+`Rect` your way. `Eq` does the same for `==`, and `Ord` for `<`.
