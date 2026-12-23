@@ -1,0 +1,12 @@
+1 2
+queue records.Counter { label: "queue" }
+records.Cell {}
+owned
+6
+records.Task {} records.Task {}
+records.Cell {}
+custom 5
+7 records.Opts { size: 1 }
+queue
+9 5
+exit 0

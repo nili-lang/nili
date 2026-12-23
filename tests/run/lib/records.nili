@@ -1,0 +1,40 @@
+pub struct Counter { private value: int, label: String }
+impl Counter {
+    func new(label: str) -> Counter {
+        return Counter { value: 0, label: String.from(label) };
+    }
+    func step(mut self) -> int {
+        self.value += 1;
+        return self.value;
+    }
+}
+
+pub struct Cell[T] { private item: T }
+pub type IntCell = Cell[int];
+pub func cell[T](item: T) -> Cell[T] {
+    return Cell { item: item };
+}
+pub func take[T](c: Cell[T]) -> T {
+    return c.item;
+}
+
+pub struct Task { private call: func(int) -> int }
+func twice(n: int) -> int { return n * 2; }
+pub func task() -> Task { return Task { call: twice }; }
+pub func result(t: &Task) -> int { return t.call(3); }
+
+pub struct PublicTask { call: func(int) -> int }
+pub func public_task() -> PublicTask { return PublicTask { call: twice }; }
+
+pub struct Custom[T] { private item: T }
+impl Show for Custom[T] {
+    func show(&self) -> String { return f"custom {self.item}"; }
+}
+pub func custom[T](item: T) -> Custom[T] {
+    return Custom { item: item };
+}
+
+pub struct Open { private: int }
+pub func read(n: &int) -> int { return *n; }
+
+pub struct Opts { size: int, private secret: int = 4 }

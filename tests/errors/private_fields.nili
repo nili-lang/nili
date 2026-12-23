@@ -1,0 +1,11 @@
+import lib.records;
+import lib.records as again;
+func a() { c = records.Counter.new("x"); print(c.value); }
+func b() { mut c = records.Counter.new("x"); c.value += 1; }
+func c() { t = records.task(); print(t.call(1)); }
+func d() { print(records.public_task()); }
+func e() { print(records.Counter { label: String.new() }); }
+func f() { print(records.IntCell { item: 1 }); }
+func g() { c = again.Counter.new("x"); print(records.Counter { label: String.new(), ..c }); }
+func h() { c = records.Counter.new("x"); let records.Counter { label } = c; print(label); }
+func main() {}

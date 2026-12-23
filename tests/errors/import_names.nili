@@ -1,0 +1,3 @@
+import lib.records;
+import lib.other as records;
+func main() { print(records.X); }

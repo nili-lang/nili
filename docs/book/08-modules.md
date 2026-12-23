@@ -48,6 +48,17 @@ main.nili:5:18: error: 'checked' is not pub in shapes
    |                  ^
 ```
 
+`import geometry.shapes as g;` calls it `g` here, for when two modules have the same name or the name is long.
+
+A `pub struct` shows all its fields. A field with `private` in front is only for the file it is in:
+
+```
+pub struct Account { owner: String, private money: int }
+```
+
+Others can still read `a.owner`, and call the functions and methods of the file, but `a.money` is an error there. They
+can't write an `Account { ... }` either, so a function of the file has to make one.
+
 ## What goes in a module
 
 An imported file only declares things: functions, structs, enums, impls, globals and its own imports. Code that

@@ -2817,14 +2817,21 @@ impl Lowerer {
             if !is_tuple {
                 self.push_text(e, out, &type_name(&self.s.types.infos[a].name));
             }
-            count = len(self.s.types.infos[a].field_types);
+            // private fields stay out of it
+            mut shown: Vec[int] = Vec.new();
+            for i in 0..len(self.s.types.infos[a].field_types) {
+                if !self.s.is_private(t, i) {
+                    shown.push(i);
+                }
+            }
+            count = len(shown);
             if count == 0 {
                 self.push_text(e, out, " {}");
             } else {
                 self.push_text(e, out, if is_tuple { "(" } else { " { " });
             }
-            for i in 0..count {
-                if i > 0 {
+            for i in shown {
+                if i != shown[0] {
                     self.push_text(e, out, ", ");
                 }
                 mut label = self.s.types.infos[a].field_names[i].clone();

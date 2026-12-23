@@ -1,0 +1,33 @@
+tests/errors/private_fields.nili:3:50: error: field 'value' of records.Counter is private
+ 3 | func a() { c = records.Counter.new("x"); print(c.value); }
+   |                                                  ^
+   = help: only records can use it, look for a method that does what you need
+tests/errors/private_fields.nili:4:48: error: field 'value' of records.Counter is private
+ 4 | func b() { mut c = records.Counter.new("x"); c.value += 1; }
+   |                                                ^
+   = help: only records can use it, look for a method that does what you need
+tests/errors/private_fields.nili:5:40: error: field 'call' of records.Task is private
+ 5 | func c() { t = records.task(); print(t.call(1)); }
+   |                                        ^
+   = help: only records can use it, look for a method that does what you need
+tests/errors/private_fields.nili:6:37: error: cannot print records.PublicTask
+ 6 | func d() { print(records.public_task()); }
+   |                                     ^
+   = help: add impl Show for records.PublicTask { func show(&self) -> String { ... } }
+tests/errors/private_fields.nili:7:26: error: records.Counter has a private field 'value'
+ 7 | func e() { print(records.Counter { label: String.new() }); }
+   |                          ^
+   = help: only records can make one, look for a function that does
+tests/errors/private_fields.nili:8:36: error: field 'item' of records.Cell[int] is private
+ 8 | func f() { print(records.IntCell { item: 1 }); }
+   |                                    ^
+   = help: only records can use it, look for a method that does what you need
+tests/errors/private_fields.nili:9:87: error: Counter has private fields, they cannot be copied one by one
+ 9 | func g() { c = again.Counter.new("x"); print(records.Counter { label: String.new(), ..c }); }
+   |                                                                                       ^
+   = help: clone the whole value and change what is different
+tests/errors/private_fields.nili:10:54: error: records.Counter has private fields
+ 10 | func h() { c = records.Counter.new("x"); let records.Counter { label } = c; print(label); }
+    |                                                      ^
+    = help: write .. at the end for them
+exit 1

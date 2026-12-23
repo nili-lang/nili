@@ -12,7 +12,8 @@ Statements at the top of a file run before `main` in the order they are written.
 values.
 
 ```
-import geometry.shapes;     // finds geometry/shapes.nili next to the main file
+import geometry.shapes;        // finds geometry/shapes.nili next to the main file
+import geometry.shapes as g;   // the same, called g here
 
 func main() {
     print(shapes.area(2.0));
@@ -265,6 +266,8 @@ e = Shape.Empty;
 ```
 
 - A struct literal has to give every field. A field with a default value, like `size: int = 12`, can be left out.
+- `private n: int` in a struct is a field that only its own file can use. Other files can't read it, write it, name
+  it in a pattern or make the struct with a literal unless the field has a default value. `print` leaves it out.
 - `P { x, y }` is short for `P { x: x, y: y }`. `P { x: 3, ..p }` takes the fields that are not written from `p`,
   which moves the ones that own memory out of it.
 - `&self` lends the value to the method.

@@ -1008,8 +1008,15 @@ impl Parser {
         self.expect(token.Kind.LeftBrace, "expected '{' after struct name")?;
         mut fields: Vec[int] = Vec.new();
         while !self.check(token.Kind.RightBrace) {
+            is_private = self.is_word_then("private", token.Kind.Identifier);
+            if is_private {
+                self.advance();
+            }
             field = self.expect(token.Kind.Identifier, "expected field name")?;
             self.expect(token.Kind.Colon, "expected ':' after field name")?;
+            if is_private {
+                self.tree.private_fields.insert(field, true);
+            }
             fields.push(field);
             fields.push(self.parse_type()?);
             self.default_value(field)?;
@@ -1723,8 +1730,15 @@ impl Parser {
         while self.eat(token.Kind.Dot) {
             path.push(self.expect(token.Kind.Identifier, "expected module name")?);
         }
-        self.expect(token.Kind.Semicolon, "expected ';' after import")?;
         count = len(path);
+        mut name = path[count - 1];
+        if self.is_word_then("as", token.Kind.Identifier) {
+            self.advance();
+            name = self.pos;
+            self.advance();
+        }
+        path.push(name);
+        self.expect(token.Kind.Semicolon, "expected ';' after import")?;
         return Ok(self.add_stmt(ast.Stmt.Import(self.list(path), count), start));
     }
 

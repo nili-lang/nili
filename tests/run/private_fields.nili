@@ -1,0 +1,23 @@
+import lib.records;
+import lib.util as helpers;
+import lib.shapes as shapes2;
+
+func main() {
+    mut c = records.Counter.new("jobs");
+    print(c.step(), c.step());
+    c.label = String.from("queue");
+    print(c.label, c);
+    cell = records.cell(String.from("owned"));
+    print(cell);
+    print(records.take(cell));
+    t = records.task();
+    print(records.result(&t));
+    print(t, f"{t}");
+    print(records.cell(records.result));
+    print(records.custom(5));
+    v = records.Open { private: 7 };
+    print(v.private, records.Opts { size: 1 });
+    let records.Counter { label, .. } = c;
+    print(label);
+    print(helpers.square(3), shapes2.Point { x: 1, y: 2 }.len2());
+}

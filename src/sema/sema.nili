@@ -883,12 +883,34 @@ impl Sema {
     }
 
     // the field of t closest to name
+    func is_private(&self, t: int, field: int) -> bool {
+        a = self.at(t);
+        return field < len(self.types.infos[a].field_toks) &&
+               self.tree.private_fields.contains(self.types.infos[a].field_toks[field]);
+    }
+
+    func hidden_field(&self, t: int, field: int) -> bool {
+        return self.is_private(t, field) && self.types.infos[self.at(t)].home != self.module;
+    }
+
+    // whether the file being checked may use field number field of t, which it calls name
+    func sees_field(mut self, t: int, field: int, name: int) -> bool {
+        if !self.hidden_field(t, field) {
+            return true;
+        }
+        self.fail_tok(name, f2("field '", self.text(name), "' of ", self.tname(t), " is private"));
+        return self.help(f1("only ", self.module_name(self.types.infos[self.at(t)].home), " can use it, look for a method that does what you need"));
+    }
+
     func suggest_field(mut self, t: int, name: int) -> bool {
         mut best: Vec[int] = Vec.new();
         best.push(-1);
         best.push(3);
         a = self.at(t);
         for i in 0..len(self.types.infos[a].field_names) {
+            if self.hidden_field(t, i) {
+                continue;
+            }
             self.consider(name, self.types.infos[a].field_names[i], &mut best, i);
         }
         if best[0] < 0 {
@@ -1122,7 +1144,7 @@ impl Sema {
             if self.prog_module[i] == self.module {
                 match self.tree.stmts[self.prog[i]] {
                     ast.Stmt.Import(start, count) => {
-                        if self.same(self.list(start + count - 1), name) {
+                        if self.same(self.list(start + count), name) {
                             return self.import_target(self.prog[i]);
                         }
                     }
@@ -4193,6 +4215,9 @@ impl Sema {
         // b.on_click(x) calls what a field of a function type holds, when no method has that name
         if method < 0 && !is_static && k == type.Kind.Struct && self.find_field(owner, name) >= 0 &&
            self.kind(self.types.field_type(owner, self.find_field(owner, name))) == type.Kind.Func {
+            if !self.sees_field(owner, self.find_field(owner, name), name) {
+                return FAIL;
+            }
             self.notes[callee].ty = self.types.field_type(owner, self.find_field(owner, name));
             args = self.call_args(call);
             if self.check_indirect_call(scope, call, callee, &args) {
@@ -5649,6 +5674,13 @@ impl Sema {
         if len(missing) == 0 {
             return Some(-1);
         }
+        for field in missing {
+            if rest >= 0 && home != self.module && self.tree.private_fields.contains(field) {
+                self.fail_expr(rest, f1("", self.text(self.symbols[sym].name), " has private fields, they cannot be copied one by one"));
+                self.help(String.from("clone the whole value and change what is different"));
+                return None;
+            }
+        }
         at = self.tree.expr_at[e];
         mut binds: Vec[int] = Vec.new();
         in_place = rest >= 0 && self.is_place_expr(rest);
@@ -5815,6 +5847,10 @@ impl Sema {
                 self.fail_tok(field, f2("no field '", self.text(field), "' in ", self.tname(t), ""));
                 return self.suggest_field(t, field);
             }
+            // a default value may fill a private field, writing it may not
+            if self.notes[value].home < 0 && !self.sees_field(t, index, field) {
+                return false;
+            }
             for j in 0..i {
                 if indexes[j] == index {
                     return self.fail_tok(field, f1("field '", self.text(field), "' is given twice"));
@@ -5841,6 +5877,10 @@ impl Sema {
                 mut given = false;
                 for i in 0..count {
                     given = given || indexes[i] == f;
+                }
+                if !given && self.hidden_field(t, f) {
+                    self.fail_expr(e, f2("", self.tname(t), " has a private field '", self.types.infos[self.at(t)].field_names[f], "'"));
+                    return self.help(f1("only ", self.module_name(self.types.infos[self.at(t)].home), " can make one, look for a function that does"));
                 }
                 if !given {
                     return self.fail_expr(e, f2("missing field '", self.types.infos[self.at(t)].field_names[f], "' in ",
@@ -5914,6 +5954,9 @@ impl Sema {
         if index < 0 {
             self.fail_tok(name, f2("no field '", self.text(name), "' in ", self.tname(t), ""));
             return self.suggest_field(t, name);
+        }
+        if !self.sees_field(t, index, name) {
+            return false;
         }
         if through && self.types.infos[self.at(t)].is_packed {
             self.fail_tok(name, f1("fields of packed struct ", self.tname(t), " cannot be reached through a pointer"));
@@ -7910,6 +7953,9 @@ impl Sema {
                         self.fail_tok(field, f2("no field '", self.text(field), "' in ", self.tname(t), ""));
                         return self.suggest_field(t, field);
                     }
+                    if !self.sees_field(t, k, field) {
+                        return false;
+                    }
                     if seen.contains(k) {
                         return self.fail_tok(field, f1("field '", self.text(field), "' is already in this pattern"));
                     }
@@ -7919,6 +7965,10 @@ impl Sema {
                     }
                 }
                 for k in 0..self.types.field_count(t) {
+                    if !rest && !seen.contains(k) && self.hidden_field(t, k) {
+                        self.fail_tok(at, f1("", self.tname(t), " has private fields"));
+                        return self.help(String.from("write .. at the end for them"));
+                    }
                     if !rest && !seen.contains(k) {
                         self.fail_tok(at, f1("the pattern leaves out field '", self.types.infos[info].field_names[k], "'"));
                         return self.help(String.from("write .. at the end when the other fields don't matter"));
@@ -9225,6 +9275,12 @@ impl Sema {
                 return self.check_var_decl(scope, s, is_pub, is_mut, name, type_at, value);
             }
             ast.Stmt.Import(start, count) => {
+                name = self.list(start + count);
+                first = self.find_import(name);
+                if first != self.import_target(s) {
+                    self.fail_tok(name, f1("'", self.text(name), "' is already another import"));
+                    return self.help(f1("give one of them another name, like `import ... as other_", self.text(name), ";`"));
+                }
                 return true;
             }
             ast.Stmt.Alias(is_pub, name, type_at) => {
@@ -10255,8 +10311,8 @@ impl Sema {
         seen.push(t);
         mut ok = true;
         if k == type.Kind.Struct || k == type.Kind.Enum {
-            for ft in self.types.infos[self.at(t)].field_types.clone() {
-                ok = ok && self.showable(ft, e, seen);
+            for i in 0..self.types.field_count(t) {
+                ok = ok && (self.is_private(t, i) || self.showable(self.types.field_type(t, i), e, seen));
             }
         } else if k == type.Kind.Map {
             ok = self.showable(self.types.infos[self.at(t)].key, e, seen) && self.showable(self.elem(t), e, seen);

@@ -1,0 +1,5 @@
+tests/errors/import_names.nili:2:21: error: 'records' is already another import
+ 2 | import lib.other as records;
+   |                     ^
+   = help: give one of them another name, like `import ... as other_records;`
+exit 1

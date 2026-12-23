@@ -219,7 +219,7 @@ pub enum Stmt {
     Ikwid(int),
     // undo { }, what its block changed goes back when the block fails
     Undo(int),
-    // path tokens start, count
+    // path tokens start, count. the name it has in the file comes after them, the last of the path or the one after as
     Import(int, int),
     // type Name = T; is pub, name token, type
     Alias(bool, int, int),
@@ -271,6 +271,8 @@ pub struct Tree {
     labels: Map[int, int],
     // the value after = of a parameter or a field, by its name token
     defaults: Map[int, int],
+    // the name tokens of the fields only their own file can use
+    private_fields: Map[int, bool],
     // the token each one starts at
     pat_at: Vec[int],
     lists: Vec[int],
@@ -304,6 +306,7 @@ pub func new_tree() -> Tree {
         pats: Vec.new(),
         labels: Map.new(),
         defaults: Map.new(),
+        private_fields: Map.new(),
         pat_at: Vec.new(),
         lists: Vec.new(),
         top: Vec.new(),
@@ -911,6 +914,10 @@ impl Printer {
                         self.out.push(".");
                     }
                     self.tok(t, t.lists[start + i]);
+                }
+                if t.lists[start + count] != t.lists[start + count - 1] {
+                    self.out.push(" as ");
+                    self.tok(t, t.lists[start + count]);
                 }
                 self.out.push("\n");
             }

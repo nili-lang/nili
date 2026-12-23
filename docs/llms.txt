@@ -87,7 +87,8 @@ It prints `tea, cake cost 75`. `main` returns nothing or an `int` exit code from
   too.
 - `defer close();` runs when the block ends.
 - `func f(a: int, b: int = 2)`, called `f(1)` or `f(1, b: 3)`. Struct fields have defaults the same way: `n: int = 0`.
-  `P { x, y }` uses the variables x and y, `P { x: 3, ..p }` takes the rest from p.
+  `private n: int` is a field only its own file can use. `P { x, y }` uses the variables x and y, `P { x: 3, ..p }` takes the rest from p.
+- `import std.json as j;` gives an import another name.
 - There are no classes, no exceptions, no null, no operator overloading, no `+` on text.
 
 ## Text
