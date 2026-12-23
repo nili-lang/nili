@@ -229,6 +229,20 @@ impl Parser {
             elem = self.parse_type()?;
             return Ok(self.add_type(ast.Type.Ptr(elem)));
         }
+        // (int, str), two or more
+        if self.eat(token.Kind.LeftParen) {
+            mut items: Vec[int] = Vec.new();
+            items.push(self.parse_type()?);
+            while self.eat(token.Kind.Comma) {
+                items.push(self.parse_type()?);
+            }
+            if len(items) == 1 {
+                return Err(self.fail("a tuple type has two or more types, like (int, str)"));
+            }
+            self.expect(token.Kind.RightParen, "expected ')' after the types of a tuple")?;
+            count = len(items);
+            return Ok(self.add_type(ast.Type.Tuple(self.list(items), count)));
+        }
         // func(int, str) -> bool is a function that takes those and gives that back
         if self.eat(token.Kind.KwFunc) {
             self.expect(token.Kind.LeftParen, "expected '(' after func in a type")?;
@@ -588,11 +602,50 @@ impl Parser {
 
         if self.eat(token.Kind.LeftParen) {
             inner = self.nested()?;
+            if self.check(token.Kind.Comma) {
+                mut fields = self.tuple_fields(at, inner);
+                while self.eat(token.Kind.Comma) {
+                    self.tuple_field(at, &mut fields, self.nested()?);
+                }
+                self.expect(token.Kind.RightParen, "expected ')' after the values of a tuple")?;
+                count = len(fields) / 2;
+                return self.add_expr(ast.Expr.Struct(-1, at, self.list(fields), count), at);
+            }
             self.expect(token.Kind.RightParen, "expected ')' after expression")?;
             return Ok(inner);
         }
 
         return Err(self.fail("expected expression"));
+    }
+
+    // the fields of a tuple are named by their place
+    func tuple_field(mut self, at: int, fields: &mut Vec[int], item: int) {
+        name = to_string(len(fields) / 2);
+        fields.push(self.extra_token(token.Kind.Integer, name, self.tree.toks[at].line, self.tree.toks[at].column));
+        fields.push(item);
+    }
+
+    func tuple_fields(mut self, at: int, first: int) -> Vec[int] {
+        mut fields: Vec[int] = Vec.new();
+        self.tuple_field(at, &mut fields, first);
+        return fields;
+    }
+
+    // the name after a dot, t.0 for a tuple. t.0.1 has a float there, which is taken apart
+    func field_after_dot(mut self, base: int, at: int) -> Result[int, Fail] {
+        if self.eat(token.Kind.Integer) {
+            return self.add_expr(ast.Expr.Field(base, self.pos - 1), at);
+        }
+        number = self.pos;
+        self.advance();
+        text = self.tree.toks[number].text.clone();
+        line = self.tree.toks[number].line;
+        column = self.tree.toks[number].column;
+        dot = text.find(".").unwrap_or(len(text) - 1);
+        first = self.extra_token(token.Kind.Integer, String.from(text.slice(0, dot)), line, column);
+        second = self.extra_token(token.Kind.Integer, String.from(text.slice(dot + 1, len(text))), line, column + dot + 1);
+        inner = self.add_expr(ast.Expr.Field(base, first), at)?;
+        return self.add_expr(ast.Expr.Field(inner, second), at);
     }
 
     // base[index] or base[start..end] with optional ends
@@ -643,6 +696,10 @@ impl Parser {
             } else if self.eat(token.Kind.Question) {
                 e = self.add_expr(ast.Expr.Unary(token.Kind.Question, e), at)?;
             } else if self.eat(token.Kind.Dot) {
+                if self.check(token.Kind.Integer) || self.check(token.Kind.Float) {
+                    e = self.field_after_dot(e, at)?;
+                    continue;
+                }
                 name = self.expect(token.Kind.Identifier, "expected field name after '.'")?;
                 // module.Name { ... } is a struct literal from an imported file
                 module = self.ident_token(e);
@@ -1006,6 +1063,20 @@ impl Parser {
                 high = self.pattern_value()?;
             }
             return Ok(self.add_pat(ast.Pat.Value(low, high, inclusive), at));
+        }
+        if self.eat(token.Kind.LeftParen) {
+            first = self.pattern()?;
+            if !self.check(token.Kind.Comma) {
+                self.expect(token.Kind.RightParen, "expected ')' after the pattern")?;
+                return Ok(first);
+            }
+            mut fields = self.tuple_fields(at, first);
+            while self.eat(token.Kind.Comma) {
+                self.tuple_field(at, &mut fields, self.pattern()?);
+            }
+            self.expect(token.Kind.RightParen, "expected ')' after the patterns")?;
+            count = len(fields) / 2;
+            return Ok(self.add_pat(ast.Pat.Struct(-1, at, self.list(fields), count, false), at));
         }
         mut name = self.expect(token.Kind.Identifier, "expected pattern")?;
         if self.tree.toks[name].text == "_" {
@@ -1448,7 +1519,8 @@ impl Parser {
             self.tree.labels.insert(loop, start);
             return Ok(s);
         }
-        if self.is_let() && (self.next_kind() == token.Kind.Identifier || self.next_kind() == token.Kind.KwMut) {
+        if self.is_let() && (self.next_kind() == token.Kind.Identifier || self.next_kind() == token.Kind.KwMut ||
+                              self.next_kind() == token.Kind.LeftParen) {
             return self.let_stmt(start);
         }
         if self.is_word_then("trait", token.Kind.Identifier) {

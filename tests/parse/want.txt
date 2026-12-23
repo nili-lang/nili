@@ -157,7 +157,7 @@ tests/parse/fat_arrow.nili:1:29: error: expected '=>' after pattern
 exit 1
 == tests/parse/field_name.nili
 tests/parse/field_name.nili:1:18: error: expected field name after '.'
- 1 | func f() { x = a.1; }
+ 1 | func f() { x = a."b"; }
    |                  ^
 exit 1
 == tests/parse/for_in.nili

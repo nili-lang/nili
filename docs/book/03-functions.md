@@ -26,6 +26,26 @@ Parameters always have a type. A function that returns something says what after
 has to end in a `return`. Functions can be called before the place where they are written, so put them in
 whatever order reads best.
 
+A function that has more than one thing to give back puts them in parentheses, a tuple. `let` takes it apart:
+
+```nili
+func divide(a: int, b: int) -> (int, int) {
+    return (a / b, a % b);
+}
+
+func main() {
+    let (whole, rest) = divide(17, 5);
+    print(whole, rest);
+    both = divide(9, 2);
+    print(both, both.0);
+}
+```
+
+```output
+3 2
+(4, 1) 4
+```
+
 ## if
 
 `if` needs a `bool`, there is no "truthy" number. The braces are always there, so there is no doubt where a

@@ -20,7 +20,8 @@ pub enum Expr {
     Index(int, int),
     // base, start, end
     Slice(int, int, int),
-    // module token, name token, then name token and value pairs: start, count of pairs
+    // module token, name token, then name token and value pairs: start, count of pairs. a tuple (a, b) is one too, its
+    // name is the ( and its fields are 0, 1 and on
     Struct(int, int, int, int),
     // base, name token
     Field(int, int),
@@ -132,6 +133,8 @@ pub enum Type {
     Ptr(int),
     // func(params) -> result: params start, count, result or -1
     Func(int, int, int),
+    // (T, U), types start, count
+    Tuple(int, int),
     // ...T, the last parameter takes the rest of the arguments as a []T
     Rest(int),
 }
@@ -178,7 +181,8 @@ pub enum Pat {
     Value(int, int, bool),
     // module, enum name, variant, the patterns inside start, count. the parts not written are -1
     Variant(int, int, int, int, int),
-    // module, struct name, field name and pattern pairs start, count of pairs, whether .. leaves some out
+    // module, struct name, field name and pattern pairs start, count of pairs, whether .. leaves some out. a tuple's
+    // name is its (
     Struct(int, int, int, int, bool),
     // a | b, start, count
     Or(int, int),
@@ -400,6 +404,13 @@ impl Printer {
             Type.Ptr(elem) => {
                 self.out.push("*");
                 self.type_node(t, elem);
+            }
+            Type.Tuple(start, count) => {
+                for i in 0..count {
+                    self.out.push(if i == 0 { "(" } else { ", " });
+                    self.type_node(t, t.lists[start + i]);
+                }
+                self.out.push(")");
             }
             Type.Func(start, count, result) => {
                 self.out.push("func(");

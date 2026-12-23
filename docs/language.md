@@ -121,10 +121,14 @@ Exceeding either limit is a source error. A run of comments does not count as ne
 | `Box[T]` | an owned value on the heap, recursive types go through one |
 | `Option[T]`, `Result[T, E]` | `None`/`Some(x)` and `Ok(x)`/`Err(e)` |
 | `&T`, `&mut T` | a reference, written only as a parameter type, also in a function type |
+| `(T, U)` | a tuple, two or more values together, also as a result: `-> (int, int)` |
 | `*T` | a raw pointer, only for talking to C |
 
 Numbers never convert by themselves. To convert, call the target type like a function: `int(x)`, `float(n)`,
 `u8(c)`, `char(65)`. Converting to `char` checks the value while the program runs.
+
+The parts of a tuple are `t.0`, `t.1` and on, or get names all at once: `let (a, b) = t;`. Tuples with the same types
+in them are the same type. They compare with `==`, print like they are written, and move and copy like a struct does.
 
 `type Name = T;` at the top of a file gives a type another name. It is the same type, not a new one, so values
 go back and forth without a conversion. An alias of a number converts like one, `Id(x)` like `u32(x)`. Aliases

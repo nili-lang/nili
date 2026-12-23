@@ -43,6 +43,8 @@ pub enum Generic {
     NoGeneric,
     Option,
     Result,
+    // a struct without a declaration, (int, str). its fields are 0, 1 and on
+    Tuple,
 }
 
 pub struct Info {
@@ -268,6 +270,33 @@ impl Types {
             info.field_types.push(p);
         }
         return self.intern(info);
+    }
+
+    // tuples with the same types in them are the same type
+    func tuple(mut self, items: &Vec[int]) -> int {
+        for i in 0..len(self.infos) {
+            if self.infos[i].generic == Generic.Tuple && self.infos[i].field_types == items {
+                return FIRST_COMPOUND + i;
+            }
+        }
+        mut name = String.from("(");
+        mut info = info_of(Kind.Struct, String.new());
+        for i in 0..len(items) {
+            if i > 0 {
+                name.push(", ");
+            }
+            name.push(self.name(items[i]));
+            info.field_names.push(to_string(i));
+            info.field_types.push(items[i]);
+        }
+        name.push(")");
+        info.name = name;
+        info.generic = Generic.Tuple;
+        return self.add(info);
+    }
+
+    func is_tuple(&self, t: int) -> bool {
+        return self.is_compound(t) && self.infos[t - FIRST_COMPOUND].generic == Generic.Tuple;
     }
 
     func slice(mut self, elem: int) -> int {

@@ -1,0 +1,82 @@
+struct Point {
+    at: (int, int),
+    names: Vec[(String, int)],
+}
+
+enum Shape {
+    Line((int, int), (int, int)),
+    Dot,
+}
+
+func divide(a: int, b: int) -> (int, int) {
+    return (a / b, a % b);
+}
+
+func split(text: &String) -> Option[(String, String)] {
+    let Some(at) = text.find("=") else { return None; }
+    return Some((String.from(text.slice(0, at)), String.from(text.slice(at + 1, len(text)))));
+}
+
+func swap[A, B](p: (A, B)) -> (B, A) {
+    let (a, b) = p;
+    return (b, a);
+}
+
+func first[A, B](p: &(A, B)) -> A {
+    return p.0.clone();
+}
+
+func name(p: (int, bool)) -> String {
+    return match p {
+        (0, true) => f"zero yes",
+        (0, false) => f"zero no",
+        (1..=9, b) if b => f"small yes",
+        (n, _) => f"other {n}",
+    };
+}
+
+func bump(p: &mut (int, String)) {
+    p.0 += 1;
+    p.1.push("!");
+}
+
+func lengths(shapes: &Vec[Shape]) {
+    for s in shapes {
+        match s {
+            Shape.Line((x, y), (z, w)) => print(z - x + w - y),
+            Shape.Dot => print("dot"),
+        }
+    }
+}
+
+func main() {
+    let (q, r) = divide(17, 5);
+    print(q, r, divide(9, 2));
+    let Some((key, value)) = split(&f"name=ada{1}") else { return; };
+    print(key, value);
+    mut p = (1, f"a{1}");
+    bump(&mut p);
+    print(p, p.0, p.1);
+    print(swap(p), first(&(f"x{1}", 2)));
+    small: (u8, float, Option[int]) = (200, 1.5, None);
+    print(small);
+    print(name((0, true)), name((0, false)), name((3, true)), name((3, false)));
+    nested = ((1, 2), ("in", (3.5, 'c')));
+    print(nested, nested.0.1, nested.1.1.1);
+    mut v: Vec[(String, int)] = Vec.new();
+    for i in 0..3 { v.push((f"n{i}", i * i)); }
+    for pair in v { print(pair.0, pair.1); }
+    copy = v.clone();
+    pt = Point { at: (3, 4), names: v };
+    print(pt);
+    print((1, "a") == (1, "a"), (1, "a") != (1, "b"), copy == pt.names);
+    lengths(&Vec.from([Shape.Line((0, 0), (3, 4)), Shape.Dot]));
+    f = func(a: (int, int)) -> int { return a.0 * a.1; };
+    print(f((6, 7)));
+    mut grid = [(0, 0); 3];
+    grid[1].1 = 5;
+    print(grid);
+    let (left, _) = (f"gone{1}", f"dropped{2}");
+    print(left);
+    print((3 + 4) * 2);
+}

@@ -1,1 +1,1 @@
-func f() { x = a.1; }
+func f() { x = a."b"; }

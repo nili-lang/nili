@@ -1,0 +1,19 @@
+3 2 (4, 1)
+name ada1
+(2, "a1!") 2 a1!
+("a1!", 2) x1
+(200, 1.5, None)
+zero yes zero no small yes other 3
+((1, 2), ("in", (3.5, 'c'))) 2 c
+n0 0
+n1 1
+n2 4
+Point { at: (3, 4), names: [("n0", 0), ("n1", 1), ("n2", 4)] }
+true true true
+7
+dot
+42
+[(0, 0), (0, 5), (0, 0)]
+gone1
+14
+exit 0

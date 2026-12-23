@@ -1,0 +1,11 @@
+func a() -> (int, int) { return (1, 2, 3); }
+func b() -> (int, int) { return (1, "x"); }
+func c(p: (int, int)) { print(p.2); }
+func d(p: (int, int)) { let (x, y, z) = p; print(x, y, z); }
+func e(p: (int, bool)) { match p { (0, _) => {} (_, true) => {} } }
+func f(p: (String, int)) { x = p.0; print(p.1, x); print(p); }
+func h(n: int) { let (x, y) = n; print(x, y); }
+func i(p: (int, int)) { print(p < p); }
+func j(p: (int, int)) { p.0 = 1; }
+func k() { let (a, b) = (1, None); print(a, b); }
+func main() {}

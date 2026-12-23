@@ -1397,6 +1397,17 @@ impl Sema {
                 }
                 return self.types.ptr(e);
             }
+            ast.Type.Tuple(start, count) => {
+                mut items: Vec[int] = Vec.new();
+                for i in 0..count {
+                    item = self.resolve_type(scope, self.list(start + i));
+                    if item == FAIL {
+                        return FAIL;
+                    }
+                    items.push(item);
+                }
+                return self.types.tuple(&items);
+            }
             ast.Type.Func(start, count, result) => {
                 mut params: Vec[int] = Vec.new();
                 for i in 0..count {
@@ -1779,6 +1790,17 @@ impl Sema {
                 }
                 return self.unify(inner, self.elem(actual), params, count, args, at);
             }
+            ast.Type.Tuple(start, n) => {
+                if !self.types.is_tuple(actual) || self.types.field_count(actual) != n {
+                    return true;
+                }
+                for i in 0..n {
+                    if !self.unify(self.list(start + i), self.types.field_type(actual, i), params, count, args, at) {
+                        return false;
+                    }
+                }
+                return true;
+            }
             ast.Type.Func(start, n, result) => {
                 if !compound || self.kind(actual) != type.Kind.Func || self.types.field_count(actual) != n {
                     return true;
@@ -1845,6 +1867,14 @@ impl Sema {
             }
             ast.Type.Ptr(inner) => {
                 return self.mentions_unbound(inner, params, count, args);
+            }
+            ast.Type.Tuple(start, n) => {
+                for i in 0..n {
+                    if self.mentions_unbound(self.list(start + i), params, count, args) {
+                        return true;
+                    }
+                }
+                return false;
             }
             ast.Type.Func(start, n, result) => {
                 for i in 0..n {
@@ -3328,6 +3358,9 @@ impl Sema {
             }
             if !is_equality {
                 self.fail_expr(e, f1("operator not supported for ", self.tname(l), ""));
+                if self.types.is_tuple(l) {
+                    return self.help(String.from("compare its parts one by one, like a.0 < b.0"));
+                }
                 return self.help(f1("< and the rest need impl Ord for ", self.tname(l), " with func cmp(&self, other: &T) -> int"));
             }
         }
@@ -5452,8 +5485,34 @@ impl Sema {
         return self.infer_from_values(scope, &values, &patterns, origin, e);
     }
 
+    func is_paren(&self, tok: int) -> bool {
+        return self.tree.toks[tok].kind == token.Kind.LeftParen;
+    }
+
+    // (a, b), each value is checked for the type at its place when that is known
+    func check_tuple(mut self, scope: int, e: int, start: int, count: int, expected: int) -> bool {
+        known = self.types.is_tuple(expected) && self.types.field_count(expected) == count;
+        mut items: Vec[int] = Vec.new();
+        for i in 0..count {
+            value = self.list(start + 2 * i + 1);
+            wanted = if known { self.types.field_type(expected, i) } else { type.UNKNOWN };
+            if !self.check_value(scope, value, wanted) || !self.not_kept_ref(value) {
+                return false;
+            }
+            if self.ty(value) == type.VOID {
+                return self.fail_expr(value, String.from("cannot assign void value"));
+            }
+            items.push(if known { wanted } else { self.ty(value) });
+        }
+        self.notes[e].ty = self.types.tuple(&items);
+        return true;
+    }
+
     func check_struct_literal(mut self, scope: int, e: int, module: int, name: int, start: int, count: int,
                               expected: int) -> bool {
+        if self.is_paren(name) {
+            return self.check_tuple(scope, e, start, count, expected);
+        }
         mut sym = -1;
         if module >= 0 {
             sym = self.lookup_in(module, name);
@@ -7306,10 +7365,18 @@ impl Sema {
                 return true;
             }
             ast.Pat.Struct(module, name, start, count, rest) => {
+                if self.is_paren(name) && !self.types.is_tuple(t) {
+                    return self.fail_tok(at, f1("expected a ", self.tname(t), " pattern, found a tuple"));
+                }
                 if self.kind(t) != type.Kind.Struct {
                     return self.fail_tok(at, f2("expected a ", self.tname(t), " pattern, found '", self.text(name), "'"));
                 }
-                if !self.check_pat_type(scope, module, name, t) {
+                if self.is_paren(name) {
+                    if self.types.field_count(t) != count {
+                        return self.fail_tok(at, f2("expected a ", self.tname(t), " pattern, found a tuple of ",
+                                                    to_string(count), ""));
+                    }
+                } else if !self.check_pat_type(scope, module, name, t) {
                     return false;
                 }
                 info = self.at(t);
@@ -7479,12 +7546,17 @@ impl Sema {
         for part in parts {
             plain = plain && part == "_";
         }
+        is_tuple = self.types.is_tuple(t);
         if k == type.Kind.Struct {
             if plain {
                 return String.from("_");
             }
-            out.push(self.tname(t));
-            out.push(" { ");
+            if is_tuple {
+                out.push("(");
+            } else {
+                out.push(self.tname(t));
+                out.push(" { ");
+            }
         } else {
             out.push(self.types.infos[a].variant_names[c]);
             if plain {
@@ -7496,13 +7568,13 @@ impl Sema {
             if i > 0 {
                 out.push(", ");
             }
-            if k == type.Kind.Struct {
+            if k == type.Kind.Struct && !is_tuple {
                 out.push(self.types.infos[a].field_names[i]);
                 out.push(": ");
             }
             out.push(parts[i]);
         }
-        out.push(if k == type.Kind.Struct { " }" } else { ")" });
+        out.push(if k == type.Kind.Struct && !is_tuple { " }" } else { ")" });
         return out;
     }
 
@@ -9612,7 +9684,7 @@ impl Sema {
     // print shows everything but raw pointers and funcs, so a type gets here by holding one of those
     func show_help(mut self, t: int) -> bool {
         k = self.kind(t);
-        if k != type.Kind.Struct && k != type.Kind.Enum {
+        if (k != type.Kind.Struct && k != type.Kind.Enum) || self.types.is_tuple(t) {
             return self.help(String.from("it holds a raw pointer or a func, which have no text, show the other parts"));
         }
         if k == type.Kind.Struct || k == type.Kind.Enum {

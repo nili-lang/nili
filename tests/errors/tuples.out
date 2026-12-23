@@ -1,0 +1,35 @@
+tests/errors/tuples.nili:1:33: error: expected (int, int), found (int, int, int)
+ 1 | func a() -> (int, int) { return (1, 2, 3); }
+   |                                 ^
+tests/errors/tuples.nili:2:37: error: expected int, found str
+ 2 | func b() -> (int, int) { return (1, "x"); }
+   |                                     ^
+tests/errors/tuples.nili:3:33: error: no field '2' in (int, int)
+ 3 | func c(p: (int, int)) { print(p.2); }
+   |                                 ^
+tests/errors/tuples.nili:4:29: error: expected a (int, int) pattern, found a tuple of 3
+ 4 | func d(p: (int, int)) { let (x, y, z) = p; print(x, y, z); }
+   |                             ^
+tests/errors/tuples.nili:5:26: error: match is missing variant '(_, false)'
+ 5 | func e(p: (int, bool)) { match p { (0, _) => {} (_, true) => {} } }
+   |                          ^
+   = help: add an arm for (_, false), or a _ arm for the rest
+tests/errors/tuples.nili:6:58: error: 'p' is partly moved
+ 6 | func f(p: (String, int)) { x = p.0; print(p.1, x); print(p); }
+   |                                                          ^
+   = help: p.0 moved out, give each a new value to use the whole again
+tests/errors/tuples.nili:7:22: error: expected a int pattern, found a tuple
+ 7 | func h(n: int) { let (x, y) = n; print(x, y); }
+   |                      ^
+tests/errors/tuples.nili:8:33: error: operator not supported for (int, int)
+ 8 | func i(p: (int, int)) { print(p < p); }
+   |                                 ^
+   = help: compare its parts one by one, like a.0 < b.0
+tests/errors/tuples.nili:9:25: error: cannot assign to immutable 'p'
+ 9 | func j(p: (int, int)) { p.0 = 1; }
+   |                         ^
+   = help: it cannot change, copy it into a mut variable first
+tests/errors/tuples.nili:10:29: error: cannot infer the type of None, write the Option type out
+ 10 | func k() { let (a, b) = (1, None); print(a, b); }
+    |                             ^
+exit 1
