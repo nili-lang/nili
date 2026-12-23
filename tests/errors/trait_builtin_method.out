@@ -1,0 +1,4 @@
+tests/errors/trait_builtin_method.nili:2:32: error: Vec already has a method 'push'
+ 2 | impl Stack for Vec[int] { func push(mut self, x: int) {} }
+   |                                ^
+exit 1

@@ -150,6 +150,17 @@ pub struct Instance {
     module: int,
 }
 
+VEC_METHODS = "push pop insert remove clear contains clone as_ptr swap";
+MAP_METHODS = "insert get contains remove keys clear";
+OPTION_METHODS = "is_some is_none unwrap unwrap_or ok_or";
+RESULT_METHODS = "is_ok is_err unwrap unwrap_or";
+
+VEC_ORIGIN = -2;
+MAP_ORIGIN = -3;
+BOX_ORIGIN = -4;
+OPTION_ORIGIN = -5;
+RESULT_ORIGIN = -6;
+
 struct LateBound {
     at: int,
     module: int,
@@ -425,6 +436,8 @@ pub struct Sema {
     lambda_stack: Vec[int],
     // the type symbol each impl Trait for Type is for, in the order of tree.trait_impls
     trait_owners: Vec[int],
+    // the symbols made for impls of types without a declaration, by the impl
+    made_owners: Map[int, int],
     // bounds of types that were written before the impls were known
     late_bounds: Vec[LateBound],
     traits_known: bool,
@@ -515,6 +528,7 @@ pub func new(tree: ast.Tree) -> Sema {
         lambdas: Vec.new(),
         lambda_stack: Vec.new(),
         trait_owners: Vec.new(),
+        made_owners: Map.new(),
         late_bounds: Vec.new(),
         traits_known: false,
         extern_procs: Map.new(),
@@ -1069,6 +1083,39 @@ impl Sema {
             return -1;
         }
         return self.types.infos[t - type.FIRST_COMPOUND].origin;
+    }
+
+    // what an impl with names in its [ ] is for: the declaration t is a copy of, or a number for the generic types
+    // that come with the language. -1 for all others
+    func impl_origin(&self, t: int) -> int {
+        if !self.types.is_compound(t) {
+            return -1;
+        }
+        k = self.kind(t);
+        if k == type.Kind.Vec { return VEC_ORIGIN; }
+        if k == type.Kind.Map { return MAP_ORIGIN; }
+        if k == type.Kind.Box { return BOX_ORIGIN; }
+        if self.is_generic(t, type.Generic.Option) { return OPTION_ORIGIN; }
+        if self.is_generic(t, type.Generic.Result) { return RESULT_ORIGIN; }
+        return self.origin_of(t);
+    }
+
+    // the types in the [ ] of t
+    func type_args(&self, t: int) -> Vec[int] {
+        a = self.at(t);
+        origin = self.impl_origin(t);
+        mut args: Vec[int] = Vec.new();
+        if origin >= -1 {
+            return self.types.infos[a].args.clone();
+        }
+        if origin == MAP_ORIGIN {
+            args.push(self.types.infos[a].key);
+        }
+        args.push(self.types.infos[a].elem);
+        if origin == RESULT_ORIGIN {
+            args.push(self.types.infos[a].error);
+        }
+        return args;
     }
 
     func is_generic(&self, t: int, g: type.Generic) -> bool {
@@ -3681,9 +3728,9 @@ impl Sema {
         }
         if wanted < 0 {
             self.fail_tok(name, f2("no method '", self.text(name), "' in ", self.tname(self.ty(base)), ""));
-            mut names = "is_ok is_err unwrap unwrap_or";
+            mut names = RESULT_METHODS;
             if is_option {
-                names = "is_some is_none unwrap unwrap_or ok_or";
+                names = OPTION_METHODS;
             }
             if self.closest_word(name, names) != "" {
                 return self.suggest_word(name, names);
@@ -3783,7 +3830,7 @@ impl Sema {
         wanted = self.method_args(name, &names, &counts);
         if wanted < 0 {
             self.fail_tok(name, f2("no method '", self.text(name), "' in ", self.tname(vec), ""));
-            return self.suggest_word(name, "push pop insert remove clear contains clone as_ptr swap");
+            return self.suggest_word(name, VEC_METHODS);
         }
         if len(args) != wanted {
             return self.fail_expr(call, f2("expected ", to_string(wanted), " arguments, got ", to_string(len(args)), ""));
@@ -3919,7 +3966,7 @@ impl Sema {
         wanted = self.method_args(name, &names, &counts);
         if wanted < 0 {
             self.fail_tok(name, f2("no method '", self.text(name), "' in ", self.tname(map), ""));
-            return self.suggest_word(name, "insert get contains remove keys clear");
+            return self.suggest_word(name, MAP_METHODS);
         }
         if len(args) != wanted {
             return self.fail_expr(call, f2("expected ", to_string(wanted), " arguments, got ", to_string(len(args)), ""));
@@ -4051,11 +4098,11 @@ impl Sema {
     // methods of a generic type are copied for each of its copies the first time one is called
     func find_method_for(mut self, owner: int, name: int) -> int {
         method = self.find_method(owner, name);
-        origin = self.origin_of(owner);
+        origin = self.impl_origin(owner);
         if method >= 0 {
             return method;
         }
-        if origin < 0 {
+        if origin == -1 {
             return self.default_method(owner, name);
         }
         i = self.generic_impl_of(origin, name);
@@ -4068,11 +4115,7 @@ impl Sema {
             self.scopes[0].syms.push(sym);
             return sym;
         }
-        mut args: Vec[int] = Vec.new();
-        a = self.at(owner);
-        for k in 0..len(self.types.infos[a].args) {
-            args.push(self.types.infos[a].args[k]);
-        }
+        args = self.type_args(owner);
         mut params = 0;
         match self.tree.stmts[self.impls[i].impl_stmt] {
             ast.Stmt.Impl(n, tp, tp_count, start, count) => {
@@ -4119,7 +4162,7 @@ impl Sema {
                     ast.Stmt.Impl(n, tp, tp_count, start, count) => {
                         for k in 0..tp_count {
                             names.push(self.list(tp + k));
-                            found.push(self.types.infos[self.at(owner)].args[k]);
+                            found.push(self.type_args(owner)[k]);
                         }
                     }
                     _ => {}
@@ -4166,6 +4209,33 @@ impl Sema {
         return true;
     }
 
+    // the methods a type that comes with the language has, an impl for it cannot replace them
+    func builtin_method(&self, t: int, origin: int, name: int) -> bool {
+        mut words = "";
+        if origin == VEC_ORIGIN {
+            words = VEC_METHODS;
+        } else if origin == MAP_ORIGIN {
+            words = MAP_METHODS;
+        } else if origin == OPTION_ORIGIN {
+            words = OPTION_METHODS;
+        } else if origin == RESULT_ORIGIN {
+            words = RESULT_METHODS;
+        } else if t == type.STR {
+            m = self.find_method(type.STRING, name);
+            return m >= 0 && self.symbols[m].decl < 0;
+        }
+        return self.is_one_of(name, words) || self.is_word(name, "for.entries");
+    }
+
+    func is_one_of(&self, name: int, words: str) -> bool {
+        for word in words.split(" ") {
+            if self.is_word(name, word) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     func check_method_callee(mut self, scope: int, call: int, expected: int) -> int {
         callee = self.call_callee(call);
         base = self.field_parts(callee);
@@ -4198,20 +4268,27 @@ impl Sema {
             }
         }
         k = self.kind(owner);
-        if !is_static && k == type.Kind.Enum && self.generic_of(owner) != type.Generic.NoGeneric {
+        mut own = -1;
+        if !is_static && !self.builtin_method(owner, self.impl_origin(owner), name) {
+            own = self.find_method_for(owner, name);
+            if self.had_error {
+                return FAIL;
+            }
+        }
+        if own < 0 && !is_static && k == type.Kind.Enum && self.generic_of(owner) != type.Generic.NoGeneric {
             if self.check_helper(scope, call, owner) {
                 return DONE;
             }
             return FAIL;
         }
-        if !is_static && k == type.Kind.Vec {
+        if own < 0 && !is_static && k == type.Kind.Vec {
             if self.check_vec_method(scope, call, owner) {
                 self.notes[call].helper = Helper.Vec;
                 return DONE;
             }
             return FAIL;
         }
-        if !is_static && k == type.Kind.Map {
+        if own < 0 && !is_static && k == type.Kind.Map {
             if self.check_map_method(scope, call, owner) {
                 self.notes[call].helper = Helper.Map;
                 return DONE;
@@ -4227,15 +4304,12 @@ impl Sema {
         }
 
         // a str has the String methods that only read
-        is_text = !is_static && owner == type.STR;
-        has_methods = k == type.Kind.Struct || k == type.Kind.Enum || owner == type.STRING || is_text;
-        mut method = -1;
-        if has_methods {
-            if is_text {
-                method = self.find_method_for(type.STRING, name);
-            } else {
-                method = self.find_method_for(owner, name);
-            }
+        is_text = own < 0 && !is_static && owner == type.STR;
+        mut method = own;
+        if is_text {
+            method = self.find_method_for(type.STRING, name);
+        } else if method < 0 {
+            method = self.find_method_for(owner, name);
         }
         if self.had_error {
             return FAIL;
@@ -10028,7 +10102,12 @@ impl Sema {
             _ => {}
         }
         origin = self.symbols[owner].generic;
-        wanted = self.tp_count(origin);
+        mut wanted = 1;
+        if origin >= 0 {
+            wanted = self.tp_count(origin);
+        } else if origin == MAP_ORIGIN || origin == RESULT_ORIGIN {
+            wanted = 2;
+        }
         if !self.distinct_type_params(tp, tp_count) {
             return false;
         }
@@ -10051,6 +10130,71 @@ impl Sema {
         return true;
     }
 
+    func add_type(mut self, t: ast.Type) -> int {
+        self.tree.types.push(t);
+        return len(self.tree.types) - 1;
+    }
+
+    // the symbol an impl gets when it is for int, Vec[int], Vec[T] or anything else that is no declared name. -1 when
+    // it is for a declared one
+    func made_owner(mut self, globals: int, s: int) -> int {
+        mut name = 0;
+        mut tp = 0;
+        mut tp_count = 0;
+        match self.tree.stmts[s] {
+            ast.Stmt.Impl(n, p, pc, m, c) => {
+                name = n;
+                tp = p;
+                tp_count = pc;
+            }
+            _ => {}
+        }
+        mut t = type.UNKNOWN;
+        mut known = 0;
+        for i in 0..tp_count {
+            found = self.lookup(globals, self.list(tp + i));
+            known += int(found >= 0 && self.symbols[found].is_type);
+        }
+        mut origin = -1;
+        if self.tree.impl_types.contains(s) {
+            t = self.resolve_type(globals, self.tree.impl_types[s]);
+        } else if known > 0 {
+            // Vec[Point] with a Point that is there is that type, not a new name
+            mut args: Vec[int] = Vec.new();
+            for i in 0..tp_count {
+                args.push(self.add_type(ast.Type.Name(-1, self.list(tp + i))));
+            }
+            t = self.resolve_type(globals, self.add_type(ast.Type.Generic(-1, name, self.add_list(&args), tp_count)));
+        } else if self.lookup(globals, name) < 0 {
+            if self.is_word(name, "Vec") {
+                origin = VEC_ORIGIN;
+            } else if self.is_word(name, "Map") {
+                origin = MAP_ORIGIN;
+            } else if self.is_word(name, "Box") {
+                origin = BOX_ORIGIN;
+            } else if self.is_word(name, "Option") {
+                origin = OPTION_ORIGIN;
+            } else if self.is_word(name, "Result") {
+                origin = RESULT_ORIGIN;
+            }
+        }
+        if t == FAIL {
+            return FAIL;
+        }
+        if t == type.UNKNOWN && origin == -1 {
+            return -1;
+        }
+        if t != type.UNKNOWN && (self.kind(t) == type.Kind.Ref || self.kind(t) == type.Kind.Ptr) {
+            self.fail_tok(name, f1("cannot implement a trait for ", self.tname(t), ", only for what it points at"));
+            return FAIL;
+        }
+        mut sym = symbol(name, t);
+        sym.is_type = true;
+        sym.generic = origin;
+        self.symbols.push(sym);
+        return len(self.symbols) - 1;
+    }
+
     func declare_methods(mut self, globals: int, s: int) -> bool {
         mut name = 0;
         mut tp_count = 0;
@@ -10065,11 +10209,23 @@ impl Sema {
             }
             _ => {}
         }
-        owner = self.lookup(globals, name);
+        mut owner = self.lookup(globals, name);
+        own = self.made_owner(globals, s);
+        if self.had_error {
+            return false;
+        }
+        if own >= 0 {
+            owner = own;
+            self.made_owners.insert(s, own);
+            tp_count = 0;
+            if self.symbols[own].generic == -1 {
+                self.tree.stmts[s] = ast.Stmt.Impl(name, 0, 0, start, count);
+            }
+        }
         if owner < 0 || !self.symbols[owner].is_type {
             return self.fail_tok(name, f1("unknown type '", self.text(name), "'"));
         }
-        if self.symbols[owner].generic >= 0 {
+        if self.symbols[owner].generic != -1 {
             return self.declare_generic_impl(s, owner);
         }
         if tp_count > 0 {
@@ -10264,25 +10420,26 @@ impl Sema {
 
     // which impl Trait for t there is, or for the generic type t is a copy of, -1 for none
     func impl_of(mut self, t: int, word: str) -> int {
+        mut found = -1;
         for k in 0..len(self.trait_owners) {
             owner = self.trait_owners[k];
             if self.tree.toks[self.tree.trait_impls[2 * k + 1]].text != word {
                 continue;
             }
             generic = self.symbols[owner].generic;
-            if generic < 0 && self.symbols[owner].ty == t {
+            if generic == -1 && self.symbols[owner].ty == t {
                 return k;
             }
-            if generic >= 0 && self.origin_of(t) == generic {
+            if generic != -1 && found < 0 && self.impl_origin(t) == generic {
                 // impl Show for Pair[A: Show, B] is not there for every Pair
                 s = self.tree.trait_impls[2 * k];
-                args = self.types.infos[self.at(t)].args.clone();
+                args = self.type_args(t);
                 if self.missing_bound(s, self.impl_params(s), len(args), &args) < 0 {
-                    return k;
+                    found = k;
                 }
             }
         }
-        return -1;
+        return found;
     }
 
     func has_impl(mut self, t: int, word: str) -> bool {
@@ -10320,14 +10477,36 @@ impl Sema {
     func impl_types(mut self, k: int, t: int) -> Vec[int] {
         s = self.tree.trait_impls[2 * k];
         mut args: Vec[int] = Vec.new();
-        if self.symbols[self.trait_owners[k]].generic >= 0 {
-            args = self.types.infos[self.at(t)].args.clone();
+        if self.symbols[self.trait_owners[k]].generic != -1 {
+            args = self.type_args(t);
         }
         return self.trait_types(self.tree.trait_impls[2 * k + 1], s, self.impl_params(s), len(args), &args);
     }
 
+    // lists, maps, boxes, options and tuples have a Show when what is in them does
+    func holds_shown(mut self, t: int) -> bool {
+        k = self.kind(t);
+        mut parts: Vec[int] = Vec.new();
+        if k == type.Kind.Array || k == type.Kind.Slice {
+            parts.push(self.elem(t));
+        } else if self.types.is_tuple(t) {
+            parts = self.types.infos[self.at(t)].field_types.clone();
+        } else if self.impl_origin(t) < -1 {
+            parts = self.type_args(t);
+        }
+        for p in parts.clone() {
+            if !self.implements(p, "Show") {
+                return false;
+            }
+        }
+        return len(parts) > 0;
+    }
+
     func implements(mut self, t: int, word: str) -> bool {
         if word == "Show" && self.kind(t) == type.Kind.Basic && t != type.VOID && t != type.FUNC {
+            return true;
+        }
+        if word == "Show" && self.holds_shown(t) {
             return true;
         }
         if word == "Eq" && self.equatable(t) {
@@ -10644,7 +10823,11 @@ impl Sema {
             }
             match self.tree.stmts[s] {
                 ast.Stmt.Impl(name, tp, tp_count, start, count) => {
-                    self.trait_owners.push(self.lookup(self.module_scope(self.module), name));
+                    if self.made_owners.contains(s) {
+                        self.trait_owners.push(self.made_owners[s]);
+                    } else {
+                        self.trait_owners.push(self.lookup(self.module_scope(self.module), name));
+                    }
                 }
                 _ => {}
             }
@@ -10676,7 +10859,7 @@ impl Sema {
             }
             parent = self.tree.bounds[2 * i + 1];
             mut ok = false;
-            if self.symbols[owner].generic < 0 {
+            if self.symbols[owner].generic == -1 {
                 ok = self.keeps_bound(self.symbols[owner].ty, i, trait_stmt, self.with_self(trait_stmt), len(types), types);
             } else {
                 for j in 0..len(self.trait_owners) {
@@ -10720,8 +10903,22 @@ impl Sema {
         }
         self.module = self.stmt_module[s];
         owner = self.trait_owners[k];
-        generic = self.symbols[owner].generic >= 0;
+        generic = self.symbols[owner].generic != -1;
         owner_type = self.symbols[owner].ty;
+        mut origin = self.symbols[owner].generic;
+        if !generic {
+            origin = self.impl_origin(owner_type);
+        }
+        for i in 0..count {
+            method = self.tree.funcs[self.func_of(self.list(start + i))].name;
+            if self.builtin_method(owner_type, origin, method) {
+                return self.fail_tok(method, f2("", self.text(name), " already has a method '", self.text(method), "'"));
+            }
+        }
+        if self.made_owners.contains(s) && self.builtin_trait(trait_name) && self.origin_of(owner_type) < 0 {
+            self.fail_tok(trait_name, f2("", self.text(trait_name), " cannot be implemented for ", self.text(name), ", it comes with the language"));
+            return self.help(f1("put it in a struct of your own, like struct Mine { value: ", self.text(name), " }"));
+        }
 
         if self.builtin_trait(trait_name) {
             mut method = "show";
@@ -10830,7 +11027,7 @@ impl Sema {
     func default_fits(mut self, k: int, tf: int, owner: int) -> bool {
         method = self.tree.funcs[tf].name;
         mut taken = false;
-        if self.symbols[owner].generic >= 0 {
+        if self.symbols[owner].generic != -1 {
             taken = self.generic_impl_of(self.symbols[owner].generic, method) >= 0;
         } else {
             taken = self.find_method(self.symbols[owner].ty, method) >= 0;

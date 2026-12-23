@@ -1,0 +1,5 @@
+tests/errors/trait_builtin.nili:2:6: error: Show cannot be implemented for int, it comes with the language
+ 2 | impl Show for int { func show(&self) -> String { return String.new(); } }
+   |      ^
+   = help: put it in a struct of your own, like struct Mine { value: int }
+exit 1

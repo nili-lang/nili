@@ -1381,10 +1381,49 @@ impl Parser {
         return Ok(self.add_stmt(ast.Stmt.Match(value, first, count), start));
     }
 
+    // Pair, Pair[A, B] or Pair[A: Show, B], anything else after for is a whole type
+    func names_only(&self) -> bool {
+        if !self.check(token.Kind.Identifier) {
+            return false;
+        }
+        mut at = self.pos + 1;
+        if self.kind_at(at) != token.Kind.LeftBracket {
+            return self.kind_at(at) == token.Kind.LeftBrace;
+        }
+        while self.kind_at(at) != token.Kind.LeftBrace {
+            kind = self.kind_at(at + 1);
+            before = self.kind_at(at);
+            if before == token.Kind.LeftBracket && at != self.pos + 1 {
+                // the [ ] of a bound, T: Into[int]
+                mut depth = 1;
+                while depth > 0 && self.kind_at(at) != token.Kind.LeftBrace {
+                    at += 1;
+                    depth += int(self.kind_at(at) == token.Kind.LeftBracket) - int(self.kind_at(at) == token.Kind.RightBracket);
+                }
+                continue;
+            }
+            if before != token.Kind.Identifier && before != token.Kind.RightBracket && kind != token.Kind.Identifier {
+                return false;
+            }
+            if before == token.Kind.Identifier && kind == token.Kind.LeftBracket {
+                mut k = at;
+                while self.kind_at(k) == token.Kind.Identifier || self.kind_at(k) == token.Kind.Plus {
+                    k -= 1;
+                }
+                if self.kind_at(k) != token.Kind.Colon {
+                    return false;
+                }
+            }
+            at += 1;
+        }
+        return true;
+    }
+
     // impl Name { func ... }
     func impl_block(mut self, start: int) -> Result[int, Fail] {
         mut name = self.expect(token.Kind.Identifier, "expected type name after 'impl'")?;
         mut trait_name = -1;
+        mut type_at = -1;
         // impl Show for Point, impl Into[String] for Point
         mut end = self.pos;
         mut depth = 0;
@@ -1402,9 +1441,16 @@ impl Parser {
             self.pos = name;
             trait_name = self.trait_ref("expected a trait name")?;
             self.advance();
-            name = self.expect(token.Kind.Identifier, "expected type name after 'for'")?;
+            name = self.pos;
+            if !self.names_only() {
+                type_at = self.parse_type()?;
+            }
         }
-        tps = self.type_params()?;
+        mut tps: Vec[int] = Vec.new();
+        if type_at < 0 {
+            self.pos = name + 1;
+            tps = self.type_params()?;
+        }
         self.expect(token.Kind.LeftBrace, "expected '{' after impl name")?;
         mut methods: Vec[int] = Vec.new();
         while !self.check(token.Kind.RightBrace) {
@@ -1416,6 +1462,9 @@ impl Parser {
         tp = self.list(tps);
         count = len(methods);
         s = self.add_stmt(ast.Stmt.Impl(name, tp, tp_count, self.list(methods), count), start);
+        if type_at >= 0 {
+            self.tree.impl_types.insert(s, type_at);
+        }
         if trait_name >= 0 {
             self.tree.trait_impls.push(s);
             self.tree.trait_impls.push(trait_name);

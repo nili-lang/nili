@@ -1,0 +1,3 @@
+trait Size { func size(&self) -> int; }
+impl Show for int { func show(&self) -> String { return String.new(); } }
+func main() {}

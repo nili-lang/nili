@@ -1,0 +1,3 @@
+trait Stack { func push(mut self, x: int); }
+impl Stack for Vec[int] { func push(mut self, x: int) {} }
+func main() {}

@@ -1,0 +1,4 @@
+tests/errors/trait_builtin_names.nili:6:27: error: unknown type 'C'
+ 6 | impl Size for Pair[Point, C] { func size(&self) -> int { return 2; } }
+   |                           ^
+exit 1

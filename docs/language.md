@@ -347,6 +347,10 @@ func convert[T: Into[U], U](x: &T) -> U { return x.into(); }
 A type has one impl of a trait, so `Rect` can't have an `Into[int]` as well. Like a generic function, a body in a trait
 is checked for each type that uses it.
 
+An impl can be for a type that comes with the language: `impl Double for int`, `impl Double for Vec[int]`, and
+`impl Size for Vec[T]` for every `Vec`. A name in the `[ ]` that no type has is a new one, like `T` here. When both
+`Vec[int]` and `Vec[T]` fit, the one for `Vec[int]` is used. The four traits below can't be written for these types.
+
 Four traits come with the language:
 
 - `Show`, with `func show(&self) -> String`. `print`, f strings and `to_string` show such a value through it.

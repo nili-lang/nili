@@ -1,0 +1,7 @@
+trait Size { func size(&self) -> int; }
+impl Size for Vec[T] { func size(&self) -> int { return 1; } }
+impl Size for Vec[int] { func size(&self) -> int { return 2; } }
+struct Point { x: int }
+struct Pair[A, B] { a: A, b: B }
+impl Size for Pair[Point, C] { func size(&self) -> int { return 2; } }
+func main() {}
