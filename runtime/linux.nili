@@ -123,3 +123,26 @@ ikwid func unlock_print() {
 DIRENT_NAME = 19;
 MUTEX_START: u64 = 0;
 COND_START: u64 = 0;
+
+// numbers the sockets of linux go by
+SOCKET_LEVEL: i32 = 1;
+REUSE_ADDRESS: i32 = 2;
+RECEIVE_TIMEOUT: i32 = 20;
+SEND_TIMEOUT: i32 = 21;
+SEND_FLAGS: i32 = 0x4000;
+CLOSE_ON_EXEC: uint = 0x5451;
+TIMED_OUT = 110;
+WOULD_BLOCK = 11;
+
+// a write to a closed connection gives an error, SEND_FLAGS keeps the signal away
+ikwid func quiet_socket(socket: int) {
+}
+
+// where an addrinfo keeps its address, and the flag that asks for a host in numbers
+ikwid func address_at() -> uint {
+    return 24;
+}
+
+ikwid func numeric_host() -> i32 {
+    return 1;
+}

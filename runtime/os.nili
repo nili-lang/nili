@@ -718,14 +718,24 @@ extern func nili_list_dir(path: *u8, out: *Text) -> i32 {
     }
 }
 
-// an open file: the FILE, where the next byte is in the buffer, where the buffer ends, the buffer
+// an open file or connection: the FILE or null, the socket, where the next byte is in the buffer, where the buffer
+// ends, the buffer
 FILE_ROOM = 65536;
-struct OpenFile { file: *u8, at: int, end: int }
+struct OpenFile { file: *u8, socket: int, at: int, end: int }
+NO_SOCKET = -1;
+
+ikwid func opened_as(file: *u8, socket: int, room: int) -> *u8 {
+    opened: *OpenFile = ptr_from(uint(malloc(uint(32 + room))));
+    if is_null(opened) {
+        out_of_memory("std.fs\0".as_ptr(), 0, 0);
+    }
+    opened.write(OpenFile { file: file, socket: socket, at: 0, end: 0 });
+    return ptr_from(uint(opened));
+}
 
 // mode is 0 to read, 1 to write a new one, 2 to write at the end. null when it can't, with the reason in error
 extern func nili_file_open(path: *u8, mode: int, error: *int) -> *u8 {
     ikwid {
-        at = "std.fs\0".as_ptr();
         mut file: *u8 = ptr_from(0);
         mut reason = 0;
         if replaying && mode == 0 {
@@ -746,34 +756,42 @@ extern func nili_file_open(path: *u8, mode: int, error: *int) -> *u8 {
             error.write(reason);
             return ptr_from(0);
         }
-        opened: *OpenFile = ptr_from(uint(malloc(uint(24 + if mode == 0 { FILE_ROOM } else { 0 }))));
-        if is_null(opened) {
-            out_of_memory(at, 0, 0);
-        }
-        opened.write(OpenFile { file: file, at: 0, end: 0 });
-        return ptr_from(uint(opened));
+        return opened_as(file, NO_SOCKET, if mode == 0 { FILE_ROOM } else { 0 });
     }
 }
 
-// up to max more bytes at the end of out, only up to a line end when lines is 1. how many, 0 at the end of the
-// file, or the error below zero
+// up to max more bytes at the end of out, only up to a line end when lines is 1, and what has come so far from a
+// socket. how many, 0 at the end of the file, or the error below zero
 extern func nili_file_read(handle: *u8, out: *Text, max: int, lines: int) -> int {
     ikwid {
         if replaying {
             return replay_result(70, out);
         }
         f: *OpenFile = ptr_from(uint(handle));
-        room = handle.offset(24);
+        room = handle.offset(32);
+        socket = f.socket.read();
         first = out.len.read();
         mut status = 0;
         mut left = max;
         while left > 0 {
             if f.at.read() == f.end.read() {
-                got = int(fread(room, 1, uint(FILE_ROOM), f.file.read()));
+                if socket != NO_SOCKET && lines == 0 && left < max {
+                    break;
+                }
+                mut got = 0;
+                if socket == NO_SOCKET {
+                    got = int(fread(room, 1, uint(FILE_ROOM), f.file.read()));
+                } else {
+                    got = socket_receive(socket, room, FILE_ROOM);
+                    if got < 0 {
+                        status = 0 - socket_error();
+                        break;
+                    }
+                }
                 f.at.write(0);
                 f.end.write(got);
                 if got == 0 {
-                    if ferror(f.file.read()) != 0 {
+                    if socket == NO_SOCKET && ferror(f.file.read()) != 0 {
                         status = 0 - int(last_error());
                     }
                     break;
@@ -922,4 +940,172 @@ extern func nili_thread_id() -> u64 {
 
 extern func nili_thread_detach(thread: u64) {
     ikwid { thread_detach(thread); }
+}
+
+// ---- for std.net. a replay needs no network, what came in is on the tape
+
+// what getaddrinfo knows about host and port, 0 when there is nothing
+ikwid func find_addresses(host: *u8, port: int, passive: bool) -> u64 {
+    start_sockets();
+    mut hints: [u64; 8] = [0; 8];
+    parts: *i32 = ptr_from(uint(ptr_to(hints[0])));
+    // AI_PASSIVE, SOCK_STREAM
+    parts.write(i32(int(passive)));
+    parts.offset(2).write(1);
+    mut service: [u8; 6] = [0; 6];
+    mut at = 5;
+    mut left = port;
+    while at == 5 || left > 0 {
+        at -= 1;
+        service[at] = u8(48 + left % 10);
+        left /= 10;
+    }
+    mut found: u64 = 0;
+    if getaddrinfo(host, ptr_to(service[at]), ptr_to(hints[0]), ptr_to(found)) != 0 {
+        return 0;
+    }
+    return found;
+}
+
+// a socket that is connected to host or listens there, below zero when none could be made: -1 when the host has no
+// address, else the error
+ikwid func open_socket(host: *u8, port: int, listens: bool) -> int {
+    list = find_addresses(host, port, listens);
+    if list == 0 {
+        return -1;
+    }
+    mut entry = list;
+    mut result = -1;
+    while entry != 0 && result < 0 {
+        parts: *i32 = ptr_from(entry);
+        size: *u32 = ptr_from(entry + 16);
+        address: **u8 = ptr_from(entry + address_at());
+        next: *u64 = ptr_from(entry + 40);
+        socket = socket_new(parts.offset(1).read(), parts.offset(2).read(), parts.offset(3).read());
+        if socket < 0 {
+            result = 0 - socket_error();
+        } else {
+            at = address.read();
+            if if listens { socket_listen(socket, at, size.read()) } else { socket_connect(socket, at, size.read()) } {
+                result = socket;
+            } else {
+                result = 0 - socket_error();
+                socket_close(socket);
+            }
+        }
+        entry = next.read();
+    }
+    freeaddrinfo(ptr_from(list));
+    return result;
+}
+
+// null when it can't, with the reason in error: 1 when the host has no address
+ikwid func opened_socket(socket: int, room: int, error: *int) -> *u8 {
+    mut result = socket;
+    if replaying {
+        result = tape_int(78);
+    } else if recording {
+        // which socket it was means nothing to a replay
+        tape_add_int(78, min(socket, 0));
+    }
+    if result < 0 {
+        error.write(0 - result);
+        return ptr_from(0);
+    }
+    return opened_as(ptr_from(0), result, room);
+}
+
+extern func nili_net_connect(host: *u8, port: int, error: *int) -> *u8 {
+    ikwid {
+        return opened_socket(if replaying { 0 } else { open_socket(host, port, false) }, FILE_ROOM, error);
+    }
+}
+
+extern func nili_net_listen(host: *u8, port: int, error: *int) -> *u8 {
+    ikwid {
+        return opened_socket(if replaying { 0 } else { open_socket(host, port, true) }, 0, error);
+    }
+}
+
+extern func nili_net_accept(handle: *u8, error: *int) -> *u8 {
+    ikwid {
+        mut made = 0;
+        if !replaying {
+            f: *OpenFile = ptr_from(uint(handle));
+            made = socket_accept(f.socket.read());
+            if made < 0 {
+                made = 0 - socket_error();
+            }
+        }
+        return opened_socket(made, FILE_ROOM, error);
+    }
+}
+
+// 0, or the error
+extern func nili_net_write(handle: *u8, bytes: *u8, count: int) -> int {
+    ikwid {
+        if replaying {
+            return tape_int(78);
+        }
+        f: *OpenFile = ptr_from(uint(handle));
+        mut done = 0;
+        mut status = 0;
+        while done < count && status == 0 {
+            sent = socket_send(f.socket.read(), bytes.offset(done), count - done);
+            if sent < 0 {
+                status = socket_error();
+            } else {
+                done += sent;
+            }
+        }
+        if recording {
+            tape_add_int(78, status);
+        }
+        return status;
+    }
+}
+
+// the address and port of this end, or of the other end
+extern func nili_net_name(handle: *u8, far: int, out: *Text) -> int {
+    ikwid {
+        if replaying {
+            return replay_result(78, out);
+        }
+        f: *OpenFile = ptr_from(uint(handle));
+        // a sockaddr_in6 is 28 bytes, the port is at 2 with its high byte first
+        mut address: [u8; 128] = [0; 128];
+        mut host: [u8; 64] = [0; 64];
+        mut size: u32 = 128;
+        mut port = 0;
+        first = out.len.read();
+        if socket_name(f.socket.read(), far != 0, ptr_to(address[0]), ptr_to(size)) {
+            port = int(address[2]) * 256 + int(address[3]);
+            if getnameinfo(ptr_to(address[0]), size, ptr_to(host[0]), 64, ptr_from(0), 0, numeric_host()) == 0 {
+                nili_string_push(handle, 0, 0, out, ptr_to(host[0]), c_length(ptr_to(host[0])));
+            }
+        }
+        if recording {
+            tape_result(78, port, out, first);
+        }
+        return port;
+    }
+}
+
+extern func nili_net_timeout(handle: *u8, ms: int) {
+    ikwid {
+        f: *OpenFile = ptr_from(uint(handle));
+        if !replaying {
+            socket_timeout(f.socket.read(), ms);
+        }
+    }
+}
+
+extern func nili_net_close(handle: *u8) {
+    ikwid {
+        f: *OpenFile = ptr_from(uint(handle));
+        if !replaying {
+            socket_close(f.socket.read());
+        }
+        free(handle);
+    }
 }

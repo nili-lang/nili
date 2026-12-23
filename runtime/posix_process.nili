@@ -177,3 +177,100 @@ ikwid func thread_id() -> u64 {
 ikwid func thread_detach(thread: u64) {
     pthread_detach(thread);
 }
+
+// ---- sockets
+
+extern func socket(family: i32, kind: i32, protocol: i32) -> i32;
+extern func connect(socket: i32, address: *u8, size: u32) -> i32;
+extern func bind(socket: i32, address: *u8, size: u32) -> i32;
+extern func listen(socket: i32, waiting: i32) -> i32;
+extern func accept(socket: i32, address: *u8, size: *u32) -> i32;
+extern func getsockname(socket: i32, address: *u8, size: *u32) -> i32;
+extern func getpeername(socket: i32, address: *u8, size: *u32) -> i32;
+extern func setsockopt(socket: i32, level: i32, name: i32, value: *u8, size: u32) -> i32;
+extern func recv(socket: i32, out: *u8, size: uint, flags: i32) -> int;
+extern func send(socket: i32, bytes: *u8, size: uint, flags: i32) -> int;
+extern func close(file: i32) -> i32;
+extern func ioctl(file: i32, request: uint, value: uint) -> i32;
+extern func getaddrinfo(host: *u8, service: *u8, hints: *u64, out: *u64) -> i32;
+extern func freeaddrinfo(list: *u8);
+extern func getnameinfo(address: *u8, size: u32, host: *u8, room: u32, service: *u8, service_room: u32, flags: i32) -> i32;
+
+ikwid func start_sockets() {
+}
+
+ikwid func socket_error() -> int {
+    reason = int(last_error());
+    // a timeout says it like a socket that never waits does
+    return if reason == WOULD_BLOCK { TIMED_OUT } else { reason };
+}
+
+ikwid func socket_new(family: i32, kind: i32, protocol: i32) -> int {
+    made = int(socket(family, kind, protocol));
+    if made >= 0 {
+        keep_to_itself(made);
+    }
+    return made;
+}
+
+// programs that os.run starts don't get it
+ikwid func keep_to_itself(socket: int) {
+    ioctl(i32(socket), CLOSE_ON_EXEC, 0);
+    quiet_socket(socket);
+}
+
+ikwid func socket_connect(socket: int, address: *u8, size: u32) -> bool {
+    return connect(i32(socket), address, size) == 0;
+}
+
+ikwid func socket_listen(socket: int, address: *u8, size: u32) -> bool {
+    // a server that starts again gets its port back at once
+    one: i32 = 1;
+    setsockopt(i32(socket), SOCKET_LEVEL, REUSE_ADDRESS, ptr_from(uint(ptr_to(one))), 4);
+    return bind(i32(socket), address, size) == 0 && listen(i32(socket), 1024) == 0;
+}
+
+ikwid func socket_accept(socket: int) -> int {
+    while true {
+        made = int(accept(i32(socket), ptr_from(0), ptr_from(0)));
+        if made >= 0 {
+            keep_to_itself(made);
+            return made;
+        }
+        if last_error() != 4 {
+            return made;
+        }
+    }
+    return -1;
+}
+
+ikwid func socket_receive(socket: int, out: *u8, size: int) -> int {
+    mut got = recv(i32(socket), out, uint(size), 0);
+    while got < 0 && last_error() == 4 {
+        got = recv(i32(socket), out, uint(size), 0);
+    }
+    return got;
+}
+
+ikwid func socket_send(socket: int, bytes: *u8, size: int) -> int {
+    mut sent = send(i32(socket), bytes, uint(size), SEND_FLAGS);
+    while sent < 0 && last_error() == 4 {
+        sent = send(i32(socket), bytes, uint(size), SEND_FLAGS);
+    }
+    return sent;
+}
+
+ikwid func socket_name(socket: int, far: bool, address: *u8, size: *u32) -> bool {
+    return (if far { getpeername(i32(socket), address, size) } else { getsockname(i32(socket), address, size) }) == 0;
+}
+
+// how long a read or a write may wait, 0 for as long as it takes
+ikwid func socket_timeout(socket: int, ms: int) {
+    time: [i64; 2] = [ms / 1000, ms % 1000 * 1000];
+    setsockopt(i32(socket), SOCKET_LEVEL, RECEIVE_TIMEOUT, ptr_from(uint(ptr_to(time[0]))), 16);
+    setsockopt(i32(socket), SOCKET_LEVEL, SEND_TIMEOUT, ptr_from(uint(ptr_to(time[0]))), 16);
+}
+
+ikwid func socket_close(socket: int) {
+    close(i32(socket));
+}

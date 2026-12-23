@@ -414,3 +414,104 @@ ikwid func thread_id() -> u64 {
 ikwid func thread_detach(thread: u64) {
     CloseHandle(ptr_from(thread));
 }
+
+// ---- sockets, from winsock
+
+extern func WSAStartup(version: u16, out: *u64) -> i32;
+extern func WSAGetLastError() -> i32;
+extern func SetHandleInformation(handle: *u8, mask: u32, flags: u32) -> i32;
+extern func socket(family: i32, kind: i32, protocol: i32) -> int;
+extern func connect(socket: int, address: *u8, size: i32) -> i32;
+extern func bind(socket: int, address: *u8, size: i32) -> i32;
+extern func listen(socket: int, waiting: i32) -> i32;
+extern func accept(socket: int, address: *u8, size: *u32) -> int;
+extern func getsockname(socket: int, address: *u8, size: *u32) -> i32;
+extern func getpeername(socket: int, address: *u8, size: *u32) -> i32;
+extern func setsockopt(socket: int, level: i32, name: i32, value: *u8, size: i32) -> i32;
+extern func recv(socket: int, out: *u8, size: i32, flags: i32) -> i32;
+extern func send(socket: int, bytes: *u8, size: i32, flags: i32) -> i32;
+extern func closesocket(socket: int) -> i32;
+extern func getaddrinfo(host: *u8, service: *u8, hints: *u64, out: *u64) -> i32;
+extern func freeaddrinfo(list: *u8);
+extern func getnameinfo(address: *u8, size: u32, host: *u8, room: u32, service: *u8, service_room: u32, flags: i32) -> i32;
+
+TIMED_OUT = 138;
+
+ikwid func start_sockets() {
+    // a second time only counts, and WSADATA is 408 bytes
+    mut data: [u64; 51] = [0; 51];
+    WSAStartup(0x0202, ptr_to(data[0]));
+}
+
+// winsock's number as the one strerror knows
+ikwid func socket_error() -> int {
+    match WSAGetLastError() {
+        10013 => { return 13; }
+        10048 => { return 100; }
+        10049 => { return 101; }
+        10051 => { return 118; }
+        10053 => { return 106; }
+        10054 => { return 108; }
+        10060 => { return TIMED_OUT; }
+        10061 => { return 107; }
+        10065 => { return 110; }
+        _ => { return 5; }
+    }
+}
+
+// programs that os.run starts don't get it
+ikwid func socket_new(family: i32, kind: i32, protocol: i32) -> int {
+    made = socket(family, kind, protocol);
+    if made != -1 {
+        SetHandleInformation(ptr_from(uint(made)), 1, 0);
+    }
+    return made;
+}
+
+ikwid func socket_connect(socket: int, address: *u8, size: u32) -> bool {
+    return connect(socket, address, i32(size)) == 0;
+}
+
+ikwid func socket_listen(socket: int, address: *u8, size: u32) -> bool {
+    return bind(socket, address, i32(size)) == 0 && listen(socket, 1024) == 0;
+}
+
+ikwid func socket_accept(socket: int) -> int {
+    made = accept(socket, ptr_from(0), ptr_from(0));
+    if made != -1 {
+        SetHandleInformation(ptr_from(uint(made)), 1, 0);
+    }
+    return made;
+}
+
+ikwid func socket_receive(socket: int, out: *u8, size: int) -> int {
+    return int(recv(socket, out, i32(size), 0));
+}
+
+ikwid func socket_send(socket: int, bytes: *u8, size: int) -> int {
+    return int(send(socket, bytes, i32(min(size, 1000000000)), 0));
+}
+
+ikwid func socket_name(socket: int, far: bool, address: *u8, size: *u32) -> bool {
+    return (if far { getpeername(socket, address, size) } else { getsockname(socket, address, size) }) == 0;
+}
+
+// how long a read or a write may wait, 0 for as long as it takes
+ikwid func socket_timeout(socket: int, ms: int) {
+    time = u32(min(ms, 4000000000));
+    setsockopt(socket, 0xFFFF, 0x1006, ptr_from(uint(ptr_to(time))), 4);
+    setsockopt(socket, 0xFFFF, 0x1005, ptr_from(uint(ptr_to(time))), 4);
+}
+
+ikwid func socket_close(socket: int) {
+    closesocket(socket);
+}
+
+// where an addrinfo keeps its address, and the flag that asks for a host in numbers
+ikwid func address_at() -> uint {
+    return 32;
+}
+
+ikwid func numeric_host() -> i32 {
+    return 2;
+}

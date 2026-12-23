@@ -1,0 +1,49 @@
+// std.net, a server and its clients in one program
+import std.net;
+import std.thread;
+
+func serve(c: net.Conn) {
+    mut conn = c;
+    while let Ok(Some(line)) = conn.read_line(100) {
+        if line == "bye" { return; }
+        if conn.write(f"{line.to_upper()}\n").is_err() { return; }
+    }
+}
+
+func echo(l: net.Listener) {
+    for _i in 0..4 { thread.start(l.accept().expect("accept"), serve); }
+}
+
+func talk(port: int) -> Result[int, String] {
+    mut a = net.connect("127.0.0.1", port)?;
+    a.timeout(5000);
+    mut b = net.connect("localhost", port)?;
+    print(a.peer() == f"127.0.0.1:{port}");
+    a.write("hi\r\nthe")?;
+    b.write("çay\n")?;
+    print(a.read_line()?, b.read_line()?);
+    a.write("re\n\nbye\n")?;
+    print(a.read_line()?, a.read_line()?, a.read_line()?, a.read_line()?);
+    b.close();
+    mut big = net.connect("127.0.0.1", port)?;
+    mut long = String.new();
+    for _i in 0..100 { long.push("x"); }
+    big.write(f"{long}\n")?;
+    print(big.read(10)? == "", big.read_line()?);
+    mut slow = net.connect("127.0.0.1", port)?;
+    slow.timeout(50);
+    print(slow.read(10).is_err());
+    slow.write("still here\n")?;
+    slow.timeout(5000);
+    print(slow.read(5)?, slow.read(100)? != "");
+    return Ok(0);
+}
+
+func main() {
+    l = net.listen("127.0.0.1", 0).expect("listen");
+    port = l.port;
+    print(net.listen("127.0.0.1", port).is_err(), net.listen("", 1), net.connect("127.0.0.1", 70000).is_err());
+    server = thread.spawn(l, func(l: net.Listener) -> int { echo(l); return 1; });
+    print(talk(port), server.join());
+    print(net.connect("127.0.0.1", port).is_err(), net.connect("no.such.host.invalid", 80).is_err());
+}

@@ -37,7 +37,7 @@ pub func link(object: &String, runtime: &String, out: &String, triple: &String, 
     args.push(object.clone());
     args.push(runtime.clone());
     system = platform.system_dir();
-    for name in ["ucrtbase.dll", "kernel32.dll", "shell32.dll"] {
+    for name in ["ucrtbase.dll", "kernel32.dll", "shell32.dll", "ws2_32.dll"] {
         mut path = system.clone();
         path.push(name);
         if !platform.exists(&path) {

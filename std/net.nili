@@ -1,0 +1,153 @@
+// tcp: a server that listens for connections, and connections to one
+import std.c;
+
+func reason(what: str, code: int) -> String {
+    ikwid {
+        return f"{what}: {from_c(c.strerror(i32(code)))}";
+    }
+}
+
+func failed(what: str, host: str, port: int, code: int) -> String {
+    if code == 1 {
+        return f"{what} {host}:{port}: no address for this host";
+    }
+    return reason(f"{what} {host}:{port}", code);
+}
+
+func clean(host: str, port: int) -> Result[bool, String] {
+    if host == "" || host.contains("\0") {
+        return Err(String.from("a host needs a name"));
+    }
+    if port < 0 || port > 65535 {
+        return Err(f"no such port: {port}");
+    }
+    return Ok(true);
+}
+
+// takes the connections that come to one port. it stops when the value goes away
+pub struct Listener {
+    // which one it got, for a port of 0
+    port: int,
+    private handle: *u8,
+}
+
+// listens on host, "127.0.0.1" for this computer alone and "0.0.0.0" for everybody. port 0 takes one that is free
+pub func listen(host: str, port: int) -> Result[Listener, String] {
+    clean(host, port)?;
+    mut error = 0;
+    mut name = String.new();
+    ikwid {
+        handle = c.nili_net_listen(host, port, ptr_to(error));
+        if is_null(handle) {
+            return Err(failed("cannot listen on", host, port, error));
+        }
+        return Ok(Listener { port: c.nili_net_name(handle, 0, ptr_to(name)), handle: handle });
+    }
+}
+
+impl Listener {
+    // waits for the next connection
+    func accept(&self) -> Result[Conn, String] {
+        mut error = 0;
+        ikwid {
+            handle = c.nili_net_accept(self.handle, ptr_to(error));
+            if is_null(handle) {
+                return Err(reason("cannot accept", error));
+            }
+            return Ok(Conn { handle: handle });
+        }
+    }
+}
+
+impl Drop for Listener {
+    func drop(mut self) {
+        ikwid { c.nili_net_close(self.handle); }
+    }
+}
+
+// one connection, both ways. it is closed when the value goes away
+pub struct Conn {
+    private handle: *u8,
+}
+
+// shortcut: how long it tries is up to the os, about two minutes on linux when nobody answers
+pub func connect(host: str, port: int) -> Result[Conn, String] {
+    clean(host, port)?;
+    mut error = 0;
+    ikwid {
+        handle = c.nili_net_connect(host, port, ptr_to(error));
+        if is_null(handle) {
+            return Err(failed("cannot connect to", host, port, error));
+        }
+        return Ok(Conn { handle: handle });
+    }
+}
+
+impl Conn {
+    // what has come, at most max bytes. it waits for the first one, empty text is the end
+    func read(mut self, max: int) -> Result[String, String] {
+        return self.more(max, 0);
+    }
+
+    // the next line without its line end, None at the end. a line longer than max bytes is an error
+    func read_line(mut self, max: int = 65536) -> Result[Option[String], String] {
+        mut line = self.more(max, 1)?;
+        if line == "" {
+            return Ok(None);
+        }
+        if line.ends_with("\n") {
+            line = line.slice(0, len(line) - 1);
+            if line.ends_with("\r") {
+                line = line.slice(0, len(line) - 1);
+            }
+        } else if len(line) >= max {
+            return Err(f"a line is longer than {max} bytes");
+        }
+        return Ok(Some(line));
+    }
+
+    func more(mut self, max: int, lines: int) -> Result[String, String] {
+        mut out = String.new();
+        ikwid {
+            got = c.nili_file_read(self.handle, ptr_to(out), max, lines);
+            if got < 0 {
+                return Err(reason("cannot read from the connection", 0 - got));
+            }
+        }
+        return Ok(out);
+    }
+
+    // sends all of it
+    func write(mut self, text: str) -> Result[int, String] {
+        ikwid {
+            code = c.nili_net_write(self.handle, text.as_ptr(), len(text));
+            if code != 0 {
+                return Err(reason("cannot write to the connection", code));
+            }
+        }
+        return Ok(len(text));
+    }
+
+    // how many ms one read or write may wait before it is an error, 0 for as long as it takes
+    func timeout(mut self, ms: int) {
+        ikwid { c.nili_net_timeout(self.handle, max(ms, 0)); }
+    }
+
+    // who is at the other end, like 192.168.1.7:51234
+    func peer(&self) -> String {
+        mut name = String.new();
+        ikwid {
+            port = c.nili_net_name(self.handle, 1, ptr_to(name));
+            return if name.contains(":") { f"[{name}]:{port}" } else { f"{name}:{port}" };
+        }
+    }
+
+    func close(self) {
+    }
+}
+
+impl Drop for Conn {
+    func drop(mut self) {
+        ikwid { c.nili_net_close(self.handle); }
+    }
+}

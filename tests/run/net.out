@@ -1,0 +1,10 @@
+true Err("a host needs a name") true
+true
+Some("HI") Some("ÇAY")
+Some("THERE") Some("") None None
+true None
+true
+STILL true
+Ok(0) 1
+true true
+exit 0

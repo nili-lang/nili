@@ -721,6 +721,15 @@ own imports can use.
   - Windows does not rename or remove a file that is still open, `f.close()?` it first.
   - `create(path) -> Result[File, String]`, then `f.write(text)?`. `f.close()?` says whether all of it reached the
     file. A `File` closes itself when it goes away
+- `std.net`, connections over tcp. What can fail gives a `Result` with the reason:
+  - `listen(host, port) -> Result[Listener, String]`, with `"127.0.0.1"` for this computer alone and `"0.0.0.0"` for
+    everybody. Port 0 takes one that is free, `l.port` says which. `l.accept()?` waits for the next `Conn`
+  - `connect(host, port) -> Result[Conn, String]`
+  - `c.read(max)?` gives what has come and waits for the first of it, empty text is the end. `c.read_line()?` is an
+    `Option[String]`, and an error for a line over 65536 bytes or the `max` it is given
+  - `c.write(text)?` sends all of it, `c.timeout(ms)` makes a read or write that waits longer an error, `c.peer()` is
+    who is at the other end. Both close themselves when they go away
+  - For many at once give each one a thread: `thread.start(l.accept()?, serve)`
 - `std.time`:
   - `sleep(ms)` waits, `now() -> Time` is now as the clocks here show it, `now_ms()` milliseconds since 1970
   - a `Time` has `year`, `month`, `day`, `hour`, `minute`, `second`, `ms` and `offset`, the minutes it is ahead of utc.

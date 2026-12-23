@@ -123,3 +123,28 @@ ikwid func unlock_print() {
 DIRENT_NAME = 21;
 MUTEX_START: u64 = 0x32AAABA7;
 COND_START: u64 = 0x3CB0B1BB;
+
+// numbers the sockets of macos go by
+SOCKET_LEVEL: i32 = 0xFFFF;
+REUSE_ADDRESS: i32 = 4;
+RECEIVE_TIMEOUT: i32 = 0x1006;
+SEND_TIMEOUT: i32 = 0x1005;
+SEND_FLAGS: i32 = 0;
+CLOSE_ON_EXEC: uint = 0x20006601;
+TIMED_OUT = 60;
+WOULD_BLOCK = 35;
+
+// a write to a closed connection gives an error instead of a signal
+ikwid func quiet_socket(socket: int) {
+    one: i32 = 1;
+    setsockopt(i32(socket), SOCKET_LEVEL, 0x1022, ptr_from(uint(ptr_to(one))), 4);
+}
+
+// where an addrinfo keeps its address, and the flag that asks for a host in numbers
+ikwid func address_at() -> uint {
+    return 32;
+}
+
+ikwid func numeric_host() -> i32 {
+    return 2;
+}

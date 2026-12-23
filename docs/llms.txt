@@ -257,6 +257,9 @@ fetches its newest version, then `import name.module;` uses `module.nili` of it.
 - `std.fs`: `list(dir)`, `make_dir(path)`, `remove_dir(path)`, `rename(from, to)`, `append(path, text)`, each a `Result`,
   `exists(path)` and `is_dir(path)`. Big files: `for line in fs.open(path)? { }`, `f.read(max)?`, and
   `mut f = fs.create(path)?; f.write(text)?; f.close()?;`.
+- `std.net`, tcp: `l = net.listen("127.0.0.1", 8080)?`, `conn = l.accept()?`, `net.connect(host, port)?`,
+  `c.read_line()? -> Option[String]`, `c.read(max)?` (empty at the end), `c.write(text)?`, `c.timeout(ms)`, `c.peer()`.
+  Closed when they go away. One thread each: `thread.start(l.accept()?, func(c: net.Conn) { mut conn = c; ... })`.
 - `std.time`: `sleep(ms)`, `now() -> Time` (`year month day hour minute second ms offset`), `t.format("%Y-%m-%d %H:%M")`,
   `t.plus(2 * time.HOUR)`, `t.weekday()` (1 is monday), `t.since_1970()` in ms, `time.parse(text) -> Option[Time]`,
   `time.date(y, m, d)`, `time.utc(ms)`.
