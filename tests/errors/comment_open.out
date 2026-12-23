@@ -1,0 +1,4 @@
+tests/errors/comment_open.nili:2:16: error: this comment never ends, it needs a */
+ 2 | func main() {} /* /* */
+   |                ^
+exit 1

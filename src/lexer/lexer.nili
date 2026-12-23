@@ -84,6 +84,115 @@ func keyword(text: str) -> token.Kind {
     return token.Kind.Identifier;
 }
 
+// a text token the way "..." writes it: from says where each char is in the token itself
+pub struct Plain {
+    cs: Vec[char],
+    from: Vec[int],
+}
+
+impl Plain {
+    func add(mut self, c: char, at: int) {
+        self.cs.push(c);
+        self.from.push(at);
+    }
+
+    func text(&self) -> String {
+        mut out = String.new();
+        for c in self.cs {
+            out.push_char(c);
+        }
+        return out;
+    }
+}
+
+func is_blank(c: char) -> bool {
+    return c == ' ' || c == '\t' || c == '\r';
+}
+
+// r"..." has no escapes. """...""" may hold quotes, and when its first line is empty that line goes, the spaces that all
+// lines and the closing quotes start with go, and closing quotes on a line of their own take the line break before
+// them along. a quote in an f string stays as it is, the parser knows text from code there
+pub func plain(text: &String) -> Plain {
+    all = text.chars();
+    mut out = Plain { cs: Vec.new(), from: Vec.new() };
+    raw = all[0] == 'r';
+    is_format = all[0] == 'f';
+    mut i = 0;
+    if raw || is_format {
+        i = 1;
+    }
+    if is_format {
+        out.add('f', 0);
+    }
+    out.add('"', i);
+    block = i + 5 < len(all) && all[i + 1] == '"' && all[i + 2] == '"';
+    mut quotes = 1;
+    if block {
+        quotes = 3;
+    }
+    mut at = i + quotes;
+    mut end = len(all) - quotes;
+    mut cut = 0;
+    mut k = at;
+    while k < end && is_blank(all[k]) {
+        k += 1;
+    }
+    if block && k < end && all[k] == '\n' {
+        at = k + 1;
+        mut last = end;
+        while last > at && is_blank(all[last - 1]) {
+            last -= 1;
+        }
+        cut = len(all);
+        if last == at || all[last - 1] == '\n' {
+            cut = end - last;
+            end = max(at, last - 1);
+        }
+        mut start = at;
+        k = at;
+        while k <= end {
+            if k == end || all[k] == '\n' {
+                mut j = start;
+                while j < k && is_blank(all[j]) {
+                    j += 1;
+                }
+                // a line of spaces says nothing about how far the text is in
+                if j < k {
+                    cut = min(cut, j - start);
+                }
+                start = k + 1;
+            }
+            k += 1;
+        }
+    }
+
+    mut skip = cut;
+    while at < end {
+        c = all[at];
+        if skip > 0 && is_blank(c) {
+            skip -= 1;
+        } else if block && c == '\r' && all[at + 1] == '\n' {
+            skip = 0;
+        } else {
+            skip = 0;
+            if (raw && c == '\\') || (c == '"' && !is_format) {
+                out.add('\\', at);
+            }
+            out.add(c, at);
+            if c == '\\' && !raw {
+                at += 1;
+                out.add(all[at], at);
+            }
+            if c == '\n' {
+                skip = cut;
+            }
+        }
+        at += 1;
+    }
+    out.add('"', len(all) - 1);
+    return out;
+}
+
 impl Lexer {
     // '\0' past the end, like the nul at the end of a c string
     func peek_at(&self, ahead: int) -> char {
@@ -261,6 +370,65 @@ impl Lexer {
         return self.make(token.Kind.Char, start, line, column);
     }
 
+    func at_quotes(&self) -> bool {
+        return self.peek() == '"' && self.peek_at(1) == '"' && self.peek_at(2) == '"';
+    }
+
+    func skip(mut self, count: int) {
+        for i in 0..count {
+            self.advance();
+        }
+    }
+
+    // r"...", """...""" and r"""..."""
+    func long_string(mut self) -> token.Token {
+        start = self.pos;
+        line = self.line;
+        column = self.column;
+        raw = self.eat('r');
+        block = self.at_quotes();
+        mut quotes = 1;
+        if block {
+            quotes = 3;
+        }
+        self.skip(quotes);
+        while (block && !self.at_quotes()) || (!block && self.peek() != '"') {
+            if self.peek() == '\\' && !raw && self.peek_at(1) != '\0' {
+                self.advance();
+            }
+            if self.peek() == '\0' || (self.peek() == '\n' && !block) {
+                return self.make(token.Kind.Error, start, line, column);
+            }
+            self.advance();
+        }
+        good = raw || self.literal_chars(start + quotes, self.pos) >= 0;
+        self.skip(quotes);
+        if !good {
+            return self.make(token.Kind.Error, start, line, column);
+        }
+        return self.make(token.Kind.String, start, line, column);
+    }
+
+    // /* ... */ with comments inside it, false when it never ends
+    func block_comment(mut self) -> bool {
+        mut depth = 0;
+        while self.pos < len(self.cs) {
+            if self.peek() == '/' && self.peek_at(1) == '*' {
+                self.skip(2);
+                depth += 1;
+            } else if self.peek() == '*' && self.peek_at(1) == '/' {
+                self.skip(2);
+                depth -= 1;
+                if depth == 0 {
+                    return true;
+                }
+            } else {
+                self.advance();
+            }
+        }
+        return false;
+    }
+
     func string_literal(mut self) -> token.Token {
         start = self.pos;
         line = self.line;
@@ -292,11 +460,16 @@ impl Lexer {
         line = self.line;
         column = self.column;
         self.advance();
-        self.advance();
+        block = self.at_quotes();
+        mut quotes = 1;
+        if block {
+            quotes = 3;
+        }
+        self.skip(quotes);
         mut ok = true;
-        while ok && self.peek() != '"' {
+        while ok && (self.peek() != '"' || (block && !self.at_quotes())) {
             c = self.peek();
-            if c == '\0' || c == '\n' {
+            if c == '\0' || (c == '\n' && !block) {
                 return self.make(token.Kind.Error, start, line, column);
             }
             if c == '\\' {
@@ -329,7 +502,7 @@ impl Lexer {
         if !ok {
             return self.make(token.Kind.Error, start, line, column);
         }
-        self.advance();
+        self.skip(quotes);
         return self.make(token.Kind.FString, start, line, column);
     }
 
@@ -385,6 +558,13 @@ impl Lexer {
                 while self.peek() != '\n' && self.peek() != '\0' {
                     self.advance();
                 }
+            } else if c == '/' && self.peek_at(1) == '*' {
+                start = self.pos;
+                line = self.line;
+                column = self.column;
+                if !self.block_comment() {
+                    return self.make(token.Kind.Error, start, line, column);
+                }
             } else {
                 break;
             }
@@ -399,6 +579,9 @@ impl Lexer {
         }
         if c == 'f' && self.peek_at(1) == '"' {
             return self.format_string();
+        }
+        if (c == 'r' && self.peek_at(1) == '"') || self.at_quotes() {
+            return self.long_string();
         }
         if is_alpha(c) || c == '_' {
             while is_word_char(self.peek()) {

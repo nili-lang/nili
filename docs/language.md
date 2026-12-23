@@ -88,7 +88,8 @@ that budget. An expression tree may also have at most 256 nodes on any path, inc
 operator or postfix chains.
 Exceeding either limit is a source error. A run of comments does not count as nesting.
 
-- **Comments.** `//` starts a comment that runs to the end of the line.
+- **Comments.** `//` starts a comment that runs to the end of the line. `/* */` can start and end anywhere and can
+  have others inside it.
 - **Names.** Letters, digits and `_`, not starting with a digit.
 - **Keywords.** `func ikwid mut if else return true false while break continue for in struct impl enum match
   defer import pub extern int uint float str bool char`.
@@ -96,7 +97,17 @@ Exceeding either limit is a source error. A run of comments does not count as ne
 - **Floats.** `2.5`, `1e9`, `1.5e-3`.
 - **Chars.** `'a'`. Escapes are `\n \t \r \0 \' \" \\`, `\x1b` for an ASCII byte from `\x00` to `\x7f`, and
   `\u{1f600}`, which takes one to six hex digits.
-- **Strings.** `"text"`, with the same escapes.
+- **Strings.** `"text"`, with the same escapes. `r"C:\new"` has none, every `\` is a `\`.
+- **Text over several lines.** `"""` starts and ends text that can have quotes in it. When nothing follows the first
+  `"""` on its line, the text starts on the next one. The spaces that all lines and the closing `"""` begin with are
+  left out, and so is the line break before a closing `"""` on its own line. `r"""` and `f"""` work too:
+
+  ```
+  help = """
+      usage: tool [options]
+        --all   "everything"
+      """;
+  ```
 - **Format strings.** `f"{name} is {age} years old"` is a new `String`. Between braces goes any expression
   that is text, a number, a `bool` or a `char`, which goes in like `to_string` makes it. `{{` and `}}` are the
   braces themselves. After a `:` comes how the value looks, `[<>^][0][width][.precision][x X b o]`:

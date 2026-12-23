@@ -94,7 +94,7 @@ done
 cp tests/fmt/messy.nili "$tmp/messy.nili"
 "$nili" fmt --check "$tmp/messy.nili" 2>/dev/null && { echo "FAIL fmt --check passed a messy file"; failed=1; }
 "$nili" fmt "$tmp/messy.nili" && cmp -s "$tmp/messy.nili" tests/fmt/messy.want || { echo "FAIL fmt output"; diff tests/fmt/messy.want "$tmp/messy.nili"; failed=1; }
-for f in step patterns; do
+for f in step patterns comments_block; do
     cp tests/fmt/$f.nili "$tmp/$f.nili"
     "$nili" fmt "$tmp/$f.nili" && cmp -s "$tmp/$f.nili" tests/fmt/$f.want || { echo "FAIL fmt of $f"; failed=1; }
 done

@@ -1,6 +1,8 @@
 // the kinds of tokens, in the same order as include/nili/token.h
 pub enum Kind {
     Error,
+    // only nili fmt makes these
+    Comment,
     Eof,
     Identifier,
     Integer,
@@ -96,6 +98,7 @@ pub struct Token {
 pub func kind_name(kind: Kind) -> str {
     match kind {
         Kind.Error => { return "ERROR"; }
+        Kind.Comment => { return "COMMENT"; }
         Kind.Eof => { return "EOF"; }
         Kind.Identifier => { return "IDENTIFIER"; }
         Kind.Integer => { return "INTEGER"; }

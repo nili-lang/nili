@@ -1,0 +1,51 @@
+/* a comment
+   over /* some */ lines */
+HELP = """
+    usage: tool [options]
+
+      --all   "everything"
+      --tab\tescape
+    """;
+
+func show(s: str) {
+    print(f"[{s}] {len(s)}");
+}
+
+func boom(v: &Vec[int]) -> String {
+    return f"""
+        first
+        second {v[0]}
+        third {v[7]}
+        """;
+}
+
+func main() {
+    show(HELP);
+    show("""one "line" here""");
+    show(r"C:\new\table \d+");
+    show(r"""
+        raw "text" \n
+          {stays}
+        """);
+    show("""
+    no last line""");
+    show("""""");
+    show("");
+    name = "ada";
+    n = 3.14159;
+    show(f"""
+        <a href="{name}">
+          {{x}} {n:.2} {f"in {name}"} \u{263a} \"q\"
+        </a>
+        """);
+    show("""
+        ends with a break
+
+        """);
+    show("plain
+two lines");
+    x = 1 /* one */ + 2; // and a line
+    y = [1, /* two */ 2 /* three */];
+    print(x, y /* last */);
+    boom(&Vec.from([1]));
+}

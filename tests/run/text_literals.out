@@ -1,0 +1,22 @@
+[usage: tool [options]
+
+  --all   "everything"
+  --tab	escape] 60
+[one "line" here] 15
+[C:\new\table \d+] 16
+[raw "text" \n
+  {stays}] 23
+[no last line] 12
+[] 0
+[] 0
+[<a href="ada">
+  {x} 3.14 in ada ☺ "q"
+</a>] 45
+[ends with a break
+] 18
+[plain
+two lines] 15
+3 [1, 2]
+exit 101
+stderr:
+panic at tests/run/text_literals.nili:18:17: index 7 out of bounds for length 1

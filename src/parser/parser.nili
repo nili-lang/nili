@@ -39,6 +39,15 @@ pub func new() -> Parser {
                     bad: -1, fails: Vec.new(), end: 0 };
 }
 
+// r"..." and """...""" become "...", so nothing after the parser has to know them
+func plain_text(t: token.Token) -> token.Token {
+    mut out = t;
+    if out.kind == token.Kind.String && (out.text.slice(0, 1) == "r" || (len(out.text) > 5 && out.text.slice(0, 3) == "\"\"\"")) {
+        out.text = lexer.plain(&out.text).text();
+    }
+    return out;
+}
+
 func is_type_token(kind: token.Kind) -> bool {
     return kind == token.Kind.TypeInt || kind == token.Kind.TypeUint || kind == token.Kind.TypeFloat ||
            kind == token.Kind.TypeStr || kind == token.Kind.TypeBool || kind == token.Kind.TypeChar ||
@@ -399,9 +408,9 @@ impl Parser {
     func format_string(mut self) -> Result[int, Fail] {
         at = self.pos;
         self.advance();
-        cs = self.tree.toks[at].text.chars();
-        line = self.tree.toks[at].line;
-        column = self.tree.toks[at].column;
+        plain = lexer.plain(&self.tree.toks[at].text);
+        cs = plain.cs;
+        from = plain.from;
         mut parts: Vec[int] = Vec.new();
         mut piece = String.new();
         mut piece_at = 2;
@@ -419,7 +428,7 @@ impl Parser {
                 if checked.kind != token.Kind.String {
                     return Err(Fail { at: at, message: "invalid escape in the text of an f string" });
                 }
-                t = self.extra_token(token.Kind.String, quoted, line, column + piece_at);
+                t = self.extra_token(token.Kind.String, quoted, self.line_in(at, from[piece_at]), self.column_in(at, from[piece_at]));
                 parts.push(self.add_expr(ast.Expr.Literal(t), t)?);
                 piece = String.new();
             }
@@ -504,7 +513,7 @@ impl Parser {
                 for k in i + 1..code_end {
                     code.push_char(cs[k]);
                 }
-                mut value = self.format_value(&code, at, line, column + i + 1)?;
+                mut value = self.format_value(&code, at, self.line_in(at, from[i + 1]), self.column_in(at, from[i + 1]))?;
                 if colon >= 0 {
                     mut spec_text = String.new();
                     for k in colon + 1..j {
@@ -513,7 +522,8 @@ impl Parser {
                     if !ast.parse_spec(&spec_text).ok {
                         return Err(Fail { at: at, message: "a format after : is [<>^][0][width][.precision][x X b o], like {x:.2} or {n:>5}" });
                     }
-                    spec = self.extra_token(token.Kind.String, spec_text, line, column + colon + 1);
+                    spec = self.extra_token(token.Kind.String, spec_text, self.line_in(at, from[colon + 1]),
+                                            self.column_in(at, from[colon + 1]));
                     value = self.add_expr(ast.Expr.Spec(value, spec), spec)?;
                 }
                 parts.push(value);
@@ -523,6 +533,10 @@ impl Parser {
                 if len(piece) == 0 {
                     piece_at = i;
                 }
+                // f"""...""" can have quotes in its text
+                if c == '"' {
+                    piece.push_char('\\');
+                }
                 piece.push_char(c);
                 i += 1;
             }
@@ -531,12 +545,36 @@ impl Parser {
         return self.add_expr(ast.Expr.Format(self.list(parts), count), at);
     }
 
+    // where char i of a token is, one in quotes can go over many lines
+    func line_in(&self, tok: int, i: int) -> int {
+        cs = self.tree.toks[tok].text.chars();
+        mut line = self.tree.toks[tok].line;
+        for k in 0..i {
+            if cs[k] == '\n' {
+                line += 1;
+            }
+        }
+        return line;
+    }
+
+    func column_in(&self, tok: int, i: int) -> int {
+        cs = self.tree.toks[tok].text.chars();
+        mut column = self.tree.toks[tok].column;
+        for k in 0..i {
+            column += 1;
+            if cs[k] == '\n' {
+                column = 1;
+            }
+        }
+        return column;
+    }
+
     // the expression between one pair of braces, its tokens put after everything else and read on their own
     func format_value(mut self, code: &String, at: int, line: int, column: int) -> Result[int, Fail] {
         first = len(self.tree.toks);
         mut lex = lexer.new(code);
         while true {
-            mut t = lex.next();
+            mut t = plain_text(lex.next());
             t.line = line;
             t.column = t.column + column - 1;
             done = t.kind == token.Kind.Eof || t.kind == token.Kind.Error;
@@ -1864,7 +1902,7 @@ impl Parser {
         mut lex = lexer.new(self.tree.files[self.file].source);
         mut done = false;
         while !done {
-            t = lex.next();
+            t = plain_text(lex.next());
             done = t.kind == token.Kind.Eof || t.kind == token.Kind.Error;
             self.tree.toks.push(t);
         }
@@ -1876,6 +1914,12 @@ impl Parser {
         first = self.tree.toks[t].text.slice(0, 1);
         if (first == "\"" || first == "'") && self.tree.toks[t].text.contains("\\x") {
             return "invalid escape, \\x goes from \\x00 to \\x7f, a higher char is written \\u{...}";
+        }
+        if self.tree.toks[t].text.starts_with("/*") {
+            return "this comment never ends, it needs a */";
+        }
+        if self.tree.toks[t].text.starts_with("\"\"\"") {
+            return "this text never ends or has an invalid escape, r\"\"\" is for text without escapes";
         }
         return "invalid token";
     }

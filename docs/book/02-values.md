@@ -120,6 +120,25 @@ Text in double quotes is a `str`. It can't change, and is good for names and mes
 shows `String`, which is text that can grow. Both understand the same escapes: `\n`, `\t`, `\"`, `\\` and
 `\u{1f600}`.
 
+Text with many quotes or lines goes between `"""`. The spaces the lines share are not part of it. `r"..."` takes every
+`\` as it is:
+
+```nili
+func main() {
+    print("""
+        "Nili" means:
+          a seal
+        """);
+    print(r"C:\new\nili");
+}
+```
+
+```output
+"Nili" means:
+  a seal
+C:\new\nili
+```
+
 ## Globals
 
 A variable written outside any function is a global. Globals get their values before `main` starts:

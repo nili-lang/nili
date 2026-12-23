@@ -1,0 +1,15 @@
+/* top */
+func main() {
+/* before
+   x */
+      x = 3;   /* after */
+  print( /*a*/x,/*b*/ x );
+        /* alone /* nested */ */
+     if x > 2 { /* in */ print(1); } // tail
+  y = /* long */
+      x + 1;
+  z = """
+   text
+  """;
+ let ( a,b )=( 1,2 );
+}
