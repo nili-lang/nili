@@ -1,0 +1,205 @@
+// files and directories beyond read_file and write_file
+import std.c;
+
+func reason(what: str, path: str, code: int) -> String {
+    ikwid {
+        return f"cannot {what} {path}: {from_c(c.strerror(i32(code)))}";
+    }
+}
+
+// a path goes to the os as text that ends at the first nul
+func clean(path: str) -> Result[bool, String] {
+    if path.contains("\0") {
+        return Err(String.from("a path cannot contain NUL"));
+    }
+    return Ok(true);
+}
+
+pub func exists(path: str) -> bool {
+    ikwid {
+        return !path.contains("\0") && c.nili_path_kind(path) != 0;
+    }
+}
+
+pub func is_dir(path: str) -> bool {
+    ikwid {
+        return !path.contains("\0") && c.nili_path_kind(path) == 2;
+    }
+}
+
+// the names in a directory, sorted, without . and ..
+pub func list(path: str) -> Result[Vec[String], String] {
+    clean(path)?;
+    mut names = String.new();
+    ikwid {
+        code = int(c.nili_list_dir(path, ptr_to(names)));
+        if code != 0 {
+            return Err(reason("list", path, code));
+        }
+    }
+    mut out: Vec[String] = Vec.new();
+    for name in names.split("\0") {
+        if name != "" && name != "." && name != ".." {
+            out.push(name.clone());
+        }
+    }
+    out.sort();
+    return Ok(out);
+}
+
+// makes a directory and the ones above it that are missing. one that is there already is fine
+pub func make_dir(path: str) -> Result[bool, String] {
+    clean(path)?;
+    if is_dir(path) {
+        return Ok(false);
+    }
+    bytes = path.bytes();
+    for i in 1..len(bytes) {
+        if (bytes[i] == u8('/') || bytes[i] == u8('\\')) && !exists(path.slice(0, i)) {
+            ikwid {
+                c.nili_make_dir(path.slice(0, i));
+            }
+        }
+    }
+    ikwid {
+        code = int(c.nili_make_dir(path));
+        if code != 0 && !is_dir(path) {
+            return Err(reason("make", path, code));
+        }
+    }
+    return Ok(true);
+}
+
+// removes a directory with nothing in it
+pub func remove_dir(path: str) -> Result[bool, String] {
+    clean(path)?;
+    ikwid {
+        code = int(c.nili_remove_dir(path));
+        if code != 0 {
+            return Err(reason("remove", path, code));
+        }
+    }
+    return Ok(true);
+}
+
+// gives a file or directory another path, a file that is there already is replaced
+pub func rename(from: str, to: str) -> Result[bool, String] {
+    clean(from)?;
+    clean(to)?;
+    ikwid {
+        code = int(c.nili_rename(from, to));
+        if code != 0 {
+            return Err(reason("rename", from, code));
+        }
+    }
+    return Ok(true);
+}
+
+// text at the end of a file, which is made when it is not there
+pub func append(path: str, text: str) -> Result[int, String] {
+    mut f = open_as(path, 2)?;
+    f.write(text)?;
+    f.close()?;
+    return Ok(len(text));
+}
+
+// a file that is read or written part by part. it is closed when the value goes away
+pub struct File {
+    path: String,
+    private handle: *u8,
+}
+
+func open_as(path: str, mode: int) -> Result[File, String] {
+    clean(path)?;
+    mut error = 0;
+    ikwid {
+        handle = c.nili_file_open(path, mode, ptr_to(error));
+        if is_null(handle) {
+            return Err(reason("open", path, error));
+        }
+        return Ok(File { path: String.from(path), handle: handle });
+    }
+}
+
+// a file to read from
+pub func open(path: str) -> Result[File, String] {
+    return open_as(path, 0);
+}
+
+// a new file to write to, what was in one that is there already is gone
+pub func create(path: str) -> Result[File, String] {
+    return open_as(path, 1);
+}
+
+impl File {
+    // the next max bytes, fewer near the end and empty text at the end
+    func read(mut self, max: int) -> Result[String, String] {
+        return self.more(max, 0);
+    }
+
+    // the next line without its line end, None after the last one
+    func read_line(mut self) -> Result[Option[String], String] {
+        mut line = self.more(9223372036854775807, 1)?;
+        if line == "" {
+            return Ok(None);
+        }
+        if line.ends_with("\n") {
+            line = line.slice(0, len(line) - 1);
+            if line.ends_with("\r") {
+                line = line.slice(0, len(line) - 1);
+            }
+        }
+        return Ok(Some(line));
+    }
+
+    func more(mut self, max: int, lines: int) -> Result[String, String] {
+        mut out = String.new();
+        ikwid {
+            got = c.nili_file_read(self.handle, ptr_to(out), max, lines);
+            if got < 0 {
+                return Err(reason("read", self.path, 0 - got));
+            }
+        }
+        return Ok(out);
+    }
+
+    func write(mut self, text: str) -> Result[int, String] {
+        ikwid {
+            code = c.nili_file_write(self.handle, text.as_ptr(), len(text));
+            if code != 0 {
+                return Err(reason("write", self.path, code));
+            }
+        }
+        return Ok(len(text));
+    }
+
+    // closes it now and says whether everything written reached the file
+    func close(self) -> Result[bool, String] {
+        mut f = self;
+        ikwid {
+            code = c.nili_file_close(f.handle);
+            f.handle = ptr_from(0);
+            if code != 0 {
+                return Err(reason("write", f.path, code));
+            }
+        }
+        return Ok(true);
+    }
+}
+
+impl Drop for File {
+    func drop(mut self) {
+        ikwid {
+            if !is_null(self.handle) {
+                c.nili_file_close(self.handle);
+            }
+        }
+    }
+}
+
+// for line in file { }, an error while reading ends it like the end of the file
+impl Iter for File {
+    func next(mut self) -> Option[String] {
+        return self.read_line().unwrap_or(None);
+    }
+}

@@ -254,6 +254,9 @@ fetches its newest version, then `import name.module;` uses `module.nili` of it.
   exit code), `is_windows()`, and `run(program, &args, input) -> Result[Output, String]` with `Output { code,
   out, err }`. `run` passes each argument as it is, without a shell reading it. Also `env_or(name, fallback)`,
   `temp_dir()`, `remove_file(path) -> Result[bool, String]`, `path_join(a, b)`, `path_dir`, `path_base`, `path_ext`.
+- `std.fs`: `list(dir)`, `make_dir(path)`, `remove_dir(path)`, `rename(from, to)`, `append(path, text)`, each a `Result`,
+  `exists(path)` and `is_dir(path)`. Big files: `for line in fs.open(path)? { }`, `f.read(max)?`, and
+  `mut f = fs.create(path)?; f.write(text)?; f.close()?;`.
 - `std.json`: `parse(text) -> Result[Json, String]`, `write(&v) -> String` (compact, keys sorted),
   `quote(text)`, and reading by path: `text_at(&v, "choices.0.message")`, `number_at`, `int_at`, `bool_at`,
   `count_at`, `keys_at`, `has`, `write_at`. `Json` is `Null | Bool(bool) | Number(float) | Text(String) |

@@ -662,3 +662,170 @@ extern func nili_shell(command: *u8) -> i32 {
         return status;
     }
 }
+
+// ---- for std.fs. what is read goes through the tape, a write happens again in a replay like write_file
+
+extern func nili_path_kind(path: *u8) -> int {
+    ikwid {
+        if replaying {
+            return tape_int(75);
+        }
+        kind = path_kind(path);
+        if recording {
+            tape_add_int(75, kind);
+        }
+        return kind;
+    }
+}
+
+extern func nili_make_dir(path: *u8) -> i32 {
+    ikwid { return make_directory(path); }
+}
+
+extern func nili_remove_dir(path: *u8) -> i32 {
+    ikwid { return remove_directory(path); }
+}
+
+extern func nili_rename(from: *u8, to: *u8) -> i32 {
+    ikwid { return rename_path(from, to); }
+}
+
+// an int and some text from outside as one input, the int first
+ikwid func tape_result(kind: u8, status: int, out: *Text, from: int) {
+    tape_add_int(kind, status);
+    tape_add(kind, out.ptr.read().offset(from), out.len.read() - from);
+}
+
+ikwid func replay_result(kind: u8, out: *Text) -> int {
+    status = tape_int(kind);
+    input = tape_next(kind, kind);
+    nili_string_push("replay\0".as_ptr(), 0, 0, out, input.bytes, input.count);
+    return status;
+}
+
+// out gets each name and a nul after it
+extern func nili_list_dir(path: *u8, out: *Text) -> i32 {
+    ikwid {
+        if replaying {
+            return i32(replay_result(68, out));
+        }
+        status = list_directory(path, out);
+        if recording {
+            tape_result(68, int(status), out, 0);
+        }
+        return status;
+    }
+}
+
+// an open file: the FILE, where the next byte is in the buffer, where the buffer ends, the buffer
+FILE_ROOM = 65536;
+struct OpenFile { file: *u8, at: int, end: int }
+
+// mode is 0 to read, 1 to write a new one, 2 to write at the end. null when it can't, with the reason in error
+extern func nili_file_open(path: *u8, mode: int, error: *int) -> *u8 {
+    ikwid {
+        at = "std.fs\0".as_ptr();
+        mut file: *u8 = ptr_from(0);
+        mut reason = 0;
+        if replaying && mode == 0 {
+            reason = tape_int(79);
+        } else {
+            mut how = "rb\0";
+            if mode == 1 { how = "wb\0"; }
+            if mode == 2 { how = "ab\0"; }
+            file = open_file(path, how.as_ptr());
+            if is_null(file) {
+                reason = int(last_error());
+            }
+            if recording && mode == 0 {
+                tape_add_int(79, reason);
+            }
+        }
+        if reason != 0 {
+            error.write(reason);
+            return ptr_from(0);
+        }
+        opened: *OpenFile = ptr_from(uint(malloc(uint(24 + if mode == 0 { FILE_ROOM } else { 0 }))));
+        if is_null(opened) {
+            out_of_memory(at, 0, 0);
+        }
+        opened.write(OpenFile { file: file, at: 0, end: 0 });
+        return ptr_from(uint(opened));
+    }
+}
+
+// up to max more bytes at the end of out, only up to a line end when lines is 1. how many, 0 at the end of the
+// file, or the error below zero
+extern func nili_file_read(handle: *u8, out: *Text, max: int, lines: int) -> int {
+    ikwid {
+        if replaying {
+            return replay_result(70, out);
+        }
+        f: *OpenFile = ptr_from(uint(handle));
+        room = handle.offset(24);
+        first = out.len.read();
+        mut status = 0;
+        mut left = max;
+        while left > 0 {
+            if f.at.read() == f.end.read() {
+                got = int(fread(room, 1, uint(FILE_ROOM), f.file.read()));
+                f.at.write(0);
+                f.end.write(got);
+                if got == 0 {
+                    if ferror(f.file.read()) != 0 {
+                        status = 0 - int(last_error());
+                    }
+                    break;
+                }
+            }
+            start = f.at.read();
+            limit = start + min(f.end.read() - start, left);
+            mut end = start;
+            mut found = false;
+            if lines != 0 {
+                while end < limit && !found {
+                    found = byte_at(room, end) == 10;
+                    end += 1;
+                }
+            } else {
+                end = limit;
+            }
+            nili_string_push(handle, 0, 0, out, room.offset(start), end - start);
+            f.at.write(end);
+            left -= end - start;
+            if found {
+                break;
+            }
+        }
+        if status == 0 {
+            status = out.len.read() - first;
+        }
+        if recording {
+            tape_result(70, status, out, first);
+        }
+        return status;
+    }
+}
+
+extern func nili_file_write(handle: *u8, bytes: *u8, count: int) -> int {
+    ikwid {
+        f: *OpenFile = ptr_from(uint(handle));
+        if fwrite(bytes, 1, uint(count), f.file.read()) != uint(count) {
+            return max(1, int(last_error()));
+        }
+        return 0;
+    }
+}
+
+// what was written may only fail to reach the disk here
+extern func nili_file_close(handle: *u8) -> int {
+    ikwid {
+        f: *OpenFile = ptr_from(uint(handle));
+        mut status = 0;
+        if !is_null(f.file.read()) && fclose(f.file.read()) != 0 {
+            status = max(1, int(last_error()));
+        }
+        free(handle);
+        return status;
+    }
+}

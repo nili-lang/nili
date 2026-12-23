@@ -1645,7 +1645,7 @@ func std_docs(name: &String) -> Report {
         wanted = String.new();
     }
     mut list = String.from("the std modules, nili docs <name> shows what one has:\n");
-    for m in ["c", "http", "json", "math", "os", "random", "set", "text", "thread", "vec"] {
+    for m in ["c", "fs", "http", "json", "math", "os", "random", "set", "text", "thread", "vec"] {
         source = runtime_text.std_source(m);
         if wanted == m {
             mut text = String.from("import std.");

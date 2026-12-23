@@ -1,0 +1,46 @@
+// std.fs
+import std.fs;
+import std.os;
+
+func work(dir: str) -> Result[int, String] {
+    print(fs.make_dir(f"{dir}/a/b")?, fs.make_dir(f"{dir}/a/b")?, fs.is_dir(f"{dir}/a"), fs.exists(f"{dir}/nope"));
+    name = f"{dir}/a/log.txt";
+    print(fs.append(name, "one\n")?, fs.append(name, "two\r\n")?, fs.append(name, "")?, fs.append(name, "\nlast")?);
+    print(read_file(name)? == "one\ntwo\r\n\nlast", fs.is_dir(name), fs.exists(name));
+    for line in fs.open(name)? { print(f"[{line}]"); }
+    mut f = fs.open(name)?;
+    print(f.read(5)? == "one\nt", f.read_line()?, f.read(0)? == "", f.read(100)? == "\nlast", f.read(9)? == "", f.read_line()?);
+
+    big = f"{dir}/a/big.txt";
+    mut out = fs.create(big)?;
+    for i in 0..30000 { out.write(f"line {i}\n")?; }
+    out.close()?;
+    mut n = 0;
+    mut last = String.new();
+    for line in fs.open(big)? { n += 1; last = line; }
+    mut size = 0;
+    mut parts = fs.open(big)?;
+    while true {
+        part = parts.read(100000)?;
+        if part == "" { break; }
+        size += len(part);
+    }
+    print(n, last, size == len(read_file(big)?));
+
+    fs.rename(big, f"{dir}/a/şey.txt")?;
+    print(fs.list(f"{dir}/a")?, fs.list(f"{dir}/a/b")?);
+    print(fs.remove_dir(f"{dir}/a").is_err(), fs.list(f"{dir}/nope").is_err(), fs.open(f"{dir}/nope").is_err());
+    os.remove_file(f"{dir}/a/şey.txt")?;
+    os.remove_file(name)?;
+    fs.remove_dir(f"{dir}/a/b")?;
+    fs.remove_dir(f"{dir}/a")?;
+    fs.remove_dir(dir)?;
+    return Ok(1);
+}
+
+func main() {
+    ikwid {
+        dir = f"{os.temp_dir()}/nili_fs_{os.now_ms()}";
+        print(work(dir), fs.exists(dir));
+    }
+}

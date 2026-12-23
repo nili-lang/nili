@@ -252,3 +252,92 @@ ikwid func lock_print() {
 ikwid func unlock_print() {
     ReleaseMutex(print_lock);
 }
+
+extern func GetFileAttributesW(path: *u16) -> u32;
+extern func MoveFileExW(from: *u16, to: *u16, flags: u32) -> i32;
+extern func _wmkdir(path: *u16) -> i32;
+extern func _wrmdir(path: *u16) -> i32;
+extern func _wfindfirst64(pattern: *u16, out: *u64) -> int;
+extern func _wfindnext64(search: int, out: *u64) -> i32;
+extern func _findclose(search: int) -> i32;
+
+// 0 when nothing is there, 1 for a file, 2 for a directory
+ikwid func path_kind(path: *u8) -> int {
+    wide = wide_from_utf8(path);
+    if is_null(wide) {
+        return 0;
+    }
+    found = GetFileAttributesW(wide);
+    free(ptr_from(uint(wide)));
+    if found == 0xFFFFFFFF {
+        return 0;
+    }
+    return if found & 0x10 != 0 { 2 } else { 1 };
+}
+
+ikwid func make_directory(path: *u8) -> i32 {
+    wide = wide_from_utf8(path);
+    if is_null(wide) {
+        return 12;
+    }
+    status = _wmkdir(wide);
+    free(ptr_from(uint(wide)));
+    return if status == 0 { 0 } else { last_error() };
+}
+
+ikwid func remove_directory(path: *u8) -> i32 {
+    wide = wide_from_utf8(path);
+    if is_null(wide) {
+        return 12;
+    }
+    status = _wrmdir(wide);
+    free(ptr_from(uint(wide)));
+    return if status == 0 { 0 } else { last_error() };
+}
+
+// shortcut: windows keeps its own reason, here it is no such file or permission denied
+ikwid func rename_path(from: *u8, to: *u8) -> i32 {
+    if path_kind(from) == 0 {
+        return 2;
+    }
+    wide_from = wide_from_utf8(from);
+    wide_to = wide_from_utf8(to);
+    mut done: i32 = 0;
+    if !is_null(wide_from) && !is_null(wide_to) {
+        // MOVEFILE_REPLACE_EXISTING and MOVEFILE_COPY_ALLOWED
+        done = MoveFileExW(wide_from, wide_to, 3);
+    }
+    free(ptr_from(uint(wide_from)));
+    free(ptr_from(uint(wide_to)));
+    return if done != 0 { 0 } else { 13 };
+}
+
+// each name in path and a nul after it, or what went wrong
+ikwid func list_directory(path: *u8, out: *Text) -> i32 {
+    mut pattern = Text { ptr: ptr_from(0), len: 0, cap: 0 };
+    nili_string_push(path, 0, 0, ptr_to(pattern), path, c_length(path));
+    nili_string_push(path, 0, 0, ptr_to(pattern), "/*\0".as_ptr(), 3);
+    wide = wide_from_utf8(pattern.ptr);
+    free(pattern.ptr);
+    if is_null(wide) {
+        return 12;
+    }
+    // _wfinddata64_t is 560 bytes with the name at 40
+    mut data: [u64; 70] = [0; 70];
+    search = _wfindfirst64(wide, ptr_to(data[0]));
+    free(ptr_from(uint(wide)));
+    if search == -1 {
+        return last_error();
+    }
+    mut more: i32 = 0;
+    while more == 0 {
+        name = utf8_from_wide(ptr_from(uint(ptr_to(data[5]))));
+        if !is_null(name) {
+            nili_string_push(path, 0, 0, out, name, c_length(name) + 1);
+            free(name);
+        }
+        more = _wfindnext64(search, ptr_to(data[0]));
+    }
+    _findclose(search);
+    return 0;
+}

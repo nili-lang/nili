@@ -1,0 +1,13 @@
+true false true false
+4 5 0 5
+true false true
+[one]
+[two]
+[]
+[last]
+true Some("wo") true true true None
+30000 line 29999 true
+["b", "log.txt", "şey.txt"] []
+true true true
+Ok(1) false
+exit 0

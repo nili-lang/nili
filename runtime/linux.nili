@@ -119,3 +119,5 @@ ikwid func lock_print() {
 ikwid func unlock_print() {
     pthread_mutex_unlock(ptr_from(uint(ptr_to(print_mutex[0]))));
 }
+
+DIRENT_NAME = 19;

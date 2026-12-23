@@ -72,3 +72,51 @@ ikwid func run_child(executable: *u8, argv: *uint, input: *u8, output: *u8, erro
     }
     return status;
 }
+
+extern func access(path: *u8, mode: i32) -> i32;
+extern func mkdir(path: *u8, mode: u32) -> i32;
+extern func rmdir(path: *u8) -> i32;
+extern func rename(from: *u8, to: *u8) -> i32;
+extern func opendir(path: *u8) -> *u8;
+extern func readdir(dir: *u8) -> *u8;
+extern func closedir(dir: *u8) -> i32;
+
+// 0 when nothing is there, 1 for a file, 2 for a directory
+ikwid func path_kind(path: *u8) -> int {
+    dir = opendir(path);
+    if !is_null(dir) {
+        closedir(dir);
+        return 2;
+    }
+    return int(access(path, 0) == 0);
+}
+
+ikwid func make_directory(path: *u8) -> i32 {
+    return if mkdir(path, 0o777) == 0 { 0 } else { last_error() };
+}
+
+ikwid func remove_directory(path: *u8) -> i32 {
+    return if rmdir(path) == 0 { 0 } else { last_error() };
+}
+
+ikwid func rename_path(from: *u8, to: *u8) -> i32 {
+    return if rename(from, to) == 0 { 0 } else { last_error() };
+}
+
+// each name in path and a nul after it, or what went wrong. the name in a dirent starts at DIRENT_NAME
+ikwid func list_directory(path: *u8, out: *Text) -> i32 {
+    dir = opendir(path);
+    if is_null(dir) {
+        return last_error();
+    }
+    while true {
+        entry = readdir(dir);
+        if is_null(entry) {
+            break;
+        }
+        name = entry.offset(DIRENT_NAME);
+        nili_string_push(path, 0, 0, out, name, c_length(name) + 1);
+    }
+    closedir(dir);
+    return 0;
+}

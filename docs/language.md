@@ -711,6 +711,14 @@ own imports can use.
     `code` that is not 0, and `err` says why
   - `is_windows()`
   - `now_ms() -> int`, milliseconds since 1970
+- `std.fs`, files and directories beyond `read_file` and `write_file`. What can fail gives a `Result` with the reason:
+  - `exists(path)`, `is_dir(path)`, `list(path) -> Result[Vec[String], String]`, the sorted names in it
+  - `make_dir(path)` with the ones above it, `remove_dir(path)` when it is empty, `rename(from, to)`
+  - `append(path, text)` writes at the end of a file, a new one when it is not there
+  - `open(path) -> Result[File, String]` for a file too big to read at once: `for line in fs.open(path)? { }`, or
+    `f.read_line()? -> Option[String]` and `f.read(max)?`, which gives empty text at the end
+  - `create(path) -> Result[File, String]`, then `f.write(text)?`. `f.close()?` says whether all of it reached the
+    file. A `File` closes itself when it goes away
 - `std.json`:
   - `parse(text) -> Result[Json, String]`, the error with a line and column
   - `write(&v) -> String`, compact with the keys of each object sorted, and `quote(text)`, a json string
