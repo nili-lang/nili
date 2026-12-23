@@ -265,7 +265,7 @@ fetches its newest version, then `import name.module;` uses `module.nili` of it.
   `time.date(y, m, d)`, `time.utc(ms)`.
 - `std.json`: `parse(text) -> Result[Json, String]`, `write(&v) -> String` (compact, keys sorted),
   `quote(text)`, and reading by path: `text_at(&v, "choices.0.message")`, `number_at`, `int_at`, `bool_at`,
-  `count_at`, `keys_at`, `has`, `write_at`. `Json` is `Null | Bool(bool) | Number(float) | Text(String) |
+  `count_at`, `keys_at`, `has`, `write_at`. `Json` is `Null | Bool(bool) | Whole(int) | Number(float) | Text(String) |
   List(Vec[Json]) | Object(Map[String, Json])`, so build one with `json.Json.Object(map)`.
 - `std.thread`: `map(n, func(i: int) -> T { ... }) -> Vec[T]` works out f(0) up to f(n - 1) on all cores, in
   order, `each(n, f)`, `both(a, b)`, `cores()`. The functions may read what is around them but not change it

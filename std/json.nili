@@ -4,11 +4,13 @@
 pub enum Json {
     Null,
     Bool(bool),
-    // shortcut: every number is a float, so integers past 2^53 lose digits. keep the text if one ever needs them
+    // a number with a point or an e, or one too big for an int
     Number(float),
     Text(String),
     List(Vec[Json]),
     Object(Map[String, Json]),
+    // a whole number, with all its digits
+    Whole(int),
 }
 
 // nesting deeper than this is refused, so text from outside can't use up the stack
@@ -184,6 +186,7 @@ func digits(r: &mut Reader) -> int {
 // only what json allows: no +, no leading zeros, no . without digits, no inf
 func number(r: &mut Reader) -> Result[Json, String] {
     start = r.pos;
+    mut whole = true;
     if r.peek() == '-' {
         r.pos += 1;
     }
@@ -193,12 +196,14 @@ func number(r: &mut Reader) -> Result[Json, String] {
         return Err(r.fail("a number without digits"));
     }
     if r.peek() == '.' {
+        whole = false;
         r.pos += 1;
         if digits(r) == 0 {
             return Err(r.fail("a number without digits after ."));
         }
     }
     if r.peek() == 'e' || r.peek() == 'E' {
+        whole = false;
         r.pos += 1;
         if r.peek() == '+' || r.peek() == '-' {
             r.pos += 1;
@@ -210,6 +215,12 @@ func number(r: &mut Reader) -> Result[Json, String] {
     mut s = String.new();
     for i in start..r.pos {
         s.push_char(r.cs[i]);
+    }
+    // an int has no -0
+    if whole && s != "-0" {
+        if let Some(n) = parse_int(s) {
+            return Ok(Json.Whole(n));
+        }
     }
     match parse_float(s) {
         Some(n) => {
@@ -418,6 +429,9 @@ func write_to(v: &Json, out: &mut String) {
         Json.Number(n) => {
             write_number(n, out);
         }
+        Json.Whole(n) => {
+            out.push(to_string(n));
+        }
         Json.Text(s) => {
             push_quoted(s, out);
         }
@@ -455,6 +469,8 @@ struct Found {
     kind: int,
     flag: bool,
     number: float,
+    // set for a whole number, number is the nearest float then
+    whole: Option[int],
     text: String,
     count: int,
     keys: Vec[String],
@@ -478,6 +494,11 @@ func walk(v: &Json, parts: &Vec[String], at: int, raw: bool, found: &mut Found) 
             Json.Number(n) => {
                 found.kind = 3;
                 found.number = n;
+            }
+            Json.Whole(n) => {
+                found.kind = 3;
+                found.number = float(n);
+                found.whole = Some(n);
             }
             Json.Text(s) => {
                 found.kind = 4;
@@ -522,8 +543,8 @@ func find(v: &Json, path: str, raw: bool) -> Found {
     if path != "" {
         parts = path.split(".");
     }
-    mut found = Found { kind: 0, flag: false, number: 0.0, text: String.new(), count: 0, keys: Vec.new(),
-                        raw: String.new() };
+    mut found = Found { kind: 0, flag: false, number: 0.0, whole: None, text: String.new(), count: 0,
+                        keys: Vec.new(), raw: String.new() };
     walk(v, &parts, 0, raw, &mut found);
     return found;
 }
@@ -553,6 +574,9 @@ pub func number_at(v: &Json, path: str) -> Option[float] {
 // a number with nothing after the point
 pub func int_at(v: &Json, path: str) -> Option[int] {
     f = find(v, path, false);
+    if f.whole.is_some() {
+        return f.whole;
+    }
     if f.kind == 3 && f.number == float(int(f.number)) {
         return Some(int(f.number));
     }

@@ -741,8 +741,9 @@ own imports can use.
 - `std.json`:
   - `parse(text) -> Result[Json, String]`, the error with a line and column
   - `write(&v) -> String`, compact with the keys of each object sorted, and `quote(text)`, a json string
-  - `Json` is `Null`, `Bool(bool)`, `Number(float)`, `Text(String)`, `List(Vec[Json])` or
-    `Object(Map[String, Json])`. Every number is a `float`, so integers past 2^53 lose digits
+  - `Json` is `Null`, `Bool(bool)`, `Whole(int)`, `Number(float)`, `Text(String)`, `List(Vec[Json])` or
+    `Object(Map[String, Json])`. A number without a point or an `e` that fits an `int` is `Whole`,
+    with all its digits. `number_at` and `int_at` take either
   - reading by a path of keys and positions between dots, like `"choices.0.message"`: `text_at`, `number_at`,
     `int_at` and `bool_at` give an `Option`, `count_at` how many items or fields, `keys_at` the sorted keys,
     `has` whether the path leads anywhere, and `write_at` the value there as json

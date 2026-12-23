@@ -1,0 +1,15 @@
+// whole numbers in std.json keep all their digits
+import std.json;
+
+func main() {
+    text = "{\"id\":9223372036854775807,\"low\":-9223372036854775808,\"big\":9223372036854775808,\"n\":[0,-0,1.0,1e3,2.5,-7]}";
+    v = json.parse(text).unwrap();
+    print(json.write(&v));
+    print(json.int_at(&v, "id"), json.int_at(&v, "low"), json.int_at(&v, "n.2"), json.int_at(&v, "n.3"), json.int_at(&v, "n.4"));
+    print(json.number_at(&v, "n.5"), json.number_at(&v, "n.4"), json.int_at(&v, "nope"));
+    match json.parse("12").unwrap() {
+        json.Json.Whole(n) => { print("whole", n); }
+        _ => { print("other"); }
+    }
+    print(json.write(&json.Json.List(Vec.from([json.Json.Whole(3), json.Json.Number(0.5)]))));
+}
