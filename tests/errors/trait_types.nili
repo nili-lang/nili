@@ -1,0 +1,4 @@
+trait Into[T] { func into(&self) -> T; }
+struct A {}
+impl Into for A { func into(&self) -> int { return 1; } }
+func main() {}

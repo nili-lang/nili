@@ -1,0 +1,5 @@
+tests/errors/bound_struct.nili:3:20: error: Point does not implement Ord, which T needs here
+ 3 | struct Holder { s: Sorted[Point] }
+   |                    ^
+   = help: add impl Ord for Point { ... }
+exit 1

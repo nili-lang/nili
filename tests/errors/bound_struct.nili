@@ -1,0 +1,4 @@
+struct Sorted[T: Ord] { items: Vec[T] }
+struct Point { x: int }
+struct Holder { s: Sorted[Point] }
+func main() {}

@@ -1,0 +1,10 @@
+pub trait Greeter {
+    func who(&self) -> String;
+    func greet(&self) -> String {
+        return polite(self.who());
+    }
+}
+
+func polite(name: String) -> String {
+    return f"good day, {name}";
+}

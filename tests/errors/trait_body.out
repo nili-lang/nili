@@ -1,0 +1,4 @@
+tests/errors/trait_body.nili:1:49: error: no method 'missing' in A
+ 1 | trait One { func go(&self) -> int { return self.missing(); } }
+   |                                                 ^
+exit 1

@@ -1,0 +1,102 @@
+// trait methods with a body, traits that ask for others, traits with types, bounds on structs and impls
+import lib.greeter;
+
+trait Named {
+    func name(&self) -> String;
+}
+
+trait Shape: Named + Show {
+    func area(&self) -> float;
+    func describe(&self) -> String {
+        return f"{self} is a {self.name()} of {self.area():.1}";
+    }
+    func bigger(&self, other: &Self) -> bool {
+        return self.area() > other.area();
+    }
+    func scale(mut self, by: float);
+    func twice(mut self) {
+        self.scale(2.0);
+    }
+    func unit() -> int {
+        return 7;
+    }
+}
+
+struct Rect { w: float, h: float }
+impl Named for Rect { func name(&self) -> String { return String.from("rect"); } }
+impl Show for Rect { func show(&self) -> String { return f"{self.w}x{self.h}"; } }
+impl Shape for Rect {
+    func area(&self) -> float { return self.w * self.h; }
+    func scale(mut self, by: float) { self.w *= by; }
+}
+
+struct Dot {}
+impl Named for Dot { func name(&self) -> String { return String.from("dot"); } }
+impl Show for Dot { func show(&self) -> String { return String.from("."); } }
+impl Shape for Dot {
+    func area(&self) -> float { return 0.0; }
+    func scale(mut self, by: float) {}
+    func describe(&self) -> String { return String.from("just a dot"); }
+}
+
+func tell[T: Shape](s: &T) -> String {
+    return s.describe();
+}
+
+trait Into[T] {
+    func into(&self) -> T;
+    func both(&self) -> (T, T) {
+        return (self.into(), self.into());
+    }
+}
+impl Into[String] for Rect { func into(&self) -> String { return f"rect {self}"; } }
+impl Into[int] for Dot { func into(&self) -> int { return 0; } }
+
+func convert[T: Into[U], U](x: &T) -> U {
+    return x.into();
+}
+func text_of[T: Into[String]](x: &T) -> int {
+    return len(x.into());
+}
+
+struct Sorted[T: Ord] { items: Vec[T] }
+impl Sorted[T: Ord] {
+    func new() -> Sorted[T] { return Sorted { items: Vec.new() }; }
+    func add(mut self, x: T) {
+        mut at = len(self.items);
+        while at > 0 && x < self.items[at - 1] {
+            at -= 1;
+        }
+        self.items.insert(at, x);
+    }
+}
+
+struct Pair[A, B] { a: A, b: B }
+impl Named for Pair[A: Named, B: Named] {
+    func name(&self) -> String { return f"{self.a.name()}+{self.b.name()}"; }
+}
+trait Loud: Named {
+    func shout(&self) -> String { return f"{self.name()}!"; }
+}
+impl Loud for Pair[A, B] {}
+impl Loud for Dot {}
+
+struct Bob {}
+impl Greeter for Bob { func who(&self) -> String { return String.from("bob"); } }
+
+func main() {
+    mut r = Rect { w: 2.0, h: 3.0 };
+    print(tell(&r), r.bigger(&Rect { w: 1.0, h: 1.0 }));
+    r.twice();
+    print(r, r.describe());
+    print(tell(&Dot {}), Rect.unit());
+    print(convert(&r), convert(&Dot {}) + 1, text_of(&r), r.both());
+    mut s: Sorted[int] = Sorted.new();
+    for x in [3, 1, 2] {
+        s.add(x);
+    }
+    print(s.items);
+    p = Pair { a: Dot {}, b: Rect { w: 1.0, h: 1.0 } };
+    print(p.name(), p.shout(), Dot {}.shout());
+    print(Bob {}.greet());
+}

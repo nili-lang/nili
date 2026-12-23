@@ -150,6 +150,13 @@ pub struct Instance {
     module: int,
 }
 
+struct LateBound {
+    at: int,
+    module: int,
+    origin: int,
+    args: Vec[int],
+}
+
 // impl Name[T] { ... }, its methods are copied when a Name[...] calls one
 struct GenericImpl {
     impl_stmt: int,
@@ -418,6 +425,9 @@ pub struct Sema {
     lambda_stack: Vec[int],
     // the type symbol each impl Trait for Type is for, in the order of tree.trait_impls
     trait_owners: Vec[int],
+    // bounds of types that were written before the impls were known
+    late_bounds: Vec[LateBound],
+    traits_known: bool,
     // one representative declaration per C linker name, preferring the definition when present
     extern_procs: Map[String, int],
     lends: Vec[Lend],
@@ -505,6 +515,8 @@ pub func new(tree: ast.Tree) -> Sema {
         lambdas: Vec.new(),
         lambda_stack: Vec.new(),
         trait_owners: Vec.new(),
+        late_bounds: Vec.new(),
+        traits_known: false,
         extern_procs: Map.new(),
         lends: Vec.new(),
         type_count: 0,
@@ -675,6 +687,11 @@ impl Sema {
                     self.stmt_module[s] = self.tree.order[n];
                     match self.tree.stmts[s] {
                         ast.Stmt.Impl(name, tp, tp_count, start, count) => {
+                            for k in 0..count {
+                                self.stmt_module[self.tree.lists[start + k]] = self.tree.order[n];
+                            }
+                        }
+                        ast.Stmt.Trait(is_pub, name, tp, tp_count, start, count) => {
                             for k in 0..count {
                                 self.stmt_module[self.tree.lists[start + k]] = self.tree.order[n];
                             }
@@ -1323,7 +1340,11 @@ impl Sema {
             }
             resolved.push(r);
         }
-        return self.instance_type(origin, &resolved);
+        t = self.instance_type(origin, &resolved);
+        if t == FAIL || !self.check_bounds(name, origin, self.tp_start(origin), wanted, &resolved) {
+            return FAIL;
+        }
+        return t;
     }
 
     // Option, Result and Box are builtin, the rest come from the program
@@ -1994,7 +2015,11 @@ impl Sema {
         if !self.all_inferred(at, params, count, &args) {
             return FAIL;
         }
-        return self.instance_type(origin, &args);
+        t = self.instance_type(origin, &args);
+        if t == FAIL || !self.check_bounds(self.tree.expr_at[at], origin, params, count, &args) {
+            return FAIL;
+        }
+        return t;
     }
 
     // ---- copies of generic functions
@@ -4027,12 +4052,15 @@ impl Sema {
     func find_method_for(mut self, owner: int, name: int) -> int {
         method = self.find_method(owner, name);
         origin = self.origin_of(owner);
-        if method >= 0 || origin < 0 {
+        if method >= 0 {
             return method;
+        }
+        if origin < 0 {
+            return self.default_method(owner, name);
         }
         i = self.generic_impl_of(origin, name);
         if i < 0 {
-            return -1;
+            return self.default_method(owner, name);
         }
         decl = self.impl_method(i, name);
         if self.tree.funcs[self.func_of(decl)].type_param_count > 0 {
@@ -4051,6 +4079,9 @@ impl Sema {
                 params = tp;
             }
             _ => {}
+        }
+        if !self.check_bounds(name, self.impls[i].impl_stmt, params, len(args), &args) {
+            return -1;
         }
         instance = self.instance_func(self.impl_method(i, name), &args, owner, params);
         if instance < 0 {
@@ -4828,7 +4859,8 @@ impl Sema {
             }
         }
 
-        if !self.all_inferred(e, params, count, &found) || !self.check_bounds(e, params, count, &found) {
+        if !self.infer_from_bounds(e, origin, params, count, &mut found) || !self.all_inferred(e, params, count, &found) ||
+           !self.check_bounds(self.tree.expr_at[e], origin, params, count, &found) {
             return false;
         }
         instance = self.instance_func(origin, &found, owner, params);
@@ -9286,7 +9318,7 @@ impl Sema {
             ast.Stmt.Alias(is_pub, name, type_at) => {
                 return true;
             }
-            ast.Stmt.Trait(is_pub, name, start, count) => {
+            ast.Stmt.Trait(is_pub, name, tp, tp_count, start, count) => {
                 if scope != self.module_scope(self.module) {
                     return self.fail_stmt(s, String.from("a trait is declared at the top of a file"));
                 }
@@ -10219,7 +10251,7 @@ impl Sema {
         for i in 0..len(self.prog) {
             s = self.prog[i];
             match self.tree.stmts[s] {
-                ast.Stmt.Trait(is_pub, n, start, count) => {
+                ast.Stmt.Trait(is_pub, n, tp, tp_count, start, count) => {
                     if self.same(n, name) {
                         return s;
                     }
@@ -10230,25 +10262,71 @@ impl Sema {
         return -1;
     }
 
-    // an impl Trait for t, or the generic type t is a copy of
-    func has_impl(&self, t: int, word: str) -> bool {
+    // which impl Trait for t there is, or for the generic type t is a copy of, -1 for none
+    func impl_of(mut self, t: int, word: str) -> int {
         for k in 0..len(self.trait_owners) {
             owner = self.trait_owners[k];
             if self.tree.toks[self.tree.trait_impls[2 * k + 1]].text != word {
                 continue;
             }
-            if self.symbols[owner].generic >= 0 {
-                if self.origin_of(t) == self.symbols[owner].generic {
-                    return true;
+            generic = self.symbols[owner].generic;
+            if generic < 0 && self.symbols[owner].ty == t {
+                return k;
+            }
+            if generic >= 0 && self.origin_of(t) == generic {
+                // impl Show for Pair[A: Show, B] is not there for every Pair
+                s = self.tree.trait_impls[2 * k];
+                args = self.types.infos[self.at(t)].args.clone();
+                if self.missing_bound(s, self.impl_params(s), len(args), &args) < 0 {
+                    return k;
                 }
-            } else if self.symbols[owner].ty == t {
-                return true;
             }
         }
-        return false;
+        return -1;
     }
 
-    func implements(&self, t: int, word: str) -> bool {
+    func has_impl(mut self, t: int, word: str) -> bool {
+        return self.impl_of(t, word) >= 0;
+    }
+
+    func impl_params(&self, s: int) -> int {
+        match self.tree.stmts[s] {
+            ast.Stmt.Impl(name, tp, tp_count, start, count) => {
+                return tp;
+            }
+            _ => {
+                return 0;
+            }
+        }
+    }
+
+    // the types in the [ ] of a trait's name, params are the names it can use and args what they stand for
+    func trait_types(mut self, name: int, origin: int, params: int, count: int, args: &Vec[int]) -> Vec[int] {
+        mut out: Vec[int] = Vec.new();
+        if self.tree.trait_args.contains(name) {
+            match self.tree.types[self.tree.trait_args[name]] {
+                ast.Type.Generic(module, n, start, arg_count) => {
+                    for i in 0..arg_count {
+                        out.push(self.pattern_hint(origin, self.list(start + i), params, count, args));
+                    }
+                }
+                _ => {}
+            }
+        }
+        return out;
+    }
+
+    // String for impl number k when it is impl Into[String] for t
+    func impl_types(mut self, k: int, t: int) -> Vec[int] {
+        s = self.tree.trait_impls[2 * k];
+        mut args: Vec[int] = Vec.new();
+        if self.symbols[self.trait_owners[k]].generic >= 0 {
+            args = self.types.infos[self.at(t)].args.clone();
+        }
+        return self.trait_types(self.tree.trait_impls[2 * k + 1], s, self.impl_params(s), len(args), &args);
+    }
+
+    func implements(mut self, t: int, word: str) -> bool {
         if word == "Show" && self.kind(t) == type.Kind.Basic && t != type.VOID && t != type.FUNC {
             return true;
         }
@@ -10261,19 +10339,141 @@ impl Sema {
         return self.has_impl(t, word);
     }
 
-    func check_bounds(mut self, e: int, params: int, count: int, found: &Vec[int]) -> bool {
+    // the first bound the types do not keep, by its place in tree.bounds, -1 when all is fine
+    func missing_bound(mut self, origin: int, params: int, count: int, found: &Vec[int]) -> int {
         for i in 0..count {
             p = self.list(params + i);
             for k in 0..len(self.tree.bounds) / 2 {
-                trait_name = self.tree.bounds[2 * k + 1];
-                if self.tree.bounds[2 * k] == p && !self.implements(found[i], self.tree.toks[trait_name].text) {
-                    self.fail_expr(e, f2("", self.tname(found[i]), " does not implement ", self.text(trait_name),
-                                         f1(", which ", self.text(p), " needs here")));
-                    return self.help(f2("add impl ", self.text(trait_name), " for ", self.tname(found[i]), " { ... }"));
+                if self.tree.bounds[2 * k] == p && !self.keeps_bound(found[i], k, origin, params, count, found) {
+                    return k;
+                }
+            }
+        }
+        return -1;
+    }
+
+    func keeps_bound(mut self, t: int, k: int, origin: int, params: int, count: int, found: &Vec[int]) -> bool {
+        name = self.tree.bounds[2 * k + 1];
+        word = self.text(name);
+        wanted = self.trait_types(name, origin, params, count, found);
+        if len(wanted) == 0 {
+            return self.implements(t, word);
+        }
+        at = self.impl_of(t, word);
+        return at >= 0 && self.impl_types(at, t) == wanted;
+    }
+
+    func check_bounds(mut self, at: int, origin: int, params: int, count: int, found: &Vec[int]) -> bool {
+        if !self.traits_known {
+            self.late_bounds.push(LateBound { at: at, module: self.module, origin: origin, args: found.clone() });
+            return true;
+        }
+        k = self.missing_bound(origin, params, count, found);
+        if self.had_error {
+            return false;
+        }
+        if k < 0 {
+            return true;
+        }
+        mut t = found[0];
+        for i in 0..count {
+            if self.list(params + i) == self.tree.bounds[2 * k] {
+                t = found[i];
+            }
+        }
+        name = self.tree.bounds[2 * k + 1];
+        mut label = self.text(name);
+        types = self.trait_types(name, origin, params, count, found);
+        for i in 0..len(types) {
+            label.push(if i == 0 { "[" } else { ", " });
+            label.push(self.tname(types[i]));
+        }
+        if len(types) > 0 {
+            label.push("]");
+        }
+        self.fail_tok(at, f2("", self.tname(t), " does not implement ", label,
+                             f1(", which ", self.text(self.tree.bounds[2 * k]), " needs here")));
+        return self.help(f2("add impl ", label, " for ", self.tname(t), " { ... }"));
+    }
+
+    // T: Into[U] with a known T says what U is
+    func infer_from_bounds(mut self, e: int, origin: int, params: int, count: int, found: &mut Vec[int]) -> bool {
+        for i in 0..count {
+            for k in 0..len(self.tree.bounds) / 2 {
+                name = self.tree.bounds[2 * k + 1];
+                if self.tree.bounds[2 * k] != self.list(params + i) || found[i] == type.UNKNOWN ||
+                   !self.tree.trait_args.contains(name) {
+                    continue;
+                }
+                at = self.impl_of(found[i], self.text(name));
+                if at < 0 {
+                    continue;
+                }
+                types = self.impl_types(at, found[i]);
+                match self.tree.types[self.tree.trait_args[name]] {
+                    ast.Type.Generic(module, n, start, arg_count) => {
+                        for j in 0..min(arg_count, len(types)) {
+                            if !self.unify(self.list(start + j), types[j], params, count, found, e) {
+                                return false;
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
         return true;
+    }
+
+    // the method with a body in a trait that t has an impl of, copied for t. -1 when there is none
+    func default_method(mut self, t: int, name: int) -> int {
+        for k in 0..len(self.trait_owners) {
+            trait_name = self.tree.trait_impls[2 * k + 1];
+            s = self.find_trait(trait_name);
+            m = self.trait_body(s, name);
+            if m < 0 || self.impl_of(t, self.text(trait_name)) != k {
+                continue;
+            }
+            mut args = self.impl_types(k, t);
+            args.insert(0, t);
+            instance = self.instance_func(m, &args, t, self.with_self(s));
+            if instance < 0 {
+                return -1;
+            }
+            return self.instances[instance].sym;
+        }
+        return -1;
+    }
+
+    func trait_body(&self, s: int, name: int) -> int {
+        if s < 0 {
+            return -1;
+        }
+        match self.tree.stmts[s] {
+            ast.Stmt.Trait(is_pub, n, tp, tp_count, start, count) => {
+                m = self.impl_method_named(start, count, self.tree.toks[name].text);
+                if m >= 0 && self.tree.funcs[self.func_of(m)].body >= 0 {
+                    return m;
+                }
+            }
+            _ => {}
+        }
+        return -1;
+    }
+
+    // Self and the trait's own type parameters
+    func with_self(mut self, s: int) -> int {
+        mut names: Vec[int] = Vec.new();
+        names.push(self.add_tok(token.Kind.Identifier, "Self", 0, 0));
+        match self.tree.stmts[s] {
+            ast.Stmt.Trait(is_pub, n, tp, tp_count, start, count) => {
+                for i in 0..tp_count {
+                    names.push(self.list(tp + i));
+                }
+            }
+            _ => {}
+        }
+        return self.add_list(&names);
     }
 
     // print shows everything but raw pointers and funcs, so a type gets here by holding one of those
@@ -10374,51 +10574,139 @@ impl Sema {
         return -1;
     }
 
-    // every bound names a trait, every impl Trait for Type has the trait's methods with its types
-    func check_traits(mut self) -> bool {
-        for k in 0..len(self.tree.bounds) / 2 {
-            name = self.tree.bounds[2 * k + 1];
-            if !self.builtin_trait(name) && self.find_trait(name) < 0 {
-                return self.fail_tok(name, f1("unknown trait '", self.text(name), "'"));
+    // the file token t of a declaration is in, the last one that starts before it
+    func tok_module(&self, t: int) -> int {
+        mut best = -1;
+        mut module = 0;
+        for i in 0..len(self.prog) {
+            at = self.tree.stmt_at[self.prog[i]];
+            if at <= t && at > best {
+                best = at;
+                module = self.prog_module[i];
             }
         }
-        // shortcut: bounds are only read on functions, a struct or impl with them says so
-        for i in 0..len(self.prog) {
-            s = self.prog[i];
-            mut tp = 0;
-            mut tp_count = 0;
+        return module;
+    }
+
+    func check_trait_name(mut self, name: int) -> bool {
+        s = self.find_trait(name);
+        if s < 0 && !self.builtin_trait(name) {
+            return self.fail_tok(name, f1("unknown trait '", self.text(name), "'"));
+        }
+        mut wanted = 0;
+        if s >= 0 {
             match self.tree.stmts[s] {
-                ast.Stmt.Struct(is_pub, name, p, pc, fields, count, is_packed) => {
-                    tp = p;
-                    tp_count = pc;
-                }
-                ast.Stmt.Enum(is_pub, name, p, pc, variants, count) => {
-                    tp = p;
-                    tp_count = pc;
-                }
-                ast.Stmt.Impl(name, p, pc, start, count) => {
-                    tp = p;
-                    tp_count = pc;
+                ast.Stmt.Trait(is_pub, n, tp, tp_count, start, count) => {
+                    wanted = tp_count;
                 }
                 _ => {}
             }
-            for j in 0..tp_count {
-                for k in 0..len(self.tree.bounds) / 2 {
-                    if self.tree.bounds[2 * k] == self.list(tp + j) {
-                        return self.fail_tok(self.list(tp + j), String.from("only a function's type parameters can name traits yet"));
+        }
+        mut given = 0;
+        if self.tree.trait_args.contains(name) {
+            match self.tree.types[self.tree.trait_args[name]] {
+                ast.Type.Generic(module, n, start, count) => {
+                    given = count;
+                }
+                _ => {}
+            }
+        }
+        if given != wanted {
+            return self.fail_tok(name, f3("trait ", self.text(name), " takes ", to_string(wanted), " types, got ", to_string(given), ""));
+        }
+        return true;
+    }
+
+    // every bound names a trait, every impl Trait for Type has the trait's methods with its types
+    func check_traits(mut self) -> bool {
+        for i in 0..len(self.prog) {
+            match self.tree.stmts[self.prog[i]] {
+                ast.Stmt.Trait(is_pub, name, tp, tp_count, start, count) => {
+                    if self.find_trait(name) != self.prog[i] {
+                        self.module = self.prog_module[i];
+                        return self.fail_tok(name, f1("trait '", self.text(name), "' is already declared"));
                     }
                 }
+                _ => {}
+            }
+        }
+        for k in 0..len(self.tree.bounds) / 2 {
+            self.module = self.tok_module(self.tree.bounds[2 * k + 1]);
+            if !self.check_trait_name(self.tree.bounds[2 * k + 1]) {
+                return false;
             }
         }
         for k in 0..len(self.tree.trait_impls) / 2 {
-            if !self.check_trait_impl(self.tree.trait_impls[2 * k], self.tree.trait_impls[2 * k + 1]) {
+            s = self.tree.trait_impls[2 * k];
+            self.module = self.stmt_module[s];
+            if !self.check_trait_name(self.tree.trait_impls[2 * k + 1]) {
+                return false;
+            }
+            match self.tree.stmts[s] {
+                ast.Stmt.Impl(name, tp, tp_count, start, count) => {
+                    self.trait_owners.push(self.lookup(self.module_scope(self.module), name));
+                }
+                _ => {}
+            }
+        }
+        self.traits_known = true;
+        for k in 0..len(self.tree.trait_impls) / 2 {
+            if !self.check_trait_impl(k) {
+                return false;
+            }
+        }
+        for i in 0..len(self.late_bounds) {
+            self.module = self.late_bounds[i].module;
+            origin = self.late_bounds[i].origin;
+            args = self.late_bounds[i].args.clone();
+            if !self.check_bounds(self.late_bounds[i].at, origin, self.tp_start(origin), len(args), &args) {
                 return false;
             }
         }
         return true;
     }
 
-    func check_trait_impl(mut self, s: int, trait_name: int) -> bool {
+    // trait Named: Show, every type with an impl of Named has one of Show too
+    func check_parents(mut self, k: int, trait_stmt: int, types: &Vec[int]) -> bool {
+        name = self.type_name_of(trait_stmt);
+        owner = self.trait_owners[k];
+        for i in 0..len(self.tree.bounds) / 2 {
+            if self.tree.bounds[2 * i] != name {
+                continue;
+            }
+            parent = self.tree.bounds[2 * i + 1];
+            mut ok = false;
+            if self.symbols[owner].generic < 0 {
+                ok = self.keeps_bound(self.symbols[owner].ty, i, trait_stmt, self.with_self(trait_stmt), len(types), types);
+            } else {
+                for j in 0..len(self.trait_owners) {
+                    ok = ok || (self.trait_owners[j] == owner && self.same(self.tree.trait_impls[2 * j + 1], parent));
+                }
+            }
+            if !ok {
+                label = self.text(self.symbols[owner].name);
+                self.fail_tok(self.tree.trait_impls[2 * k + 1], f2("", label, " does not implement ", self.text(parent),
+                                                                   f1(", which ", self.text(name), " asks for")));
+                return self.help(f2("add impl ", self.text(parent), " for ", label, " { ... }"));
+            }
+        }
+        return true;
+    }
+
+    func type_name_of(&self, trait_stmt: int) -> int {
+        match self.tree.stmts[trait_stmt] {
+            ast.Stmt.Trait(is_pub, n, tp, tp_count, start, count) => {
+                return n;
+            }
+            _ => {
+                return -1;
+            }
+        }
+    }
+
+    func check_trait_impl(mut self, k: int) -> bool {
+        s = self.tree.trait_impls[2 * k];
+        trait_name = self.tree.trait_impls[2 * k + 1];
         mut name = 0;
         mut start = 0;
         mut count = 0;
@@ -10431,8 +10719,7 @@ impl Sema {
             _ => {}
         }
         self.module = self.stmt_module[s];
-        owner = self.lookup(self.module_scope(self.module), name);
-        self.trait_owners.push(owner);
+        owner = self.trait_owners[k];
         generic = self.symbols[owner].generic >= 0;
         owner_type = self.symbols[owner].ty;
 
@@ -10478,13 +10765,18 @@ impl Sema {
         }
 
         trait_stmt = self.find_trait(trait_name);
-        if trait_stmt < 0 {
-            return self.fail_tok(trait_name, f1("unknown trait '", self.text(trait_name), "'"));
+        mut types: Vec[int] = Vec.new();
+        if !generic {
+            types = self.impl_types(k, owner_type);
+            if self.had_error {
+                return false;
+            }
         }
+        types.insert(0, owner_type);
         mut wanted_start = 0;
         mut wanted_count = 0;
         match self.tree.stmts[trait_stmt] {
-            ast.Stmt.Trait(is_pub, n, m, c) => {
+            ast.Stmt.Trait(is_pub, n, tp, tp_count, m, c) => {
                 wanted_start = m;
                 wanted_count = c;
             }
@@ -10493,14 +10785,18 @@ impl Sema {
         // the trait's own types are read where it is declared, with Self as the type of the impl
         scope = self.new_scope(self.module_scope(self.stmt_module[trait_stmt]));
         if !generic {
-            mut me = symbol(self.add_tok(token.Kind.Identifier, "Self", 0, 0), owner_type);
-            me.is_type = true;
-            self.scope_add_symbol(scope, me);
+            self.bind_type_params(scope, self.with_self(trait_stmt), len(types), &types);
         }
         for i in 0..wanted_count {
             tm = self.list(wanted_start + i);
             tf = self.func_of(tm);
             m = self.impl_method_named(start, count, self.tree.toks[self.tree.funcs[tf].name].text);
+            if m < 0 && self.tree.funcs[tf].body >= 0 {
+                if !self.default_fits(k, tf, owner) {
+                    return false;
+                }
+                continue;
+            }
             if m < 0 {
                 return self.fail_tok(name, f2("impl ", self.text(trait_name), " for ", self.text(name),
                                               f1(" is missing func ", self.text(self.tree.funcs[tf].name), "")));
@@ -10526,6 +10822,26 @@ impl Sema {
                 return self.fail_tok(self.tree.funcs[f].name, f1("this does not take and give the same types as in trait ",
                                                                   self.text(trait_name), ""));
             }
+        }
+        return self.check_parents(k, trait_stmt, &types);
+    }
+
+    // a body from the trait cannot have the name of another method the type has
+    func default_fits(mut self, k: int, tf: int, owner: int) -> bool {
+        method = self.tree.funcs[tf].name;
+        mut taken = false;
+        if self.symbols[owner].generic >= 0 {
+            taken = self.generic_impl_of(self.symbols[owner].generic, method) >= 0;
+        } else {
+            taken = self.find_method(self.symbols[owner].ty, method) >= 0;
+        }
+        for j in 0..k {
+            taken = taken || (self.trait_owners[j] == owner &&
+                              self.trait_body(self.find_trait(self.tree.trait_impls[2 * j + 1]), method) >= 0);
+        }
+        if taken {
+            return self.fail_tok(self.tree.trait_impls[2 * k + 1],
+                                 f2("method '", self.text(method), "' is already declared for ", self.text(self.symbols[owner].name), ""));
         }
         return true;
     }
@@ -10601,7 +10917,7 @@ impl Sema {
                     ast.Stmt.Enum(is_pub, name, tp, tp_count, variants, count) => {}
                     ast.Stmt.Import(start, count) => {}
                     ast.Stmt.Alias(is_pub, name, type_at) => {}
-                    ast.Stmt.Trait(is_pub, name, start, count) => {}
+                    ast.Stmt.Trait(is_pub, name, tp, tp_count, start, count) => {}
                     ast.Stmt.Var(is_pub, is_mut, name, type_at, value, align_tok) => {}
                     _ => {
                         declares = false;

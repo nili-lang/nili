@@ -1,0 +1,5 @@
+tests/errors/trait_parent.nili:4:6: error: A does not implement Named, which Shape asks for
+ 4 | impl Shape for A { func area(&self) -> int { return 1; } }
+   |      ^
+   = help: add impl Named for A { ... }
+exit 1

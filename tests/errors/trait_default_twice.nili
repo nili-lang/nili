@@ -1,0 +1,6 @@
+trait One { func go(&self) -> int { return 1; } }
+trait Two { func go(&self) -> int { return 2; } }
+struct A {}
+impl One for A {}
+impl Two for A {}
+func main() {}

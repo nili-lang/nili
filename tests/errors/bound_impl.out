@@ -1,0 +1,9 @@
+tests/errors/bound_impl.nili:8:60: error: Point does not implement Ord, which A needs here
+ 8 | func two() { p = Pair { a: Point { x: 1 }, b: 2 }; print(p.low(&p)); }
+   |                                                            ^
+   = help: add impl Ord for Point { ... }
+tests/errors/bound_impl.nili:9:26: error: Point does not implement Into[String], which T needs here
+ 9 | func three() { print(text(&Point { x: 1 })); }
+   |                          ^
+   = help: add impl Into[String] for Point { ... }
+exit 1

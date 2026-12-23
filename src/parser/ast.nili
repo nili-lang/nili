@@ -209,7 +209,7 @@ pub enum Stmt {
     // name token, type params start, count, method stmts start, count
     Impl(int, int, int, int, int),
     // trait Name { func m(&self) -> R; }: is pub, name, the method signatures as func statements
-    Trait(bool, int, int, int),
+    Trait(bool, int, int, int, int, int),
     // is pub, name token, type params start, count, variants start, count
     Enum(bool, int, int, int, int, int),
     // value, arms start, count
@@ -286,8 +286,10 @@ pub struct Tree {
     extern_vars: Vec[int],
     // impl Trait for Type: pairs of the impl statement and the trait's name
     trait_impls: Vec[int],
-    // [T: Show + Ord]: pairs of the type parameter's token and a trait's name
+    // [T: Show + Ord]: pairs of the type parameter's token and a trait's name. trait A: B has its own name first
     bounds: Vec[int],
+    // Into[String] after a : or an impl, by the token of the trait's name
+    trait_args: Map[int, int],
 }
 
 pub func new_tree() -> Tree {
@@ -316,6 +318,7 @@ pub func new_tree() -> Tree {
         extern_vars: Vec.new(),
         trait_impls: Vec.new(),
         bounds: Vec.new(),
+        trait_args: Map.new(),
     };
 }
 
@@ -350,21 +353,33 @@ impl Printer {
                 self.out.push(", ");
             }
             self.tok(t, t.lists[start + i]);
-            mut first = true;
-            for k in 0..len(t.bounds) / 2 {
-                if t.bounds[2 * k] == t.lists[start + i] {
-                    if first {
-                        self.out.push(": ");
-                    } else {
-                        self.out.push(" + ");
-                    }
-                    first = false;
-                    self.tok(t, t.bounds[2 * k + 1]);
-                }
-            }
+            self.bounds(t, t.lists[start + i]);
         }
         if count > 0 {
             self.out.push("]");
+        }
+    }
+
+    func bounds(mut self, t: &Tree, name: int) {
+        mut first = true;
+        for k in 0..len(t.bounds) / 2 {
+            if t.bounds[2 * k] == name {
+                if first {
+                    self.out.push(": ");
+                } else {
+                    self.out.push(" + ");
+                }
+                first = false;
+                self.trait_ref(t, t.bounds[2 * k + 1]);
+            }
+        }
+    }
+
+    func trait_ref(mut self, t: &Tree, name: int) {
+        if t.trait_args.contains(name) {
+            self.type_node(t, t.trait_args[name]);
+        } else {
+            self.tok(t, name);
         }
     }
 
@@ -786,7 +801,7 @@ impl Printer {
                 self.out.push("impl ");
                 for k in 0..len(t.trait_impls) / 2 {
                     if t.trait_impls[2 * k] == at {
-                        self.tok(t, t.trait_impls[2 * k + 1]);
+                        self.trait_ref(t, t.trait_impls[2 * k + 1]);
                         self.out.push(" for ");
                     }
                 }
@@ -797,12 +812,14 @@ impl Printer {
                     self.stmt(t, t.lists[start + i], depth + 1);
                 }
             }
-            Stmt.Trait(is_pub, name, start, count) => {
+            Stmt.Trait(is_pub, name, tp, tp_count, start, count) => {
                 if is_pub {
                     self.out.push("pub ");
                 }
                 self.out.push("trait ");
                 self.tok(t, name);
+                self.type_params(t, tp, tp_count);
+                self.bounds(t, name);
                 self.out.push("\n");
                 for i in 0..count {
                     self.stmt(t, t.lists[start + i], depth + 1);

@@ -1,0 +1,4 @@
+trait One { func go(&self) -> int { return self.missing(); } }
+struct A {}
+impl One for A {}
+func main() { print(A {}.go()); }

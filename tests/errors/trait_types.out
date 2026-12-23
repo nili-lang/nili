@@ -1,0 +1,4 @@
+tests/errors/trait_types.nili:3:6: error: trait Into takes 1 types, got 0
+ 3 | impl Into for A { func into(&self) -> int { return 1; } }
+   |      ^
+exit 1

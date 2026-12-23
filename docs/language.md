@@ -318,7 +318,36 @@ func total[T: Shape](xs: []T) -> float { ... }     // T: A + B asks for both
 ```
 
 A generic function only takes a type that implements its bounds, and says which one is missing where it is
-called. Four traits come with the language:
+called. Structs, enums and impls can have bounds too: `struct Sorted[T: Ord]` is only made for a `T` with an order, and
+`impl Show for Pair[A: Show, B]` is only there for pairs whose `a` has a `Show`.
+
+A method with a body in the trait is for the types that don't write their own. `trait B: A` asks every type with a `B`
+to have an `A` as well, so the bodies in `B` can call the methods of `A`:
+
+```
+trait Loud: Named {
+    func shout(&self) -> String { return f"{self.name()}!"; }
+}
+
+impl Loud for Dog {}
+```
+
+A trait can take types, and `impl` says which. With `T: Into[U]` the compiler finds `U` from the impl:
+
+```
+trait Into[T] { func into(&self) -> T; }
+
+impl Into[String] for Rect {
+    func into(&self) -> String { return f"{self.w}x{self.h}"; }
+}
+
+func convert[T: Into[U], U](x: &T) -> U { return x.into(); }
+```
+
+A type has one impl of a trait, so `Rect` can't have an `Into[int]` as well. Like a generic function, a body in a trait
+is checked for each type that uses it.
+
+Four traits come with the language:
 
 - `Show`, with `func show(&self) -> String`. `print`, f strings and `to_string` show such a value through it.
   Without it they show it as it is written: `Point { x: 1, y: 2 }`, `Rect(2, 3)`, `Some(4)`, `[1, 2]` for arrays

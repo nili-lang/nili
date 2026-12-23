@@ -1,0 +1,5 @@
+trait Named { func name(&self) -> String; }
+trait Shape: Named { func area(&self) -> int; }
+struct A {}
+impl Shape for A { func area(&self) -> int { return 1; } }
+func main() {}

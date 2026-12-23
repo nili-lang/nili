@@ -1,0 +1,8 @@
+2.0x3.0 is a rect of 6.0 true
+4.0x3.0 4.0x3.0 is a rect of 12.0
+just a dot 7
+rect 4.0x3.0 1 12 ("rect 4.0x3.0", "rect 4.0x3.0")
+[1, 2, 3]
+dot+rect dot+rect! dot!
+good day, bob
+exit 0
