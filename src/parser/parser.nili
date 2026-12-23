@@ -1500,6 +1500,10 @@ impl Parser {
         if let ast.Pat.Name(name) = self.tree.pats[pat] {
             return Err(Fail { at: start, message: "a variable needs no let, write `x = 1;` or `mut x = 1;`" });
         }
+        if self.eat(token.Kind.Colon) {
+            type_at = self.parse_type()?;
+            self.tree.let_types.insert(pat, type_at);
+        }
         self.expect(token.Kind.Equal, "expected '=' after the pattern")?;
         value = self.expression()?;
         mut other = -1;

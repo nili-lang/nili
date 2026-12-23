@@ -1,0 +1,8 @@
+func two[T]() -> (Vec[T], Vec[T]) { return (Vec.new(), Vec.new()); }
+func gen[T](x: T) -> int { let (a, b): (Vec[T], Vec[T]) = two(); mut c = a; c.push(x); return len(c) + len(b); }
+func main() {
+    let (x, _): (Vec[int], Vec[int]) = two();
+    print(len(x), gen("a"), gen(String.from("b")));
+    let Some(n): Option[u8] = Some(3) else { return; };
+    print(n);
+}

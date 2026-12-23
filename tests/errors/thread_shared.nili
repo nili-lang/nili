@@ -1,0 +1,12 @@
+import std.thread;
+
+func a() { mut x = 1; t = thread.spawn(1, func(n: int) -> int { return n + x; }); x = 2; print(t.join(), x); }
+func b() { m = thread.mutex(1); thread.start(m, func(k: thread.Mutex[int]) { print(k.get()); }); print(m.get()); }
+func c() { t = thread.spawn(1, func(n: int) -> int { return n; }); print(t.join(), t.join()); }
+func d() { let (s, r) = thread.channel(); }
+func e(v: &Vec[int]) { thread.start(v, func(w: &Vec[int]) { print(len(w)); }); }
+func f() { let (s, r): (thread.Sender[int], thread.Receiver[bool]) = thread.channel(); }
+func g() { let (a, b): Nope = (1, 2); }
+func h() { let (a, b): (int, bool) = (1, 2); }
+func i(n: &mut int) { n = 3; }
+func main() { a(); b(); c(); }

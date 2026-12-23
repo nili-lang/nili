@@ -1313,6 +1313,7 @@ exit 1
 tests/check/error_361.nili:1:65: error: cannot infer type parameter 'T'
  1 | func none[T]() -> Option[T] { return None; } func f() { x = none(); }
    |                                                                 ^
+   = help: write the type where the value goes, like `x: Vec[int] = ...` or `let (a, b): (int, int) = ...`
 exit 1
 == tests/check/error_362.nili
 tests/check/error_362.nili:1:42: error: type parameter 'T' is both int and bool

@@ -267,6 +267,11 @@ fetches its newest version, then `import name.module;` uses `module.nili` of it.
 - `std.thread`: `map(n, func(i: int) -> T { ... }) -> Vec[T]` works out f(0) up to f(n - 1) on all cores, in
   order, `each(n, f)`, `both(a, b)`, `cores()`. The functions may read what is around them but not change it
   (each side of `both` may change its own variables), and never a global: return results from `map` instead.
+  In the background: `t = thread.spawn(data, func(d: D) -> R { ... })`, `t.join()`, or `thread.start(data, f)` with no
+  result. `data` moves in and `f` can use nothing else from outside. Channel:
+  `let (out, inbox): (thread.Sender[T], thread.Receiver[T]) = thread.channel();`, `out.send(x)`, `for x in inbox { }`,
+  which ends when every `Sender` is gone, `share()` for one more handle. Shared value: `m = thread.mutex(0)`,
+  `m.change(func(v: &mut int) { *v += 1; })`, `m.get()`, `m.share()`.
 - `std.http`, through the curl program: `get(url, &headers)`, `post(url, &headers, body)`,
   `request(method, url, &headers, body)`, each `-> Result[Response, String]` with `Response { status, body }`.
   A header is `"Name: value"`. Headers and body never appear on a command line.

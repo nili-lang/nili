@@ -1,6 +1,7 @@
 // work spread over the cores. each(n, f) runs f(0) up to f(n - 1) on several threads at once and returns when all
-// are done, map(n, f) gives back what each f(i) returned, in order, and both(a, b) runs two functions side by side. the checker makes sure what runs at the same time never
-// changes something another part reads or changes
+// are done, map(n, f) gives back what each f(i) returned, in order, and both(a, b) runs two functions side by side.
+// spawn and start go on at once, and channel and mutex carry values between threads. the checker makes sure what runs
+// at the same time never changes something another part reads or changes
 import std.c;
 import std.vec;
 
@@ -92,4 +93,378 @@ pub ikwid func both(a: &func(), b: &func()) {
             b();
         }
     });
+}
+
+// ---- what threads share. it lies in memory of its own, LOCK_ROOM bytes after a lock, and counts its handles
+
+LOCK_ROOM: uint = 128;
+
+ikwid func lock_of[S](at: *S) -> *u8 {
+    return ptr_from(uint(at) - LOCK_ROOM);
+}
+
+// room for an S after a lock, the caller writes the S
+ikwid func room_for[S](hint: *S) -> *S {
+    return ptr_from(uint(c.nili_shared_new(int(size_of(S)))) + LOCK_ROOM);
+}
+
+// takes the S out, which drops it, and gives the memory back. nobody else has a handle by now
+ikwid func let_go[S](at: *S) {
+    at.read();
+    c.nili_shared_free(lock_of(at));
+}
+
+struct Queue[T] {
+    // new items go into coming, receive takes from the end of going, which is coming turned around
+    coming: Vec[T],
+    going: Vec[T],
+    senders: int,
+    receivers: int,
+    closed: bool,
+}
+
+// at is only there for its type, the q of a call is where it points
+func put[T](at: *Queue[T], q: &mut Queue[T], x: T) -> bool {
+    if q.closed || q.receivers == 0 {
+        return false;
+    }
+    q.coming.push(x);
+    return true;
+}
+
+func get[T](at: *Queue[T], q: &mut Queue[T]) -> Option[T] {
+    if len(q.going) == 0 {
+        while let Some(x) = q.coming.pop() {
+            q.going.push(x);
+        }
+    }
+    return q.going.pop();
+}
+
+func waiting[T](at: *Queue[T], q: &Queue[T]) -> int {
+    return len(q.coming) + len(q.going);
+}
+
+func over[T](at: *Queue[T], q: &Queue[T]) -> bool {
+    return q.closed || q.senders == 0;
+}
+
+func shut[T](at: *Queue[T], q: &mut Queue[T]) {
+    q.closed = true;
+}
+
+// counts handles up or down, true when that was the last one of both kinds
+func count[T](at: *Queue[T], q: &mut Queue[T], senders: int, receivers: int) -> bool {
+    q.senders += senders;
+    q.receivers += receivers;
+    return q.senders + q.receivers == 0;
+}
+
+// the end of a channel that puts values in. share() makes another one, for another thread
+pub struct Sender[T] {
+    private at: *Queue[T],
+}
+
+// the end that takes them out, in the order they came
+pub struct Receiver[T] {
+    private at: *Queue[T],
+}
+
+pub func channel[T]() -> (Sender[T], Receiver[T]) {
+    ikwid {
+        none: *Queue[T] = ptr_from(0);
+        at = room_for(none);
+        at.write(Queue { coming: Vec.new(), going: Vec.new(), senders: 1, receivers: 1, closed: false });
+        return (Sender { at: at }, Receiver { at: at });
+    }
+}
+
+ikwid func drop_handle[T](at: *Queue[T], senders: int, receivers: int) {
+    lock = lock_of(at);
+    c.nili_lock(lock);
+    last = count(at, ptr_from(uint(at)), senders, receivers);
+    c.nili_wake(lock);
+    c.nili_unlock(lock);
+    if last {
+        let_go(at);
+    }
+}
+
+impl Sender[T] {
+    // false when nobody will take it any more, x is dropped then
+    func send(&self, x: T) -> bool {
+        ikwid {
+            lock = lock_of(self.at);
+            c.nili_lock(lock);
+            kept = put(self.at, ptr_from(uint(self.at)), x);
+            c.nili_wake(lock);
+            c.nili_unlock(lock);
+            return kept;
+        }
+    }
+
+    // another handle that sends into the same channel
+    func share(&self) -> Sender[T] {
+        ikwid {
+            c.nili_lock(lock_of(self.at));
+            count(self.at, ptr_from(uint(self.at)), 1, 0);
+            c.nili_unlock(lock_of(self.at));
+        }
+        return Sender { at: self.at };
+    }
+
+    // nothing more comes from any sender. a channel also ends when its last Sender goes away
+    func close(&self) {
+        ikwid {
+            lock = lock_of(self.at);
+            c.nili_lock(lock);
+            shut(self.at, ptr_from(uint(self.at)));
+            c.nili_wake(lock);
+            c.nili_unlock(lock);
+        }
+    }
+}
+
+impl Drop for Sender[T] {
+    func drop(mut self) {
+        ikwid { drop_handle(self.at, -1, 0); }
+    }
+}
+
+impl Receiver[T] {
+    // waits for the next value, None once the channel ended and is empty
+    func receive(&self) -> Option[T] {
+        ikwid {
+            lock = lock_of(self.at);
+            c.nili_lock(lock);
+            while waiting(self.at, ptr_from(uint(self.at))) == 0 && !over(self.at, ptr_from(uint(self.at))) {
+                c.nili_wait(lock);
+            }
+            x = get(self.at, ptr_from(uint(self.at)));
+            c.nili_unlock(lock);
+            return x;
+        }
+    }
+
+    // the next value when one is there already
+    func try_receive(&self) -> Option[T] {
+        ikwid {
+            c.nili_lock(lock_of(self.at));
+            x = get(self.at, ptr_from(uint(self.at)));
+            c.nili_unlock(lock_of(self.at));
+            return x;
+        }
+    }
+
+    // how many values wait to be taken
+    func waiting(&self) -> int {
+        ikwid {
+            c.nili_lock(lock_of(self.at));
+            n = waiting(self.at, ptr_from(uint(self.at)));
+            c.nili_unlock(lock_of(self.at));
+            return n;
+        }
+    }
+
+    // another handle that takes from the same channel, each value goes to one of them
+    func share(&self) -> Receiver[T] {
+        ikwid {
+            c.nili_lock(lock_of(self.at));
+            count(self.at, ptr_from(uint(self.at)), 0, 1);
+            c.nili_unlock(lock_of(self.at));
+        }
+        return Receiver { at: self.at };
+    }
+}
+
+// for x in receiver { } until the channel ends
+impl Iter for Receiver[T] {
+    func next(mut self) -> Option[T] {
+        return self.receive();
+    }
+}
+
+impl Drop for Receiver[T] {
+    func drop(mut self) {
+        ikwid { drop_handle(self.at, 0, -1); }
+    }
+}
+
+struct Held[T] {
+    value: T,
+    handles: int,
+    // the thread that is inside change or look right now
+    owner: u64,
+}
+
+// a value several threads change, one at a time. share() makes another handle to the same value
+pub struct Mutex[T] {
+    private at: *Held[T],
+}
+
+pub func mutex[T](value: T) -> Mutex[T] {
+    ikwid {
+        none: *Held[T] = ptr_from(0);
+        at = room_for(none);
+        at.write(Held { value: value, handles: 1, owner: 0 });
+        return Mutex { at: at };
+    }
+}
+
+func enter[T](at: *Held[T], h: &mut Held[T], owner: u64) {
+    h.owner = owner;
+}
+
+func inside[T](at: *Held[T], h: &Held[T]) -> u64 {
+    return h.owner;
+}
+
+func run_on[T](at: *Held[T], h: &mut Held[T], f: &func(&mut T)) {
+    f(&mut h.value);
+}
+
+func copy_of[T](at: *Held[T], h: &Held[T]) -> T {
+    return h.value.clone();
+}
+
+func count_held[T](at: *Held[T], h: &mut Held[T], change: int) -> int {
+    h.handles += change;
+    return h.handles;
+}
+
+ikwid func lock_held[T](at: *Held[T]) {
+    me = c.nili_thread_id();
+    // only this thread ever writes its own id there, so a look without the lock is enough
+    if inside(at, ptr_from(uint(at))) == me {
+        panic("this thread is inside change of the same mutex already, it would wait for itself");
+    }
+    c.nili_lock(lock_of(at));
+    enter(at, ptr_from(uint(at)), me);
+}
+
+ikwid func unlock_held[T](at: *Held[T]) {
+    enter(at, ptr_from(uint(at)), 0);
+    c.nili_unlock(lock_of(at));
+}
+
+impl Mutex[T] {
+    // f gets the value while every other thread has to wait
+    func change(&self, f: &func(&mut T)) {
+        ikwid {
+            lock_held(self.at);
+            run_on(self.at, ptr_from(uint(self.at)), f);
+            unlock_held(self.at);
+        }
+    }
+
+    // a copy of the value as it is now
+    func get(&self) -> T {
+        ikwid {
+            lock_held(self.at);
+            copy = copy_of(self.at, ptr_from(uint(self.at)));
+            unlock_held(self.at);
+            return copy;
+        }
+    }
+
+    func share(&self) -> Mutex[T] {
+        ikwid {
+            lock_held(self.at);
+            count_held(self.at, ptr_from(uint(self.at)), 1);
+            unlock_held(self.at);
+        }
+        return Mutex { at: self.at };
+    }
+}
+
+impl Drop for Mutex[T] {
+    func drop(mut self) {
+        ikwid {
+            lock_held(self.at);
+            left = count_held(self.at, ptr_from(uint(self.at)), -1);
+            unlock_held(self.at);
+            if left == 0 {
+                let_go(self.at);
+            }
+        }
+    }
+}
+
+struct Job[T] {
+    // runs and frees this job. it comes first, so a thread finds it without knowing T
+    run: func(*u8),
+    work: func(T),
+    data: T,
+}
+
+struct Call[T, R] {
+    work: func(T) -> R,
+    data: T,
+    out: Sender[R],
+}
+
+// a thread starts here, arg is its Job
+extern func nili_thread_job(arg: *u8) -> *u8 {
+    ikwid {
+        job: *func(*u8) = ptr_from(uint(arg));
+        run = job.read();
+        run(arg);
+        return ptr_from(0);
+    }
+}
+
+ikwid func start_job[T](data: T, work: func(T)) {
+    none: *Job[T] = ptr_from(0);
+    at = room_for(none);
+    at.write(Job {
+        run: func(arg: *u8) {
+            ikwid {
+                mine: *Job[T] = ptr_from(uint(arg));
+                let Job { run: _, work, data } = mine.read();
+                c.nili_shared_free(lock_of(mine));
+                work(data);
+            }
+        },
+        work: work,
+        data: data,
+    });
+    thread = c.nili_thread_start(ptr_from(uint(nili_thread_job)), ptr_from(uint(at)));
+    if thread == 0 {
+        // no thread to be had, so it runs here
+        nili_thread_job(ptr_from(uint(at)));
+    } else {
+        c.nili_thread_detach(thread);
+    }
+}
+
+// runs work(data) on a thread of its own and goes on at once. data moves there and is all that work gets: it can't
+// use the variables around it or a mut global. a program that ends doesn't wait for it
+pub ikwid func start[T](data: T, work: func(T)) {
+    start_job(data, work);
+}
+
+// what a function on another thread will give back
+pub struct Task[R] {
+    private result: Receiver[R],
+}
+
+// like start, for a work that gives something back
+pub ikwid func spawn[T, R](data: T, work: func(T) -> R) -> Task[R] {
+    let (out, result): (Sender[R], Receiver[R]) = channel();
+    start_job(Call { work: work, data: data, out: out }, func(call: Call[T, R]) {
+        let Call { work, data, out } = call;
+        out.send(work(data));
+    });
+    return Task { result: result };
+}
+
+impl Task[R] {
+    // waits until it is done
+    func join(self) -> R {
+        return self.result.receive().unwrap();
+    }
+
+    func is_done(&self) -> bool {
+        return self.result.waiting() > 0;
+    }
 }

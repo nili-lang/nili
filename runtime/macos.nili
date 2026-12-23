@@ -121,3 +121,5 @@ ikwid func unlock_print() {
 }
 
 DIRENT_NAME = 21;
+MUTEX_START: u64 = 0x32AAABA7;
+COND_START: u64 = 0x3CB0B1BB;

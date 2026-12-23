@@ -292,6 +292,8 @@ pub struct Tree {
     trait_args: Map[int, int],
     // the type an impl is for when it is not a name with new names in its [ ], like int, []str or Vec[int]
     impl_types: Map[int, int],
+    // let (a, b): (int, int) = ..., the type by its pattern
+    let_types: Map[int, int],
 }
 
 pub func new_tree() -> Tree {
@@ -322,6 +324,7 @@ pub func new_tree() -> Tree {
         bounds: Vec.new(),
         trait_args: Map.new(),
         impl_types: Map.new(),
+        let_types: Map.new(),
     };
 }
 
@@ -903,6 +906,10 @@ impl Printer {
             Stmt.Let(pat, value, other) => {
                 self.out.push("let ");
                 self.pat(t, pat);
+                if t.let_types.contains(pat) {
+                    self.out.push(": ");
+                    self.type_node(t, t.let_types[pat]);
+                }
                 self.out.push("\n");
                 self.expr(t, value, depth + 1);
                 if other >= 0 {

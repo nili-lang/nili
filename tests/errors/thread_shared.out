@@ -1,0 +1,35 @@
+tests/errors/thread_shared.nili:3:43: error: this func uses 'x' from around it, so it can only be lent
+ 3 | func a() { mut x = 1; t = thread.spawn(1, func(n: int) -> int { return n + x; }); x = 2; print(t.join(), x); }
+   |                                           ^
+   = help: pass it straight to a parameter of type &func(...), or give it what it needs as parameters
+tests/errors/thread_shared.nili:4:104: error: use of moved value 'm'
+ 4 | func b() { m = thread.mutex(1); thread.start(m, func(k: thread.Mutex[int]) { print(k.get()); }); print(m.get()); }
+   |                                                                                                        ^
+   = help: it was moved away before, give it a new value first or lend it with & where it moved
+tests/errors/thread_shared.nili:5:84: error: use of moved value 't'
+ 5 | func c() { t = thread.spawn(1, func(n: int) -> int { return n; }); print(t.join(), t.join()); }
+   |                                                                                    ^
+   = help: it was moved away before, give it a new value first or lend it with & where it moved
+tests/errors/thread_shared.nili:6:39: error: cannot infer type parameter 'T'
+ 6 | func d() { let (s, r) = thread.channel(); }
+   |                                       ^
+   = help: write the type where the value goes, like `x: Vec[int] = ...` or `let (a, b): (int, int) = ...`
+tests/errors/thread_shared.nili:7:37: error: thread.start can't take a reference, what it points at may be gone while the thread runs
+ 7 | func e(v: &Vec[int]) { thread.start(v, func(w: &Vec[int]) { print(len(w)); }); }
+   |                                     ^
+   = help: give it the value itself, like `x.clone()`, or share it with thread.mutex
+tests/errors/thread_shared.nili:8:84: error: cannot infer type parameter 'T'
+ 8 | func f() { let (s, r): (thread.Sender[int], thread.Receiver[bool]) = thread.channel(); }
+   |                                                                                    ^
+   = help: write the type where the value goes, like `x: Vec[int] = ...` or `let (a, b): (int, int) = ...`
+tests/errors/thread_shared.nili:9:24: error: unknown type 'Nope'
+ 9 | func g() { let (a, b): Nope = (1, 2); }
+   |                        ^
+tests/errors/thread_shared.nili:10:42: error: expected bool, found int
+ 10 | func h() { let (a, b): (int, bool) = (1, 2); }
+    |                                          ^
+tests/errors/thread_shared.nili:11:23: error: cannot assign to immutable 'n'
+ 11 | func i(n: &mut int) { n = 3; }
+    |                       ^
+    = help: write through it: `*n = ...`
+exit 1

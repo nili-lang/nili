@@ -1,4 +1,5 @@
 tests/errors/method_generic_infer.nili:8:15: error: cannot infer type parameter 'T'
  8 |     x = c.none();
    |               ^
+   = help: write the type where the value goes, like `x: Vec[int] = ...` or `let (a, b): (int, int) = ...`
 exit 1

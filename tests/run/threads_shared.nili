@@ -1,0 +1,48 @@
+// thread.spawn, start, channel and mutex
+import std.thread;
+
+struct Order { id: int, name: String }
+
+func slow(n: int) -> int {
+    mut x = 0;
+    for i in 0..n { x = (x * 31 + i) % 1000003; }
+    return x;
+}
+
+func main() {
+    a = thread.spawn(1000, slow);
+    b = thread.spawn(String.from("abc"), func(s: String) -> String { return s.to_upper(); });
+    print(a.join() == slow(1000), b.join());
+
+    let (out, orders): (thread.Sender[Order], thread.Receiver[Order]) = thread.channel();
+    for worker in 0..4 {
+        thread.start((worker, out.share()), func(job: (int, thread.Sender[Order])) {
+            let (worker, out) = job;
+            for i in 0..500 { out.send(Order { id: worker * 1000 + i, name: f"{worker}/{i}" }); }
+        });
+    }
+    out.send(Order { id: 9, name: String.from("main") });
+    let _ = out;
+    mut n = 0;
+    mut sum = 0;
+    mut last = [-1, -1, -1, -1];
+    mut in_order = true;
+    for o in orders {
+        n += 1;
+        sum += o.id;
+        if o.id != 9 {
+            w = o.id / 1000;
+            in_order = in_order && o.id % 1000 > last[w] && o.name == f"{w}/{o.id % 1000}";
+            last[w] = o.id % 1000;
+        }
+    }
+    print(n, sum, in_order);
+
+    total = thread.mutex(0);
+    names = thread.mutex(Vec.from([String.from("start")]));
+    thread.each(1000, func(i: int) {
+        total.change(func(t: &mut int) { *t += i; });
+        if i % 250 == 0 { names.change(func(v: &mut Vec[String]) { v.push(f"{i}"); }); }
+    });
+    print(total.get(), len(names.get()));
+}

@@ -370,6 +370,8 @@ struct ThreadJob {
     decl: int,
     at: int,
     module: int,
+    // it runs next to the rest of the program, which may change any mut global meanwhile
+    alone: bool,
 }
 
 // a place one part of an expression still looks at while the parts after it run
@@ -419,6 +421,8 @@ pub struct Undo {
 struct Reach {
     decl: int,
     globals: Vec[Change],
+    // mut globals it looks at
+    reads: Vec[int],
     calls: Vec[int],
     // it calls a plain func value, which can be any function used as one
     indirect: bool,
@@ -1126,6 +1130,9 @@ impl Sema {
     // a variable that cannot change, and what to do instead
     func immutable_help(mut self, sym: int) -> bool {
         name = self.symbols[sym].name;
+        if self.kind(self.symbols[sym].ty) == type.Kind.Ref && self.types.infos[self.at(self.symbols[sym].ty)].mutable {
+            return self.help(f1("write through it: `*", self.text(name), " = ...`"));
+        }
         if self.symbols[sym].is_param {
             return self.help(String.from("it cannot change, copy it into a mut variable first"));
         }
@@ -2043,6 +2050,9 @@ impl Sema {
                 return true;
             }
             ast.Type.Func(start, n, result) => {
+                if self.is_func_ref(actual) && self.notes[at].lambda >= 0 && len(self.lambdas[self.notes[at].lambda].syms) > 0 {
+                    return self.only_lent(at, self.notes[at].lambda);
+                }
                 if !compound || self.kind(actual) != type.Kind.Func || self.types.field_count(actual) != n {
                     return true;
                 }
@@ -2159,7 +2169,8 @@ impl Sema {
     func all_inferred(mut self, at: int, params: int, count: int, args: &Vec[int]) -> bool {
         for i in 0..count {
             if args[i] == type.UNKNOWN {
-                return self.fail_expr(at, f1("cannot infer type parameter '", self.text(self.list(params + i)), "'"));
+                self.fail_expr(at, f1("cannot infer type parameter '", self.text(self.list(params + i)), "'"));
+                return self.help(String.from("write the type where the value goes, like `x: Vec[int] = ...` or `let (a, b): (int, int) = ...`"));
             }
         }
         return true;
@@ -2484,6 +2495,10 @@ impl Sema {
             }
             ast.Stmt.Let(pat, value, other) => {
                 p = self.clone_pat(pat);
+                if self.tree.let_types.contains(pat) {
+                    type_at = self.tree.let_types[pat];
+                    self.tree.let_types.insert(p, type_at);
+                }
                 v = self.clone_expr(value);
                 copy = ast.Stmt.Let(p, v, self.clone_body(other));
             }
@@ -3387,9 +3402,7 @@ impl Sema {
             self.notes[e].ty = expected;
         } else {
             if len(self.lambdas[index].syms) > 0 {
-                name = self.symbols[self.lambdas[index].syms[0]].name;
-                self.fail_expr(e, f1("this func uses '", self.text(name), "' from around it, so it can only be lent"));
-                return self.help(String.from("pass it straight to a parameter of type &func(...), or give it what it needs as parameters"));
+                return self.only_lent(e, index);
             }
             self.notes[e].ty = plain;
         }
@@ -3434,7 +3447,7 @@ impl Sema {
             }
             _ => {}
         }
-        if name != "each" && name != "map" && name != "both" {
+        if name != "each" && name != "map" && name != "both" && name != "spawn" && name != "start" {
             return true;
         }
         args = self.call_args(e);
@@ -3454,7 +3467,7 @@ impl Sema {
                 if l >= 0 {
                     job = self.lambdas[l].decl;
                     lambdas.push(l);
-                    if name != "both" && len(self.lambdas[l].changes) > 0 {
+                    if (name == "each" || name == "map") && len(self.lambdas[l].changes) > 0 {
                         changed_name = self.text(self.symbols[self.lambdas[l].changes[0]].name);
                         self.fail_expr(self.lambdas[l].change_at[0],
                                        f1("this changes '", changed_name, f"', but thread.{name} runs the function on several threads at once"));
@@ -3476,7 +3489,11 @@ impl Sema {
                     self.fail_expr(a, f1("thread.", name, " can only check a function written right there or one named by its name"));
                     return self.help(String.from("write func(...) { } in the call, or wrap it in ikwid { } once you know it is safe"));
                 }
-                self.thread_jobs.push(ThreadJob { decl: job, at: a, module: self.module });
+                if self.kind(self.ty(args[0])) == type.Kind.Ref && (name == "spawn" || name == "start") {
+                    self.fail_expr(args[0], f1("thread.", name, " can't take a reference, what it points at may be gone while the thread runs"));
+                    return self.help(String.from("give it the value itself, like `x.clone()`, or share it with thread.mutex"));
+                }
+                self.thread_jobs.push(ThreadJob { decl: job, at: a, module: self.module, alone: name == "spawn" || name == "start" });
             }
         }
         if name == "both" && len(lambdas) == 2 {
@@ -3517,6 +3534,13 @@ impl Sema {
                     self.fail_expr(job.at, f1("this changes global '", name, "', and it runs on several threads at once"));
                     return self.help(String.from("pass what it needs in and give back what it works out, globals can't be shared"));
                 }
+                if job.alone && len(self.reaches[r].reads) > 0 {
+                    name = self.text(self.symbols[self.reaches[r].reads[0]].name);
+                    self.module = job.module;
+                    self.had_error = false;
+                    self.fail_expr(job.at, f1("this uses global '", name, "', which can change while it runs"));
+                    return self.help(String.from("pass what it needs in as the first argument, or share it with thread.mutex"));
+                }
                 for k in 0..len(self.reaches[r].calls) {
                     self.reach_next(self.reaches[r].calls[k], by_decl, &mut seen, &mut queue);
                 }
@@ -3528,6 +3552,12 @@ impl Sema {
             }
         }
         return true;
+    }
+
+    func only_lent(mut self, e: int, lambda: int) -> bool {
+        name = self.symbols[self.lambdas[lambda].syms[0]].name;
+        self.fail_expr(e, f1("this func uses '", self.text(name), "' from around it, so it can only be lent"));
+        return self.help(String.from("pass it straight to a parameter of type &func(...), or give it what it needs as parameters"));
     }
 
     func capture(mut self, sym: int, e: int) {
@@ -4206,7 +4236,8 @@ impl Sema {
             return false;
         }
         // shortcut: nothing frees what a pointer points at, so only values that own nothing go through one
-        if (is_read || is_write) && self.types.owned(elem) {
+        // std keeps what threads share that way, write moves the value in and read moves it out
+        if (is_read || is_write) && self.types.owned(elem) && !is_std_path(&self.tree.files[self.module].path) {
             mut verb = "write";
             if is_read {
                 verb = "read";
@@ -4510,7 +4541,7 @@ impl Sema {
         }
         k = self.kind(inner);
         if t == type.STRING || t == type.STR || t == type.VOID || t == type.FUNC || k == type.Kind.Slice ||
-           (k == type.Kind.Vec && t == inner && !self.types.owned(self.elem(t)))  {
+           (k == type.Kind.Vec && t == inner && !self.types.owned(self.elem(t))) {
             return false;
         }
         if (k == type.Kind.Struct || k == type.Kind.Enum) && self.generic_of(inner) == type.Generic.NoGeneric &&
@@ -5680,7 +5711,9 @@ impl Sema {
             if len(args) != 1 {
                 return self.fail_expr(e, f1("expected 1 arguments, got ", to_string(len(args)), ""));
             }
-            if self.kind(expected) != type.Kind.Ptr && !(self.is_func_ref(expected) && self.ikwid_depth > 0) {
+            // std also looks at what threads share through a reference
+            in_std = self.kind(expected) == type.Kind.Ref && is_std_path(&self.tree.files[self.module].path);
+            if self.kind(expected) != type.Kind.Ptr && !((self.is_func_ref(expected) || in_std) && self.ikwid_depth > 0) {
                 self.fail_expr(e, String.from("ptr_from has to know which pointer to make"));
                 return self.help(String.from("give the result a pointer type, like `p: *u8 = ptr_from(address);`"));
             }
@@ -6528,6 +6561,11 @@ impl Sema {
         if self.symbols[sym].moved {
             self.fail_tok(name, f1("use of moved value '", self.text(name), "'"));
             return self.help(String.from("it was moved away before, give it a new value first or lend it with & where it moved"));
+        }
+        if self.symbols[sym].is_global && self.symbols[sym].is_mutable {
+            for i in 0..len(self.reach_stack) {
+                self.reaches[self.reach_stack[i]].reads.push(sym);
+            }
         }
         part = self.part_name;
         self.part_name = -1;
@@ -7630,7 +7668,7 @@ impl Sema {
         self.return_type = return_type;
         self.ikwid_depth = 0;
         self.reach_stack.push(len(self.reaches));
-        self.reaches.push(Reach { decl: s, globals: Vec.new(), calls: Vec.new(), indirect: false, uses: Vec.new() });
+        self.reaches.push(Reach { decl: s, globals: Vec.new(), reads: Vec.new(), calls: Vec.new(), indirect: false, uses: Vec.new() });
         if self.tree.funcs[f].is_ikwid {
             self.ikwid_depth = 1;
             self.uses_cap(4, String.from("ikwid func"), -1, self.tree.funcs[f].name);
@@ -8040,7 +8078,7 @@ impl Sema {
             key = if is_mut { item } else { self.made_part(item, "1") };
             self.bind_item(first, key, self.types.infos[self.at(t)].key, s, &mut inner);
             item = if is_mut { self.add_expr(ast.Expr.Index(self.clone_expr(items), self.clone_expr(item)), at) }
-                   else { self.made_part(item, "2") };
+            else { self.made_part(item, "2") };
         } else if second >= 0 {
             self.bind_item(first, self.made_ident(&index, line, column), type.INT, s, &mut inner);
         }
@@ -8927,9 +8965,18 @@ impl Sema {
         if scope == self.module_scope(self.module) {
             return self.fail_stmt(s, String.from("let goes inside a function"));
         }
-        t = self.check_matched(scope, s, value);
-        if t == FAIL {
-            return false;
+        mut t = FAIL;
+        if self.tree.let_types.contains(pat) {
+            t = self.resolve_type(scope, self.tree.let_types[pat]);
+            if t == FAIL || !self.check_value(scope, value, t) {
+                return false;
+            }
+            self.stmt_flag[s] = false;
+        } else {
+            t = self.check_matched(scope, s, value);
+            if t == FAIL {
+                return false;
+            }
         }
         by_ref = self.stmt_flag[s];
         if other >= 0 {
@@ -9112,7 +9159,7 @@ impl Sema {
         self.undos.push(Undo { stmt: s, module: self.module, mark: len(self.symbols), outside: outside,
                                lambdas: len(self.lambda_stack), repeats: self.repeats, reach: len(self.reaches),
                                fails: false, changes: Vec.new() });
-        self.reaches.push(Reach { decl: -1, globals: Vec.new(), calls: Vec.new(), indirect: false, uses: Vec.new() });
+        self.reaches.push(Reach { decl: -1, globals: Vec.new(), reads: Vec.new(), calls: Vec.new(), indirect: false, uses: Vec.new() });
         ok = self.check_stmt(scope, body, current);
         self.undo_stack.pop();
         self.reach_stack.pop();
@@ -11932,7 +11979,7 @@ impl Sema {
 
     // checks the whole program, the errors are in errors
     func check(mut self) -> bool {
-        self.reaches.push(Reach { decl: -1, globals: Vec.new(), calls: Vec.new(), indirect: false, uses: Vec.new() });
+        self.reaches.push(Reach { decl: -1, globals: Vec.new(), reads: Vec.new(), calls: Vec.new(), indirect: false, uses: Vec.new() });
         self.new_scope(-1);
         for i in 0..len(self.tree.files) {
             self.new_scope(0);

@@ -139,8 +139,9 @@ Exceeding either limit is a source error. A run of comments does not count as ne
 Numbers never convert by themselves. To convert, call the target type like a function: `int(x)`, `float(n)`,
 `u8(c)`, `char(65)`. Converting to `char` checks the value while the program runs.
 
-The parts of a tuple are `t.0`, `t.1` and on, or get names all at once: `let (a, b) = t;`. Tuples with the same types
-in them are the same type. They compare with `==`, print like they are written, and move and copy like a struct does.
+The parts of a tuple are `t.0`, `t.1` and on, or get names all at once: `let (a, b) = t;`, with a type after
+it when that is not clear, `let (a, b): (int, u8) = t;`. Tuples with the same types in them are the same type. They
+compare with `==`, print like they are written, and move and copy like a struct does.
 
 `type Name = T;` at the top of a file gives a type another name. It is the same type, not a new one, so values
 go back and forth without a conversion. An alias of a number converts like one, `Id(x)` like `u32(x)`. Aliases
@@ -746,8 +747,7 @@ own imports can use.
   - `r.below(n)`, from 0 up to `n`; `r.between(low, high)`, `high` included
   - `r.fraction()`, from 0.0 up to 1.0
   - `r.coin()`
-- `std.thread`, work spread over the cores. Each call returns when everything it started is done, so nothing
-  outlives it:
+- `std.thread`, work spread over the cores. `map`, `each` and `both` return when everything they started is done:
   - `map(n, f) -> Vec[T]` works out `f(0)` up to `f(n - 1)` on several threads at once, the results in order
   - `each(n, f)` runs `f(i)` for every `i` from 0 up to `n`, `both(a, b)` runs two functions side by side
   - `cores()`, how many threads can run at once
@@ -755,6 +755,18 @@ own imports can use.
     change a variable from around it, one side of `both` can't change what the other uses, and none of them may
     change a global, also not through a function it calls. `print` keeps each line whole. A function that is
     only passed along as a `&func` can't be checked there, so it needs `ikwid`
+  - `spawn(data, f) -> Task[R]` runs `f(data)` on a thread of its own and goes on at once, `t.join()` waits for what it
+    gives back and `t.is_done()` asks. `start(data, f)` is for an `f` that gives nothing back. `data` moves there and
+    is all `f` gets: it can't use what is around it, nor a `mut` global. Several values go in a tuple. A program that
+    ends doesn't wait for its threads
+  - `let (out, inbox): (thread.Sender[Job], thread.Receiver[Job]) = thread.channel();` is a channel. `out.send(x)`
+    never waits and is false when nobody will take `x`, `inbox.receive()` waits and is `None` once every `Sender` is
+    gone or `out.close()` was called, `inbox.try_receive()` doesn't wait, and `for job in inbox { }` runs to the end.
+    `share()` on either makes another handle for another thread
+  - `thread.mutex(value)` is a value several threads change one at a time: `m.change(func(v: &mut int) { *v += 1; })`,
+    `m.get()` for a copy, and `m.share()` for another handle. `change` inside `change` of the same one panics
+  - Which thread is first differs from run to run, so `nili replay` only repeats a program with `spawn` or `start` when
+    that does not matter
 - `std.c` holds the C functions these call. Like any `extern`, they need `ikwid`.
 
 ```

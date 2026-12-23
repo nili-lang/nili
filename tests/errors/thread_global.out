@@ -1,0 +1,5 @@
+tests/errors/thread_global.nili:8:25: error: this uses global 'names', which can change while it runs
+ 8 |     t = thread.spawn(1, again);
+   |                         ^
+   = help: pass what it needs in as the first argument, or share it with thread.mutex
+exit 1

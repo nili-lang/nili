@@ -360,3 +360,57 @@ ikwid func local_time(seconds: int, room: *u64) -> *i32 {
     mut at = seconds;
     return _localtime64(ptr_to(at));
 }
+
+extern func CreateSemaphoreW(security: *u8, count: i32, most: i32, name: *u16) -> *u8;
+extern func ReleaseSemaphore(semaphore: *u8, count: i32, before: *i32) -> i32;
+extern func GetCurrentThreadId() -> u32;
+
+// a mutex, a semaphore, and how many wait for the semaphore. kernel32 only forwards the condition variables to ntdll
+ikwid func make_lock(at: *u8) {
+    lock: *uint = ptr_from(uint(at));
+    lock.write(uint(CreateMutexW(ptr_from(0), 0, ptr_from(0))));
+    lock.offset(1).write(uint(CreateSemaphoreW(ptr_from(0), 0, 2147483647, ptr_from(0))));
+}
+
+ikwid func lock_part(at: *u8, i: int) -> *u8 {
+    lock: *uint = ptr_from(uint(at));
+    return ptr_from(lock.offset(i).read());
+}
+
+ikwid func lock(at: *u8) {
+    WaitForSingleObject(lock_part(at, 0), 0xFFFFFFFF);
+}
+
+ikwid func unlock(at: *u8) {
+    ReleaseMutex(lock_part(at, 0));
+}
+
+// lets others have the lock until one of them wakes everybody
+ikwid func wait_lock(at: *u8) {
+    waiting: *int = ptr_from(uint(at) + 16);
+    waiting.write(waiting.read() + 1);
+    unlock(at);
+    WaitForSingleObject(lock_part(at, 1), 0xFFFFFFFF);
+    lock(at);
+}
+
+ikwid func wake_lock(at: *u8) {
+    waiting: *int = ptr_from(uint(at) + 16);
+    if waiting.read() > 0 {
+        ReleaseSemaphore(lock_part(at, 1), i32(waiting.read()), ptr_from(0));
+        waiting.write(0);
+    }
+}
+
+ikwid func close_lock(at: *u8) {
+    CloseHandle(lock_part(at, 0));
+    CloseHandle(lock_part(at, 1));
+}
+
+ikwid func thread_id() -> u64 {
+    return u64(GetCurrentThreadId());
+}
+
+ikwid func thread_detach(thread: u64) {
+    CloseHandle(ptr_from(thread));
+}

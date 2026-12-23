@@ -1,0 +1,10 @@
+import std.thread;
+
+mut names: Vec[String] = Vec.new();
+func look(n: int) -> int { return n + len(names); }
+func again(n: int) -> int { return look(n); }
+
+func main() {
+    t = thread.spawn(1, again);
+    print(t.join());
+}

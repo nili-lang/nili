@@ -7,6 +7,7 @@ extern func fread(data: *u8, size: uint, count: uint, file: *u8) -> uint;
 extern func ferror(file: *u8) -> i32;
 extern func fclose(file: *u8) -> i32;
 extern func getchar() -> i32;
+extern func calloc(count: uint, size: uint) -> *u8;
 extern func strerror(code: i32) -> *u8;
 extern func exit(code: i32);
 extern func getenv(name: *u8) -> *u8;
@@ -874,4 +875,51 @@ extern func nili_local_time(seconds: int, out: *int) -> int {
         }
         return 1;
     }
+}
+
+// ---- for std.thread: memory threads share, after a lock of LOCK_ROOM bytes
+
+LOCK_ROOM = 128;
+
+// size bytes after a lock, all zero
+extern func nili_shared_new(size: int) -> *u8 {
+    ikwid {
+        at = calloc(1, uint(LOCK_ROOM + size));
+        if is_null(at) {
+            out_of_memory("std.thread\0".as_ptr(), 0, 0);
+        }
+        make_lock(at);
+        return at;
+    }
+}
+
+extern func nili_shared_free(at: *u8) {
+    ikwid {
+        close_lock(at);
+        free(at);
+    }
+}
+
+extern func nili_lock(at: *u8) {
+    ikwid { lock(at); }
+}
+
+extern func nili_unlock(at: *u8) {
+    ikwid { unlock(at); }
+}
+
+extern func nili_wait(at: *u8) {
+    ikwid { wait_lock(at); }
+}
+
+extern func nili_wake(at: *u8) {
+    ikwid { wake_lock(at); }
+}
+
+extern func nili_thread_id() -> u64 {
+    ikwid { return thread_id(); }
+}
+
+extern func nili_thread_detach(thread: u64) {
+    ikwid { thread_detach(thread); }
 }

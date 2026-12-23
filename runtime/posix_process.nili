@@ -136,3 +136,44 @@ ikwid func local_time(seconds: int, room: *u64) -> *i32 {
     mut at = seconds;
     return localtime_r(ptr_to(at), room);
 }
+
+extern func pthread_cond_wait(cond: *u8, mutex: *u8) -> i32;
+extern func pthread_cond_broadcast(cond: *u8) -> i32;
+extern func pthread_self() -> u64;
+extern func pthread_detach(thread: u64) -> i32;
+
+// a pthread_mutex_t in the first 64 bytes, a pthread_cond_t in the next 64. macos wants a number in both, for
+// linux they start as zeros
+ikwid func make_lock(at: *u8) {
+    lock: *u64 = ptr_from(uint(at));
+    lock.write(MUTEX_START);
+    lock.offset(8).write(COND_START);
+}
+
+ikwid func lock(at: *u8) {
+    pthread_mutex_lock(at);
+}
+
+ikwid func unlock(at: *u8) {
+    pthread_mutex_unlock(at);
+}
+
+// lets others have the lock until one of them wakes everybody
+ikwid func wait_lock(at: *u8) {
+    pthread_cond_wait(at.offset(64), at);
+}
+
+ikwid func wake_lock(at: *u8) {
+    pthread_cond_broadcast(at.offset(64));
+}
+
+ikwid func close_lock(at: *u8) {
+}
+
+ikwid func thread_id() -> u64 {
+    return pthread_self();
+}
+
+ikwid func thread_detach(thread: u64) {
+    pthread_detach(thread);
+}
