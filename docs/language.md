@@ -362,6 +362,10 @@ Four traits come with the language:
   call it.
 - `Iter`, with `func next(mut self) -> Option[T]`. `for x in it` takes `it` and calls `next` until it gives
   `None`. A struct literal there goes in parentheses: `for i in (Count { at: 0, end: 3 }) { }`.
+- `Drop`, with `func drop(mut self)`, for a struct in the same file. It runs once when a value goes away, before its
+  fields do: at the end of the block that owns it, when it is replaced, or when what holds it goes. A struct with a
+  `Drop` is owned like a `String` even when its fields are plain numbers. It can't be cloned, `drop` can't be called,
+  and its fields can't be moved out. `os.exit` and a panic end the program without it.
 
 Numbers, `char` and text have `Show`, `Eq` and `Ord` already, `bool` has `Show` and `Eq`.
 

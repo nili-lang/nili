@@ -1370,6 +1370,11 @@ impl Codegen {
             } else if k == type.Kind.Map {
                 self.drop_map(t, at);
             } else if k == type.Kind.Struct {
+                if self.l.s.types.infos[a].drops {
+                    f = self.funcs[self.l.ids[self.l.s.drop_methods[t]]];
+                    args = one(at);
+                    llvm.LLVMBuildCall2(bu, self.drop_type(), f, args.as_ptr(), 1, "");
+                }
                 field_types = self.l.s.types.infos[a].field_types.clone();
                 for i in 0..len(field_types) {
                     if self.owned(field_types[i]) {

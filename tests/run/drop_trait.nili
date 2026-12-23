@@ -1,0 +1,57 @@
+// impl Drop runs once when a value goes away
+mut LIVE = 0;
+struct Guard { name: String }
+impl Drop for Guard { func drop(mut self) { print("drop", self.name); } }
+struct Plain { id: int }
+impl Drop for Plain {
+    func drop(mut self) { print("plain", self.id); LIVE -= 1; }
+}
+struct Slot[T] { value: T, left: int }
+impl Drop for Slot[T] { func drop(mut self) { print("slot", self.left); } }
+struct Pair { a: Guard, b: Plain }
+enum Maybe { Nothing, One(Plain) }
+mut KEPT: Option[Plain] = None;
+
+func plain(id: int) -> Plain { LIVE += 1; return Plain { id: id }; }
+func guard(name: str) -> Guard { return Guard { name: String.from(name) }; }
+func eat(p: Plain) { print("eat", p.id); }
+func pass(p: Plain) -> Plain { return p; }
+func early(n: int) -> int {
+    g = guard("early");
+    if n > 0 { return n; }
+    print("late");
+    return 0;
+}
+impl Plain { func close(self) { print("close", self.id); } }
+
+func main() {
+    a = plain(1);
+    { b = plain(2); print("in", b.id); }
+    eat(plain(3));
+    eat(pass(plain(4)));
+    plain(5).close();
+    print(early(1), early(0));
+    mut c = plain(6);
+    c = plain(7);
+    mut v: Vec[Plain] = Vec.new();
+    for i in 10..13 { v.push(plain(i)); }
+    v.remove(1);
+    v.pop();
+    print("left", len(v));
+    s = Slot { value: String.from("x"), left: 1 };
+    t = Slot { value: plain(20), left: 2 };
+    p = Pair { a: guard("pair"), b: plain(21) };
+    m = Maybe.One(plain(22));
+    n = Maybe.Nothing;
+    mut by_name: Map[str, Plain] = Map.new();
+    by_name.insert("k", plain(23));
+    by_name.insert("k", plain(24));
+    boxed = box(plain(25));
+    match Some(plain(26)) { Some(x) => { print("match", x.id); } None => {} }
+    q = Pair { a: guard("moved"), b: plain(27) };
+    let Pair { a: part, b: _ } = q;
+    print("part", part.name);
+    KEPT = Some(plain(30));
+    KEPT = None;
+    print("end", LIVE);
+}

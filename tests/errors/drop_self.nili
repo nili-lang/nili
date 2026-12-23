@@ -1,0 +1,3 @@
+struct H { n: int }
+impl Drop for H { func drop(&self) { } }
+func main() { }

@@ -1,0 +1,16 @@
+struct F { name: String, n: int }
+impl Drop for F { func drop(mut self) { print(self.name); } }
+struct G { f: Vec[F] }
+func make() -> F { return F { name: String.new(), n: 1 }; }
+func fails() -> Option[int] { return None; }
+func ta() { f = make(); s = f.name; print(s); }
+func tb() { f = make(); g = f.clone(); print(g.n); }
+func tc() { g = G { f: Vec.new() }; h = g.clone(); print(len(h.f)); }
+func td() { f = make(); f.drop(); }
+func te() { let F { name, n } = make(); print(name, n); }
+func tf(x: &mut F) -> Option[int] { undo { x.n = 2; n = fails()?; print(n); } return None; }
+func tg() { v = Vec.from([make()]); w = Vec.from(v[..]); print(len(w)); }
+func th() { f = make(); k = f; print(f.n, k.n); }
+struct P { f: F, n: int }
+func ti() { p = P { f: make(), n: 1 }; q = p.f; print(q.n); }
+func main() { }

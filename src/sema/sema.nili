@@ -463,6 +463,8 @@ pub struct Sema {
     warnings: Vec[Error],
     // the show method of each struct or enum with impl Show that a printed value holds, by type
     show_methods: Map[int, int],
+    // the drop of each struct with an impl Drop
+    drop_methods: Map[int, int],
     // how many ? and jumps were checked, check_expr marks the expressions a new one is in
     tries: int,
     // the if and match values around here
@@ -577,6 +579,7 @@ pub func new(tree: ast.Tree) -> Sema {
         errors: Vec.new(),
         warnings: Vec.new(),
         show_methods: Map.new(),
+        drop_methods: Map.new(),
         tries: 0,
         part_name: -1,
         via_part: false,
@@ -1896,6 +1899,7 @@ impl Sema {
         t = self.types.instance(kind, label, origin, args);
         self.instances[i].checked = true;
         self.instances[i].ty = t;
+        self.types.infos[self.at(t)].drops = self.drops(origin);
 
         // the fields are written in the generic's own file
         caller = self.module;
@@ -4367,6 +4371,9 @@ impl Sema {
             return false;
         }
         if self.kind(self.ty(arg)) == type.Kind.Slice {
+            if !self.can_copy(self.tree.expr_at[arg], self.elem(self.ty(arg))) {
+                return false;
+            }
             self.notes[call].ty = self.types.vec_of(self.elem(self.ty(arg)));
             return true;
         }
@@ -4513,6 +4520,9 @@ impl Sema {
         if is_ref && !self.auto_deref(base) {
             return false;
         }
+        if !self.can_copy(self.field_name(self.call_callee(call)), t) {
+            return false;
+        }
         self.notes[call].helper = Helper.Clone;
         self.notes[call].ty = t;
         self.notes[self.call_callee(call)].ty = type.FUNC;
@@ -4634,6 +4644,9 @@ impl Sema {
         if !is_static && self.is_word(name, "clone") && len(self.call_args(call)) == 0 && self.check_clone(call, base) {
             return DONE;
         }
+        if self.had_error {
+            return FAIL;
+        }
         if !is_static && !self.auto_deref(base) {
             return FAIL;
         }
@@ -4735,6 +4748,12 @@ impl Sema {
         if !is_static && !self.symbols[method].has_self {
             self.fail_tok(name, f3("method '", self.text(name), "' has no self, call it as ", self.tname(owner), ".",
                                    self.text(name), ""));
+            return FAIL;
+        }
+
+        if !is_static && self.is_word(name, "drop") && self.types.is_compound(owner) && self.types.infos[self.at(owner)].drops {
+            self.fail_tok(name, String.from("drop runs on its own when the value goes away"));
+            self.help(String.from("pass the value to a function that takes it, or give it a method with a plain self"));
             return FAIL;
         }
 
@@ -6860,6 +6879,20 @@ impl Sema {
                       self.kind(self.ty(self.field_parts(root))) == type.Kind.Struct {
                     root = self.field_parts(root);
                 }
+                mut whole = value;
+                while whole != root {
+                    whole = self.field_parts(whole);
+                    if self.types.is_compound(self.ty(whole)) && self.types.infos[self.at(self.ty(whole))].drops {
+                        return self.stays_whole(name, self.ty(whole));
+                    }
+                }
+                // what is left of the variable is dropped later, with zeros where the part was
+                mut seen: Vec[int] = Vec.new();
+                if root != value && self.kind(self.ty(value)) == type.Kind.Struct &&
+                   self.dropped_in(self.ty(value), &mut seen) != type.UNKNOWN {
+                    self.fail_expr(value, f2("cannot move ", self.tname(self.ty(value)), " out of ", self.tname(self.ty(base)), ", it has a Drop"));
+                    return self.help(String.from("take the parts with let Name { a, b } = value, or put an Option in the field"));
+                }
                 if root != value && self.is_ident(root) && !self.notes[root].is_variant {
                     self.notes[value].is_move = true;
                     // only the field right under the variable is marked, what is under it goes with it
@@ -6900,6 +6933,11 @@ impl Sema {
             _ => {}
         }
         return self.help(String.from("only a whole variable can be moved, keep a copy with .clone() instead"));
+    }
+
+    func stays_whole(mut self, at: int, t: int) -> bool {
+        self.fail_tok(at, f1("cannot move a part out of ", self.tname(t), ", its Drop needs all of it"));
+        return self.help(String.from("keep a copy with .clone(), or an Option in the field"));
     }
 
     // arrays and options can be built around a reference, structs never hold one. a slice points into an array it
@@ -8493,6 +8531,10 @@ impl Sema {
                     if !self.check_pat(scope, self.list(start + 2 * i + 1), self.types.field_type(t, k), by_ref, inner) {
                         return false;
                     }
+                    if !by_ref && self.types.infos[info].drops &&
+                       self.pat_binds(self.list(start + 2 * i + 1), self.types.field_type(t, k), true) {
+                        return self.stays_whole(field, t);
+                    }
                 }
                 for k in 0..self.types.field_count(t) {
                     if !rest && !seen.contains(k) && self.hidden_field(t, k) {
@@ -9390,6 +9432,9 @@ impl Sema {
                 parts.push(kept);
             }
             whole = len(items) == 0 && (!grows || place != target);
+            if (whole || len(items) > 0) && !self.can_copy(self.tree.expr_at[place], self.ty(if whole { place } else { part })) {
+                return self.help(String.from("undo keeps a copy to put back, change this outside of it"));
+            }
             self.undos[u].changes.push(Change { place: place, sym: sym, whole: whole, items: items, parts: parts });
         }
         return true;
@@ -10285,6 +10330,9 @@ impl Sema {
                 if self.struct_packed(s) {
                     self.types.infos[self.at(sym.ty)].is_packed = true;
                 }
+                if sym.ty != type.UNKNOWN {
+                    self.types.infos[self.at(sym.ty)].drops = self.drops(s);
+                }
                 struct_count += 1;
             }
         }
@@ -11091,12 +11139,81 @@ impl Sema {
 
     // Show, Eq and Ord come with the language, numbers and text have them already
     func builtin_trait(&self, name: int) -> bool {
+        if self.is_word(name, "Drop") {
+            return self.find_trait(name) < 0;
+        }
         for word in ["Show", "Eq", "Ord", "Iter"] {
             if self.is_word(name, word) {
                 return true;
             }
         }
         return trait_method(self.tree.toks[name].text) != "" && self.find_trait(name) < 0;
+    }
+
+    // whether impl s of Drop is in the file of a struct called name
+    func drops_here(&self, s: int, name: int) -> bool {
+        for i in 0..len(self.prog) {
+            if self.prog_module[i] == self.stmt_module[s] && self.is_struct_decl(self.prog[i]) &&
+               self.same(self.type_decl_name(self.prog[i]), name) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // whether the struct s has an impl Drop
+    func drops(&self, s: int) -> bool {
+        if !self.is_struct_decl(s) {
+            return false;
+        }
+        for k in 0..len(self.tree.trait_impls) / 2 {
+            word = self.tree.trait_impls[2 * k + 1];
+            if self.is_word(word, "Drop") && self.builtin_trait(word) {
+                if let ast.Stmt.Impl(name, tp, tp_count, start, count) = self.tree.stmts[self.tree.trait_impls[2 * k]] {
+                    if self.stmt_module[self.tree.trait_impls[2 * k]] == self.stmt_module[s] &&
+                       self.same(name, self.type_decl_name(s)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    // the struct with a Drop in t, a copy of it would be dropped twice. UNKNOWN when there is none
+    func dropped_in(&self, t: int, seen: &mut Vec[int]) -> int {
+        if !self.types.is_compound(t) || seen.contains(t) {
+            return type.UNKNOWN;
+        }
+        seen.push(t);
+        a = self.at(t);
+        if self.types.infos[a].drops {
+            return t;
+        }
+        k = self.kind(t);
+        if k == type.Kind.Struct || k == type.Kind.Enum {
+            for f in self.types.infos[a].field_types {
+                found = self.dropped_in(f, seen);
+                if found != type.UNKNOWN {
+                    return found;
+                }
+            }
+            return type.UNKNOWN;
+        }
+        if k == type.Kind.Array || k == type.Kind.Vec || k == type.Kind.Map || k == type.Kind.Box {
+            return self.dropped_in(self.elem(t), seen);
+        }
+        return type.UNKNOWN;
+    }
+
+    func can_copy(mut self, at: int, t: int) -> bool {
+        mut seen: Vec[int] = Vec.new();
+        found = self.dropped_in(t, &mut seen);
+        if found == type.UNKNOWN {
+            return true;
+        }
+        self.fail_tok(at, f1("cannot copy ", self.tname(t), ""));
+        return self.help(f1("", self.tname(found), " has a Drop, which runs once for each value"));
     }
 
     // shortcut: a trait is found by its name in any file, mod.Trait is not read, upgrade when two files clash
@@ -11646,6 +11763,14 @@ impl Sema {
             } else if self.is_word(trait_name, "Iter") {
                 method = "next";
                 sig = "func next(mut self) -> Option[T], None once there are no more";
+            } else if self.is_word(trait_name, "Drop") {
+                method = "drop";
+                sig = "func drop(mut self)";
+                ret = type.VOID;
+                if !self.drops_here(s, name) {
+                    self.fail_tok(trait_name, String.from("Drop goes next to the struct it is for"));
+                    return self.help(f1("put it in the file that has struct ", self.text(name), ""));
+                }
             }
             m = self.impl_method_named(start, count, method);
             if m < 0 {
@@ -11654,9 +11779,10 @@ impl Sema {
             }
             f = self.func_of(m);
             iterates = method == "next";
-            mut fits = self.tree.funcs[f].self_kind == ast.SelfKind.Ref ||
-                       (iterates && self.tree.funcs[f].self_kind == ast.SelfKind.Mut);
-            wanted = int(method != "show" && !iterates);
+            changes = iterates || method == "drop";
+            mut fits = (!changes && self.tree.funcs[f].self_kind == ast.SelfKind.Ref) ||
+                       (changes && self.tree.funcs[f].self_kind == ast.SelfKind.Mut);
+            wanted = int(method != "show" && !changes);
             fits = fits && self.tree.funcs[f].param_count == wanted && self.tree.funcs[f].type_param_count == 0;
             if fits && !generic {
                 sym = self.func_sym[f];
@@ -11887,13 +12013,33 @@ impl Sema {
 
         // checking one copy can make more, so the count is read again every round
         mut i = 0;
-        while ok && i < len(self.instances) {
+        mut dropped = 0;
+        while ok && (i < len(self.instances) || dropped < len(self.types.infos)) {
+            if i == len(self.instances) {
+                t = type.FIRST_COMPOUND + dropped;
+                dropped += 1;
+                if self.types.infos[self.at(t)].drops {
+                    m = self.find_method_for(t, self.add_tok(token.Kind.Identifier, "drop", 0, 0));
+                    ok = m >= 0;
+                    if ok {
+                        self.drop_methods.insert(t, self.symbols[m].decl);
+                    }
+                }
+                continue;
+            }
             if !self.instances[i].checked {
                 self.instances[i].checked = true;
                 self.module = self.instances[i].module;
                 ok = self.check_func_body(self.instances[i].scope, self.instances[i].decl, self.instances[i].sym);
             }
             i += 1;
+        }
+        // shortcut: a drop runs wherever its value goes away, so every function counts as calling all of them
+        for t in self.drop_methods.keys() {
+            decl = self.drop_methods[t];
+            for r in 0..len(self.reaches) {
+                self.reaches[r].calls.push(decl);
+            }
         }
         ok = ok && self.check_lends() && self.finish_undos();
         if ok {
@@ -11951,7 +12097,9 @@ impl Sema {
                     mutable.insert(t, sym.is_mutable && !sym.hides);
                     module.insert(t, sym.var_module);
                 }
-                used.insert(t, used[t] || sym.used);
+                // a value kept only for its Drop does its work by being there
+                mut seen: Vec[int] = Vec.new();
+                used.insert(t, used[t] || sym.used || self.dropped_in(sym.ty, &mut seen) != type.UNKNOWN);
                 changed.insert(t, changed[t] || sym.changed);
             }
         }

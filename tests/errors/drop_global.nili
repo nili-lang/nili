@@ -1,0 +1,5 @@
+mut G: Vec[int] = Vec.new();
+struct F { n: int }
+impl Drop for F { func drop(mut self) { G.clear(); } }
+func look(x: &int) { f = F { n: 1 }; print(*x); }
+func main() { G.push(1); look(&G[0]); }

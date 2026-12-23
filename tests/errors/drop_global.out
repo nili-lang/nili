@@ -1,0 +1,5 @@
+tests/errors/drop_global.nili:5:30: error: this changes global 'G' while a part of it is lent
+ 5 | func main() { G.push(1); look(&G[0]); }
+   |                              ^
+   = help: copy what is needed out of 'G' first, or pass it along and change it only through that
+exit 1

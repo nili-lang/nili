@@ -1,0 +1,4 @@
+tests/errors/drop_self.nili:2:24: error: for Drop this has to be func drop(mut self)
+ 2 | impl Drop for H { func drop(&self) { } }
+   |                        ^
+exit 1

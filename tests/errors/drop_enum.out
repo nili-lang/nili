@@ -1,0 +1,5 @@
+tests/errors/drop_enum.nili:2:6: error: Drop goes next to the struct it is for
+ 2 | impl Drop for E { func drop(mut self) { } }
+   |      ^
+   = help: put it in the file that has struct E
+exit 1

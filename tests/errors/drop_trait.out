@@ -1,0 +1,33 @@
+tests/errors/drop_trait.nili:6:31: error: cannot move a part out of F, its Drop needs all of it
+ 6 | func ta() { f = make(); s = f.name; print(s); }
+   |                               ^
+   = help: keep a copy with .clone(), or an Option in the field
+tests/errors/drop_trait.nili:7:31: error: cannot copy F
+ 7 | func tb() { f = make(); g = f.clone(); print(g.n); }
+   |                               ^
+   = help: F has a Drop, which runs once for each value
+tests/errors/drop_trait.nili:8:43: error: cannot copy G
+ 8 | func tc() { g = G { f: Vec.new() }; h = g.clone(); print(len(h.f)); }
+   |                                           ^
+   = help: F has a Drop, which runs once for each value
+tests/errors/drop_trait.nili:9:27: error: drop runs on its own when the value goes away
+ 9 | func td() { f = make(); f.drop(); }
+   |                           ^
+   = help: pass the value to a function that takes it, or give it a method with a plain self
+tests/errors/drop_trait.nili:10:21: error: cannot move a part out of F, its Drop needs all of it
+ 10 | func te() { let F { name, n } = make(); print(name, n); }
+    |                     ^
+    = help: keep a copy with .clone(), or an Option in the field
+tests/errors/drop_trait.nili:12:51: error: cannot copy F
+ 12 | func tg() { v = Vec.from([make()]); w = Vec.from(v[..]); print(len(w)); }
+    |                                                   ^
+    = help: F has a Drop, which runs once for each value
+tests/errors/drop_trait.nili:13:38: error: use of moved value 'f'
+ 13 | func th() { f = make(); k = f; print(f.n, k.n); }
+    |                                      ^
+    = help: it was moved away before, give it a new value first or lend it with & where it moved
+tests/errors/drop_trait.nili:15:45: error: cannot move F out of P, it has a Drop
+ 15 | func ti() { p = P { f: make(), n: 1 }; q = p.f; print(q.n); }
+    |                                             ^
+    = help: take the parts with let Name { a, b } = value, or put an Option in the field
+exit 1
