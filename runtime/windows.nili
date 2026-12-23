@@ -341,3 +341,22 @@ ikwid func list_directory(path: *u8, out: *Text) -> i32 {
     _findclose(search);
     return 0;
 }
+
+extern func Sleep(ms: u32);
+extern func _localtime64(seconds: *i64) -> *i32;
+
+ikwid func sleep_ms(ms: int) {
+    mut left = ms;
+    while left > 0 {
+        step = min(left, 1000000000);
+        Sleep(u32(step));
+        left -= step;
+    }
+}
+
+// the time here as a struct tm: seconds, minutes, hours, day, month from 0, years from 1900. null before 1970.
+// it stays in memory of the thread, so room is not needed
+ikwid func local_time(seconds: int, room: *u64) -> *i32 {
+    mut at = seconds;
+    return _localtime64(ptr_to(at));
+}

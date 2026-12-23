@@ -829,3 +829,49 @@ extern func nili_file_close(handle: *u8) -> int {
         return status;
     }
 }
+
+// ---- for std.time
+
+// a replay doesn't wait
+extern func nili_sleep(ms: int) {
+    ikwid {
+        if ms > 0 && !replaying {
+            fflush(standard_output());
+            sleep_ms(ms);
+        }
+    }
+}
+
+// the time here as year, month, day, hour, minute, second in out, false when the os can't say
+extern func nili_local_time(seconds: int, out: *int) -> int {
+    ikwid {
+        if replaying {
+            if tape_int(76) == 0 {
+                return 0;
+            }
+            for i in 0..6 {
+                out.offset(i).write(tape_int(76));
+            }
+            return 1;
+        }
+        // a struct tm is 56 bytes on linux and macos
+        mut room: [u64; 8] = [0; 8];
+        parts = local_time(seconds, ptr_to(room[0]));
+        if recording {
+            tape_add_int(76, int(!is_null(parts)));
+        }
+        if is_null(parts) {
+            return 0;
+        }
+        for i in 0..6 {
+            mut value = int(parts.offset(5 - i).read());
+            if i == 0 { value += 1900; }
+            if i == 1 { value += 1; }
+            out.offset(i).write(value);
+            if recording {
+                tape_add_int(76, value);
+            }
+        }
+        return 1;
+    }
+}

@@ -120,3 +120,19 @@ ikwid func list_directory(path: *u8, out: *Text) -> i32 {
     closedir(dir);
     return 0;
 }
+
+extern func nanosleep(time: *i64, left: *i64) -> i32;
+extern func localtime_r(seconds: *i64, out: *u64) -> *i32;
+
+ikwid func sleep_ms(ms: int) {
+    mut time: [i64; 2] = [ms / 1000, ms % 1000 * 1000000];
+    // a signal wakes it early, what is left is written back
+    while nanosleep(ptr_to(time[0]), ptr_to(time[0])) != 0 && last_error() == 4 {
+    }
+}
+
+// the time here as a struct tm: seconds, minutes, hours, day, month from 0, years from 1900
+ikwid func local_time(seconds: int, room: *u64) -> *i32 {
+    mut at = seconds;
+    return localtime_r(ptr_to(at), room);
+}

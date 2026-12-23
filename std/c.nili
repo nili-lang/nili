@@ -51,3 +51,5 @@ pub extern func nili_file_open(path: str, mode: int, error: *int) -> *u8;
 pub extern func nili_file_read(file: *u8, out: *String, max: int, lines: int) -> int;
 pub extern func nili_file_write(file: *u8, bytes: *u8, count: int) -> int;
 pub extern func nili_file_close(file: *u8) -> int;
+pub extern func nili_sleep(ms: int);
+pub extern func nili_local_time(seconds: int, out: *int) -> int;

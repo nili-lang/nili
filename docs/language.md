@@ -720,6 +720,14 @@ own imports can use.
   - Windows does not rename or remove a file that is still open, `f.close()?` it first.
   - `create(path) -> Result[File, String]`, then `f.write(text)?`. `f.close()?` says whether all of it reached the
     file. A `File` closes itself when it goes away
+- `std.time`:
+  - `sleep(ms)` waits, `now() -> Time` is now as the clocks here show it, `now_ms()` milliseconds since 1970
+  - a `Time` has `year`, `month`, `day`, `hour`, `minute`, `second`, `ms` and `offset`, the minutes it is ahead of utc.
+    `utc(ms)` and `local(ms)` make one, `date(y, m, d)` one at midnight in utc, and `parse("2026-12-23T14:05:09+03:00")`
+    gives an `Option`
+  - `t.format("%d %B %Y, %H:%M")`, `t.plus(3 * time.DAY)`, `t.weekday()`, 1 for monday, `t.day_of_year()` and
+    `t.since_1970()`. `==` and `<` compare the moment, whatever the offset
+  - `days_in(year, month)` and `is_leap(year)`
 - `std.json`:
   - `parse(text) -> Result[Json, String]`, the error with a line and column
   - `write(&v) -> String`, compact with the keys of each object sorted, and `quote(text)`, a json string

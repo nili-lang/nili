@@ -1,0 +1,290 @@
+// dates, clock times and waiting. a time is milliseconds since 1970 in utc, and a Time is one taken apart
+import std.c;
+
+pub SECOND = 1000;
+pub MINUTE = 60000;
+pub HOUR = 3600000;
+pub DAY = 86400000;
+
+MONTHS = "January February March April May June July August September October November December";
+DAYS = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday";
+
+// month and day count from 1. offset is how many minutes the clock is ahead of utc
+pub struct Time {
+    year: int,
+    month: int,
+    day: int,
+    hour: int,
+    minute: int,
+    second: int,
+    ms: int,
+    offset: int,
+}
+
+// waits this many milliseconds
+pub func sleep(ms: int) {
+    ikwid {
+        c.nili_sleep(ms);
+    }
+}
+
+// milliseconds since 1970
+pub func now_ms() -> int {
+    ikwid {
+        return int(c.nili_now_ms());
+    }
+}
+
+// now, as the clocks here show it
+pub func now() -> Time {
+    return local(now_ms());
+}
+
+// ms since 1970 as the clocks here show it
+pub func local(ms: int) -> Time {
+    seconds = floor_div(ms, 1000);
+    mut p = [0, 0, 0, 0, 0, 0];
+    ikwid {
+        if c.nili_local_time(seconds, ptr_to(p[0])) == 0 {
+            return utc(ms);
+        }
+    }
+    here = days(p[0], p[1], p[2]) * 86400 + p[3] * 3600 + p[4] * 60 + p[5];
+    return at_offset(ms, (here - seconds) / 60);
+}
+
+// ms since 1970 as a time in utc
+pub func utc(ms: int) -> Time {
+    return at_offset(ms, 0);
+}
+
+// ms since 1970 where the clocks are offset minutes ahead of utc
+pub func at_offset(ms: int, offset: int) -> Time {
+    here = ms + offset * MINUTE;
+    day = floor_div(here, DAY);
+    left = here - day * DAY;
+    // years start in march here, so the day that is only there sometimes comes last
+    z = day + 719468;
+    era = floor_div(z, 146097);
+    of_era = z - era * 146097;
+    year_of_era = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365;
+    of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    from_march = (5 * of_year + 2) / 153;
+    month = if from_march < 10 { from_march + 3 } else { from_march - 9 };
+    return Time {
+        year: year_of_era + era * 400 + int(month <= 2),
+        month: month,
+        day: of_year - (153 * from_march + 2) / 5 + 1,
+        hour: left / HOUR,
+        minute: left % HOUR / MINUTE,
+        second: left % MINUTE / 1000,
+        ms: left % 1000,
+        offset: offset,
+    };
+}
+
+// this day at midnight in utc. a month of 13 or a day of 0 counts on into the next or the last one
+pub func date(year: int, month: int, day: int) -> Time {
+    from = floor_div(month - 1, 12);
+    return utc((days(year + from, month - from * 12, 1) + day - 1) * DAY);
+}
+
+// 2026-12-23, or with a time after a T or a space: 2026-12-23T14:05:09.250+03:00. seconds, the part after the
+// dot and the zone can be left out, without a zone it is utc
+pub func parse(text: str) -> Option[Time] {
+    mut p = Parts { bytes: text.bytes(), at: 0 };
+    year = p.number(4)?;
+    p.skip('-')?;
+    month = p.number(2)?;
+    p.skip('-')?;
+    day = p.number(2)?;
+    if month < 1 || month > 12 || day < 1 || day > days_in(year, month) {
+        return None;
+    }
+    mut ms = days(year, month, day) * DAY;
+    mut offset = 0;
+    if p.at < len(p.bytes) {
+        if p.skip('T').is_none() {
+            p.skip(' ')?;
+        }
+        hour = p.number(2)?;
+        p.skip(':')?;
+        minute = p.number(2)?;
+        mut second = 0;
+        if p.skip(':').is_some() {
+            second = p.number(2)?;
+        }
+        if hour > 23 || minute > 59 || second > 59 {
+            return None;
+        }
+        ms += hour * HOUR + minute * MINUTE + second * 1000;
+        if p.skip('.').is_some() {
+            mut worth = 100;
+            mut any = false;
+            while let Some(digit) = p.number(1) {
+                ms += digit * worth;
+                worth /= 10;
+                any = true;
+            }
+            if !any {
+                return None;
+            }
+        }
+        if p.skip('Z').is_none() && p.at < len(p.bytes) {
+            behind = p.skip('-').is_some();
+            if !behind {
+                p.skip('+')?;
+            }
+            hours = p.number(2)?;
+            p.skip(':');
+            minutes = p.number(2)?;
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            offset = hours * 60 + minutes;
+            if behind {
+                offset = 0 - offset;
+            }
+        }
+        if p.at < len(p.bytes) {
+            return None;
+        }
+    }
+    return Some(at_offset(ms - offset * MINUTE, offset));
+}
+
+pub func days_in(year: int, month: int) -> int {
+    if month == 2 {
+        return 28 + int(is_leap(year));
+    }
+    return 31 - int(month == 4 || month == 6 || month == 9 || month == 11);
+}
+
+pub func is_leap(year: int) -> bool {
+    return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+}
+
+impl Time {
+    // milliseconds since 1970
+    func since_1970(&self) -> int {
+        return days(self.year, self.month, self.day) * DAY + self.hour * HOUR + self.minute * MINUTE +
+               self.second * 1000 + self.ms - self.offset * MINUTE;
+    }
+
+    // ms later, or earlier for one below zero, with the same offset
+    func plus(&self, ms: int) -> Time {
+        return at_offset(self.since_1970() + ms, self.offset);
+    }
+
+    // 1 for monday up to 7 for sunday
+    func weekday(&self) -> int {
+        n = days(self.year, self.month, self.day) + 3;
+        return n - floor_div(n, 7) * 7 + 1;
+    }
+
+    // 1 for the first of january
+    func day_of_year(&self) -> int {
+        return days(self.year, self.month, self.day) - days(self.year, 1, 1) + 1;
+    }
+
+    // %Y year, %m month, %d day, %H %M %S clock, %L milliseconds, %z offset like +03:00, %A and %a the day's name
+    // and a short one, %B and %b the month's, %j day of the year, %% a percent sign
+    func format(&self, layout: str) -> String {
+        mut out = String.new();
+        mut in_code = false;
+        for ch in layout {
+            if !in_code {
+                if ch == '%' {
+                    in_code = true;
+                } else {
+                    out.push_char(ch);
+                }
+                continue;
+            }
+            in_code = false;
+            match ch {
+                'Y' => { out.push(f"{self.year:04}"); }
+                'm' => { out.push(f"{self.month:02}"); }
+                'd' => { out.push(f"{self.day:02}"); }
+                'H' => { out.push(f"{self.hour:02}"); }
+                'M' => { out.push(f"{self.minute:02}"); }
+                'S' => { out.push(f"{self.second:02}"); }
+                'L' => { out.push(f"{self.ms:03}"); }
+                'j' => { out.push(f"{self.day_of_year():03}"); }
+                'A' => { out.push(DAYS.split(" ")[self.weekday() - 1]); }
+                'a' => { out.push(DAYS.split(" ")[self.weekday() - 1].slice(0, 3)); }
+                'B' => { out.push(MONTHS.split(" ")[self.month - 1]); }
+                'b' => { out.push(MONTHS.split(" ")[self.month - 1].slice(0, 3)); }
+                'z' => {
+                    sign = if self.offset < 0 { "-" } else { "+" };
+                    out.push(f"{sign}{abs(self.offset) / 60:02}:{abs(self.offset) % 60:02}");
+                }
+                '%' => { out.push("%"); }
+                _ => { out.push("%"); out.push_char(ch); }
+            }
+        }
+        return out;
+    }
+}
+
+// 2026-12-23T14:05:09+03:00, which parse reads back
+impl Show for Time {
+    func show(&self) -> String {
+        return self.format(if self.ms == 0 { "%Y-%m-%dT%H:%M:%S%z" } else { "%Y-%m-%dT%H:%M:%S.%L%z" });
+    }
+}
+
+// the same moment is equal in every zone
+impl Eq for Time {
+    func eq(&self, other: &Time) -> bool {
+        return self.since_1970() == other.since_1970();
+    }
+}
+
+impl Ord for Time {
+    func cmp(&self, other: &Time) -> int {
+        return self.since_1970() - other.since_1970();
+    }
+}
+
+struct Parts { bytes: Vec[u8], at: int }
+
+impl Parts {
+    // count digits
+    func number(mut self, count: int) -> Option[int] {
+        if self.at + count > len(self.bytes) {
+            return None;
+        }
+        mut n = 0;
+        for i in self.at..self.at + count {
+            b = int(self.bytes[i]);
+            if b < 48 || b > 57 {
+                return None;
+            }
+            n = n * 10 + b - 48;
+        }
+        self.at += count;
+        return Some(n);
+    }
+
+    func skip(mut self, ch: char) -> Option[int] {
+        if self.at >= len(self.bytes) || char(self.bytes[self.at]) != ch {
+            return None;
+        }
+        self.at += 1;
+        return Some(self.at);
+    }
+}
+
+func floor_div(a: int, b: int) -> int {
+    return a / b - int(a % b < 0);
+}
+
+// days from the first of january 1970
+func days(year: int, month: int, day: int) -> int {
+    y = year - int(month <= 2);
+    era = floor_div(y, 400);
+    of_era = y - era * 400;
+    of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    return era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719468;
+}

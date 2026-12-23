@@ -1,0 +1,27 @@
+// std.time
+import std.time;
+
+func main() {
+    t = time.utc(1766500000123);
+    print(t, t.weekday(), t.day_of_year(), t.since_1970());
+    print(t.format("%A %a, %d %B (%b) %Y %H:%M:%S.%L %z %j 100%% %q"));
+    print(time.utc(0), time.utc(-1), time.at_offset(0, -210), time.date(2024, 2, 29).plus(time.DAY));
+    print(time.date(2026, 13, 0), time.date(1, 1, 1).since_1970(), time.date(9999, 12, 31).day_of_year());
+    for text in ["2026-12-23", "2026-12-23T14:05:09.25+03:00", "2026-12-23 14:05", "2026-12-23T14:05:09Z", "2026-02-29",
+                 "2026-13-01", "2026-12-23T25:00", "2026-12-23x", "", "2026-12-23T14:05:09.", "2024-02-29T00:00-0330"] {
+        print(time.parse(text));
+    }
+    a = time.parse("2026-12-23T14:00+03:00").unwrap();
+    print(a == time.parse("2026-12-23T11:00Z").unwrap(), a < a.plus(1), a.hour);
+    // every day of 800 years there and back
+    mut wrong = 0;
+    for i in 0..292194 {
+        d = time.utc((i - 146097) * time.DAY);
+        wrong += int(d.since_1970() != (i - 146097) * time.DAY || d.day > time.days_in(d.year, d.month));
+    }
+    print(wrong);
+    start = time.now_ms();
+    time.sleep(30);
+    time.sleep(0);
+    print(time.now_ms() - start >= 29, time.now().since_1970() >= start, time.now().year > 2025);
+}

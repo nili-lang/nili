@@ -257,6 +257,9 @@ fetches its newest version, then `import name.module;` uses `module.nili` of it.
 - `std.fs`: `list(dir)`, `make_dir(path)`, `remove_dir(path)`, `rename(from, to)`, `append(path, text)`, each a `Result`,
   `exists(path)` and `is_dir(path)`. Big files: `for line in fs.open(path)? { }`, `f.read(max)?`, and
   `mut f = fs.create(path)?; f.write(text)?; f.close()?;`.
+- `std.time`: `sleep(ms)`, `now() -> Time` (`year month day hour minute second ms offset`), `t.format("%Y-%m-%d %H:%M")`,
+  `t.plus(2 * time.HOUR)`, `t.weekday()` (1 is monday), `t.since_1970()` in ms, `time.parse(text) -> Option[Time]`,
+  `time.date(y, m, d)`, `time.utc(ms)`.
 - `std.json`: `parse(text) -> Result[Json, String]`, `write(&v) -> String` (compact, keys sorted),
   `quote(text)`, and reading by path: `text_at(&v, "choices.0.message")`, `number_at`, `int_at`, `bool_at`,
   `count_at`, `keys_at`, `has`, `write_at`. `Json` is `Null | Bool(bool) | Number(float) | Text(String) |
