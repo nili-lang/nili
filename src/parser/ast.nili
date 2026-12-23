@@ -224,9 +224,10 @@ pub enum Stmt {
     // condition, then, else
     If(int, int, int),
     While(int, int),
-    // var token, start, end, step, inclusive, body. without an end it goes over the items of start. a step is -1
-    // when there is none, one with a minus in front counts down
-    For(int, int, int, int, bool, int),
+    // var token, second, is mut, start, end, step, inclusive, body. without an end it goes over the items of start,
+    // then second is the item and var its index or key, -1 when there is one name. mut changes the items in place.
+    // a step is -1 when there is none, one with a minus in front counts down
+    For(int, int, bool, int, int, int, bool, int),
     // the label of the loop, -1 for the innermost
     Break(int),
     Continue(int),
@@ -829,9 +830,16 @@ impl Printer {
                 self.expr(t, condition, depth + 1);
                 self.stmt(t, body, depth + 1);
             }
-            Stmt.For(var, start, end, step, inclusive, body) => {
+            Stmt.For(var, second, is_mut, start, end, step, inclusive, body) => {
                 self.out.push("for ");
                 self.tok(t, var);
+                if second >= 0 {
+                    self.out.push(", ");
+                    self.tok(t, second);
+                }
+                if is_mut {
+                    self.out.push(" mut");
+                }
                 if end < 0 {
                     self.out.push(" in\n");
                 } else if inclusive {

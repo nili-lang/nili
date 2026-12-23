@@ -1413,6 +1413,7 @@ impl Lowerer {
         if self.named(name, "contains") { op = ir.Op.MapContains; }
         if self.named(name, "remove") { op = ir.Op.MapRemove; }
         if self.named(name, "keys") { op = ir.Op.MapKeys; }
+        if self.named(name, "for.entries") { op = ir.Op.MapEntries; }
         if self.named(name, "clear") { op = ir.Op.MapClear; }
         changes = op == ir.Op.MapInsert || op == ir.Op.MapRemove || op == ir.Op.MapClear;
         i = self.receiver_op(e, op, changes);
@@ -4198,7 +4199,7 @@ impl Lowerer {
             ast.Stmt.While(cond, body) => {
                 self.lower_while(s, cond, body);
             }
-            ast.Stmt.For(var, start, end, step, inclusive, body) => {
+            ast.Stmt.For(var, second, is_mut, start, end, step, inclusive, body) => {
                 self.lower_for(s, var, start, end, step, inclusive, body);
             }
             ast.Stmt.Defer(body) => {

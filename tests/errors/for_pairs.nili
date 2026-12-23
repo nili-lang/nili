@@ -1,0 +1,12 @@
+struct P { x: int }
+func a(m: Map[int, int]) { for x in m { print(x); } }
+func b(v: Vec[int]) { for mut x in v { x = 1; } }
+func c() { for mut x in [1, 2] { x = 1; } }
+func d() { mut m: Map[int, int] = Map.new(); for k, v in m { m.insert(k, v); } }
+func f() { mut v = [1]; for mut x in v { mut x = 2; print(x); } }
+func g() { mut v = Vec.from([String.from("a")]); for mut x in v { y = x; print(y); } }
+func h() { mut m: Map[String, int] = Map.new(); m.insert(String.from("a"), 1); for k, v in m { m.clear(); print(k, v); } }
+func i() { mut s = String.from("ab"); for mut ch in s { ch = 'x'; } }
+func j() { for i, x in [1, 2] { i = 3; print(i, x); } }
+func k() { mut m: Map[int, int] = Map.new(); for mut x in m { x = 1; } }
+func main() {}

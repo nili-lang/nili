@@ -79,6 +79,8 @@ It prints `tea, cake cost 75`. `main` returns nothing or an `int` exit code from
   `Ok(1 | 2) =>`, `other =>`. A name is always a new one, compare with a variable in the condition.
 - `if let Some(n) = parse_int(s) { } else { }` and `while let Some(x) = stack.pop() { }`.
   `let Some(n) = parse_int(s) else { return; }` keeps `n` after it, the else has to leave. `let` is only for patterns.
+- `for i, x in items` gives the index too. `for mut x in items { x += 1; }` changes the items in place, `for k, mut v in m`
+  the values of a map.
 - `outer: for ... { ... break outer; }`, `continue outer;` too.
 - f strings: `f"{name} is {age}"`, `{x:.2}`, `{n:5}`, `{n:05}`, `{s:<8}`, `{n:x}`. They make a `String`.
 - `defer close();` runs when the block ends.
@@ -106,7 +108,7 @@ It prints `tea, cake cost 75`. `main` returns nothing or an `int` exit code from
   only goes straight into a call or a `for`, it can't be stored or returned.
 - `Map[K, V]` with keys that are integers, `char`, `bool`, `str` or `String`: `insert(k, v) remove(k)
   contains(k) keys() -> Vec[K] clear()`, `m[k]` (stops the program when k is missing), and `get(k) ->
-  Option[V]` only when the values own nothing. Loop with `for k in m.keys() { print(m[k]); }`.
+  Option[V]` only when the values own nothing. Loop with `for k, v in m { }`, in no order.
 - `Box[T]` for recursive types: `box(x)`.
 - Tuples: `(int, String)` is a type, `(1, s)` a value, `t.0` its first part. `func f() -> (int, int)`, then
   `let (a, b) = f();`. In patterns too: `match p { (0, x) => ..., (_, y) => ... }`.

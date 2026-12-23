@@ -1418,7 +1418,13 @@ impl Parser {
     }
 
     func for_stmt(mut self, start: int) -> Result[int, Fail] {
+        mut is_mut = self.eat(token.Kind.KwMut);
         var = self.expect(token.Kind.Identifier, "expected loop variable after 'for'")?;
+        mut second = -1;
+        if !is_mut && self.eat(token.Kind.Comma) {
+            is_mut = self.eat(token.Kind.KwMut);
+            second = self.expect(token.Kind.Identifier, "expected a second name after ','")?;
+        }
         self.expect(token.Kind.KwIn, "expected 'in' after loop variable")?;
         from = self.header()?;
 
@@ -1427,6 +1433,9 @@ impl Parser {
         mut end = -1;
         mut step = -1;
         if self.eat(token.Kind.DotDot) || self.eat(token.Kind.DotDotEqual) {
+            if is_mut || second >= 0 {
+                return Err(Fail { at: start, message: "a loop over numbers has one name, without mut" });
+            }
             end = self.header()?;
             if self.check(token.Kind.Identifier) && self.tree.toks[self.pos].text == "step" {
                 self.advance();
@@ -1435,7 +1444,7 @@ impl Parser {
         }
         self.expect(token.Kind.LeftBrace, "expected '{' after for header")?;
         body = self.block()?;
-        return Ok(self.add_stmt(ast.Stmt.For(var, from, end, step, inclusive, body), start));
+        return Ok(self.add_stmt(ast.Stmt.For(var, second, is_mut, from, end, step, inclusive, body), start));
     }
 
     func return_stmt(mut self, start: int) -> Result[int, Fail] {

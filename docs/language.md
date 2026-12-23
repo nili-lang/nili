@@ -354,6 +354,9 @@ for i in 0..10 step 3 { ... }   // 0 3 6 9
 for i in 10..0 step -1 { ... }  // 10 to 1, only a minus right after step counts down
 for c in text { ... }           // the chars of a str or String
 for item in items { ... }       // an array, slice, Vec or &Vec, owned items are lent
+for i, item in items { ... }    // with its index, anything a for goes over but numbers
+for key, value in map { ... }   // in no order, owned keys and values are lent
+for mut item in items { ... }   // item is the place in items: item = x; item.n += 1; item.push(y);
 match shape {
     Shape.Circle(r) => { ... }
     Shape.Rect(w, _) => { ... }
@@ -465,6 +468,10 @@ These are the rules from [why.md](why.md) in short:
   It is dropped right after. Its fields and items can be read too, like `line.split(" ")[1]` or `make().name`,
   and then it lives until the end of the statement, or of the `if` or `while` condition. A field or item of
   it can't be moved out, `.clone()` it to keep it. A slice of it, or `as_ptr`, needs a variable first.
+
+`for mut x in items` changes the items of an array, a `Vec` or, as `for key, mut x in map`, the values of a `Map`.
+Wherever the body says `x` it means `items[i]`, so `items` can be used in the body too. Taking the item it is at out of
+`items` there is a panic, like any wrong index.
 
 `for x in items` over items that own memory lends each item to `x`, like a `&` parameter: `x` can be read and
 lent on, but not kept or moved. Until the loop ends, the variable holding the items can't change or move.

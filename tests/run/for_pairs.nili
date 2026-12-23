@@ -1,0 +1,112 @@
+struct Dog {
+    name: String,
+    age: int,
+    toys: Vec[String],
+}
+
+struct Down {
+    n: int,
+}
+
+impl Iter for Down {
+    func next(mut self) -> Option[int] {
+        if self.n == 0 { return None; }
+        self.n -= 1;
+        return Some(self.n);
+    }
+}
+
+func make() -> Vec[String] {
+    return Vec.from([f"a{1}", f"b{2}"]);
+}
+
+func older(dogs: &mut Vec[Dog]) {
+    for mut d in dogs {
+        d.age += 1;
+        d.toys.push(f"toy{d.age}");
+        for mut t in d.toys { t.push("!"); }
+    }
+}
+
+func total(m: &Map[String, int]) -> int {
+    mut sum = 0;
+    for _, n in m { sum += n; }
+    return sum;
+}
+
+func largest[K, V](m: &Map[K, V], more: &func(&V, &V) -> bool) -> int {
+    mut count = 0;
+    for _, a in m {
+        for _, b in m {
+            if more(&a, &b) { count += 1; }
+        }
+    }
+    return count;
+}
+
+mut counts: Map[String, int] = Map.new();
+
+func main() {
+    for i, x in [5, 6, 7] { print(i, x); }
+    for i, s in make() { print(i, s, len(s)); }
+    for i, ch in "hey" { print(i, ch); }
+    for i, n in (Down { n: 3 }) { if n == 1 { continue; } print(i, n); }
+    four = [1, 2, 3, 4];
+    for i, s in four[1..3] { print(i, s); }
+
+    mut m: Map[String, Vec[int]] = Map.new();
+    for i in 0..5 { m.insert(f"k{i}", Vec.from([i, i * i])); }
+    m.remove("k3");
+    mut keys: Vec[String] = Vec.new();
+    for k, v in m {
+        if v[0] == 2 { continue; }
+        keys.push(f"{k}={v}");
+    }
+    print(len(keys), keys.contains("k4=[4, 16]"), keys.contains("k2=[2, 4]"));
+    for k, mut v in m {
+        v.push(len(k));
+        v[0] = 100;
+    }
+    print(m["k1"], m["k4"]);
+    empty: Map[int, bool] = Map.new();
+    for k, v in empty { print(k, v); }
+    mut small: Map[char, u8] = Map.new();
+    small.insert('a', 1);
+    for k, v in small { print(k, v); }
+    for _, mut v in small { v = 9; }
+    print(small['a']);
+
+    counts.insert(f"x{1}", 4);
+    counts.insert(f"y{1}", 5);
+    print(total(&counts));
+    for k, n in counts { print(len(k), n > 3); }
+
+    mut v = [1, 2, 3];
+    for mut x in v { x *= 2; }
+    for i, mut x in v { x += i; }
+    print(v);
+    mut words = make();
+    for mut w in words {
+        if w == "a1" { w = f"new{0}"; continue; }
+        w.push("?");
+    }
+    print(words);
+    mut dogs = Vec.from([Dog { name: f"rex{1}", age: 3, toys: Vec.new() }]);
+    older(&mut dogs);
+    older(&mut dogs);
+    print(dogs);
+    mut grid = [[0; 3]; 2];
+    mut y = 0;
+    for mut row in grid {
+        for i, mut cell in row { cell = y * 10 + i; }
+        y += 1;
+    }
+    for mut cell in grid[y - 1] { cell += 100; y = 0; }
+    print(grid);
+    rows: for i, a in [1, 2] {
+        for _ in 0..2 {
+            for _ in 0..2 { if a == 2 { break rows; } print("in", i); }
+        }
+    }
+    print(largest(&small, &func(a: &u8, b: &u8) -> bool { return a >= b; }));
+}

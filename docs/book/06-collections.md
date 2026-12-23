@@ -135,6 +135,38 @@ func main() {
 `m[key]` stops the program when the key is missing. When it may be missing, `get` gives an `Option`, which is
 the next chapter. A map does not keep any order, so `keys()` can come out in any order.
 
+`for` goes over a map with a name for the key and one for the value. Over a list the first name is the index. With `mut`
+the loop changes what it goes over:
+
+```nili
+func main() {
+    mut words = Vec.from([String.from("sea"), String.from("ice")]);
+    for i, w in words {
+        print(i, w);
+    }
+    for mut w in words {
+        w.push("!");
+    }
+    print(words);
+
+    mut ages: Map[str, int] = Map.new();
+    ages.insert("ada", 36);
+    for name, mut age in ages {
+        age += len(name);
+    }
+    for name, age in ages {
+        print(name, age);
+    }
+}
+```
+
+```output
+0 sea
+1 ice
+["sea!", "ice!"]
+ada 39
+```
+
 ## Counting words
 
 Everything from this chapter together. `order` remembers the words in the order they first came, since the map

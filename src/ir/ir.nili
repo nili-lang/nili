@@ -64,7 +64,7 @@ pub enum Op {
     Array, Struct, Fill, Slice, Len, Box, Drop,
     VecPush, VecPop, VecInsert, VecRemove, VecClear, VecContains, VecFrom, VecClone, VecPtr,
     PtrRead, PtrWrite, PtrOffset, FuncAddr, SizeOf, AlignOf, Asm,
-    MapInsert, MapGet, MapContains, MapRemove, MapKeys, MapClear, MapAt,
+    MapInsert, MapGet, MapContains, MapRemove, MapKeys, MapClear, MapAt, MapEntries,
     Call, Ret, Jmp, Br, Unreachable,
     VecSwap,
     // for undo: *a = a copy of *b that shares nothing with it, *a = *b taking b's value, only the first b items of *a stay
@@ -316,6 +316,7 @@ func op_name(op: Op) -> str {
         Op.MapContains => { return "map.contains"; }
         Op.MapRemove => { return "map.remove"; }
         Op.MapKeys => { return "map.keys"; }
+        Op.MapEntries => { return "map.entries"; }
         Op.MapClear => { return "map.clear"; }
         Op.MapAt => { return "map.at"; }
         Op.Call => { return "call"; }

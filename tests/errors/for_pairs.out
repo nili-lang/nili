@@ -1,0 +1,39 @@
+tests/errors/for_pairs.nili:2:37: error: a map has a key and a value
+ 2 | func a(m: Map[int, int]) { for x in m { print(x); } }
+   |                                     ^
+   = help: give both a name, `for key, value in ...`, or loop over its keys()
+tests/errors/for_pairs.nili:3:36: error: cannot assign to immutable 'v'
+ 3 | func b(v: Vec[int]) { for mut x in v { x = 1; } }
+   |                                    ^
+   = help: it cannot change, copy it into a mut variable first
+tests/errors/for_pairs.nili:4:25: error: for mut changes the items in place, this is not a place
+ 4 | func c() { for mut x in [1, 2] { x = 1; } }
+   |                         ^
+   = help: keep it in a mut variable first and loop over that
+tests/errors/for_pairs.nili:5:62: error: cannot change or move 'm' while a for loop goes over its items
+ 5 | func d() { mut m: Map[int, int] = Map.new(); for k, v in m { m.insert(k, v); } }
+   |                                                              ^
+   = help: the loop lends each item, note what to change and do it after the loop
+tests/errors/for_pairs.nili:6:46: error: 'x' is already the item of the loop around it
+ 6 | func f() { mut v = [1]; for mut x in v { mut x = 2; print(x); } }
+   |                                              ^
+tests/errors/for_pairs.nili:7:71: error: cannot move String out of here, it owns memory
+ 7 | func g() { mut v = Vec.from([String.from("a")]); for mut x in v { y = x; print(y); } }
+   |                                                                       ^
+   = help: take the item out with remove(i) or pop(), or keep a copy with .clone()
+tests/errors/for_pairs.nili:8:96: error: cannot change or move 'm' while a for loop goes over its items
+ 8 | func h() { mut m: Map[String, int] = Map.new(); m.insert(String.from("a"), 1); for k, v in m { m.clear(); print(k, v); } }
+   |                                                                                                ^
+   = help: the loop lends each item, note what to change and do it after the loop
+tests/errors/for_pairs.nili:9:53: error: cannot loop over String and change its items, only over arrays, Vec and Map
+ 9 | func i() { mut s = String.from("ab"); for mut ch in s { ch = 'x'; } }
+   |                                                     ^
+tests/errors/for_pairs.nili:10:33: error: cannot assign to immutable 'i'
+ 10 | func j() { for i, x in [1, 2] { i = 3; print(i, x); } }
+    |                                 ^
+    = help: declare it as `mut i = ...` to change it
+tests/errors/for_pairs.nili:11:59: error: a map has a key and a value
+ 11 | func k() { mut m: Map[int, int] = Map.new(); for mut x in m { x = 1; } }
+    |                                                           ^
+    = help: give both a name, `for key, value in ...`, or loop over its keys()
+exit 1

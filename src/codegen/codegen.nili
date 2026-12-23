@@ -2221,6 +2221,15 @@ impl Codegen {
                 return llvm.LLVMBuildLoad2(bu, self.vec_type, result, "");
             }
 
+            // all entries as a slice of (int, key, value), the int is 0 where there is none
+            if at.op == ir.Op.MapEntries {
+                parts = self.vec_parts(a);
+                cap = llvm.LLVMBuildLoad2(bu, t64, self.part(self.vec_type, a, 2), "");
+                ty = self.llvm_type(at.dst.ty);
+                first = llvm.LLVMBuildInsertValue(bu, llvm.LLVMGetUndef(ty), parts.ptr, 0, "");
+                return llvm.LLVMBuildInsertValue(bu, first, cap, 1, "");
+            }
+
             if at.op == ir.Op.MapClear {
                 self.drop_map(map, a);
                 llvm.LLVMBuildStore(bu, llvm.LLVMConstNull(self.vec_type), a);
@@ -2877,7 +2886,7 @@ impl Codegen {
                 // a Vec, a String and a str all start with their pointer
                 result = self.vec_parts(a).ptr;
             } else if op == ir.Op.MapInsert || op == ir.Op.MapGet || op == ir.Op.MapContains || op == ir.Op.MapRemove ||
-                      op == ir.Op.MapKeys || op == ir.Op.MapClear || op == ir.Op.MapAt {
+                      op == ir.Op.MapKeys || op == ir.Op.MapEntries || op == ir.Op.MapClear || op == ir.Op.MapAt {
                 result = self.emit_map(at, a, b);
             } else if op == ir.Op.Call {
                 return self.emit_call(at);

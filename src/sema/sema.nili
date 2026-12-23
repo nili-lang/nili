@@ -443,6 +443,9 @@ pub struct Sema {
     func_values: Vec[int],
     // what a loop or a match around here lends to its body
     body_loans: Vec[Loan],
+    // the item of a for mut loop while its body is cloned: its name, and the place that goes where the name is
+    item_name: int,
+    item_place: int,
     lent_globals: Vec[LentGlobal],
     // how many loops run what is being checked again, their conditions count too
     repeats: int,
@@ -514,6 +517,8 @@ pub func new(tree: ast.Tree) -> Sema {
         reach_stack: Vec.new(),
         func_values: Vec.new(),
         body_loans: Vec.new(),
+        item_name: -1,
+        item_place: -1,
         gives: Vec.new(),
         lent_globals: Vec.new(),
         repeats: 0,
@@ -1988,6 +1993,9 @@ impl Sema {
     func clone_pat(mut self, p: int) -> int {
         mut copy = self.tree.pats[p];
         match self.tree.pats[p] {
+            ast.Pat.Name(name) => {
+                self.hides_item(name);
+            }
             ast.Pat.Value(low, high, inclusive) => {
                 a = self.clone_expr(low);
                 copy = ast.Pat.Value(a, self.clone_opt(high), inclusive);
@@ -2025,10 +2033,36 @@ impl Sema {
         return len(self.tree.pats) - 1;
     }
 
+    // whether name is the item of the loop that changes its items, whose body is being cloned
+    func is_loop_item(&self, name: int) -> bool {
+        return self.item_name >= 0 && self.same(name, self.item_name);
+    }
+
+    // the place of that item, for a use of its name at at
+    func loop_item_at(mut self, at: int) -> int {
+        name = self.item_name;
+        self.item_name = -1;
+        place = self.clone_expr(self.item_place);
+        self.item_name = name;
+        self.tree.expr_at[place] = at;
+        return place;
+    }
+
+    func hides_item(mut self, name: int) {
+        if self.is_loop_item(name) {
+            self.fail_tok(name, f1("'", self.text(name), "' is already the item of the loop around it"));
+        }
+    }
+
     func clone_expr(mut self, e: int) -> int {
         at = self.tree.expr_at[e];
         mut copy = self.tree.exprs[e];
         match self.tree.exprs[e] {
+            ast.Expr.Ident(name) => {
+                if self.is_loop_item(name) {
+                    return self.loop_item_at(at);
+                }
+            }
             ast.Expr.Unary(op, operand) => {
                 copy = ast.Expr.Unary(op, self.clone_expr(operand));
             }
@@ -2117,12 +2151,20 @@ impl Sema {
         match self.tree.stmts[s] {
             ast.Stmt.Var(is_pub, is_mut, name, t, value, align_tok) => {
                 copy = ast.Stmt.Var(is_pub, is_mut, name, t, self.clone_expr(value), align_tok);
+                if self.is_loop_item(name) && (is_mut || t >= 0) {
+                    self.hides_item(name);
+                } else if self.is_loop_item(name) {
+                    copy = ast.Stmt.Assign(token.Kind.Equal, self.loop_item_at(name), self.clone_expr(value));
+                }
             }
             ast.Stmt.Func(f) => {
                 mut params: Vec[int] = Vec.new();
                 start = self.tree.funcs[f].params;
                 for i in 0..2 * self.tree.funcs[f].param_count {
                     params.push(self.list(start + i));
+                    if i % 2 == 0 {
+                        self.hides_item(self.list(start + i));
+                    }
                 }
                 body = self.clone_body(self.tree.funcs[f].body);
                 self.tree.funcs.push(ast.Func {
@@ -2175,11 +2217,15 @@ impl Sema {
                 c = self.clone_expr(cond);
                 copy = ast.Stmt.While(c, self.clone_stmt(body));
             }
-            ast.Stmt.For(var, start, end, step, inclusive, body) => {
+            ast.Stmt.For(var, second, is_mut, start, end, step, inclusive, body) => {
+                self.hides_item(var);
+                if second >= 0 {
+                    self.hides_item(second);
+                }
                 a = self.clone_expr(start);
                 b = self.clone_opt(end);
                 c = self.clone_opt(step);
-                copy = ast.Stmt.For(var, a, b, c, inclusive, self.clone_stmt(body));
+                copy = ast.Stmt.For(var, second, is_mut, a, b, c, inclusive, self.clone_stmt(body));
             }
             ast.Stmt.Assign(op, target, value) => {
                 t = self.clone_expr(target);
@@ -2888,7 +2934,7 @@ impl Sema {
                 parts.push(cond);
                 inner.push(body);
             }
-            ast.Stmt.For(var, start, end, step, inclusive, body) => {
+            ast.Stmt.For(var, second, is_mut, start, end, step, inclusive, body) => {
                 parts.push(start);
                 parts.push(end);
                 parts.push(step);
@@ -3808,6 +3854,9 @@ impl Sema {
         counts.push(0);
         names.push("clear");
         counts.push(0);
+        // only the compiler writes this one, for a loop over a map
+        names.push("for.entries");
+        counts.push(0);
         wanted = self.method_args(name, &names, &counts);
         if wanted < 0 {
             self.fail_tok(name, f2("no method '", self.text(name), "' in ", self.tname(map), ""));
@@ -3842,6 +3891,10 @@ impl Sema {
             self.notes[call].ty = self.types.option(value);
         } else if self.is_word(name, "keys") {
             self.notes[call].ty = self.types.vec_of(key);
+        } else if self.is_word(name, "for.entries") {
+            slot = Vec.from([type.INT, key, value]);
+            entry = self.types.tuple(&slot);
+            self.notes[call].ty = self.types.slice(entry);
         }
         self.notes[callee].ty = type.FUNC;
         return ok && self.check_borrows(scope, call, changes);
@@ -6390,7 +6443,7 @@ impl Sema {
                 existing = -1;
             }
             // names the compiler makes for a loop are new in every loop, an inner one never assigns the outer one
-            if len(self.text(name)) > 4 && self.text(name).slice(0, 4) == "for." {
+            if self.is_word(name, "_") || (len(self.text(name)) > 4 && self.text(name).slice(0, 4) == "for.") {
                 existing = -1;
             }
             if existing >= 0 && self.symbols[existing].is_type {
@@ -6984,6 +7037,8 @@ impl Sema {
             items = self.name_value(block, s, "for.chars", call, &mut parts, current);
             ok = items >= 0;
             t = self.types.vec_of(type.CHAR);
+        } else if ok && k == type.Kind.Map {
+            ok = self.two_names(at);
         } else if ok && !self.is_sequence(t) && self.kind(t) != type.Kind.Vec {
             self.fail_at(line, column, f1("cannot loop over ", self.tname(t),
                                           ", only over arrays, slices, Vec, strings and types with impl Iter"));
@@ -7028,7 +7083,7 @@ impl Sema {
             inner.push(body);
             wrap = self.add_stmt(ast.Stmt.Block(self.add_list(&inner), 2), self.tree.stmt_at[s], self.stmt_module[s]);
             loop_var = self.add_tok(token.Kind.Identifier, "for.index", line, column);
-            loop = self.add_stmt(ast.Stmt.For(loop_var, zero, end, -1, false, wrap), self.tree.stmt_at[s], self.stmt_module[s]);
+            loop = self.add_stmt(ast.Stmt.For(loop_var, -1, false, zero, end, -1, false, wrap), self.tree.stmt_at[s], self.stmt_module[s]);
             self.same_label(s, loop);
             parts.push(loop);
             mut lent = false;
@@ -7051,6 +7106,235 @@ impl Sema {
         // either way the for is a block of the parts now
         self.tree.stmts[s] = ast.Stmt.Block(self.add_list(&parts), len(parts));
         return ok;
+    }
+
+    func two_names(mut self, at: int) -> bool {
+        self.fail_tok(at, String.from("a map has a key and a value"));
+        return self.help(String.from("give both a name, `for key, value in ...`, or loop over its keys()"));
+    }
+
+    // a loop with an index or a key, or one that changes its items. for i, x in items is a block
+    //     { for for.index in 0..len(items) { i = for.index; x = items[for.index]; body } }
+    // a map goes over the slots it has, for.list = items.for.entries(), and skips the empty ones. with mut the body has
+    // items[for.index] wherever it says x, for a map that is items[for.list[for.index]] with a copy of the keys
+    func check_for_pairs(mut self, scope: int, s: int, first: int, second: int, is_mut: bool, start: int, body: int,
+                         current: int) -> bool {
+        at = self.tree.expr_at[start];
+        line = self.tok_line(at);
+        column = self.tok_column(at);
+        here = self.tree.stmt_at[s];
+        module = self.stmt_module[s];
+        mark = len(self.tree.stmts);
+        mut parts: Vec[int] = Vec.new();
+        block = self.new_scope(scope);
+        mut items = start;
+        from = self.sliced(start);
+        if is_mut {
+            if !self.is_place_expr(start) {
+                self.fail_expr(start, String.from("for mut changes the items in place, this is not a place"));
+                return self.help(String.from("keep it in a mut variable first and loop over that"));
+            }
+            items = self.steady_place(block, s, start, &mut parts, current);
+            if items < 0 {
+                return false;
+            }
+        } else if from != start && self.place_root(from) >= 0 {
+            self.notes[start].lends = true;
+        }
+        if !self.is_place_expr(items) {
+            items = self.name_value(block, s, f"for.items{mark}", items, &mut parts, current);
+            if items < 0 {
+                return false;
+            }
+        }
+        if !self.check_expr(block, items, type.UNKNOWN) || !self.not_in_packed(items, "loop over an array") {
+            return false;
+        }
+        mut t = self.ty(items);
+        if self.kind(t) == type.Kind.Ref {
+            t = self.elem(t);
+        }
+        k = self.kind(t);
+        is_map = k == type.Kind.Map;
+        if is_map && second < 0 {
+            return self.two_names(at);
+        }
+        if (k == type.Kind.Struct || k == type.Kind.Enum) && !is_mut && self.has_impl(t, "Iter") {
+            ok = self.count_iter(block, s, first, second, items, body, &mut parts, current);
+            self.tree.stmts[s] = ast.Stmt.Block(self.add_list(&parts), len(parts));
+            return ok;
+        }
+        if (t == type.STR || t == type.STRING) && !is_mut {
+            items = self.name_value(block, s, f"for.chars{mark}", self.made_method(items, "chars"), &mut parts, current);
+            if items < 0 {
+                return false;
+            }
+            t = self.types.vec_of(type.CHAR);
+        } else if !is_map && !self.is_sequence(t) && k != type.Kind.Vec {
+            return self.fail_at(line, column, f1("cannot loop over ", self.tname(t),
+                                                 if is_mut { " and change its items, only over arrays, Vec and Map" }
+                                                 else { ", only over arrays, slices, Vec, Map, strings and types with impl Iter" }));
+        }
+
+        mut list = items;
+        if is_map {
+            made = self.made_method(items, if is_mut { "keys" } else { "for.entries" });
+            self.notes[made].lends = !is_mut;
+            list = self.name_value(block, s, f"for.list{mark}", made, &mut parts, current);
+            if list < 0 {
+                return false;
+            }
+        }
+        index = f"for.index{mark}";
+        mut inner: Vec[int] = Vec.new();
+        mut item = self.made_item(list, &index);
+        if is_map {
+            key = if is_mut { item } else { self.made_part(item, "1") };
+            self.bind_item(first, key, self.types.infos[self.at(t)].key, s, &mut inner);
+            item = if is_mut { self.add_expr(ast.Expr.Index(self.clone_expr(items), self.clone_expr(item)), at) }
+                   else { self.made_part(item, "2") };
+        } else if second >= 0 {
+            self.bind_item(first, self.made_ident(&index, line, column), type.INT, s, &mut inner);
+        }
+        name = if second >= 0 { second } else { first };
+        if is_mut {
+            self.item_name = name;
+            self.item_place = item;
+            inner.push(self.clone_stmt(body));
+            self.item_name = -1;
+            if self.had_error {
+                return false;
+            }
+        } else {
+            self.bind_item(name, item, self.elem(t), s, &mut inner);
+            inner.push(body);
+        }
+        mut wrap = self.add_stmt(ast.Stmt.Block(self.add_list(&inner), len(inner)), here, module);
+        if is_map && !is_mut {
+            used = self.add_expr(ast.Expr.Binary(token.Kind.BangEqual, self.made_part(self.made_item(list, &index), "0"),
+                                                 self.made_number("0", line, column)), at);
+            wrap = self.add_stmt(ast.Stmt.If(used, wrap, -1), here, module);
+        }
+        count = self.made_call(self.made_ident("len", line, column), self.clone_expr(list));
+        loop_var = self.add_tok(token.Kind.Identifier, &index, line, column);
+        loop = self.add_stmt(ast.Stmt.For(loop_var, -1, false, self.made_number("0", line, column), count, -1, false, wrap),
+                             here, module);
+        self.same_label(s, loop);
+        parts.push(loop);
+
+        // what lends its items stays as it is until the loop ends
+        mut held = -1;
+        root = self.place_root(if from != start { from } else { items });
+        if !is_mut && root >= 0 && (is_map || self.types.owned(self.elem(t))) {
+            held = self.lookup(block, self.ident_tok(root));
+        }
+        lent = held >= 0 && self.symbols[held].is_global;
+        if held >= 0 {
+            self.symbols[held].looped += 1;
+        }
+        if lent {
+            self.body_loans.push(Loan { sym: held, place: from, loose: true });
+        }
+        ok = self.check_stmt(block, loop, current);
+        if lent {
+            self.body_loans.pop();
+        }
+        if held >= 0 {
+            self.symbols[held].looped -= 1;
+        }
+        self.tree.stmts[s] = ast.Stmt.Block(self.add_list(&parts), len(parts));
+        return ok;
+    }
+
+    // e with each index in it worked out once and kept in a variable, so it is the same place in every round
+    func steady_place(mut self, block: int, s: int, e: int, parts: &mut Vec[int], current: int) -> int {
+        match self.tree.exprs[e] {
+            ast.Expr.Field(base, name) => {
+                b = self.steady_place(block, s, base, parts, current);
+                return if b < 0 { -1 } else { self.add_expr(ast.Expr.Field(b, name), self.tree.expr_at[e]) };
+            }
+            ast.Expr.Index(base, index) => {
+                b = self.steady_place(block, s, base, parts, current);
+                if b < 0 {
+                    return -1;
+                }
+                mut i = index;
+                mut copied = !self.is_int_literal(index);
+                if self.is_ident(index) {
+                    sym = self.lookup_ident(block, index);
+                    copied = sym >= 0 && !self.types.owned(self.symbols[sym].ty) && self.kind(self.symbols[sym].ty) != type.Kind.Ref;
+                }
+                if copied {
+                    i = self.name_value(block, s, f"for.at{len(self.tree.stmts)}", index, parts, current);
+                }
+                return if i < 0 { -1 } else { self.add_expr(ast.Expr.Index(b, i), self.tree.expr_at[e]) };
+            }
+            _ => {
+                return e;
+            }
+        }
+    }
+
+    func made_number(mut self, text: str, line: int, column: int) -> int {
+        t = self.add_tok(token.Kind.Integer, text, line, column);
+        return self.add_expr(ast.Expr.Literal(t), t);
+    }
+
+    // base.name()
+    func made_method(mut self, base: int, name: str) -> int {
+        at = self.tree.expr_at[base];
+        t = self.add_tok(token.Kind.Identifier, name, self.tok_line(at), self.tok_column(at));
+        callee = self.add_expr(ast.Expr.Field(base, t), t);
+        none: Vec[int] = Vec.new();
+        return self.add_expr(ast.Expr.Call(callee, self.add_list(&none), 0), t);
+    }
+
+    // list[index]
+    func made_item(mut self, list: int, index: str) -> int {
+        at = self.tree.expr_at[list];
+        i = self.made_ident(index, self.tok_line(at), self.tok_column(at));
+        return self.add_expr(ast.Expr.Index(self.clone_expr(list), i), at);
+    }
+
+    // tuple.part
+    func made_part(mut self, tuple: int, part: str) -> int {
+        at = self.tree.expr_at[tuple];
+        t = self.add_tok(token.Kind.Integer, part, self.tok_line(at), self.tok_column(at));
+        return self.add_expr(ast.Expr.Field(self.clone_expr(tuple), t), at);
+    }
+
+    // name = place, or a & of it when it owns memory. a _ needs nothing
+    func bind_item(mut self, name: int, place: int, t: int, s: int, inner: &mut Vec[int]) {
+        if self.is_word(name, "_") {
+            return;
+        }
+        mut value = place;
+        if self.types.owned(t) {
+            value = self.add_expr(ast.Expr.Ref(false, place), self.tree.expr_at[place]);
+            self.notes[value].lends = true;
+        }
+        inner.push(self.add_stmt(ast.Stmt.Var(false, false, name, -1, value, -1), self.tree.stmt_at[s], self.stmt_module[s]));
+    }
+
+    // for i, x in it counts next to the loop: mut for.count = -1; for x in it { for.count += 1; i = for.count; body }
+    func count_iter(mut self, block: int, s: int, index: int, item: int, items: int, body: int, parts: &mut Vec[int],
+                    current: int) -> bool {
+        at = self.tree.expr_at[items];
+        line = self.tok_line(at);
+        column = self.tok_column(at);
+        here = self.tree.stmt_at[s];
+        module = self.stmt_module[s];
+        name = self.add_tok(token.Kind.Identifier, f"for.count{len(self.tree.stmts)}", line, column);
+        below = self.add_expr(ast.Expr.Unary(token.Kind.Minus, self.made_number("1", line, column)), at);
+        decl = self.add_stmt(ast.Stmt.Var(false, true, name, -1, below, -1), here, module);
+        parts.push(decl);
+        mut inner: Vec[int] = Vec.new();
+        inner.push(self.add_stmt(ast.Stmt.Assign(token.Kind.PlusEqual, self.add_expr(ast.Expr.Ident(name), name),
+                                                 self.made_number("1", line, column)), here, module));
+        self.bind_item(index, self.add_expr(ast.Expr.Ident(name), name), type.INT, s, &mut inner);
+        inner.push(body);
+        counted = self.add_stmt(ast.Stmt.Block(self.add_list(&inner), len(inner)), here, module);
+        return self.check_stmt(block, decl, current) && self.loop_iter(block, s, item, items, counted, parts, current);
     }
 
     // for x in it, where it has impl Iter, becomes
@@ -8776,7 +9060,10 @@ impl Sema {
                 self.repeats -= 1;
                 return ok;
             }
-            ast.Stmt.For(var, start, end, step, inclusive, body) => {
+            ast.Stmt.For(var, second, is_mut, start, end, step, inclusive, body) => {
+                if is_mut || second >= 0 {
+                    return self.check_for_pairs(scope, s, var, second, is_mut, start, body, current);
+                }
                 return self.check_for(scope, s, var, start, end, step, body, current);
             }
             ast.Stmt.Break(label) => {
