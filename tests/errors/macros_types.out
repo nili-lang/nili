@@ -1,0 +1,22 @@
+tests/errors/macros_types.nili:5:18: error: mismatched types int and str, in what the macro add makes
+ 5 | func a() { print(add!(1, "a")); }
+   |                  ^
+tests/errors/macros_types.nili:6:16: error: no value here, an if or match value needs one on every side, in what the macro none makes
+ 6 | func b() { x = none!(1); }
+   |                ^
+   = help: end each block with an expression without a ;, and cover the rest with else or _
+tests/errors/macros_types.nili:7:29: error: undefined name 'inside'
+ 7 | func c() { print(local!(1), inside); }
+   |                             ^
+tests/errors/macros_types.nili:8:25: error: no method 'len' in str, in what the macro takes makes
+ 8 | func d() { n = 1; print(takes!("a")); }
+   |                         ^
+   = help: len is not a method, write len(x)
+tests/errors/macros_types.nili:9:26: error: undefined name 'missing'
+ 9 | func e() { print(add!(1, missing)); }
+   |                          ^
+tests/errors/macros_types.nili:10:45: error: operator not supported for String, in what the macro add makes
+ 10 | func main() { s = String.from("a"); twice = add!(s, s); }
+    |                                             ^
+    = help: text has no +, put it together with f"{a}{b}" or push onto a mut String
+exit 1

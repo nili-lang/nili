@@ -1,0 +1,31 @@
+tests/errors/macros.nili:7:18: error: this macro takes a different number of arguments
+ 7 | func a() { print(add!(1)); }
+   |                  ^
+tests/errors/macros.nili:8:18: error: a macro can't use itself, it would never end, in what the macro loop_b makes
+ 8 | func b() { print(loop_a!(1)); }
+   |                  ^
+tests/errors/macros.nili:9:18: error: expected expression, in what the macro broken makes
+ 9 | func c() { print(broken!(1)); }
+   |                  ^
+tests/errors/macros.nili:10:18: error: there is no macro with this name
+ 10 | func d() { print(nothing!(1)); }
+    |                  ^
+tests/errors/macros.nili:11:25: error: this macro is not pub in its module
+ 11 | func e() { print(macros.inner!(1)); }
+    |                         ^
+tests/errors/macros.nili:12:25: error: there is no macro with this name
+ 12 | func f() { print(macros.nothing!(1)); }
+    |                         ^
+tests/errors/macros.nili:13:18: error: unknown module, import it first
+ 13 | func g() { print(other.x!(1)); }
+    |                  ^
+tests/errors/macros.nili:14:25: error: the argument of a macro ends here, but more comes before the ',' or ')'
+ 14 | func h() { print(add!(1 2, 3)); }
+    |                         ^
+tests/errors/macros.nili:15:26: error: expected an argument
+ 15 | func i() { print(add!(1, , 3)); }
+    |                          ^
+tests/errors/macros.nili:16:7: error: a macro looks like `macro name(a, b) { ... }`
+ 16 | macro half
+    |       ^
+exit 1

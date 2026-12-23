@@ -1,0 +1,44 @@
+// what tests/run/macros.nili takes its macros from
+import std.text as words;
+
+mut count = 0;
+STEP = 10;
+
+struct Pair { a: int, b: int }
+
+enum Kind { Small, Big(int) }
+
+func note(n: int) { count += n; }
+
+func hidden(n: int) -> int { return n * STEP; }
+
+pub func seen() -> int { return count; }
+
+// a function, a constant, a global, an import and types only this file has
+pub macro mark(n) {
+    note(1);
+    hidden(n) + STEP + count - count
+}
+
+pub macro padded(s) { words.pad_left(s, 5) }
+
+pub macro sum(x, y) {
+    p = Pair { a: x, b: y };
+    let Pair { a, b } = p;
+    a + b
+}
+
+pub macro size(n) {
+    k: Kind = if n > 5 { Kind.Big(n) } else { Kind.Small };
+    match k { Kind.Big(m) => m, Kind.Small => 0 }
+}
+
+macro inner(n) { n + 1 }
+
+pub macro outer(n) { inner!(n) * inner!(n) }
+
+pub macro show_as(T, word) {
+    impl Show for T {
+        func show(&self) -> String { return f"{word}{hidden(self.n)}"; }
+    }
+}

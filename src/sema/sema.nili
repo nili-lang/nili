@@ -954,7 +954,12 @@ impl Sema {
             return false;
         }
         self.recorded = true;
-        self.errors.push(Error { line: line, column: column, module: self.module, message: message, help: String.new() });
+        mut text = message;
+        at = ast.place(self.module, line, column);
+        if self.tree.made.contains(at) {
+            text.push(f", in what the macro {self.tree.toks[self.tree.made[at]].text} makes");
+        }
+        self.errors.push(Error { line: line, column: column, module: self.module, message: text, help: String.new() });
         return false;
     }
 
@@ -1304,6 +1309,9 @@ impl Sema {
 
     // import a.b in the file being checked makes b mean that module, -1 when nothing does
     func find_import(&self, name: int) -> int {
+        if self.tree.toks[name].text.starts_with("file.") {
+            return parse_int(self.tree.toks[name].text.slice(5, len(self.tree.toks[name].text))).unwrap_or(-1);
+        }
         for i in 0..len(self.prog) {
             if self.prog_module[i] == self.module {
                 match self.tree.stmts[self.prog[i]] {
@@ -1331,7 +1339,8 @@ impl Sema {
             self.fail_tok(name, f2("no '", self.text(name), "' in ", self.text(module), ""));
             return -1;
         }
-        if !self.symbols[found].is_pub {
+        // a macro may use what is not pub in its own file
+        if !self.symbols[found].is_pub && !self.text(module).starts_with("file.") {
             self.fail_tok(name, f2("'", self.text(name), "' is not pub in ", self.text(module), ""));
             return -1;
         }
@@ -7675,6 +7684,10 @@ impl Sema {
                     if self.poisoned.contains(self.text(name)) {
                         self.had_error = true;
                         return false;
+                    }
+                    if self.notes[target].module_index >= 0 || self.find_import(name) >= 0 {
+                        self.fail_tok(name, String.from("a global can only be changed in its own file"));
+                        return self.help(String.from("write a pub func there that does it and call that"));
                     }
                     self.fail_tok(name, f1("undefined name '", self.text(name), "'"));
                     return self.suggest_name(scope, name);

@@ -176,6 +176,10 @@ func spaced(before: token.Kind, a: token.Kind, b: token.Kind) -> bool {
     if is_unary(before, a) {
         return false;
     }
+    // name!(x)
+    if a == token.Kind.Identifier && b == token.Kind.Bang || a == token.Kind.Bang {
+        return false;
+    }
     if b == token.Kind.LeftParen {
         return !(a == token.Kind.Identifier || a == token.Kind.RightParen || a == token.Kind.RightBracket ||
                  a == token.Kind.KwFunc || is_type_word(a));

@@ -292,6 +292,19 @@ impl Loader {
         return path;
     }
 
+    func load_import(mut self, path: str, start: int, count: int) -> int {
+        file = self.import_path(&String.from(path), start, count);
+        for k in 0..len(self.pkgs) {
+            mut inside = self.pkg_dirs[k].clone();
+            inside.push("/");
+            if file.starts_with(inside) && !pkg.fetched(&self.pkgs[k]) {
+                complain(path, f"package {self.pkgs[k].name} {self.pkgs[k].tag} is not fetched yet, run nili get");
+                return -1;
+            }
+        }
+        return self.load(file);
+    }
+
     // loads a file and everything it imports, -1 when that failed and the reason is printed
     func load(mut self, path: str) -> int {
         for i in 0..len(self.parser.tree.files) {
@@ -351,46 +364,55 @@ impl Loader {
         }
         self.states.push(1);
 
+        self.parser.read(at);
+        for early in self.parser.early_imports(at) {
+            target = self.load_import(path, early.start, early.count);
+            if target < 0 {
+                return -1;
+            }
+            self.parser.add_alias(at, early.name, target);
+        }
         first = len(self.parser.tree.top);
         match self.parser.parse(at) {
             Ok(count) => {}
             Err(f) => {
                 for i in 0..len(self.parser.fails) {
                     t = self.parser.fails[i].at;
-                    report(path, self.parser.tree.files[at].source, self.parser.tree.toks[t].line,
-                           self.parser.tree.toks[t].column, self.parser.fails[i].message, "");
+                    line = self.parser.tree.toks[t].line;
+                    column = self.parser.tree.toks[t].column;
+                    mut message = String.from(self.parser.fails[i].message);
+                    place = ast.place(at, line, column);
+                    if self.parser.tree.made.contains(place) && self.parser.tree.made[place] != t {
+                        message.push(f", in what the macro {self.parser.tree.toks[self.parser.tree.made[place]].text} makes");
+                    }
+                    report(path, self.parser.tree.files[at].source, line, column, message, "");
                 }
                 return -1;
             }
         }
 
-        mut imports: Vec[String] = Vec.new();
+        mut imports: Vec[ast.Stmt] = Vec.new();
         mut stmts: Vec[int] = Vec.new();
         for i in first..len(self.parser.tree.top) {
             s = self.parser.tree.top[i];
             match self.parser.tree.stmts[s] {
                 ast.Stmt.Import(start, count) => {
-                    imports.push(self.import_path(&String.from(path), start, count));
+                    imports.push(self.parser.tree.stmts[s]);
                     stmts.push(s);
                 }
                 _ => {}
             }
         }
         for i in 0..len(imports) {
-            for k in 0..len(self.pkgs) {
-                mut inside = self.pkg_dirs[k].clone();
-                inside.push("/");
-                if imports[i].starts_with(inside) && !pkg.fetched(&self.pkgs[k]) {
-                    complain(path, f"package {self.pkgs[k].name} {self.pkgs[k].tag} is not fetched yet, run nili get");
+            if let ast.Stmt.Import(start, count) = imports[i] {
+                found = self.load_import(path, start, count);
+                if found < 0 {
                     return -1;
                 }
+                self.parser.add_alias(at, self.parser.tree.lists[start + count], found);
+                self.parser.tree.imports.push(stmts[i]);
+                self.parser.tree.import_files.push(found);
             }
-            found = self.load(imports[i]);
-            if found < 0 {
-                return -1;
-            }
-            self.parser.tree.imports.push(stmts[i]);
-            self.parser.tree.import_files.push(found);
         }
 
         self.states[at] = 2;
@@ -1295,6 +1317,7 @@ struct TestPlan {
 
 func test_plan(path: str, source: String) -> Result[TestPlan, int] {
     mut input = parser.new();
+    input.alone = true;
     file = input.add_file(path, source);
     if let Err(_) = input.parse(file) {
         for f in input.fails {

@@ -275,6 +275,10 @@ fetches its newest version, then `import name.module;` uses `module.nili` of it.
 - `std.thread`: `map(n, func(i: int) -> T { ... }) -> Vec[T]` works out f(0) up to f(n - 1) on all cores, in
   order, `each(n, f)`, `both(a, b)`, `cores()`. The functions may read what is around them but not change it
   (each side of `both` may change its own variables), and never a global: return results from `map` instead.
+  Macros: `macro swap(a, b) { old = a; a = b; b = old; }` used as `swap!(x, y);`, or `module.swap!(x, y)` when it is
+  `pub macro`. The body goes in place of the call: an argument can be a value, a type, a name or a `{ block }`, and runs
+  each time it is named. Locals of the body are its own. A last expression without `;` is the value. At the top of a file
+  the body is functions, structs and impls. No recursion, no variable number of arguments. Prefer a function.
   `t = async f(a, b);` runs any function (no method, no reference arguments, no `mut` globals) in the background and
   `await t` gives its result, `await t?` is `(await t)?`, `await tasks` takes a `Vec[thread.Task[T]]`.
   The long way: `t = thread.spawn(data, func(d: D) -> R { ... })`, `t.join()`, or `thread.start(data, f)` with no

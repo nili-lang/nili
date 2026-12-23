@@ -1,0 +1,138 @@
+import lib.macros as macros_lib;
+import std.text;
+
+macro twice(body) { body; body; }
+
+macro swap(a, b) {
+    old = a;
+    a = b;
+    b = old;
+}
+
+macro largest(a, b) {
+    x = a;
+    y = b;
+    if x > y { x } else { y }
+}
+
+macro square(n) { n * n }
+
+macro read(field, value) { value.field }
+
+macro must(value, other) {
+    match value {
+        Ok(v) => v,
+        Err(e) => { print("failed:", e); other }
+    }
+}
+
+macro make(T) { empty: T = Vec.new(); empty }
+
+macro sum_to(n) {
+    mut total = 0;
+    for i in 0..n { total += i; }
+    total
+}
+
+macro apply(f, v) { f(v) }
+
+macro uses_up(n) { up(n) }
+
+macro log(value) { print(f"value is {value} and {value + 1:>4}"); }
+
+macro unless(cond, body) { if !(cond) { body; } }
+
+macro keep_all(from, cond, T) {
+    mut out: Vec[T] = Vec.new();
+    for it in from { if cond { out.push(it); } }
+    out
+}
+
+macro number(Name, plus) {
+    struct Name { n: int }
+
+    impl Name {
+        func more(&self) -> int {
+            made = self.n + plus;
+            return made;
+        }
+    }
+}
+
+macro constant(NAME, get, value) {
+    NAME = value;
+    func get() -> int { x = NAME; return x + 1; }
+}
+
+number!(Apple, 1);
+number!(Pear, 2);
+constant!(LIMIT, limit, 40 + 1);
+macros_lib.show_as!(Apple, "apple ");
+
+func half(n: int) -> Result[int, String] {
+    if n % 2 == 1 { return Err(f"{n} is odd"); }
+    return Ok(n / 2);
+}
+
+mut calls = 0;
+
+macro called(n) { calls = calls + 1; calls += n; calls }
+
+func up(n: int) -> int { return n + 1; }
+
+func early(n: int) -> int {
+    unless!(n > 3, { return 0; });
+    return n;
+}
+
+func main() {
+    twice!(print("hi"));
+    mut n = 0;
+    twice!({ n += 2; if n > 2 { print("n", n); } });
+
+    mut old = 1;
+    mut b = 2;
+    swap!(old, b);
+    print(old, b);
+
+    // the names in a macro never meet the ones here
+    x = 5;
+    y = 3;
+    print(largest!(y, x), largest!(x + y, x * y), square!(x + 1));
+
+    a = Apple { n: 4 };
+    print(read!(n, a), a.more(), Pear { n: 4 }.more(), a);
+    print(must!(half(8), 0), must!(half(7), -1));
+    mut v: Vec[int] = make!(Vec[int]);
+    v.push(sum_to!(5));
+    print(v, apply!(up, 1), LIMIT, limit());
+    log!(x);
+    log!(x * 2);
+    print(early(3), early(4));
+
+    print(keep_all!([1, 2, 3, 4], true, int));
+    print(macros_lib.mark!(3), macros_lib.mark!(x), macros_lib.seen());
+    print(macros_lib.padded!("ab"), macros_lib.sum!(x, y), macros_lib.size!(9), macros_lib.size!(2));
+    print(macros_lib.outer!(x), square!(square!(2)));
+    macros_lib.mark!(1);
+    print(macros_lib.seen(), if largest!(1, 2) == 2 { "two" } else { "one" });
+    up = 1;
+    limit = 2;
+    print(called!(up), called!(limit), uses_up!(limit));
+    more();
+    macro = 3;
+    print(macro);
+}
+
+// one with a label, one with async, one with a func value and one in a generic function
+macro find(v, want) { outer: for i in 0..3 { for x in v { if x == want { print("found", i); break outer; } } } }
+macro both(a, b) { (a, b) }
+macro later(n) { up = async half(n); await up }
+macro call(f) { f(2) }
+
+func shown[T: Show](x: T) -> String { return f"<{both!(x, square!(3))}>"; }
+
+func more() {
+    find!([1, 2], 2);
+    print(shown("a"), f"{square!(5):>4}", later!(8), call!(func(x: int) -> int { return x * 3; }));
+}

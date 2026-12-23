@@ -294,6 +294,13 @@ pub struct Tree {
     impl_types: Map[int, int],
     // let (a, b): (int, int) = ..., the type by its pattern
     let_types: Map[int, int],
+    // where a macro was used, with the token of its name
+    made: Map[int, int],
+}
+
+// one number for a place in a file
+pub func place(file: int, line: int, column: int) -> int {
+    return (file * 16777216 + line) * 65536 + min(column, 65535);
 }
 
 pub func new_tree() -> Tree {
@@ -325,6 +332,7 @@ pub func new_tree() -> Tree {
         trait_args: Map.new(),
         impl_types: Map.new(),
         let_types: Map.new(),
+        made: Map.new(),
     };
 }
 

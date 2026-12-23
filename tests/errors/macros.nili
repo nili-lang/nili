@@ -1,0 +1,17 @@
+import lib.macros;
+macro add(a, b) { a + b }
+macro loop_a(x) { loop_b!(x) }
+macro loop_b(x) { loop_a!(x) }
+macro broken(x) { x + ; }
+macro none(x) { print(x); }
+func a() { print(add!(1)); }
+func b() { print(loop_a!(1)); }
+func c() { print(broken!(1)); }
+func d() { print(nothing!(1)); }
+func e() { print(macros.inner!(1)); }
+func f() { print(macros.nothing!(1)); }
+func g() { print(other.x!(1)); }
+func h() { print(add!(1 2, 3)); }
+func i() { print(add!(1, , 3)); }
+macro half
+func main() {}

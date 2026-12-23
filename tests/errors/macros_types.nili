@@ -1,0 +1,10 @@
+macro add(a, b) { a + b }
+macro none(x) { print(x); }
+macro local(x) { inside = x; inside }
+macro takes(v) { v.len() + n }
+func a() { print(add!(1, "a")); }
+func b() { x = none!(1); }
+func c() { print(local!(1), inside); }
+func d() { n = 1; print(takes!("a")); }
+func e() { print(add!(1, missing)); }
+func main() { s = String.from("a"); twice = add!(s, s); }

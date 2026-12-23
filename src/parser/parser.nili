@@ -11,6 +11,41 @@ pub struct Fail {
     message: str,
 }
 
+// macro name(a, b) { ... }: its tokens stay where they are and each call reads a copy of the body
+struct Macro {
+    name: int,
+    file: int,
+    is_pub: bool,
+    params: Vec[int],
+    // the { and the } of the body
+    open: int,
+    close: int,
+}
+
+// one call of a macro. args has the first token of each argument and the one after its last, names has pairs of
+// a name the body declares and the name it got here, so that it never meets one of the caller
+struct Use {
+    of: int,
+    args: Vec[int],
+    names: Vec[int],
+}
+
+// import a.b as c: c in one file is another file
+struct Alias {
+    file: int,
+    name: int,
+    target: int,
+}
+
+pub struct Early {
+    start: int,
+    count: int,
+    name: int,
+}
+
+// everything the macros of a program may make, so that a few that use each other can't fill the memory
+MAX_MADE = 2000000;
+
 pub struct Parser {
     tree: ast.Tree,
     // the file being read
@@ -34,11 +69,28 @@ pub struct Parser {
     fails: Vec[Fail],
     // the last token of the file, eof or the bad token the lexer stopped at
     end: int,
+    // the first and the last token of each file that was read
+    spans: Vec[int],
+    macros: Vec[Macro],
+    aliases: Vec[Alias],
+    // the names each file with a macro declares, true for a mut global. in front of each is the file and a dot
+    tops: Map[String, bool],
+    uses: Vec[Use],
+    // which use a token of a copied body belongs to
+    owner: Map[int, int],
+    made: int,
+    // the name of a global a macro makes keeps its name
+    keep: int,
+    // params read now are of a func value, their names are only for its body
+    in_lambda: bool,
+    // no other file is here, so a macro of one makes nothing
+    alone: bool,
 }
 
 pub func new() -> Parser {
     return Parser { tree: ast.new_tree(), file: -1, pos: 0, no_struct: false, no_try: false, gives: false, given: -1, looped: -1, depth: 0, expr_depth: Vec.new(),
-                    bad: -1, fails: Vec.new(), end: 0 };
+                    bad: -1, fails: Vec.new(), end: 0, spans: Vec.new(), macros: Vec.new(), aliases: Vec.new(),
+                    tops: Map.new(), uses: Vec.new(), owner: Map.new(), made: 0, keep: -1, in_lambda: false, alone: false };
 }
 
 // r"..." and """...""" become "...", so nothing after the parser has to know them
@@ -98,19 +150,17 @@ func binds_at(level: int, kind: token.Kind) -> bool {
 }
 
 impl Parser {
+    // the last token repeats at the end
     func kind_at(&self, at: int) -> token.Kind {
-        return self.tree.toks[at].kind;
+        return self.tree.toks[min(at, len(self.tree.toks) - 1)].kind;
     }
 
     func cur(&self) -> token.Kind {
         return self.kind_at(self.pos);
     }
 
-    // the token after the current one, the last token repeats at the end
+    // the token after the current one
     func next_kind(&self) -> token.Kind {
-        if self.pos + 1 >= len(self.tree.toks) {
-            return self.kind_at(len(self.tree.toks) - 1);
-        }
         return self.kind_at(self.pos + 1);
     }
 
@@ -276,14 +326,22 @@ impl Parser {
         if !is_type_token(self.cur()) {
             return Err(self.fail("expected type name"));
         }
+        given = self.param_at(self.pos);
+        if given >= 0 {
+            back = self.pos;
+            end = self.go_to_arg(given)?;
+            made = self.parse_type()?;
+            self.back_from_arg(end, back)?;
+            return Ok(made);
+        }
 
         first = self.pos;
         self.advance();
-        mut module = -1;
+        mut module = self.module_for(first);
         mut name = first;
         if self.kind_at(first) == token.Kind.Identifier && self.eat(token.Kind.Dot) {
             name = self.expect(token.Kind.Identifier, "expected type name after '.'")?;
-            module = first;
+            module = self.own_name(first);
         }
 
         if self.kind_at(name) == token.Kind.Identifier && self.eat(token.Kind.LeftBracket) {
@@ -349,7 +407,7 @@ impl Parser {
             fields.push(field);
             // P { x } is P { x: x }
             if self.check(token.Kind.Comma) || self.check(token.Kind.RightBrace) {
-                fields.push(self.add_expr(ast.Expr.Ident(field), field)?);
+                fields.push(self.name_expr(field)?);
             } else {
                 self.expect(token.Kind.Colon, "expected ':' after field name")?;
                 fields.push(self.nested()?);
@@ -549,8 +607,11 @@ impl Parser {
 
     // where char i of a token is, one in quotes can go over many lines
     func line_in(&self, tok: int, i: int) -> int {
-        cs = self.tree.toks[tok].text.chars();
         mut line = self.tree.toks[tok].line;
+        if self.owner.contains(tok) {
+            return line;
+        }
+        cs = self.tree.toks[tok].text.chars();
         for k in 0..i {
             if cs[k] == '\n' {
                 line += 1;
@@ -560,8 +621,11 @@ impl Parser {
     }
 
     func column_in(&self, tok: int, i: int) -> int {
-        cs = self.tree.toks[tok].text.chars();
         mut column = self.tree.toks[tok].column;
+        if self.owner.contains(tok) {
+            return column;
+        }
+        cs = self.tree.toks[tok].text.chars();
         for k in 0..i {
             column += 1;
             if cs[k] == '\n' {
@@ -579,11 +643,17 @@ impl Parser {
             mut t = plain_text(lex.next());
             t.line = line;
             t.column = t.column + column - 1;
+            if self.owner.contains(at) {
+                t.column = column;
+            }
             done = t.kind == token.Kind.Eof || t.kind == token.Kind.Error;
             if t.kind == token.Kind.Error {
                 return Err(Fail { at: at, message: "invalid token in an f string value" });
             }
             self.tree.toks.push(t);
+            if self.owner.contains(at) {
+                self.settle(self.owner[at]);
+            }
             if done {
                 break;
             }
@@ -619,9 +689,16 @@ impl Parser {
             return self.add_expr(ast.Expr.Literal(at), at);
         }
 
+        if self.macro_call(at) >= 0 {
+            return self.macro_value();
+        }
+        given = self.param_at(at);
+        if given >= 0 {
+            return self.arg_value(given);
+        }
         if kind == token.Kind.Identifier && self.next_kind() == token.Kind.LeftBrace && !self.no_struct {
             self.advance();
-            return self.struct_literal(-1, at);
+            return self.struct_literal(self.module_for(at), at);
         }
 
         // size_of(T), align_of(T) and owns_memory(T) take a type where a call would take values
@@ -636,7 +713,7 @@ impl Parser {
         }
 
         if self.eat(token.Kind.Identifier) {
-            return self.add_expr(ast.Expr.Ident(at), at);
+            return self.name_expr(at);
         }
 
         // a type name used like a call converts its argument, e.g. float(n)
@@ -857,7 +934,7 @@ impl Parser {
     }
 
     func var_decl_in(mut self, is_mut: bool, is_extern: bool, start: int) -> Result[int, Fail] {
-        name = self.expect(token.Kind.Identifier, "expected variable name")?;
+        name = self.declared(self.expect(token.Kind.Identifier, "expected variable name")?, is_mut || self.check(token.Kind.Colon));
         mut type_at = -1;
         mut align_tok = -1;
         if self.eat(token.Kind.Colon) {
@@ -926,7 +1003,12 @@ impl Parser {
     }
 
     func param(mut self, items: &mut Vec[int]) -> Result[int, Fail] {
-        name = self.expect(token.Kind.Identifier, "expected parameter name")?;
+        mut name = self.expect(token.Kind.Identifier, "expected parameter name")?;
+        if self.in_lambda {
+            name = self.declared(name, true);
+        } else {
+            self.same_name(name);
+        }
         self.expect(token.Kind.Colon, "expected ':' after parameter name")?;
         items.push(name);
         items.push(self.param_type()?);
@@ -1231,12 +1313,20 @@ impl Parser {
             enum_name = name;
             name = self.expect(token.Kind.Identifier, "expected variant name")?;
         }
-        if self.check(token.Kind.LeftBrace) && module < 0 {
-            return self.struct_pattern(enum_name, name);
+        if module >= 0 {
+            module = self.own_name(module);
+        } else if enum_name >= 0 {
+            module = self.module_for(enum_name);
+        }
+        if self.check(token.Kind.LeftBrace) && (module < 0 || enum_name < 0) {
+            if enum_name < 0 {
+                return self.struct_pattern(self.module_for(name), name);
+            }
+            return self.struct_pattern(self.own_name(enum_name), name);
         }
         if !self.eat(token.Kind.LeftParen) {
             if enum_name < 0 {
-                return Ok(self.add_pat(ast.Pat.Name(name), at));
+                return Ok(self.add_pat(ast.Pat.Name(self.pattern_name(name)), at));
             }
             return Ok(self.add_pat(ast.Pat.Variant(module, enum_name, name, 0, 0), at));
         }
@@ -1265,7 +1355,7 @@ impl Parser {
             if self.eat(token.Kind.Colon) {
                 fields.push(self.pattern()?);
             } else {
-                fields.push(self.add_pat(ast.Pat.Name(field), field));
+                fields.push(self.add_pat(ast.Pat.Name(self.pattern_name(field)), field));
             }
             if !self.eat(token.Kind.Comma) {
                 break;
@@ -1628,7 +1718,7 @@ impl Parser {
 
     func for_stmt(mut self, start: int) -> Result[int, Fail] {
         mut is_mut = self.eat(token.Kind.KwMut);
-        var = self.expect(token.Kind.Identifier, "expected loop variable after 'for'")?;
+        mut var = self.expect(token.Kind.Identifier, "expected loop variable after 'for'")?;
         mut second = -1;
         if !is_mut && self.eat(token.Kind.Comma) {
             is_mut = self.eat(token.Kind.KwMut);
@@ -1636,6 +1726,10 @@ impl Parser {
         }
         self.expect(token.Kind.KwIn, "expected 'in' after loop variable")?;
         from = self.header()?;
+        var = self.declared(var, true);
+        if second >= 0 {
+            second = self.declared(second, true);
+        }
 
         // without a range it goes over the items of from
         inclusive = self.check(token.Kind.DotDotEqual);
@@ -1737,6 +1831,22 @@ impl Parser {
             self.tree.labels.insert(loop, start);
             return Ok(s);
         }
+        call_end = self.macro_call(start);
+        if call_end >= 0 && self.kind_at(call_end + 1) == token.Kind.Semicolon {
+            return self.macro_stmt();
+        }
+        given = self.param_at(start);
+        if given >= 0 {
+            if self.kind_at(self.arg_start(given)) == token.Kind.LeftBrace && self.next_kind() == token.Kind.Semicolon {
+                end = self.go_to_arg(given)?;
+                self.advance();
+                s = self.block()?;
+                self.back_from_arg(end, start)?;
+                self.advance();
+                return Ok(s);
+            }
+            return self.expr_stmt(gives);
+        }
         if self.is_let() && (self.next_kind() == token.Kind.Identifier || self.next_kind() == token.Kind.KwMut ||
                               self.next_kind() == token.Kind.LeftParen) {
             return self.let_stmt(start);
@@ -1836,7 +1946,7 @@ impl Parser {
 
         // ident followed by '=' or ':' starts a variable binding
         next = self.next_kind();
-        if self.check(token.Kind.Identifier) && (next == token.Kind.Equal || next == token.Kind.Colon) {
+        if self.check(token.Kind.Identifier) && (next == token.Kind.Colon || (next == token.Kind.Equal && !self.sets_global(start))) {
             return self.var_decl(false, start);
         }
         return self.expr_stmt(gives);
@@ -1892,6 +2002,21 @@ impl Parser {
     // imports, externs and pub only make sense at the top of a file
     func top_level(mut self) -> Result[int, Fail] {
         start = self.pos;
+        call_end = self.macro_call(start);
+        if call_end >= 0 && self.kind_at(call_end + 1) == token.Kind.Semicolon {
+            return self.macro_items();
+        }
+        // read_macros has them already
+        def = start + int(self.check(token.Kind.KwPub));
+        if self.is_macro(def) {
+            for i in 0..len(self.macros) {
+                if self.macros[i].name == def + 1 {
+                    self.pos = self.macros[i].close + 1;
+                    return Ok(-1);
+                }
+            }
+            return Err(Fail { at: def + 1, message: "a macro looks like `macro name(a, b) { ... }`" });
+        }
         if self.is_alias() {
             return self.alias(start);
         }
@@ -1945,7 +2070,10 @@ impl Parser {
         start = self.pos;
         self.advance();
         self.expect(token.Kind.LeftParen, "expected '(' after func")?;
-        params = self.params()?;
+        self.in_lambda = true;
+        read = self.params();
+        self.in_lambda = false;
+        params = read?;
         for i in 0..len(params) / 2 {
             if self.tree.defaults.contains(params[2 * i]) {
                 return Err(Fail { at: params[2 * i], message: "a func value has no default values, calls of it give every argument" });
@@ -1989,7 +2117,7 @@ impl Parser {
                k == token.Kind.KwExtern || k == token.Kind.KwStruct || k == token.Kind.KwEnum ||
                k == token.Kind.KwImpl || k == token.Kind.KwMut ||
                (k == token.Kind.KwIkwid && self.next_kind() == token.Kind.KwFunc) ||
-               self.is_word_then("trait", token.Kind.Identifier) || self.is_alias();
+               self.is_word_then("trait", token.Kind.Identifier) || self.is_alias() || self.is_macro(self.pos);
     }
 
     // after a failure it goes on at a line that starts at column 1
@@ -1998,8 +2126,7 @@ impl Parser {
             first = self.pos;
             match self.top_level() {
                 Ok(s) => {
-                    self.tree.top.push(s);
-                    self.tree.top_file.push(self.file);
+                    self.add_top(s);
                 }
                 Err(f) => {
                     if self.bad >= 0 {
@@ -2009,8 +2136,8 @@ impl Parser {
                     // A missing token may have left the cursor on the next declaration. Retain it
                     // only if the failed attempt already consumed input, so recovery always progresses.
                     if self.pos > self.end {
-                        // An f string or func value may have moved to synthetic tokens.
-                        self.pos = self.end;
+                        // an f string or a macro has tokens of its own, go on after this declaration
+                        self.pos = first + 1;
                     } else if self.pos < self.end &&
                               (self.pos <= first || self.tree.toks[self.pos].column != 1 || !self.starts_declaration()) {
                         self.advance();
@@ -2058,12 +2185,14 @@ impl Parser {
     }
 
     func parse(mut self, file: int) -> Result[int, Fail] {
+        if len(self.spans) <= 2 * file {
+            self.read(file);
+        }
         self.file = file;
-        self.pos = len(self.tree.toks);
+        self.pos = self.spans[2 * file];
         self.bad = -1;
         self.no_struct = false;
-        self.read_tokens();
-        self.end = len(self.tree.toks) - 1;
+        self.end = self.spans[2 * file + 1];
         if self.cur() == token.Kind.Error {
             self.bad = self.pos;
         }
@@ -2077,5 +2206,566 @@ impl Parser {
             return Err(self.fails[0]);
         }
         return Ok(len(self.tree.top));
+    }
+}
+
+// macros. the tokens of a body are copied for each call and read again, everything else the parser does stays the
+// same. a name a body declares gets a new name, a name of the macro's own file is looked up there
+impl Parser {
+    // the tokens of a file, before parse. the macros in it can be used after this
+    func read(mut self, file: int) {
+        self.file = file;
+        first = len(self.tree.toks);
+        self.read_tokens();
+        self.spans.push(first);
+        self.spans.push(len(self.tree.toks) - 1);
+        self.read_macros(first, len(self.tree.toks) - 1);
+    }
+
+    func is_macro(&self, at: int) -> bool {
+        return self.kind_at(at) == token.Kind.Identifier && self.tree.toks[at].text == "macro" &&
+               self.kind_at(at + 1) == token.Kind.Identifier;
+    }
+
+    func read_macros(mut self, first: int, end: int) {
+        before = len(self.macros);
+        mut depth = 0;
+        mut at = first;
+        while at < end {
+            if depth == 0 && self.is_macro(at) {
+                at = self.read_macro(at, end);
+                continue;
+            }
+            depth += self.nesting(at);
+            at += 1;
+        }
+        if len(self.macros) == before {
+            return;
+        }
+        depth = 0;
+        for i in first..end {
+            if depth == 0 && self.kind_at(i) == token.Kind.Identifier && i > first {
+                prev = self.kind_at(i - 1);
+                next = self.kind_at(i + 1);
+                word = self.kind_at(i - 1) == token.Kind.Identifier &&
+                       (self.tree.toks[i - 1].text == "trait" || self.tree.toks[i - 1].text == "type");
+                if word || prev == token.Kind.KwFunc || prev == token.Kind.KwStruct || prev == token.Kind.KwEnum ||
+                   prev == token.Kind.KwMut || next == token.Kind.Equal || next == token.Kind.Colon {
+                    self.tops.insert(f"{self.file}.{self.tree.toks[i].text}", prev == token.Kind.KwMut);
+                }
+            }
+            depth += self.nesting(i);
+        }
+    }
+
+    func nesting(&self, at: int) -> int {
+        k = self.kind_at(at);
+        if k == token.Kind.LeftParen || k == token.Kind.LeftBrace || k == token.Kind.LeftBracket {
+            return 1;
+        }
+        return -int(k == token.Kind.RightParen || k == token.Kind.RightBrace || k == token.Kind.RightBracket);
+    }
+
+    // the token that closes the bracket at, end when nothing does
+    func closing(&self, at: int, end: int) -> int {
+        mut depth = 0;
+        for i in at..end {
+            depth += self.nesting(i);
+            if depth == 0 {
+                return i;
+            }
+        }
+        return end;
+    }
+
+    // keeps the macro at when it is whole and gives where to go on, the parser complains about any other
+    func read_macro(mut self, at: int, end: int) -> int {
+        mut params: Vec[int] = Vec.new();
+        mut i = at + 2;
+        if self.kind_at(i) != token.Kind.LeftParen {
+            return i;
+        }
+        i += 1;
+        while self.kind_at(i) == token.Kind.Identifier {
+            params.push(i);
+            i += 1;
+            if self.kind_at(i) == token.Kind.Comma {
+                i += 1;
+            } else if self.kind_at(i) != token.Kind.RightParen {
+                return i;
+            }
+        }
+        if self.kind_at(i) != token.Kind.RightParen || self.kind_at(i + 1) != token.Kind.LeftBrace {
+            return i;
+        }
+        close = self.closing(i + 1, end);
+        if close == end {
+            return end;
+        }
+        for k in 0..len(self.macros) {
+            if self.macros[k].file == self.file && self.same_text(self.macros[k].name, at + 1) {
+                return close + 1;
+            }
+        }
+        is_pub = at > 0 && self.kind_at(at - 1) == token.Kind.KwPub;
+        self.macros.push(Macro { name: at + 1, file: self.file, is_pub: is_pub, params: params, open: i + 1, close: close });
+        return close + 1;
+    }
+
+    // the imports of a file whose macros it uses, they have to be read before it
+    func early_imports(mut self, file: int) -> Vec[Early] {
+        first = self.spans[2 * file];
+        end = self.spans[2 * file + 1];
+        mut used: Vec[int] = Vec.new();
+        for i in first..end {
+            if self.kind_at(i) == token.Kind.Bang && self.kind_at(i + 1) == token.Kind.LeftParen && i > first + 2 &&
+               self.kind_at(i - 1) == token.Kind.Identifier && self.kind_at(i - 2) == token.Kind.Dot {
+                used.push(i - 3);
+            }
+        }
+        mut out: Vec[Early] = Vec.new();
+        if len(used) == 0 {
+            return out;
+        }
+        for i in first..end {
+            if self.kind_at(i) != token.Kind.KwImport {
+                continue;
+            }
+            mut path: Vec[int] = Vec.new();
+            mut at = i + 1;
+            while self.kind_at(at) == token.Kind.Identifier {
+                path.push(at);
+                at += 1;
+                if self.kind_at(at) == token.Kind.Dot {
+                    at += 1;
+                } else {
+                    break;
+                }
+            }
+            if len(path) == 0 {
+                continue;
+            }
+            mut name = path[len(path) - 1];
+            if self.kind_at(at) == token.Kind.Identifier && self.kind_at(at + 1) == token.Kind.Identifier {
+                name = at + 1;
+            }
+            mut found = false;
+            for u in used {
+                found = found || self.same_text(u, name);
+            }
+            if found {
+                count = len(path);
+                out.push(Early { start: self.list(path), count: count, name: name });
+            }
+        }
+        return out;
+    }
+
+    func add_alias(mut self, file: int, name: int, target: int) {
+        self.aliases.push(Alias { file: file, name: name, target: target });
+    }
+
+    func same_text(&self, a: int, b: int) -> bool {
+        return self.tree.toks[a].text == self.tree.toks[b].text;
+    }
+
+    func add_top(mut self, s: int) {
+        if s >= 0 {
+            self.tree.top.push(s);
+            self.tree.top_file.push(self.file);
+        }
+    }
+
+    // the file a token was written in
+    func home(&self, at: int) -> int {
+        if self.owner.contains(at) {
+            return self.macros[self.uses[self.owner[at]].of].file;
+        }
+        return self.file;
+    }
+
+    func alias_target(&self, at: int) -> int {
+        file = self.home(at);
+        for i in 0..len(self.aliases) {
+            if self.aliases[i].file == file && self.same_text(self.aliases[i].name, at) {
+                return self.aliases[i].target;
+            }
+        }
+        return -1;
+    }
+
+    // name!( or module.name!( at a token: where the ) is, -1 for anything else
+    func macro_call(&self, at: int) -> int {
+        if self.kind_at(at) != token.Kind.Identifier || at + 3 >= len(self.tree.toks) {
+            return -1;
+        }
+        mut bang = at + 1;
+        if self.kind_at(bang) == token.Kind.Dot {
+            bang = at + 3;
+        }
+        if bang + 1 >= len(self.tree.toks) || self.kind_at(bang) != token.Kind.Bang ||
+           self.kind_at(bang + 1) != token.Kind.LeftParen || self.kind_at(bang - 1) != token.Kind.Identifier {
+            return -1;
+        }
+        return self.closing(bang + 1, len(self.tree.toks) - 1);
+    }
+
+    // reads a call of a macro and copies the body for it, the first token of the copy or -1 when it is not known here
+    func open_macro(mut self) -> Result[int, Fail] {
+        mut name = self.pos;
+        end = self.macro_call(name);
+        mut file = self.home(name);
+        if self.next_kind() == token.Kind.Dot {
+            file = self.alias_target(name);
+            name += 2;
+            if file < 0 && self.alone {
+                self.pos = end + 1;
+                return Ok(-1);
+            }
+            if file < 0 {
+                return Err(Fail { at: name - 2, message: "unknown module, import it first" });
+            }
+        }
+        mut of = -1;
+        for i in 0..len(self.macros) {
+            if self.macros[i].file == file && self.same_text(self.macros[i].name, name) {
+                of = i;
+            }
+        }
+        if of < 0 {
+            return Err(Fail { at: name, message: "there is no macro with this name" });
+        }
+        if file != self.home(name) && !self.macros[of].is_pub {
+            return Err(Fail { at: name, message: "this macro is not pub in its module" });
+        }
+        mut by = name;
+        while self.owner.contains(by) {
+            by = self.owner[by];
+            if self.uses[by].of == of {
+                return Err(Fail { at: name, message: "a macro can't use itself, it would never end" });
+            }
+            by = self.uses[by].names[0];
+        }
+
+        mut args: Vec[int] = Vec.new();
+        mut at = name + 3;
+        while at < end {
+            args.push(at);
+            mut depth = 0;
+            while at < end && (depth > 0 || self.kind_at(at) != token.Kind.Comma) {
+                depth += self.nesting(at);
+                at += 1;
+            }
+            if args[len(args) - 1] == at {
+                return Err(Fail { at: at, message: "expected an argument" });
+            }
+            args.push(at);
+            at += 1;
+        }
+        if len(args) != 2 * len(self.macros[of].params) {
+            return Err(Fail { at: name, message: "this macro takes a different number of arguments" });
+        }
+
+        use = len(self.uses);
+        // the first pair is no name, it says where the call is
+        mut names: Vec[int] = Vec.new();
+        names.push(name);
+        names.push(name);
+        self.uses.push(Use { of: of, args: args, names: names });
+        line = self.tree.toks[name].line;
+        column = self.tree.toks[name].column;
+        self.tree.made.insert(ast.place(self.file, line, column), name);
+        first = len(self.tree.toks);
+        for i in self.macros[of].open..self.macros[of].close + 1 {
+            kind = self.kind_at(i);
+            self.extra_token(kind, self.tree.toks[i].text.clone(), line, column);
+            self.settle(use);
+        }
+        self.extra_token(token.Kind.Eof, String.new(), line, column);
+        self.spend(len(self.tree.toks) - first, name)?;
+        self.pos = end + 1;
+        return Ok(first);
+    }
+
+    func spend(mut self, count: int, at: int) -> Result[int, Fail] {
+        self.made += count;
+        if self.made > MAX_MADE {
+            return Err(Fail { at: at, message: "the macros here make too much code" });
+        }
+        return Ok(count);
+    }
+
+    // gives the token made last to a use. an argument that is one token goes in its place at once, so it can be any
+    // name, also of a field or a function
+    func settle(mut self, use: int) {
+        at = len(self.tree.toks) - 1;
+        self.owner.insert(at, use);
+        p = self.param_at(at);
+        if p < 0 {
+            return;
+        }
+        arg = self.uses[use].args[2 * p];
+        if self.uses[use].args[2 * p + 1] != arg + 1 || self.param_at(arg) >= 0 {
+            return;
+        }
+        mut from = arg;
+        if self.kind_at(arg) == token.Kind.Identifier && self.owner.contains(arg) {
+            from = self.own_name(arg);
+            if from == arg && (self.is_top(arg) || self.alias_target(arg) >= 0) {
+                return;
+            }
+        }
+        if self.kind_at(arg) == token.Kind.FString && self.owner.contains(arg) {
+            return;
+        }
+        given = token.Token { kind: self.kind_at(from), text: self.tree.toks[from].text.clone(),
+                              line: self.tree.toks[arg].line, column: self.tree.toks[arg].column };
+        self.tree.toks[at] = given;
+        self.owner.remove(at);
+    }
+
+    // which argument the name at stands for, -1 when it is not a parameter of the macro it is in
+    func param_at(&self, at: int) -> int {
+        if self.kind_at(at) != token.Kind.Identifier || !self.owner.contains(at) {
+            return -1;
+        }
+        of = self.uses[self.owner[at]].of;
+        for i in 0..len(self.macros[of].params) {
+            if self.same_text(self.macros[of].params[i], at) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    func arg_start(&self, p: int) -> int {
+        return self.uses[self.owner[self.pos]].args[2 * p];
+    }
+
+    // goes to an argument, the token after it
+    func go_to_arg(mut self, p: int) -> Result[int, Fail] {
+        use = self.owner[self.pos];
+        start = self.uses[use].args[2 * p];
+        end = self.uses[use].args[2 * p + 1];
+        self.spend(end - start, start)?;
+        self.pos = start;
+        return Ok(end);
+    }
+
+    func back_from_arg(mut self, end: int, back: int) -> Result[int, Fail] {
+        if self.pos != end {
+            return Err(self.fail("the argument of a macro ends here, but more comes before the ',' or ')'"));
+        }
+        self.pos = back + 1;
+        return Ok(back);
+    }
+
+    func arg_value(mut self, p: int) -> Result[int, Fail] {
+        back = self.pos;
+        end = self.go_to_arg(p)?;
+        mut value = -1;
+        if self.eat(token.Kind.LeftBrace) {
+            value = self.block_value(self.pos - 1)?;
+        } else {
+            value = self.nested()?;
+        }
+        self.back_from_arg(end, back)?;
+        return Ok(value);
+    }
+
+    // a block that gives a value, after its {
+    func block_value(mut self, at: int) -> Result[int, Fail] {
+        given = self.given;
+        saved = self.no_struct;
+        self.no_struct = false;
+        read = self.side(true);
+        self.no_struct = saved;
+        self.given = given;
+        s = read?;
+        if let ast.Stmt.Block(start, count) = self.tree.stmts[s] {
+            if count == 1 {
+                if let ast.Stmt.Give(value) = self.tree.stmts[self.tree.lists[start]] {
+                    return Ok(value);
+                }
+            }
+        }
+        return self.add_expr(ast.Expr.Choice(s), at);
+    }
+
+    func macro_value(mut self) -> Result[int, Fail] {
+        at = self.pos;
+        first = self.open_macro()?;
+        if first < 0 {
+            zero = self.extra_token(token.Kind.Integer, String.from("0"), 1, 1);
+            return self.add_expr(ast.Expr.Literal(zero), at);
+        }
+        back = self.pos;
+        self.pos = first + 1;
+        value = self.block_value(at)?;
+        self.pos = back;
+        return Ok(value);
+    }
+
+    // name!(...); a value at the end of the body is dropped like the one of any call
+    func macro_stmt(mut self) -> Result[int, Fail] {
+        at = self.pos;
+        first = self.open_macro()?;
+        back = self.pos;
+        mut s = -1;
+        if first < 0 {
+            s = self.block_of(Vec.new());
+        } else {
+            last = self.kind_at(len(self.tree.toks) - 3);
+            self.pos = first + 1;
+            if last == token.Kind.Semicolon || last == token.Kind.RightBrace || last == token.Kind.LeftBrace {
+                saved = self.no_struct;
+                self.no_struct = false;
+                s = self.block()?;
+                self.no_struct = saved;
+            } else {
+                s = self.add_stmt(ast.Stmt.Expr(self.block_value(at)?), at);
+            }
+        }
+        self.pos = back;
+        self.expect(token.Kind.Semicolon, "expected ';' after the macro")?;
+        return Ok(s);
+    }
+
+    // a call outside of any function, its body is functions, types and globals
+    func macro_items(mut self) -> Result[int, Fail] {
+        first = self.open_macro()?;
+        back = self.pos;
+        if first >= 0 {
+            self.pos = first + 1;
+            while !self.check(token.Kind.RightBrace) {
+                mut name = self.pos;
+                while self.kind_at(name) == token.Kind.KwPub || self.kind_at(name) == token.Kind.KwMut ||
+                      self.kind_at(name) == token.Kind.KwExtern {
+                    name += 1;
+                }
+                self.keep = name;
+                s = self.top_level()?;
+                self.add_top(s);
+            }
+        }
+        self.pos = back;
+        self.expect(token.Kind.Semicolon, "expected ';' after the macro")?;
+        return Ok(-1);
+    }
+
+    // ---- names in a body
+
+    func is_top(&self, at: int) -> bool {
+        return self.owner.contains(at) && self.tops.contains(f"{self.home(at)}.{self.tree.toks[at].text}");
+    }
+
+    // the new name of one the body declared, or of a module its file imports. any other stays
+    func own_name(mut self, at: int) -> int {
+        if !self.owner.contains(at) {
+            return at;
+        }
+        use = self.owner[at];
+        for i in 1..len(self.uses[use].names) / 2 {
+            if self.same_text(self.uses[use].names[2 * i], at) {
+                return self.renamed(at, self.uses[use].names[2 * i + 1]);
+            }
+        }
+        target = self.alias_target(at);
+        // the imports of the file being read are not known yet, but there the name is right as it is
+        if target >= 0 && self.home(at) != self.file && self.kind_at(at + 1) == token.Kind.Dot {
+            return self.file_name(target, at);
+        }
+        return at;
+    }
+
+    func renamed(mut self, at: int, name: int) -> int {
+        text = self.tree.toks[name].text.clone();
+        return self.extra_token(token.Kind.Identifier, text, self.tree.toks[at].line, self.tree.toks[at].column);
+    }
+
+    // file.3 is what sema takes for the module of file 3, whatever is imported and pub
+    func file_name(mut self, file: int, at: int) -> int {
+        return self.extra_token(token.Kind.Identifier, f"file.{file}", self.tree.toks[at].line, self.tree.toks[at].column);
+    }
+
+    func is_local(&self, at: int) -> bool {
+        if !self.owner.contains(at) {
+            return false;
+        }
+        use = self.owner[at];
+        for i in 1..len(self.uses[use].names) / 2 {
+            if self.same_text(self.uses[use].names[2 * i], at) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // the module a name of the macro's own file is in, -1 for any other name
+    func module_for(mut self, at: int) -> int {
+        if self.is_local(at) || !self.is_top(at) {
+            return -1;
+        }
+        // a global can only be changed without a module in front
+        if self.home(at) == self.file && self.tops[f"{self.file}.{self.tree.toks[at].text}"] {
+            return -1;
+        }
+        return self.file_name(self.home(at), at);
+    }
+
+    func name_expr(mut self, at: int) -> Result[int, Fail] {
+        module = self.module_for(at);
+        if module >= 0 {
+            base = self.add_expr(ast.Expr.Ident(module), at)?;
+            return self.add_expr(ast.Expr.Field(base, at), at);
+        }
+        return self.add_expr(ast.Expr.Ident(self.own_name(at)), at);
+    }
+
+    // x = 1; in a body where x is a mut global of the macro's file
+    func sets_global(&self, at: int) -> bool {
+        return self.keep != at && !self.is_local(at) && self.is_top(at) &&
+               self.tops[f"{self.home(at)}.{self.tree.toks[at].text}"];
+    }
+
+    // the name a body declares, fresh when it is a new one also if there was one before
+    func declared(mut self, at: int, fresh: bool) -> int {
+        if !self.owner.contains(at) || self.keep == at || self.tree.toks[at].text == "_" {
+            return at;
+        }
+        if !fresh && self.is_local(at) {
+            return self.own_name(at);
+        }
+        name = self.extra_token(token.Kind.Identifier, f"{len(self.tree.toks)}.{self.tree.toks[at].text}",
+                                self.tree.toks[at].line, self.tree.toks[at].column);
+        self.set_name(at, name);
+        return name;
+    }
+
+    func same_name(mut self, at: int) {
+        if self.owner.contains(at) {
+            self.set_name(at, at);
+        }
+    }
+
+    func set_name(mut self, at: int, name: int) {
+        use = self.owner[at];
+        for i in 1..len(self.uses[use].names) / 2 {
+            if self.same_text(self.uses[use].names[2 * i], at) {
+                self.uses[use].names[2 * i + 1] = name;
+                return;
+            }
+        }
+        self.uses[use].names.push(at);
+        self.uses[use].names.push(name);
+    }
+
+    // a name alone in a pattern is a new one, unless it is a variant like None
+    func pattern_name(mut self, at: int) -> int {
+        first = self.tree.toks[at].text.slice(0, 1);
+        if first >= "A" && first <= "Z" {
+            return at;
+        }
+        return self.declared(at, true);
     }
 }

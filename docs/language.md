@@ -833,6 +833,49 @@ print(await a?, await b?);
   at once are fine and a million are not.
 - `async` and `await` are only special in front of a name, both can still name a variable.
 
+## Macros
+
+```
+macro swap(a, b) {
+    old = a;
+    a = b;
+    b = old;
+}
+
+macro largest(a, b) { x = a; y = b; if x > y { x } else { y } }
+
+macro id(Name) {
+    struct Name { n: int }
+    impl Name { func next(&self) -> int { return self.n + 1; } }
+}
+
+id!(UserId);
+
+func main() {
+    mut old = 1;
+    mut b = 2;
+    swap!(old, b);
+    print(largest!(old, b), UserId { n: 4 }.next());
+}
+```
+
+- `name!(...)` puts the body in its place before anything is checked, so an argument can be what a function can't take:
+  a type, a name, something to assign to or a block `{ ... }`. Use a function wherever one can do it.
+- With a `;` after it a call is statements, elsewhere it is the value the body ends with. Outside of functions the body
+  is functions, types, impls and globals.
+- A parameter stands for its argument everywhere in the body, also as a type, a field or the name of a function. An
+  argument used twice runs twice, put it in a variable first when that matters. It keeps its own brackets:
+  `square!(1 + 2)` with `n * n` is 9.
+- The names a body declares are its own, they never meet one of the caller. `old` above is not the `old` in `main`.
+  They end with the body too, only what stands outside of functions stays.
+- `return`, `break` and `?` in a body are for the place that uses it.
+- `pub macro` is for other files, `module.name!(...)` uses it there. Its body still sees the functions, types and
+  imports of its own file, also the ones that are not `pub`, but can't change a global of it. A `pub func` can.
+- A macro can use other macros, not itself. The number of its arguments is fixed.
+- An error in what a macro makes is shown at the call with the macro's name. `nili test` doesn't find a `test_` function
+  that a macro of another file makes.
+- `macro` is only special in front of a name, it can still name a variable.
+
 ## Panics
 
 These stop the program with exit code 101, and print a message with the place it happened:
