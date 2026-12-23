@@ -37,4 +37,21 @@ func main() {
     c3 = thread.spawn(2, func(x: int) -> int { return sum_map(50, x); });
     c4 = thread.spawn(3, func(x: int) -> int { return sum_map(50, x); });
     print(c1.join() + c2.join() + c3.join() + c4.join());
+
+    // several wait for their parts at once, over and over, so a lost wake would hang here
+    mut waits: Vec[thread.Task[int]] = Vec.new();
+    for t in 0..4 {
+        waits.push(thread.spawn(t, func(x: int) -> int {
+            mut s = 0;
+            for i in 0..500 {
+                s += sum_map(4, x);
+            }
+            return s;
+        }));
+    }
+    mut all = 0;
+    while len(waits) > 0 {
+        all += waits.pop().unwrap().join();
+    }
+    print(all);
 }

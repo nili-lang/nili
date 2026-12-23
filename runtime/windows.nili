@@ -365,46 +365,59 @@ extern func CreateSemaphoreW(security: *u8, count: i32, most: i32, name: *u16) -
 extern func ReleaseSemaphore(semaphore: *u8, count: i32, before: *i32) -> i32;
 extern func GetCurrentThreadId() -> u32;
 
-// a mutex, a semaphore, and how many wait for the semaphore. kernel32 only forwards the condition variables to ntdll
+// a mutex and the list of who waits. every wait has a semaphore of its own, with one for all of them a thread that
+// starts to wait right after a wake could take the turn of one that was woken. kernel32 only forwards the
+// condition variables to ntdll
 ikwid func make_lock(at: *u8) {
     lock: *uint = ptr_from(uint(at));
     lock.write(uint(CreateMutexW(ptr_from(0), 0, ptr_from(0))));
-    lock.offset(1).write(uint(CreateSemaphoreW(ptr_from(0), 0, 2147483647, ptr_from(0))));
-}
-
-ikwid func lock_part(at: *u8, i: int) -> *u8 {
-    lock: *uint = ptr_from(uint(at));
-    return ptr_from(lock.offset(i).read());
 }
 
 ikwid func lock(at: *u8) {
-    WaitForSingleObject(lock_part(at, 0), 0xFFFFFFFF);
+    mutex: *uint = ptr_from(uint(at));
+    WaitForSingleObject(ptr_from(mutex.read()), 0xFFFFFFFF);
 }
 
 ikwid func unlock(at: *u8) {
-    ReleaseMutex(lock_part(at, 0));
+    mutex: *uint = ptr_from(uint(at));
+    ReleaseMutex(ptr_from(mutex.read()));
 }
 
 // lets others have the lock until one of them wakes everybody
 ikwid func wait_lock(at: *u8) {
-    waiting: *int = ptr_from(uint(at) + 16);
-    waiting.write(waiting.read() + 1);
+    semaphore = CreateSemaphoreW(ptr_from(0), 0, 1, ptr_from(0));
+    if is_null(semaphore) {
+        // whoever waits looks again at what it waits for
+        unlock(at);
+        Sleep(1);
+        lock(at);
+        return;
+    }
+    waiting: *uint = ptr_from(uint(at) + 8);
+    // the one that began to wait before this one, and what wakes this one
+    mut entry: [uint; 2] = [waiting.read(), uint(semaphore)];
+    waiting.write(uint(ptr_to(entry[0])));
     unlock(at);
-    WaitForSingleObject(lock_part(at, 1), 0xFFFFFFFF);
+    WaitForSingleObject(semaphore, 0xFFFFFFFF);
+    CloseHandle(semaphore);
     lock(at);
 }
 
 ikwid func wake_lock(at: *u8) {
-    waiting: *int = ptr_from(uint(at) + 16);
-    if waiting.read() > 0 {
-        ReleaseSemaphore(lock_part(at, 1), i32(waiting.read()), ptr_from(0));
-        waiting.write(0);
+    waiting: *uint = ptr_from(uint(at) + 8);
+    mut next = waiting.read();
+    waiting.write(0);
+    while next != 0 {
+        // read before the release, the entry is on the stack of the thread that goes on then
+        entry: *uint = ptr_from(next);
+        next = entry.read();
+        ReleaseSemaphore(ptr_from(entry.offset(1).read()), 1, ptr_from(0));
     }
 }
 
 ikwid func close_lock(at: *u8) {
-    CloseHandle(lock_part(at, 0));
-    CloseHandle(lock_part(at, 1));
+    mutex: *uint = ptr_from(uint(at));
+    CloseHandle(ptr_from(mutex.read()));
 }
 
 ikwid func thread_id() -> u64 {
