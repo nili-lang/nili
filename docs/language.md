@@ -505,7 +505,6 @@ Methods of the builtin types:
   - `Vec.new()`, `Vec.from([...])`
   - `push(x)`, `pop() -> Option[T]`, `insert(i, x)`, `remove(i) -> T`, `clear()`, `swap(i, j)`
   - `contains(x)`
-  - `clone()`, only when the items own nothing
   - `as_ptr() -> *T`, needs `ikwid`
 - **`Map[K, V]`.**
   - `Map.new()`

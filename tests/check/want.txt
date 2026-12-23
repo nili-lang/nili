@@ -1400,10 +1400,11 @@ tests/check/error_381.nili:1:47: error: cannot move String out of here, it owns 
    = help: take the item out with remove(i) or pop(), or keep a copy with .clone()
 exit 1
 == tests/check/error_382.nili
-tests/check/error_382.nili:1:48: error: cannot clone Vec[String] yet, its items own memory
+tests/check/error_382.nili:1:42: warning: unused variable 'w'
  1 | func f() { v = Vec.from([String.new()]); w = v.clone(); }
-   |                                                ^
-exit 1
+   |                                          ^
+   = help: remove it, or name it _w to keep it
+exit 0
 == tests/check/error_383.nili
 tests/check/error_383.nili:1:48: error: cannot search a Vec[[int; 1]], its items cannot be compared
  1 | func f() { v = Vec.from([[1]]); b = v.contains([1]); }

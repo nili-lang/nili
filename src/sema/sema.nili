@@ -208,6 +208,8 @@ pub enum Helper {
     Vec,
     Map,
     Ptr,
+    // x.clone() of anything without a clone method of its own
+    Clone,
     // a call through a value of a function type
     Indirect,
     // a call through a &func, which may carry the variables a closure uses
@@ -3543,10 +3545,6 @@ impl Sema {
             ok = self.check_vec_contains(scope, args[0], elem);
             self.notes[call].ty = type.BOOL;
         } else if self.is_word(name, "clone") {
-            // shortcut: items that own memory would need a deep copy, add one when it is needed
-            if self.types.owned(elem) {
-                return self.fail_tok(name, f1("cannot clone ", self.tname(vec), " yet, its items own memory"));
-            }
             self.notes[call].ty = vec;
         } else if self.is_word(name, "as_ptr") {
             // for c: the items in place, null for an empty Vec, only good until the Vec changes
@@ -3850,6 +3848,36 @@ impl Sema {
     }
 
     // the method's symbol, DONE when the call was a helper and is checked already
+    // a copy of anything with copies of all it owns. text, plain Vecs and types with a clone method have their own way.
+    // the copy goes part by part, it does not call a clone method of a type inside
+    func check_clone(mut self, call: int, base: int) -> bool {
+        mut t = self.ty(base);
+        is_ref = self.kind(t) == type.Kind.Ref;
+        if is_ref {
+            t = self.elem(t);
+        }
+        mut inner = t;
+        if self.kind(t) == type.Kind.Box {
+            inner = self.elem(t);
+        }
+        k = self.kind(inner);
+        if t == type.STRING || t == type.STR || t == type.VOID || t == type.FUNC || k == type.Kind.Slice ||
+           (k == type.Kind.Vec && t == inner && !self.types.owned(self.elem(t)))  {
+            return false;
+        }
+        if (k == type.Kind.Struct || k == type.Kind.Enum) && self.generic_of(inner) == type.Generic.NoGeneric &&
+           self.find_method_for(inner, self.field_name(self.call_callee(call))) >= 0 {
+            return false;
+        }
+        if is_ref && !self.auto_deref(base) {
+            return false;
+        }
+        self.notes[call].helper = Helper.Clone;
+        self.notes[call].ty = t;
+        self.notes[self.call_callee(call)].ty = type.FUNC;
+        return true;
+    }
+
     func check_method_callee(mut self, scope: int, call: int, expected: int) -> int {
         callee = self.call_callee(call);
         base = self.field_parts(callee);
@@ -3860,7 +3888,13 @@ impl Sema {
         }
         is_static = type_symbol >= 0 && self.symbols[type_symbol].is_type;
 
-        if !is_static && (!self.check_expr(scope, base, type.UNKNOWN) || !self.auto_deref(base)) {
+        if !is_static && !self.check_expr(scope, base, type.UNKNOWN) {
+            return FAIL;
+        }
+        if !is_static && self.is_word(name, "clone") && len(self.call_args(call)) == 0 && self.check_clone(call, base) {
+            return DONE;
+        }
+        if !is_static && !self.auto_deref(base) {
             return FAIL;
         }
 

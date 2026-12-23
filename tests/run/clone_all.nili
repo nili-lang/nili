@@ -1,0 +1,65 @@
+enum Tree {
+    Leaf(String),
+    Node(Box[Tree], Box[Tree]),
+}
+
+struct User {
+    name: String,
+    tags: Vec[String],
+    at: Option[String],
+    ages: Map[String, Vec[int]],
+    n: int,
+}
+
+struct Own {
+    n: int,
+    s: String,
+}
+
+impl Own {
+    func clone(&self) -> Own {
+        return Own { n: self.n + 1, s: f"own {self.s}" };
+    }
+}
+
+func twice[T](x: &T) -> Vec[T] {
+    mut v: Vec[T] = Vec.new();
+    v.push(x.clone());
+    v.push(x.clone());
+    return v;
+}
+
+func show(t: &Tree) -> String {
+    return match t { Tree.Leaf(s) => s.clone(), Tree.Node(a, b) => f"({show(a)} {show(b)})" };
+}
+
+func make(n: int) -> Vec[String] {
+    return Vec.from([f"a{n}", f"b{n}"]);
+}
+
+func main() {
+    mut u = User { name: f"ada{1}", tags: make(1), at: Some(f"here{1}"), ages: Map.new(), n: 3 };
+    u.ages.insert(f"k{1}", Vec.from([1, 2]));
+    mut c = u.clone();
+    c.name.push("!");
+    c.tags[0].push("!");
+    c.ages[f"k{1}"].push(3);
+    c.at = None;
+    print(u);
+    print(c);
+    t = Tree.Node(box(Tree.Leaf(f"l{1}")), box(Tree.Node(box(Tree.Leaf(f"m{1}")), box(Tree.Leaf(f"r{1}")))));
+    s = t.clone();
+    print(show(&t), show(&s));
+    print(twice(&5), twice(&f"x{1}"), twice(&make(2)), twice(&Some(make(3))));
+    print(make(4).clone());
+    o = Own { n: 1, s: f"s{1}" };
+    p = o.clone();
+    print(p.n, p.s, o.s);
+    b = box(make(5));
+    d = b.clone();
+    print(*d, len(*b));
+    all = [make(6), make(7)];
+    print(all.clone(), u.tags.clone(), u.at.clone().unwrap(), 5.clone(), "text".clone());
+    empty: Map[String, String] = Map.new();
+    print(empty.clone(), Vec.from([1, 2]).clone());
+}

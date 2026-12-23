@@ -1363,6 +1363,22 @@ impl Lowerer {
         return i.dst;
     }
 
+    // a plain copy that then gets its own copy of everything it owns
+    func lower_clone(mut self, e: int) -> ir.Operand {
+        base = self.field_base(self.call_callee(e));
+        t = self.ty(e);
+        if !self.owned(t) {
+            return self.lower_expr(base);
+        }
+        slot = self.hidden_slot(t);
+        mut copy = self.at_expr(ir.Op.Copy, e);
+        copy.b = self.lower_address(base);
+        copy.a = self.emit_addr(slot, t);
+        self.emit(copy);
+        self.drop_fresh_at(base, copy.b);
+        return self.load(slot, t);
+    }
+
     // p.read(), p.write(x) and p.offset(n), the pointer itself is a plain value
     func lower_ptr(mut self, e: int) -> ir.Operand {
         callee = self.call_callee(e);
@@ -1433,6 +1449,9 @@ impl Lowerer {
         }
         if helper == sema.Helper.Ptr {
             return self.lower_ptr(e);
+        }
+        if helper == sema.Helper.Clone {
+            return self.lower_clone(e);
         }
         if helper != sema.Helper.NoHelper {
             return self.lower_helper(e);
