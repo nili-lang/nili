@@ -726,6 +726,11 @@ func program_object_path(g: &mut codegen.Codegen) -> String {
         h = text_hash(g.l.s.tree.files[i].source, h);
     }
     h = text_hash(g.entry_name, h);
+    if g.march_native {
+        // a native object only runs on this cpu with these features, so another machine must not read it back
+        h = text_hash(codegen.host_cpu(), h);
+        h = text_hash(codegen.host_cpu_features(), h);
+    }
     mut flags: u64 = u64(g.level + 1);
     if g.march_native {
         flags = flags ^ 0x100;
@@ -740,6 +745,31 @@ func program_object_path(g: &mut codegen.Codegen) -> String {
     path.push(platform.hex8(h));
     path.push(".o");
     return path;
+}
+
+// how many program objects the cache keeps. every edit is a new object, so without a limit it only grows
+OBJECT_CACHE_LIMIT = 256;
+
+// deletes program objects in the order the directory lists them until the cache is back under the
+// limit. the one just stored always stays
+func prune_program_objects(just_stored: &String) {
+    dir = platform.cache_dir();
+    mut objects: Vec[String] = Vec.new();
+    for name in platform.list_dir(&dir) {
+        if name.starts_with("nili-object-") && name.ends_with(".o") {
+            objects.push(name.clone());
+        }
+    }
+    mut remove = len(objects) - OBJECT_CACHE_LIMIT;
+    for name in objects {
+        if remove <= 0 {
+            break;
+        }
+        if name != *just_stored {
+            platform.delete(&f"{dir}/{name}");
+            remove -= 1;
+        }
+    }
 }
 
 // keeps a copy of the object at object_path under path, made under a new name and moved into place like the runtime
@@ -767,28 +797,29 @@ func store_program_object(path: &String, object_path: &String) {
     }
     if !stored || !platform.move_file(&partial, path) {
         platform.delete(&partial);
+        return;
     }
+    prune_program_objects(path);
 }
 
 // the object goes through cc with the runtime next to it, it only lives in the temp dir until then
 func build(g: &mut codegen.Codegen, out_path: str) -> int {
     // the dwarf of a mac program stays in its object, which lldb finds through the path the linker wrote down
     keep = debug_info && codegen.host_triple().contains("apple");
+    // a program built before with the same files and flags links its object from the cache instead of building it again
+    cache_path = if keep { String.new() } else { program_object_path(g) };
+    mut from_cache = false;
     mut object_path = String.from(out_path);
-    if keep {
+    if len(cache_path) > 0 && platform.exists(&cache_path) {
+        object_path = cache_path.clone();
+        from_cache = true;
+    } else if keep {
         object_path.push(".o");
     } else {
         object_path = temp_file(".o");
     }
     if object_path == "" {
         return 1;
-    }
-    // a program built before with the same files and flags links its object from the cache instead of building it again
-    cache_path = if keep { String.new() } else { program_object_path(g) };
-    mut from_cache = false;
-    if len(cache_path) > 0 && platform.exists(&cache_path) {
-        object_path = cache_path.clone();
-        from_cache = true;
     }
     mut status = 1;
     made = from_cache || g.object(object_path, "");

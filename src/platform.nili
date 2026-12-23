@@ -7,6 +7,10 @@ extern func remove(path: str) -> i32;
 extern func system(command: str) -> i32;
 extern func clock() -> i64;
 extern func rename(from: str, to: str) -> i32;
+extern func opendir(path: str) -> *u8;
+extern func readdir(dir: *u8) -> *u8;
+extern func closedir(dir: *u8) -> i32;
+extern func uname(buf: *u8) -> i32;
 
 ikwid func env(name: str) -> String {
     return from_c(getenv(name));
@@ -154,6 +158,46 @@ pub func cache_dir() -> String {
     }
     dir.push("/nili");
     return dir;
+}
+
+// macos, where a dirent keeps the name at a different offset than on linux
+pub ikwid func is_macos() -> bool {
+    mut buf: [u8; 512] = [0; 512];
+    ikwid {
+        if uname(ptr_to(buf[0])) != 0 {
+            return false;
+        }
+        return from_c(ptr_to(buf[0])) == "Darwin";
+    }
+}
+
+// the names in a directory, without . and .., empty when it cannot be read
+pub ikwid func list_dir(dir: &String) -> Vec[String] {
+    mut out: Vec[String] = Vec.new();
+    ikwid {
+        handle = opendir(dir.clone());
+        if !is_null(handle) {
+            // where a dirent keeps the name: 19 on linux, 21 on macos, 8 in the mingw crt
+            mut offset = 19;
+            if is_windows() {
+                offset = 8;
+            } else if is_macos() {
+                offset = 21;
+            }
+            while true {
+                entry = readdir(handle);
+                if is_null(entry) {
+                    break;
+                }
+                name = from_c(entry.offset(offset));
+                if name != "." && name != ".." {
+                    out.push(name);
+                }
+            }
+            closedir(handle);
+        }
+    }
+    return out;
 }
 
 pub ikwid func make_dir(dir: &String) -> bool {
