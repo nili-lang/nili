@@ -754,8 +754,14 @@ OBJECT_CACHE_LIMIT = 256;
 // limit. the one just stored always stays
 func prune_program_objects(just_stored: &String) {
     dir = platform.cache_dir();
+    mut name_at = 19;
+    if platform.is_windows() {
+        name_at = 8;
+    } else if codegen.host_triple().contains("apple") {
+        name_at = 21;
+    }
     mut objects: Vec[String] = Vec.new();
-    for name in platform.list_dir(&dir) {
+    for name in platform.list_dir(&dir, name_at) {
         if name.starts_with("nili-object-") && name.ends_with(".o") {
             objects.push(name.clone());
         }
