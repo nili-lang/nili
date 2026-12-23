@@ -1,0 +1,31 @@
+// std.cli
+import std.cli;
+
+func words(line: str) -> Vec[String] {
+    mut out: Vec[String] = Vec.new();
+    for w in line.split(" ") { if w != "" { out.push(w.clone()); } }
+    return out;
+}
+
+func run(line: str, show: bool) {
+    mut a = cli.from("count", "counts things in files", words(line));
+    lines = a.flag("lines", "l", "count lines");
+    loud = a.flag("verbose", "v", "say more");
+    out = a.text("out", "o", "where the result goes", "-");
+    jobs = a.number("jobs", "j", "how many at once", 4);
+    skip = a.values("skip", "", "leave this one out, any number of times");
+    first = a.argument("file", "the first file");
+    more = a.rest("file", "more files");
+    if show { print(a.help()); }
+    print(a.check().unwrap_or(String.from("ok")), lines, loud, out, jobs, skip, first, more);
+}
+
+func main() {
+    run("a.txt", true);
+    run("-l a b c", false);
+    run("a -vl --jobs 8 b --out=-x", false);
+    run("-j=-2 -o out a -- -l --odd", false);
+    run("--skip x a --skip=y -", false);
+    run("a -5", false);
+    for bad in ["", "a --nope", "a -lx", "a --jobs", "a --jobs -l", "a --jobs ten", "a -o 1 --out 2", "a --lines=yes"] { run(bad, false); }
+}

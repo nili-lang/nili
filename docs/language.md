@@ -730,6 +730,15 @@ own imports can use.
   - `c.write(text)?` sends all of it, `c.timeout(ms)` makes a read or write that waits longer an error, `c.peer()` is
     who is at the other end. Both close themselves when they go away
   - For many at once give each one a thread: `thread.start(l.accept()?, serve)`
+- `std.cli`, command line options. `mut a = cli.new("what the program does");`, then ask for each one with its help:
+  - `a.flag("verbose", "v", "say more")` is a `bool`, `a.text("out", "o", "where to", "-")` and
+    `a.number("jobs", "j", "how many", 4)` have a fallback, `a.value(name, short, help)` is an `Option[String]` and
+    `a.values(...)` every one that was given. The short name can be `""`
+  - after the options, `a.argument("file", "what to read")` has to be there and `a.rest("file", "more")` takes the others
+  - `a.done()` at the end prints the help for `--help`, and ends the program with 2 when an option is unknown, a value
+    is missing or something is left over
+  - `--out x`, `--out=x`, `-o x`, `-o=x` and `-xv` for two flags all work, and nothing after `--` is an option. A value
+    that starts with `-` needs the `=`
 - `std.time`:
   - `sleep(ms)` waits, `now() -> Time` is now as the clocks here show it, `now_ms()` milliseconds since 1970
   - a `Time` has `year`, `month`, `day`, `hour`, `minute`, `second`, `ms` and `offset`, the minutes it is ahead of utc.

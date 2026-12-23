@@ -1,0 +1,237 @@
+// command line options. ask for each one with its help, then done() stops on what nobody asked for and on --help
+import std.os;
+
+pub struct Cli {
+    about: String,
+    name: String,
+    // the arguments nobody asked for yet, and how many of them come before a --
+    left: Vec[String],
+    plain: int,
+    // a line of help for each option and argument
+    options: Vec[Line],
+    arguments: Vec[Line],
+    // the first thing that is wrong, empty when nothing is
+    problem: String,
+}
+
+struct Line { name: String, help: String }
+
+// the options of this program. about says in a line what it does
+pub func new(about: str) -> Cli {
+    mut given: Vec[String] = Vec.new();
+    for i in 1..arg_count() {
+        given.push(arg(i));
+    }
+    return from(os.path_base(arg(0)), about, given);
+}
+
+// the same for arguments that come from somewhere else
+pub func from(name: str, about: str, given: Vec[String]) -> Cli {
+    mut plain = len(given);
+    for i in 0..len(given) {
+        if given[i] == "--" {
+            plain = i;
+            break;
+        }
+    }
+    return Cli { about: String.from(about), name: String.from(name), left: given, plain: plain, options: Vec.new(),
+                 arguments: Vec.new(), problem: String.new() };
+}
+
+// -x, not a lone - and not a number
+func is_option(a: str) -> bool {
+    return a.starts_with("-") && a != "-" && parse_float(a).is_none();
+}
+
+impl Cli {
+    func wrong(mut self, what: String) {
+        if self.problem == "" {
+            self.problem = what;
+        }
+    }
+
+    func take(mut self, i: int) -> String {
+        if i < self.plain {
+            self.plain -= 1;
+        }
+        return self.left.remove(i);
+    }
+
+    // true when --name or its letter is there, for an option without a value. short letters go together, -xv
+    func flag(mut self, name: str, short: str, help: str) -> bool {
+        self.options.push(Line { name: shown(name, short, ""), help: String.from(help) });
+        mut found = false;
+        mut i = 0;
+        while i < self.plain {
+            a = self.left[i].clone();
+            if a == f"--{name}" {
+                self.take(i);
+                found = true;
+                continue;
+            }
+            if short != "" && is_option(a) && !a.starts_with("--") && !a.contains("=") && a.contains(short) {
+                found = true;
+                rest = a.replace(short, "");
+                if rest == "-" {
+                    self.take(i);
+                    continue;
+                }
+                self.left[i] = rest;
+            }
+            i += 1;
+        }
+        return found;
+    }
+
+    // every value of --name value, --name=value, -n value or -n=value. one that starts with - needs the =
+    func values(mut self, name: str, short: str, help: str) -> Vec[String] {
+        self.options.push(Line { name: shown(name, short, " value"), help: String.from(help) });
+        mut out: Vec[String] = Vec.new();
+        mut i = 0;
+        while i < self.plain {
+            a = self.left[i].clone();
+            mut hit = false;
+            for form in [f"--{name}", f"-{short}"] {
+                if form == "-" || hit {
+                    continue;
+                }
+                if a.starts_with(f"{form}=") {
+                    self.take(i);
+                    out.push(a.slice(len(form) + 1, len(a)));
+                    hit = true;
+                } else if a == form {
+                    self.take(i);
+                    hit = true;
+                    if i < self.plain && !is_option(self.left[i]) {
+                        out.push(self.take(i));
+                    } else {
+                        self.wrong(f"{form} needs a value, like {form}=x");
+                    }
+                }
+            }
+            if !hit {
+                i += 1;
+            }
+        }
+        return out;
+    }
+
+    // the value of an option that goes at most once
+    func value(mut self, name: str, short: str, help: str) -> Option[String] {
+        mut all = self.values(name, short, help);
+        if len(all) > 1 {
+            self.wrong(f"--{name} is there twice");
+        }
+        return all.pop();
+    }
+
+    // the value of an option, or fallback when it is not there
+    func text(mut self, name: str, short: str, help: str, fallback: str) -> String {
+        return self.value(name, short, f"{help} (default {fallback})").unwrap_or(String.from(fallback));
+    }
+
+    func number(mut self, name: str, short: str, help: str, fallback: int) -> int {
+        let Some(given) = self.value(name, short, f"{help} (default {fallback})") else {
+            return fallback;
+        };
+        let Some(n) = parse_int(given) else {
+            self.wrong(f"--{name} needs a whole number, not {given}");
+            return fallback;
+        };
+        return n;
+    }
+
+    // the next argument that is no option, it has to be there. ask for these after every option
+    func argument(mut self, name: str, help: str) -> String {
+        self.arguments.push(Line { name: String.from(name), help: String.from(help) });
+        let Some(a) = self.next_argument() else {
+            self.wrong(f"{name} is missing");
+            return String.new();
+        };
+        return a;
+    }
+
+    // all arguments that are left, there may be none
+    func rest(mut self, name: str, help: str) -> Vec[String] {
+        self.arguments.push(Line { name: f"[{name}...]", help: String.from(help) });
+        mut out: Vec[String] = Vec.new();
+        while let Some(a) = self.next_argument() {
+            out.push(a);
+        }
+        return out;
+    }
+
+    func next_argument(mut self) -> Option[String] {
+        for i in 0..len(self.left) {
+            if (i < self.plain && !is_option(self.left[i])) || i > self.plain {
+                return Some(self.take(i));
+            }
+        }
+        return None;
+    }
+
+    // the text --help prints
+    func help(&self) -> String {
+        mut out = f"{self.about}\n\nusage: {self.name} [options]";
+        mut wide = len("  -h, --help");
+        for line in self.arguments {
+            out.push(f" {line.name}");
+            wide = max(wide, len(line.name) + 2);
+        }
+        for line in self.options {
+            wide = max(wide, len(line.name) + 2);
+        }
+        out.push("\n");
+        for line in self.arguments {
+            push_line(&mut out, line.name, line.help, wide);
+        }
+        for line in self.options {
+            push_line(&mut out, line.name, line.help, wide);
+        }
+        push_line(&mut out, "-h, --help", "print this", wide);
+        return out;
+    }
+
+    // after the last option and argument: --help prints the help and ends the program with 0, and when something is
+    // wrong it says so and ends it with 2
+    func done(mut self) {
+        wants_help = self.flag("help", "h", "");
+        self.options.pop();
+        ikwid {
+            if wants_help {
+                print(self.help());
+                os.exit(0);
+            }
+            if let Some(what) = self.check() {
+                os.eprint(f"{self.name}: {what}\ntry {self.name} --help");
+                os.exit(2);
+            }
+        }
+    }
+
+    // what is wrong with the arguments, for a program that says it in its own way
+    func check(&self) -> Option[String] {
+        if self.problem != "" {
+            return Some(self.problem.clone());
+        }
+        for i in 0..len(self.left) {
+            if i != self.plain {
+                a = self.left[i].clone();
+                return Some(if i < self.plain && is_option(a) { f"unknown option {a}" } else { f"what is {a}?" });
+            }
+        }
+        return None;
+    }
+}
+
+func shown(name: str, short: str, after: str) -> String {
+    return if short == "" { f"    --{name}{after}" } else { f"-{short}, --{name}{after}" };
+}
+
+func push_line(out: &mut String, name: str, help: str, wide: int) {
+    out.push(f"\n  {name}");
+    for _i in len(name)..wide {
+        out.push(" ");
+    }
+    out.push(help);
+}

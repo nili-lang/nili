@@ -1,0 +1,27 @@
+counts things in files
+
+usage: count [options] file [file...]
+
+  file              the first file
+  [file...]         more files
+  -l, --lines       count lines
+  -v, --verbose     say more
+  -o, --out value   where the result goes (default -)
+  -j, --jobs value  how many at once (default 4)
+      --skip value  leave this one out, any number of times
+  -h, --help        print this
+ok false false - 4 [] a.txt []
+ok true false - 4 [] a ["b", "c"]
+ok true true -x 8 [] a ["b"]
+ok false false out -2 [] a ["-l", "--odd"]
+ok false false - 4 ["x", "y"] a ["-"]
+ok false false - 4 [] a ["-5"]
+file is missing false false - 4 []  []
+unknown option --nope false false - 4 [] a []
+unknown option -x true false - 4 [] a []
+--jobs needs a value, like --jobs=x false false - 4 [] a []
+--jobs needs a value, like --jobs=x true false - 4 [] a []
+--jobs needs a whole number, not ten false false - 4 [] a []
+--out is there twice false false 2 4 [] a []
+unknown option --lines=yes false false - 4 [] a []
+exit 0
