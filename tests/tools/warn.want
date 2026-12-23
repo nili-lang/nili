@@ -9,4 +9,8 @@ warn.nili:4:5: warning: unused variable 'unused'
 warn.nili:10:5: warning: unreachable code
  10 |     print("never");
     |     ^
+warn.nili:22:5: warning: this Result is not looked at, an error in it gets lost
+ 22 |     save();
+    |     ^
+    = help: take it apart with match or ?, or write _ = in front to ignore it
 exit 0

@@ -7652,7 +7652,15 @@ impl Sema {
                 return self.check_undo(scope, s, body, current);
             }
             ast.Stmt.Expr(e) => {
-                return self.check_expr(scope, e, type.UNKNOWN);
+                if !self.check_value(scope, e, type.UNKNOWN) {
+                    return false;
+                }
+                t = self.ty(e);
+                if self.generic_of(t) == type.Generic.Result && !self.is_word(self.tree.stmt_at[s], "_") {
+                    self.warn(self.tree.stmt_at[s], String.from("this Result is not looked at, an error in it gets lost"),
+                              String.from("take it apart with match or ?, or write _ = in front to ignore it"));
+                }
+                return true;
             }
             ast.Stmt.Block(start, count) => {
                 return self.check_block(scope, start, count, current);

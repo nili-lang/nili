@@ -13,3 +13,12 @@ func pick(n: int) -> int {
 func main() {
     print(pick(4));
 }
+
+func save() -> Result[int, String] {
+    return Err(String.from("disk full"));
+}
+
+func quiet() {
+    save();
+    _ = save();
+}

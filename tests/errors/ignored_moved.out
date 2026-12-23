@@ -1,0 +1,5 @@
+tests/errors/ignored_moved.nili:4:11: error: use of moved value 's'
+ 4 |     print(s);
+   |           ^
+   = help: it was moved away before, give it a new value first or lend it with & where it moved
+exit 1

@@ -1,0 +1,5 @@
+func main() {
+    s = String.from("a");
+    _ = s;
+    print(s);
+}

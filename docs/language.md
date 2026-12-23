@@ -800,7 +800,8 @@ Errors show the line with a caret under the problem. Most of them also have a `h
 it. A syntax error doesn't hide the next ones: the parser goes on at the next line that starts at column 1.
 
 A program that passes the checks can still get warnings, which never stop a build: a local variable that is never
-used, a `mut` variable that never changes, and a statement after `return`, `break` or `continue`. A name that
+used, a `mut` variable that never changes, a statement after `return`, `break` or `continue`, and a call whose
+`Result` nobody looks at, since its error would get lost. `_ = save();` says that ignoring it is fine. A name that
 starts with `_` is never called unused. The std modules get none.
 
 `nili check --json` prints `{"ok":false,"errors":[{"file":..,"line":..,"column":..,"message":..,"help":..}],"warnings":[...]}`,

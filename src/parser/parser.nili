@@ -1506,6 +1506,15 @@ impl Parser {
             return self.block();
         }
 
+        // _ = f(); drops what f gives back on purpose
+        if self.is_word_then("_", token.Kind.Equal) {
+            self.advance();
+            self.advance();
+            e = self.expression()?;
+            self.expect(token.Kind.Semicolon, "expected ';' after the value")?;
+            return Ok(self.add_stmt(ast.Stmt.Expr(e), start));
+        }
+
         // ident followed by '=' or ':' starts a variable binding
         next = self.next_kind();
         if self.check(token.Kind.Identifier) && (next == token.Kind.Equal || next == token.Kind.Colon) {

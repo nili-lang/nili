@@ -1000,7 +1000,8 @@ func diagnostic(items: &mut String, d: &Diag, severity: int, path: &String, text
 }
 
 func publish(uri: &String, path: &String, text: &String) {
-    analyze(path, text);
+    // the errors are in collected
+    _ = analyze(path, text);
     mut items = String.from("[");
     for d in collected {
         diagnostic(&mut items, d, 1, path, text);

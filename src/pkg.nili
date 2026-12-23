@@ -647,8 +647,8 @@ pub func add(root: &String, what: &String) -> String {
         }
     }
     if len(problem) > 0 {
-        put_back(&path, had, &before);
-        put_back(&lock_path, had_lock, &lock_before);
+        problem.push(put_back(&path, had, &before));
+        problem.push(put_back(&lock_path, had_lock, &lock_before));
     }
     return problem;
 }
@@ -661,15 +661,18 @@ func lower(text: &String) -> String {
     return out;
 }
 
-// a file as it was, gone when it was not there
-func put_back(path: &String, there: bool, text: &String) {
+// a file as it was, gone when it was not there. gives back what went wrong, nothing when it worked
+func put_back(path: &String, there: bool, text: &String) -> String {
     if there {
-        write_file(path, text);
+        if let Err(e) = write_file(path, text) {
+            return f"\nand {path} could not be put back: {e}";
+        }
     } else {
         ikwid {
             platform.delete(path);
         }
     }
+    return String.new();
 }
 
 // nili search: the packages whose name or description has the word in it, all of them without one

@@ -1,0 +1,21 @@
+// a value nobody keeps is dropped once, also when it was in a variable
+struct Noisy { name: String }
+
+func save(ok: bool) -> Result[String, String] {
+    if ok { return Ok(String.from("saved")); }
+    return Err(String.from("disk full"));
+}
+
+func main() {
+    s = String.from("a variable alone moves and is dropped");
+    s;
+    n = Noisy { name: String.from("whole struct") };
+    _ = n;
+    _ = save(false);
+    _ = save(true);
+    _ = 5;
+    mut v = Vec.from([String.from("x"), String.from("y")]);
+    v.pop();
+    _ = v.pop();
+    print(len(v));
+}
