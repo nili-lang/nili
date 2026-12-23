@@ -746,11 +746,21 @@ own imports can use.
   - reading by a path of keys and positions between dots, like `"choices.0.message"`: `text_at`, `number_at`,
     `int_at` and `bool_at` give an `Option`, `count_at` how many items or fields, `keys_at` the sorted keys,
     `has` whether the path leads anywhere, and `write_at` the value there as json
-- `std.http`, through the `curl` program, which Linux, macOS and Windows 10 and later have:
+- `std.http`, a server and requests to one:
+  - `listen(host, port, max_body = 10000000) -> Result[Server, String]`, then `for req in server { }`. Each connection
+    is read on a thread of its own, so a slow client holds up nobody, and `thread.start(req, handle)` answers many at
+    once
+  - A `Request` has `method`, `path`, `query`, `headers`, `body` and `peer`, `req.header(name)` and `req.param(name)`
+    give an `Option`, the second one from the query with `%20` and `+` turned back. `http.decode(s)` does that for a path
+  - Answer it once: `req.text(body)`, `req.html(body)`, `req.json(body)` or `req.reply(status, &headers, body)`. One
+    that goes away without an answer gets a 500
+  - A request that is not clean http gets a 400 and one with a body over `max_body` a 413 before the program sees it. There
+    is no https, put a proxy in front for that
   - `get(url, &headers)`, `post(url, &headers, body)` and `request(method, url, &headers, body)`, each
     `-> Result[Response, String]`. A `Response` has `status` and `body`. A header is `"Name: value"`
-  - The url, headers and body go to curl on its stdin, so a key never shows on a command line. `Err` means there
-    was no answer at all, a 404 is a `Response`
+  - `https` goes through the `curl` program, which Linux, macOS and Windows 10 and later have. The url, headers and body
+    go to curl on its stdin, so a key never shows on a command line. Plain `http` needs no other program, unless a
+    proxy is set. `Err` means there was no answer at all, a 404 is a `Response`
 - `std.random`, a seeded generator that is not for secrets:
   - `random.new(seed)` or `random.from_time()`, then `r.next() -> u64`
   - `r.below(n)`, from 0 up to `n`; `r.between(low, high)`, `high` included
@@ -1027,7 +1037,7 @@ with line 0 for an error that is not at a place in a file, like a file that can'
 same fields as the errors.
 
 `nili caps app.nili` reports five capabilities reachable from `main` or startup: `files` (`read_file`,
-`write_file`), `network` (`std.http`), `programs` (`os.run`, `os.shell`), `environment` (`os.env`) and
+`write_file`), `network` (`std.http`, `std.net`), `programs` (`os.run`, `os.shell`), `environment` (`os.env`) and
 `unchecked`, an `ikwid` block or function, which can do anything C can. For each it
 shows one shortest chain of calls from `main` and where it happens, like
 `programs     main -> tool -> os.run, app.nili:17:14`. `--deny network,programs` makes it exit with 1 when the

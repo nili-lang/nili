@@ -1,0 +1,79 @@
+// std.http, a server and requests to it in one program
+import std.http;
+import std.net;
+import std.thread;
+
+func handle(req: http.Request) {
+    match req.path {
+        "/hi" => { who = req.param("name").unwrap_or(String.from("you")); req.text(f"hi {who}"); }
+        "/echo" => { body = f"{req.method} {req.header("content-TYPE").unwrap_or(String.from("none"))} {req.body}"; req.json(body); }
+        "/old" => { req.reply(302, &Vec.from([String.from("Location: hi?name=mover")]), ""); }
+        "/again" => { req.reply(307, &Vec.from([String.from("Location: /echo")]), ""); }
+        "/round" => { req.reply(301, &Vec.from([String.from("Location: /round")]), ""); }
+        "/lost" => {}
+        _ => { req.reply(404, &Vec.new(), "nothing here"); }
+    }
+}
+
+func serve(s: http.Server) -> int {
+    mut n = 0;
+    for req in s {
+        if req.path == "/stop" { req.text("bye"); break; }
+        n += 1;
+        thread.start(req, handle);
+    }
+    return n;
+}
+
+func raw(port: int, text: str) -> String {
+    mut c = net.connect("127.0.0.1", port).expect("connect");
+    c.timeout(5000);
+    c.write(text).expect("write");
+    mut out = String.new();
+    while let Ok(part) = c.read(1000) {
+        if part == "" { break; }
+        out.push(part);
+    }
+    return out;
+}
+
+func show(r: Result[http.Response, String]) {
+    match r {
+        Ok(a) => print(a.status, a.body),
+        Err(e) => print("error", e),
+    }
+}
+
+func main() {
+    s = http.listen("127.0.0.1", 0, 1000).expect("listen");
+    port = s.port;
+    at = f"http://127.0.0.1:{port}";
+    server = thread.spawn(s, serve);
+    none: Vec[String] = Vec.new();
+    show(http.get(f"{at}/hi", &none));
+    show(http.get(f"{at}/hi?x=1&name=G%C3%BCl+Ay%2", &none));
+    show(http.post(f"{at}/echo", &Vec.from([String.from("Content-Type: a/b")]), "body çay"));
+    show(http.request("PUT", f"{at}/echo", &none, ""));
+    show(http.get(f"{at}/old", &none));
+    show(http.post(f"{at}/old", &none, "x"));
+    show(http.post(f"{at}/again", &none, "kept"));
+    print(http.get(f"{at}/round", &none).is_err());
+    show(http.get(f"{at}/lost", &none));
+    show(http.get(f"{at}/nope", &none));
+    print(http.get(at, &Vec.from([String.from("A: b\r\nC: d")])).is_err());
+
+    chunks = "4\r\nWiki\r\n5;x=1\r\npedia\r\n0\r\nA: b\r\n\r\n";
+    print(raw(port, f"POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n{chunks}GET /hi HTTP/1.0\r\n\r\n").replace("\r", ""));
+    for bad in ["nonsense\r\n\r\n", "GET / HTTP/1.1\r\n\r\n", "GET / HTTP/1.1\r\nHost : x\r\n\r\n", "GET / HTTP/1.1\r\nHost: x\r\n folded\r\n\r\n",
+                "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab",
+                "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+                "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: -1\r\n\r\n", "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1001\r\n\r\n",
+                "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999999999999999\r\n\r\n",
+                "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n", "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip\r\n\r\n",
+                "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n3e9\r\n"] {
+        print(raw(port, bad).split("\r\n")[0]);
+    }
+    print(raw(port, "HEAD /hi HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").ends_with("\r\n\r\n"));
+    show(http.get(f"{at}/stop", &none));
+    print(server.join());
+}

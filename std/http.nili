@@ -1,6 +1,15 @@
-// http and https through the curl program, which linux, macos and windows 10 and later all have. the url,
-// headers and body go to curl on its stdin, never on its command line, so other users can't see a key in them
+// an http server, and requests to one. https goes through the curl program, which linux, macos and windows 10 and later
+// all have. the url, headers and body go to curl on its stdin, never on its command line, so other users can't see a
+// key in them
+import std.net;
 import std.os;
+import std.text;
+import std.thread;
+import std.time;
+
+NO_LIMIT = 9223372036854775807;
+MOST_HEADERS = 100;
+TOO_LARGE = "the body is too large";
 
 pub struct Response {
     status: int,
@@ -17,6 +26,47 @@ pub func post(url: str, headers: &Vec[String], body: str) -> Result[Response, St
 
 // any method. a header is "Name: value". Err is for when there was no answer at all, a 404 or 500 is a Response
 pub func request(method: str, url: str, headers: &Vec[String], body: str) -> Result[Response, String] {
+    mut address = Url.parse(url);
+    mut verb = String.from(method);
+    mut sent = String.from(body);
+    mut extra = headers.clone();
+    for _i in 0..20 {
+        mut next: Option[Url] = None;
+        if let Some(at) = &address {
+            answer = plain(verb, at, &extra, sent)?;
+            if answer.next == "" {
+                return Ok(Response { status: answer.status, body: answer.body });
+            }
+            // a page that moved: a post becomes a get unless the server says to send it again
+            if answer.status != 307 && answer.status != 308 && verb != "GET" && verb != "HEAD" {
+                verb = String.from("GET");
+                sent = String.new();
+                extra.retain(func(h: &String) -> bool { return !h.to_lower().starts_with("content-"); });
+            }
+            next = Url.parse(answer.next);
+            mut same = false;
+            if let Some(to) = &next {
+                same = to.host == at.host && to.port == at.port;
+            }
+            if !same {
+                // what lets us in here is not for anybody else
+                extra.retain(func(h: &String) -> bool {
+                    name = h.to_lower();
+                    return !name.starts_with("authorization:") && !name.starts_with("cookie:");
+                });
+            }
+            if next.is_none() {
+                return through_curl(verb, answer.next, &extra, sent);
+            }
+        } else {
+            return through_curl(method, url, headers, body);
+        }
+        address = next;
+    }
+    return Err(f"{url} moved more than 20 times");
+}
+
+func through_curl(method: str, url: str, headers: &Vec[String], body: str) -> Result[Response, String] {
     mut config = String.from("url = ");
     config.push(quoted(url));
     config.push("\nrequest = ");
@@ -76,9 +126,9 @@ pub func request(method: str, url: str, headers: &Vec[String], body: str) -> Res
 }
 
 // a value for curl's config, in double quotes with \ " and line ends escaped
-func quoted(text: str) -> String {
+func quoted(value: str) -> String {
     mut out = String.from("\"");
-    for c in text.chars() {
+    for c in value.chars() {
         if c == '"' || c == '\\' {
             out.push_char('\\');
             out.push_char(c);
@@ -94,4 +144,575 @@ func quoted(text: str) -> String {
     }
     out.push("\"");
     return out;
+}
+
+// ---- http without curl
+
+struct Url {
+    host: String,
+    port: int,
+    // the path and the query
+    target: String,
+}
+
+impl Url {
+    // None for what only curl can do: https, a user and password in it, or a proxy that is set
+    func parse(url: str) -> Option[Url] {
+        if !url.to_lower().starts_with("http://") || has_control(url) || url.contains(" ") {
+            return None;
+        }
+        ikwid {
+            if os.env("http_proxy").is_some() || os.env("all_proxy").is_some() || os.env("ALL_PROXY").is_some() {
+                return None;
+            }
+        }
+        rest = url.slice(7, len(url));
+        mut end = len(rest);
+        for mark in ["/", "?", "#"] {
+            end = min(end, rest.find(mark).unwrap_or(len(rest)));
+        }
+        mut host = rest.slice(0, end);
+        mut target = rest.slice(end, rest.find("#").unwrap_or(len(rest)));
+        if !target.starts_with("/") {
+            target = f"/{target}";
+        }
+        mut port = 80;
+        // the last : is the port's unless it is inside [::1]
+        parts = host.split(":");
+        last = parts[len(parts) - 1].clone();
+        if len(parts) > 1 && !last.contains("]") {
+            port = parse_int(last)?;
+            host = host.slice(0, len(host) - len(last) - 1);
+        }
+        for b in host.bytes() {
+            if !is_word(b) && b != u8('.') && b != u8('-') && b != u8(':') && b != u8('[') && b != u8(']') {
+                return None;
+            }
+        }
+        if host == "" || port < 1 || port > 65535 {
+            return None;
+        }
+        return Some(Url { host: host, port: port, target: target });
+    }
+}
+
+func is_word(b: u8) -> bool {
+    return (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95;
+}
+
+func has_control(s: str) -> bool {
+    for b in s.bytes() {
+        if b == 127 || (b < 32 && b != 9) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// a method or the name of a header
+func is_token(s: str) -> bool {
+    for b in s.bytes() {
+        if !is_word(b) && !"!#$%&'*+-.^`|~".contains(f"{char(b)}") {
+            return false;
+        }
+    }
+    return s != "";
+}
+
+// name: value, checked so that no value can start a header of its own
+func check_headers(headers: &Vec[String]) -> Result[bool, String] {
+    for h in headers {
+        if has_control(h) || !is_token(h.slice(0, h.find(":").unwrap_or(0))) {
+            return Err(f"not a header: {h}");
+        }
+    }
+    return Ok(true);
+}
+
+func value_of(headers: &Vec[String], name: str) -> Option[String] {
+    for h in headers {
+        if let Some(colon) = h.find(":") {
+            if h.slice(0, colon).to_lower() == name {
+                return Some(h.slice(colon + 1, len(h)).trim());
+            }
+        }
+    }
+    return None;
+}
+
+struct Answer {
+    status: int,
+    body: String,
+    // where it moved to, empty when it did not
+    next: String,
+}
+
+func plain(method: str, at: &Url, headers: &Vec[String], body: str) -> Result[Answer, String] {
+    check_headers(headers)?;
+    if !is_token(method) {
+        return Err(f"not a method: {method}");
+    }
+    mut head = f"{method} {at.target} HTTP/1.1\r\n";
+    if value_of(headers, "host").is_none() {
+        head.push(f"Host: {at.host}");
+        if at.port != 80 {
+            head.push(f":{at.port}");
+        }
+        head.push("\r\n");
+    }
+    head.push("Connection: close\r\n");
+    if value_of(headers, "accept").is_none() {
+        head.push("Accept: */*\r\n");
+    }
+    if body != "" || method == "POST" || method == "PUT" {
+        head.push(f"Content-Length: {len(body)}\r\n");
+        if value_of(headers, "content-type").is_none() {
+            head.push("Content-Type: application/x-www-form-urlencoded\r\n");
+        }
+    }
+    for h in headers {
+        head.push(f"{h}\r\n");
+    }
+    mut host = at.host.clone();
+    if host.starts_with("[") {
+        host = host.slice(1, len(host) - 1);
+    }
+    mut conn = net.connect(host, at.port)?;
+    conn.write(f"{head}\r\n{body}")?;
+    mut status = 100;
+    mut got: Vec[String] = Vec.new();
+    // 100 and the like come before the real answer
+    while status >= 100 && status < 200 {
+        let Some(line) = conn.read_line()? else {
+            return Err(f"{at.host} closed the connection without an answer");
+        };
+        words = line.split(" ");
+        if !line.starts_with("HTTP/1.") || len(words) < 2 {
+            return Err(f"{at.host} does not speak http");
+        }
+        status = parse_int(words[1]).unwrap_or(0);
+        got = read_headers(&mut conn)?;
+    }
+    mut page = String.new();
+    if method != "HEAD" && status != 204 && status != 304 {
+        if value_of(&got, "transfer-encoding").unwrap_or(String.new()).to_lower().contains("chunked") {
+            page = read_chunks(&mut conn, NO_LIMIT)?;
+        } else if let Some(size) = value_of(&got, "content-length") {
+            page = read_exactly(&mut conn, length_of(size, NO_LIMIT)?)?;
+        } else {
+            while true {
+                part = conn.read(65536)?;
+                if part == "" {
+                    break;
+                }
+                page.push(part);
+            }
+        }
+    }
+    mut next = String.new();
+    if status == 301 || status == 302 || status == 303 || status == 307 || status == 308 {
+        if let Some(to) = value_of(&got, "location") {
+            next = joined(at, to);
+        }
+    }
+    return Ok(Answer { status: status, body: page, next: next });
+}
+
+// where a Location leads, seen from at
+func joined(at: &Url, to: str) -> String {
+    here = f"http://{at.host}:{at.port}";
+    if to.starts_with("//") {
+        return f"http:{to}";
+    }
+    if to.starts_with("/") {
+        return f"{here}{to}";
+    }
+    if to.contains("://") {
+        return String.from(to);
+    }
+    path = at.target.slice(0, at.target.find("?").unwrap_or(len(at.target)));
+    parts = path.split("/");
+    return f"{here}{path.slice(0, len(path) - len(parts[len(parts) - 1]))}{to}";
+}
+
+// the lines up to the empty one
+func read_headers(conn: &mut net.Conn) -> Result[Vec[String], String] {
+    mut out: Vec[String] = Vec.new();
+    while true {
+        let Some(line) = conn.read_line(16384)? else {
+            return Err(String.from("the connection ended inside the headers"));
+        };
+        if line == "" {
+            return Ok(out);
+        }
+        // a line that goes on from the one before, or a space before the : , is how a request gets smuggled past
+        if len(out) == MOST_HEADERS || has_control(line) || !is_token(line.slice(0, line.find(":").unwrap_or(0))) {
+            return Err(String.from("bad headers"));
+        }
+        out.push(line);
+    }
+    return Ok(out);
+}
+
+func length_of(value: str, limit: int) -> Result[int, String] {
+    mut n = 0;
+    for b in value.bytes() {
+        if b < 48 || b > 57 {
+            return Err(String.from("bad content length"));
+        }
+        digit = int(b) - 48;
+        if n > (limit - digit) / 10 {
+            return Err(String.from(TOO_LARGE));
+        }
+        n = n * 10 + digit;
+    }
+    if value == "" {
+        return Err(String.from("bad content length"));
+    }
+    return Ok(n);
+}
+
+func read_exactly(conn: &mut net.Conn, count: int) -> Result[String, String] {
+    mut out = String.new();
+    while len(out) < count {
+        part = conn.read(min(count - len(out), 65536))?;
+        if part == "" {
+            return Err(String.from("the connection ended inside the body"));
+        }
+        out.push(part);
+    }
+    return Ok(out);
+}
+
+func read_chunks(conn: &mut net.Conn, limit: int) -> Result[String, String] {
+    mut out = String.new();
+    while true {
+        line = conn.read_line(1024)?.unwrap_or(String.new());
+        mut size = 0;
+        digits = line.slice(0, line.find(";").unwrap_or(len(line))).trim();
+        for ch in digits {
+            digit = "0123456789abcdef".find(f"{ch}".to_lower());
+            if digit.is_none() || size > 0xFFFFFFFFFFFF {
+                return Err(String.from("bad chunk"));
+            }
+            size = size * 16 + digit.unwrap();
+        }
+        if digits == "" {
+            return Err(String.from("bad chunk"));
+        }
+        if size == 0 {
+            read_headers(conn)?;
+            return Ok(out);
+        }
+        if size > limit - len(out) {
+            return Err(String.from(TOO_LARGE));
+        }
+        out.push(read_exactly(conn, size)?);
+        if conn.read_line(2)? != Some(String.new()) {
+            return Err(String.from("bad chunk"));
+        }
+    }
+    return Ok(out);
+}
+
+// ---- the server
+
+// what came in. answer it once with text, html, json or reply. one that goes away without gets a 500
+pub struct Request {
+    method: String,
+    // without the query, as it came: %20 and the like are still in there
+    path: String,
+    // after the ?
+    query: String,
+    headers: Vec[String],
+    body: String,
+    // who asked, like 192.168.1.7:51234
+    peer: String,
+    private out: thread.Sender[Reply],
+}
+
+struct Reply {
+    status: int,
+    headers: Vec[String],
+    body: String,
+}
+
+impl Request {
+    // the value of a header, however its name is written
+    func header(&self, name: str) -> Option[String] {
+        return value_of(&self.headers, name.to_lower());
+    }
+
+    // the value of name in the query, with %20 and + turned back
+    func param(&self, name: str) -> Option[String] {
+        for pair in self.query.split("&") {
+            cut = pair.find("=").unwrap_or(len(pair));
+            if decode(pair.slice(0, cut)) == name {
+                return Some(decode(pair.slice(min(cut + 1, len(pair)), len(pair))));
+            }
+        }
+        return None;
+    }
+
+    func text(self, body: str) {
+        self.reply(200, &Vec.from([String.from("Content-Type: text/plain; charset=utf-8")]), body);
+    }
+
+    func html(self, body: str) {
+        self.reply(200, &Vec.from([String.from("Content-Type: text/html; charset=utf-8")]), body);
+    }
+
+    func json(self, body: str) {
+        self.reply(200, &Vec.from([String.from("Content-Type: application/json")]), body);
+    }
+
+    // any status, with headers like "Location: /home". one with a line end in it panics
+    func reply(self, status: int, headers: &Vec[String], body: str) {
+        if let Err(e) = check_headers(headers) {
+            panic(e);
+        }
+        self.out.send(Reply { status: status, headers: headers.clone(), body: String.from(body) });
+    }
+}
+
+// text from a url: %C3%A7 is ç and + is a space. what is not text after that stays as it was
+pub func decode(s: str) -> String {
+    bytes = s.bytes();
+    mut out: Vec[u8] = Vec.new();
+    mut i = 0;
+    while i < len(bytes) {
+        if bytes[i] == u8('%') && i + 2 < len(bytes) {
+            high = "0123456789abcdef".find(f"{char(bytes[i + 1] & 127)}".to_lower());
+            low = "0123456789abcdef".find(f"{char(bytes[i + 2] & 127)}".to_lower());
+            if high.is_some() && low.is_some() {
+                out.push(u8(high.unwrap() * 16 + low.unwrap()));
+                i += 3;
+                continue;
+            }
+        }
+        out.push(if bytes[i] == u8('+') { u8(' ') } else { bytes[i] });
+        i += 1;
+    }
+    return text.from_bytes(&out).unwrap_or(String.from(s));
+}
+
+// the requests that come to one port, from for req in server { }. it stops when the value goes away
+pub struct Server {
+    port: int,
+    private host: String,
+    private requests: thread.Receiver[Request],
+    private open: thread.Mutex[bool],
+}
+
+struct Doors {
+    listener: net.Listener,
+    out: thread.Sender[Request],
+    open: thread.Mutex[bool],
+    most: int,
+}
+
+struct Guest {
+    conn: net.Conn,
+    out: thread.Sender[Request],
+    inside: thread.Mutex[int],
+    most: int,
+}
+
+// how long a client may take for each part of a request, and how many can be connected at once
+PATIENCE = 30000;
+MOST_GUESTS = 512;
+
+// an http server on host and port, see net.listen. a body over max_body bytes gets a 413.
+// each connection is read on a thread of its own, so a slow one holds up nobody else.
+// shortcut: a client that sends a byte at a time keeps its place for long, put a proxy in front on the open internet
+pub func listen(host: str, port: int, max_body: int = 10000000) -> Result[Server, String] {
+    listener = net.listen(host, port)?;
+    got = listener.port;
+    let (out, requests): (thread.Sender[Request], thread.Receiver[Request]) = thread.channel();
+    open = thread.mutex(true);
+    thread.start(Doors { listener: listener, out: out, open: open.share(), most: max_body }, take_in);
+    return Ok(Server { port: got, host: String.from(host), requests: requests, open: open });
+}
+
+func take_in(d: Doors) {
+    inside = thread.mutex(0);
+    mut failed = 0;
+    while d.open.get() {
+        match d.listener.accept() {
+            Ok(conn) => {
+                failed = 0;
+                if inside.get() < MOST_GUESTS && d.open.get() {
+                    inside.change(func(n: &mut int) { *n += 1; });
+                    thread.start(Guest { conn: conn, out: d.out.share(), inside: inside.share(), most: d.most }, attend);
+                }
+            }
+            // out of files for a moment, or the client left already
+            Err(e) => {
+                failed += 1;
+                if failed > 100 {
+                    return;
+                }
+                time.sleep(10);
+            }
+        }
+    }
+}
+
+func attend(g: Guest) {
+    let Guest { conn, out, inside, most } = g;
+    mut c = conn;
+    c.timeout(PATIENCE);
+    while converse(&mut c, &out, most) {
+    }
+    inside.change(func(n: &mut int) { *n -= 1; });
+}
+
+// one request and its answer, true when the connection stays for another
+func converse(conn: &mut net.Conn, out: &thread.Sender[Request], most: int) -> bool {
+    mut first = String.new();
+    match conn.read_line(16384) {
+        Ok(Some(line)) => { first = line; }
+        _ => { return false; }
+    }
+    words = first.split(" ");
+    if len(words) != 3 || !is_token(words[0]) || words[1] == "" || has_control(words[1]) ||
+       (words[2] != "HTTP/1.1" && words[2] != "HTTP/1.0") {
+        return refuse(conn, 400);
+    }
+    let Ok(headers) = read_headers(conn) else {
+        return refuse(conn, 400);
+    };
+    mut lengths = 0;
+    mut chunked = 0;
+    for h in headers {
+        name = h.slice(0, h.find(":").unwrap_or(0)).to_lower();
+        lengths += int(name == "content-length");
+        chunked += int(name == "transfer-encoding");
+    }
+    // two ways to say how long it is can be read two ways, that is how requests are smuggled
+    if lengths + chunked > 1 || (words[2] == "HTTP/1.1" && value_of(&headers, "host").is_none()) {
+        return refuse(conn, 400);
+    }
+    if value_of(&headers, "expect").unwrap_or(String.new()).to_lower() == "100-continue" {
+        if conn.write("HTTP/1.1 100 Continue\r\n\r\n").is_err() {
+            return false;
+        }
+    }
+    mut content = String.new();
+    mut wrong = 0;
+    if chunked == 1 {
+        if value_of(&headers, "transfer-encoding").unwrap().to_lower() != "chunked" {
+            return refuse(conn, 501);
+        }
+        match read_chunks(conn, most) {
+            Ok(b) => { content = b; }
+            Err(e) => { wrong = status_of(e); }
+        }
+    } else if let Some(size) = value_of(&headers, "content-length") {
+        match length_of(size, most) {
+            Ok(n) => {
+                match read_exactly(conn, n) {
+                    Ok(b) => { content = b; }
+                    Err(e) => { wrong = 400; }
+                }
+            }
+            Err(e) => { wrong = status_of(e); }
+        }
+    }
+    if wrong != 0 {
+        return refuse(conn, wrong);
+    }
+    wish = value_of(&headers, "connection").unwrap_or(String.new()).to_lower();
+    stays = if words[2] == "HTTP/1.1" { !wish.contains("close") } else { wish.contains("keep-alive") };
+    cut = words[1].find("?").unwrap_or(len(words[1]));
+    let (answer, inbox): (thread.Sender[Reply], thread.Receiver[Reply]) = thread.channel();
+    is_head = words[0] == "HEAD";
+    sent = out.send(Request {
+        method: words[0].clone(),
+        path: words[1].slice(0, cut),
+        query: words[1].slice(min(cut + 1, len(words[1])), len(words[1])),
+        headers: headers,
+        body: content,
+        peer: conn.peer(),
+        out: answer,
+    });
+    if !sent {
+        return refuse(conn, 503);
+    }
+    let Some(reply) = inbox.receive() else {
+        return refuse(conn, 500);
+    };
+    mut head = f"HTTP/1.1 {reply.status} {reason(reply.status)}\r\n";
+    for h in reply.headers {
+        head.push(f"{h}\r\n");
+    }
+    if reply.status >= 200 && reply.status != 204 {
+        head.push(f"Content-Length: {len(reply.body)}\r\n");
+    }
+    head.push(f"Connection: {if stays { "keep-alive" } else { "close" }}\r\n\r\n");
+    if !is_head && reply.status >= 200 && reply.status != 204 && reply.status != 304 {
+        head.push(reply.body);
+    }
+    return conn.write(head).is_ok() && stays;
+}
+
+func status_of(problem: str) -> int {
+    return if problem == TOO_LARGE { 413 } else { 400 };
+}
+
+func refuse(conn: &mut net.Conn, status: int) -> bool {
+    body = reason(status);
+    if conn.write(f"HTTP/1.1 {status} {body}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n{body}").is_err() {
+        return false;
+    }
+    return false;
+}
+
+// what a status is called
+pub func reason(status: int) -> str {
+    return match status {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        303 => "See Other",
+        304 => "Not Modified",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        413 => "Content Too Large",
+        422 => "Unprocessable Content",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        _ => "Status",
+    };
+}
+
+impl Iter for Server {
+    func next(mut self) -> Option[Request] {
+        return self.requests.receive();
+    }
+}
+
+impl Drop for Server {
+    func drop(mut self) {
+        self.open.change(func(o: &mut bool) { *o = false; });
+        // it waits for a connection, so it gets one and sees that it is over
+        mut here = self.host.clone();
+        if here == "0.0.0.0" { here = String.from("127.0.0.1"); }
+        if here == "::" { here = String.from("::1"); }
+        if net.connect(here, self.port).is_err() {
+            return;
+        }
+    }
 }

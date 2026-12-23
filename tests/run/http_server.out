@@ -1,0 +1,38 @@
+200 hi you
+200 hi Gül Ay%2
+200 POST a/b body çay
+200 PUT application/x-www-form-urlencoded 
+200 hi mover
+200 hi mover
+200 POST application/x-www-form-urlencoded kept
+true
+500 Internal Server Error
+404 nothing here
+true
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 19
+Connection: keep-alive
+
+POST none WikipediaHTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 6
+Connection: close
+
+hi you
+HTTP/1.1 400 Bad Request
+HTTP/1.1 400 Bad Request
+HTTP/1.1 400 Bad Request
+HTTP/1.1 400 Bad Request
+HTTP/1.1 400 Bad Request
+HTTP/1.1 400 Bad Request
+HTTP/1.1 400 Bad Request
+HTTP/1.1 413 Content Too Large
+HTTP/1.1 413 Content Too Large
+HTTP/1.1 400 Bad Request
+HTTP/1.1 501 Not Implemented
+HTTP/1.1 413 Content Too Large
+true
+200 bye
+35
+exit 0
