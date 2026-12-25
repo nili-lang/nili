@@ -34,14 +34,25 @@ tests/parse/array_items.nili:1:10: error: expected ']' after array items
    |          ^
 exit 1
 == tests/parse/array_length.nili
-tests/parse/array_length.nili:1:10: error: expected array length
- 1 | x: [int; a] = 1;
-   |          ^
-exit 1
+var x: [int; a]
+  literal 1
+exit 0
 == tests/parse/array_semicolon.nili
 tests/parse/array_semicolon.nili:1:9: error: expected ';' after array element type
  1 | x: [int 3] = 1;
    |         ^
+exit 1
+== tests/parse/array_size.nili
+var A
+  literal 2
+var x: [u8; ((A STAR 2) PLUS 1)]
+  array repeat (MINUS (A MINUS 7))
+    literal 0
+exit 0
+== tests/parse/array_size_empty.nili
+tests/parse/array_size_empty.nili:1:8: error: expected repeat count
+ 1 | y = [0;];
+   |        ^
 exit 1
 == tests/parse/assign_semicolon.nili
 tests/parse/assign_semicolon.nili:1:20: error: expected ';' after assignment
@@ -317,10 +328,10 @@ tests/parse/repeat_close.nili:1:10: error: expected ']' after repeat count
    |          ^
 exit 1
 == tests/parse/repeat_count.nili
-tests/parse/repeat_count.nili:1:9: error: expected repeat count
- 1 | x = [0; n];
-   |         ^
-exit 1
+var x
+  array repeat n
+    literal 0
+exit 0
 == tests/parse/return_semicolon.nili
 tests/parse/return_semicolon.nili:1:21: error: expected ';' after return
  1 | func f() { return 1 }

@@ -1,0 +1,45 @@
+// the length of an array from globals and sums of them
+import lib.sizes;
+PAGE = 4096;
+WIDTH = 4;
+// only here, a Ring keeps the one of its own file
+ROOM = 100;
+HEIGHT: u8 = 2;
+CELLS = WIDTH * 2 + 1;
+TOP = 1 << 3;
+
+struct Grid {
+    cells: [[int; WIDTH]; 2],
+    name: [u8; TOP / 2 - 1],
+}
+
+enum Shape { Line([int; CELLS]), None }
+
+counts: [int; CELLS] = [0; CELLS];
+mut screen = [0; WIDTH * 2];
+
+func total(xs: [int; WIDTH]) -> int {
+    mut sum = 0;
+    for x in xs {
+        sum += x;
+    }
+    return sum;
+}
+
+func filled[T](value: T) -> [T; WIDTH] {
+    return [value; WIDTH];
+}
+
+func main() {
+    room: [u8; PAGE] = [0; PAGE];
+    g = Grid { cells: [[1; WIDTH]; 2], name: "ab" };
+    print(len(room), len(g.cells), len(g.cells[0]), len(g.name), len(counts), len(screen));
+    print(total([3; WIDTH]), total(filled(5)), size_of(Grid), size_of([u16; CELLS - 1]));
+    match Shape.Line([7; CELLS]) {
+        Shape.Line(xs) => { print(len(xs), xs[8]); }
+        Shape.None => {}
+    }
+    same: [int; 9] = [2; CELLS];
+    print(same[8], len([0; 17 % 5]), len([1.5; HEIGHT + 1]), len([1; -1 + 3]));
+    print(len([0; sizes.SECTOR / 2]), len(sizes.ring("a").items), len([0; ROOM]));
+}

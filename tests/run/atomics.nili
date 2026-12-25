@@ -1,0 +1,44 @@
+// one step for every core: all the changes, at every width, and a lock made of one between threads
+import std.thread;
+
+func work(at: uint) -> int {
+    ikwid {
+        // hits, a lock, and what the lock looks after
+        p: *uint = ptr_from(at);
+        lock = p.offset(1);
+        guarded = p.offset(2);
+        for _ in 0..20000 {
+            p.atomic_add(1);
+            while !lock.atomic_cas(0, 1) {}
+            guarded.write(guarded.read() + 1);
+            lock.atomic_store(0);
+        }
+    }
+    return 0;
+}
+
+func main() {
+    ikwid {
+        mut a: u8 = 250;
+        p = ptr_to(a);
+        print(p.atomic_add(10), p.atomic_load(), p.atomic_sub(5), p.atomic_load());
+        print(p.atomic_swap(0b1100), p.atomic_and(0b0110), p.atomic_or(0b0011), p.atomic_xor(0b0101), p.atomic_load());
+        print(p.atomic_cas(1, 9), a, p.atomic_cas(2, 9), a);
+        mut b: i16 = -5;
+        q = ptr_to(b);
+        print(q.atomic_add(3), q.atomic_swap(7), q.atomic_cas(7, -1), b);
+        mut c: int = 1 << 40;
+        r = ptr_to(c);
+        r.atomic_store(r.atomic_load() + 1);
+        print(r.atomic_sub(1), c);
+    }
+    mut shared: [uint; 3] = [0; 3];
+    mut threads: Vec[thread.Task[int]] = Vec.new();
+    for _ in 0..4 {
+        threads.push(thread.spawn(uint(ptr_to(shared[0])), work));
+    }
+    while let Some(t) = threads.pop() {
+        t.join();
+    }
+    print(shared);
+}

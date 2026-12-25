@@ -1,0 +1,12 @@
+func bare(p: *int) { p.atomic_add(1); }
+ikwid func halves(p: *float) { p.atomic_add(0.5); }
+ikwid func one(p: *int) { p.atomic_cas(1); }
+ikwid func narrow(p: *u8, n: int) { p.atomic_or(n); }
+ikwid func typo(p: *int) { p.atomic_swp(1); }
+func back(p: *int) -> Result[int, str] { ikwid { undo { p.atomic_add(1); return Err("no"); } } }
+func copies(p: *int) { p.copy_from(p, 1); }
+ikwid func wrong(p: *int, q: *u8) { p.copy_from(q, 1); }
+ikwid func owns(p: *String) { p.copy_from(p, 1); }
+func looks(p: *int) -> int { return len(slice_from(p, 1)); }
+ikwid func number() -> int { return len(slice_from(5, 1)); }
+ikwid func keeps(p: *int) { s = slice_from(p, 1); }

@@ -1753,10 +1753,137 @@ tests/check/error_482.nili:1:63: error: cannot change or move 'v' while a for lo
    |                                                               ^
    = help: the loop lends each item, note what to change and do it after the loop
 exit 1
+== tests/check/error_array_size.nili
+tests/check/error_array_size.nili:8:13: error: an array length has to be known while compiling
+ 8 |     a = [0; x];
+   |             ^
+   = help: numbers, globals that never change and + - * / % << >> of those work
+tests/check/error_array_size.nili:12:28: error: 'CHANGES' can change, an array length has to stay the same
+ 12 | func changes() { print([0; CHANGES]); }
+    |                            ^
+tests/check/error_array_size.nili:13:28: error: no global 'NOWHERE' to take an array length from
+ 13 | func missing() { print([0; NOWHERE]); }
+    |                            ^
+tests/check/error_array_size.nili:4:1: error: an array length is a whole number, 'RATE' is not
+ 4 | RATE: float = 2.0;
+   | ^
+tests/check/error_array_size.nili:15:32: error: array length out of range
+ 15 | func below() { print([0; SMALL - 3]); }
+    |                                ^
+tests/check/error_array_size.nili:16:30: error: an array length can only be divided by more than 0
+ 16 | func nothing() { print([0; 4 / (SMALL - 2)]); }
+    |                              ^
+tests/check/error_array_size.nili:17:28: error: array length out of range
+ 17 | func large() { print([0; 1 << 63]); }
+    |                            ^
+tests/check/error_array_size.nili:18:32: error: an array length has to be known while compiling
+ 18 | func called() { print([0; local(1)]); }
+    |                                ^
+    = help: numbers, globals that never change and + - * / % << >> of those work
+tests/check/error_array_size.nili:19:51: error: 'HIDDEN' is not pub in sizes
+ 19 | func private() { print([0; sizes.OPEN], [0; sizes.HIDDEN]); }
+    |                                                   ^
+exit 1
+== tests/check/error_array_size_loop.nili
+tests/check/error_array_size_loop.nili:3:7: error: this array length depends on itself or on too many others
+ 3 | B = A + 1;
+   |       ^
+exit 1
+== tests/check/error_atomic.nili
+tests/check/error_atomic.nili:1:23: error: atomic_add needs ikwid { } or an ikwid func
+ 1 | func bare(p: *int) { p.atomic_add(1); }
+   |                       ^
+   = help: nili cannot check this, wrap it in ikwid { } once you know it is safe
+tests/check/error_atomic.nili:2:34: error: 'atomic_add' works on integers, not on float
+ 2 | ikwid func halves(p: *float) { p.atomic_add(0.5); }
+   |                                  ^
+tests/check/error_atomic.nili:3:39: error: expected 2 arguments, got 1
+ 3 | ikwid func one(p: *int) { p.atomic_cas(1); }
+   |                                       ^
+tests/check/error_atomic.nili:4:49: error: expected u8, found int
+ 4 | ikwid func narrow(p: *u8, n: int) { p.atomic_or(n); }
+   |                                                 ^
+   = help: numbers never convert by themselves, write u8(...) around the int
+tests/check/error_atomic.nili:5:30: error: no method 'atomic_swp' in *int
+ 5 | ikwid func typo(p: *int) { p.atomic_swp(1); }
+   |                              ^
+   = help: did you mean 'atomic_swap'?
+tests/check/error_atomic.nili:6:58: error: atomic_add cannot be undone
+ 6 | func back(p: *int) -> Result[int, str] { ikwid { undo { p.atomic_add(1); return Err("no"); } } }
+   |                                                          ^
+   = help: nili cannot see what this changes, do it outside the undo or in a function of its own
+tests/check/error_atomic.nili:7:25: error: copy_from needs ikwid { } or an ikwid func
+ 7 | func copies(p: *int) { p.copy_from(p, 1); }
+   |                         ^
+   = help: nili cannot check this, wrap it in ikwid { } once you know it is safe
+tests/check/error_atomic.nili:8:49: error: expected *int, found *u8
+ 8 | ikwid func wrong(p: *int, q: *u8) { p.copy_from(q, 1); }
+   |                                                 ^
+tests/check/error_atomic.nili:9:33: error: cannot copy String like this, it owns memory
+ 9 | ikwid func owns(p: *String) { p.copy_from(p, 1); }
+   |                                 ^
+tests/check/error_atomic.nili:10:41: error: slice_from needs ikwid { } or an ikwid func
+ 10 | func looks(p: *int) -> int { return len(slice_from(p, 1)); }
+    |                                         ^
+    = help: nili cannot check this, wrap it in ikwid { } once you know it is safe
+exit 1
+== tests/check/error_bits.nili
+tests/check/error_bits.nili:1:36: error: no method 'count_one' in u8
+ 1 | func typo(x: u8) -> int { return x.count_one(); }
+   |                                    ^
+   = help: did you mean 'count_ones'?
+tests/check/error_bits.nili:2:41: error: no method 'count_ones' in float
+ 2 | func halves(x: float) -> int { return x.count_ones(); }
+   |                                         ^
+tests/check/error_bits.nili:3:48: error: expected 1 arguments, got 0
+ 3 | func bare(x: int) -> int { return x.rotate_left(); }
+   |                                                ^
+tests/check/error_bits.nili:4:50: error: expected 0 arguments, got 1
+ 4 | func many(x: int) -> int { return x.leading_zeros(1); }
+   |                                                  ^
+exit 1
 == tests/check/error_byte_text.nili
 tests/check/error_byte_text.nili:1:14: error: this text is 4 bytes and does not fit in [u8; 3]
  1 | x: [u8; 3] = "four";
    |              ^
+exit 1
+== tests/check/error_copy_items.nili
+tests/check/error_copy_items.nili:8:24: error: cannot assign to immutable 'xs'
+ 8 | func part(xs: []int) { xs[..1] = [1]; }
+   |                        ^
+   = help: it cannot change, copy it into a mut variable first
+tests/check/error_copy_items.nili:9:29: error: cannot change anything through 'xs', it is not a &mut reference
+ 9 | func fixed(xs: &[int; 2]) { xs[..1] = [1]; }
+   |                             ^
+tests/check/error_copy_items.nili:10:28: error: cannot assign to immutable 'a'
+ 10 | func still() { a = [1, 2]; a[..1] = [1]; }
+    |                            ^
+    = help: declare it as `mut a = ...` to change it
+tests/check/error_copy_items.nili:11:31: error: a part of an array only takes =
+ 11 | func plus() { mut a = [1, 2]; a[..1] += [1]; }
+    |                               ^
+tests/check/error_copy_items.nili:12:36: error: cannot copy String items over others, they own memory
+ 12 | func texts(v: &mut Vec[String]) { v[..1] = [String.from("a")]; }
+    |                                    ^
+    = help: give the items new values one by one
+tests/check/error_copy_items.nili:13:46: error: cannot copy into a part of String
+ 13 | func letters() { mut s = String.from("ab"); s[..1] = "c"; }
+    |                                              ^
+tests/check/error_copy_items.nili:14:59: error: expected []int, found [u8; 1]
+ 14 | func other() { mut a = [1, 2]; b: [u8; 1] = [1]; a[..1] = b; }
+    |                                                           ^
+tests/check/error_copy_items.nili:15:52: error: expected []int, found Vec[int]
+ 15 | func whole(v: &Vec[int]) { mut a = [1, 2]; a[..] = v; }
+    |                                                    ^
+    = help: [..] behind it is a slice of all of it
+tests/check/error_copy_items.nili:16:40: error: cannot slice inside packed struct Head, its fields may sit on any byte
+ 16 | func inside(h: Head) { mut own = h; own.words[..1] = [1]; }
+    |                                        ^
+    = help: copy the value out into a variable first
+tests/check/error_copy_items.nili:17:67: error: cannot change 'v' here, something before this still looks into it
+ 17 | func moves(v: &mut Vec[int]) { mut w = Vec.from([[1, 2]]); w[grow(v)][..1] = v[..1]; }
+    |                                                                   ^
+    = help: work out the part that changes 'v' first and keep it in a variable
 exit 1
 == tests/check/error_global_not_pub.nili
 tests/check/error_global_not_pub.nili:3:18: error: 'name' is not pub in consts

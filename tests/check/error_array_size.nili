@@ -1,0 +1,19 @@
+import lib.sizes;
+
+mut CHANGES = 4;
+RATE: float = 2.0;
+SMALL = 2;
+
+func local(x: int) -> int {
+    a = [0; x];
+    return len(a);
+}
+
+func changes() { print([0; CHANGES]); }
+func missing() { print([0; NOWHERE]); }
+func text() { print([0; RATE]); }
+func below() { print([0; SMALL - 3]); }
+func nothing() { print([0; 4 / (SMALL - 2)]); }
+func large() { print([0; 1 << 63]); }
+func called() { print([0; local(1)]); }
+func private() { print([0; sizes.OPEN], [0; sizes.HIDDEN]); }

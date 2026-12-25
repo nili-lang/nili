@@ -63,7 +63,10 @@ pub enum Op {
     Addr, Index, Read, Write, Field,
     Array, Struct, Fill, Slice, Len, Box, Drop,
     VecPush, VecPop, VecInsert, VecRemove, VecClear, VecContains, VecFrom, VecClone, VecPtr, VecReserve, StrFrom,
-    PtrRead, PtrWrite, PtrOffset, FuncAddr, SizeOf, AlignOf, Asm,
+    PtrRead, PtrWrite, PtrOffset, PtrCopy, SliceFrom, CopyItems,
+    AtomicLoad, AtomicStore, AtomicSwap, AtomicAdd, AtomicSub, AtomicAnd, AtomicOr, AtomicXor, AtomicCas,
+    CountOnes, LeadingZeros, TrailingZeros, RotateLeft, RotateRight, SwapBytes,
+    FuncAddr, SizeOf, AlignOf, Asm,
     MapInsert, MapGet, MapContains, MapRemove, MapKeys, MapClear, MapAt, MapEntries, MapZero,
     Call, Ret, Jmp, Br, Unreachable,
     VecSwap,
@@ -311,6 +314,24 @@ func op_name(op: Op) -> str {
         Op.PtrRead => { return "ptr_read"; }
         Op.PtrWrite => { return "ptr_write"; }
         Op.PtrOffset => { return "ptr_offset"; }
+        Op.PtrCopy => { return "ptr_copy"; }
+        Op.SliceFrom => { return "slice.from"; }
+        Op.CopyItems => { return "copy_items"; }
+        Op.AtomicLoad => { return "atomic_load"; }
+        Op.AtomicStore => { return "atomic_store"; }
+        Op.AtomicSwap => { return "atomic_swap"; }
+        Op.AtomicAdd => { return "atomic_add"; }
+        Op.AtomicSub => { return "atomic_sub"; }
+        Op.AtomicAnd => { return "atomic_and"; }
+        Op.AtomicOr => { return "atomic_or"; }
+        Op.AtomicXor => { return "atomic_xor"; }
+        Op.AtomicCas => { return "atomic_cas"; }
+        Op.CountOnes => { return "count_ones"; }
+        Op.LeadingZeros => { return "leading_zeros"; }
+        Op.TrailingZeros => { return "trailing_zeros"; }
+        Op.RotateLeft => { return "rotate_left"; }
+        Op.RotateRight => { return "rotate_right"; }
+        Op.SwapBytes => { return "swap_bytes"; }
         Op.FuncAddr => { return "func_addr"; }
         Op.SizeOf => { return "size_of"; }
         Op.AlignOf => { return "align_of"; }

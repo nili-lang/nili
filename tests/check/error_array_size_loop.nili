@@ -1,0 +1,3 @@
+struct Page { bytes: [u8; A] }
+A = B;
+B = A + 1;

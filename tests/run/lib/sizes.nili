@@ -1,0 +1,8 @@
+pub SECTOR = 512;
+ROOM = 3;
+
+pub struct Ring[T] { items: [T; ROOM + 1], at: int }
+
+pub func ring[T](x: T) -> Ring[T] {
+    return Ring { items: [x; ROOM + 1], at: 0 };
+}

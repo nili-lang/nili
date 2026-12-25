@@ -1,0 +1,2 @@
+pub OPEN = 1;
+HIDDEN = 2;
