@@ -1101,6 +1101,10 @@ and kept in `$XDG_CACHE_HOME/nili` (or `~/.cache/nili`, and `%LOCALAPPDATA%` on 
 `nili run` only link it. Up to 256 built programs are kept there as well, so building one again that has not changed only
 links it too.
 
+Boxes of up to 256 bytes come from blocks the program keeps for reuse, except on Windows, in a kernel and at `-O0`.
+That memory serves later boxes of the same size and goes back to the system when the program ends. Tools that watch
+`malloc`, like valgrind, see every box in a program built with `-O0`.
+
 `--march=native` builds for the cpu of this machine. Code with many numbers can get faster, but the program may not
 start on an older cpu, so leave it out for one that you give to others.
 
