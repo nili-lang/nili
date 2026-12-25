@@ -112,7 +112,7 @@ func main() {
 ```
 
 `Vec.new()` takes its item type from where it goes, here the `Vec[int]` written on the variable.
-`Vec.from([...])` makes one from an array.
+`Vec.from([...])` makes one from an array. Where a list is expected anyway the array is enough, `v: Vec[int] = [1, 2, 3];`.
 
 A list has methods that take a function, for picking and changing what is in it:
 

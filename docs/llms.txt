@@ -107,10 +107,10 @@ It prints `tea, cake cost 75`. `main` returns nothing or an `int` exit code from
 
 ## Collections
 
-- `Vec[T]`: `v: Vec[int] = Vec.new();` or `Vec.from([1, 2, 3])`. `push(x) pop() -> Option[T] insert(i, x)
+- `Vec[T]`: `v: Vec[int] = [1, 2, 3];`, `Vec.new()` or `Vec.from([1, 2, 3])`. `push(x) pop() -> Option[T] insert(i, x)
   remove(i) -> T clear() swap(i, j) contains(x) reserve(extra)`. `reserve(extra)` makes room for `extra` more
   items without changing the length, so pushes after it do not grow the Vec again. `len(v)`, `v[i]`, `v[i] = x`, `v[i].field += 1`.
-  Without an import: `last()`, `map(f) filter(f) any(f) all(f) count(f) find(f) fold(start, f)` with a
+  Without an import: `last()`, `map(f) filter(f) any(f) all(f) count(f) find(f) fold(start, f) sum()` with a
   `func(x: &T) -> ...`, `sort() sort_by(less) reverse() retain(f) extend(other_vec) index_of(&x)`, and `join(sep)`
   on a `Vec[String]`. `v.map(f).filter(g)` works.
 - `f(v[1..3])` lends a slice of a `Vec` or an array as a `[]T`. A slice only goes straight into a call or a `for`,
@@ -226,7 +226,7 @@ func main() {
 
 ## Builtins
 
-`print(...)`, `panic(s)`, `assert(cond)` or `assert(cond, "why")`, `len(x)`, `box(x)`, `abs min max`, `to_string(x)`, `parse_int(s)`, `parse_float(s)`,
+`print(...)`, `panic(s)`, `assert(cond)` or `assert(cond, "why")`, `len(x)`, `box(x)`, `abs min max`, `to_string(x)`, `parse_int(s)`, `parse_int(s, 16)`, `parse_float(s)`,
 `read_line() -> Option[String]` (stdin without the newline, None at the end), `read_file(path) ->
 Result[String, String]`, `write_file(path, text) -> Result[int, String]`, `arg_count()`, `arg(i)` (`arg(0)` is
 the program), `wrapping_add wrapping_sub wrapping_mul`.
@@ -255,6 +255,8 @@ fetches its newest version, then `import name.module;` uses `module.nili` of it.
   `lines(s)`, `from_bytes(&bytes) -> Result[String, String]`, `to_hex(&bytes)`, `from_hex(s) -> Result[Vec[u8], String]`.
 - `std.math`: `PI TAU E sqrt cbrt pow exp ln log2 log10 sin cos tan asin acos atan atan2 floor ceil round trunc
   fmod hypot is_nan radians degrees` on float, `gcd ipow` on int.
+- `std.hash`: `sha256(text) -> String`, `sha256_bytes(&bytes)`. `std.base64`: `encode(&bytes)`, `decode(text)?`. `std.csv`:
+  `parse(text)? -> Vec[Vec[String]]`, `write(&rows)`, a `separator` after either.
 - `std.random`: `r = random.new(seed)` or `random.from_time()`, `r.next() r.below(n) r.between(lo, hi)
   r.fraction() r.coin()`. Not for secrets.
 - `std.os`: `eprint(s)`, `exit(code)`, `env(name) -> Option[String]`, `now_ms()`, `shell(command) -> int` (the
@@ -275,7 +277,9 @@ fetches its newest version, then `import name.module;` uses `module.nili` of it.
 - `std.time`: `sleep(ms)`, `now() -> Time` (`year month day hour minute second ms offset`), `t.format("%Y-%m-%d %H:%M")`,
   `t.plus(2 * time.HOUR)`, `t.weekday()` (1 is monday), `t.since_1970()` in ms, `time.parse(text) -> Option[Time]`,
   `time.date(y, m, d)`, `time.utc(ms)`.
-- `std.json`: `parse(text) -> Result[Json, String]`, `write(&v) -> String` (compact, keys sorted),
+- `std.json`: `team: Team = json.decode(text)?;` fills a struct and `json.encode(&team)` writes it. Fields are numbers,
+  `bool`, `String`, `Vec`, `Option` (missing or null), `Box`, `Map[String, T]`, structs, enums without values. A field
+  with a default may be missing, `type_` is the key `"type"`. For json of no fixed shape: `parse(text) -> Result[Json, String]`, `write(&v) -> String` (compact, keys sorted),
   `quote(text)`, and reading by path: `text_at(&v, "choices.0.message")`, `number_at`, `int_at`, `bool_at`,
   `count_at`, `keys_at`, `has`, `write_at`. `Json` is `Null | Bool(bool) | Whole(int) | Number(float) | Text(String) |
   List(Vec[Json]) | Object(Map[String, Json])`, so build one with `json.Json.Object(map)`.

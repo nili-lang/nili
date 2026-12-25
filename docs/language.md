@@ -218,7 +218,8 @@ func add(a: int, b: int) -> int {
 }
 ```
 
-A function that returns a value must end every path in a `return` or a `panic`. A loop never counts as one.
+A function that returns a value must end every path in a `return`, a `panic`, an `os.exit` or a
+`while true` that no `break` leaves.
 Parameters can't be assigned to. Functions can be called before the place where they are written.
 
 A parameter can have a default value, and an argument can say which parameter it is for. The ones with a name come
@@ -646,7 +647,7 @@ lent on, but not kept or moved. Until the loop ends, the variable holding the it
 | `box(x)` | puts `x` in a `Box` |
 | `abs(x)`, `min(a, b)`, `max(a, b)` | on any number type |
 | `to_string(x)` | any basic value as a `String` |
-| `parse_int(s)`, `parse_float(s)` | `Option[int]`, `Option[float]` |
+| `parse_int(s)`, `parse_float(s)` | `Option[int]`, `Option[float]`. `parse_int(s, 16)` reads another base, from 2 to 36 |
 | `read_line()` | the next line of stdin without its newline, `None` at the end |
 | `read_file(path)` | `Result[String, String]` |
 | `write_file(path, text)` | `Result[int, String]`, the bytes written |
@@ -679,7 +680,7 @@ Methods of the builtin types:
 
   A `str` has the methods that only read.
 - **`Vec[T]`.**
-  - `Vec.new()`, `Vec.from([...])`
+  - `Vec.new()`, `Vec.from([...])`, and just `[...]` where a `Vec` is expected, like `v: Vec[int] = [1, 2, 3];`
   - `push(x)`, `pop() -> Option[T]`, `insert(i, x)`, `remove(i) -> T`, `clear()`, `swap(i, j)`
   - `contains(x)`
   - `reserve(extra)`, room for `extra` more items, the length does not change
@@ -730,7 +731,7 @@ own imports can use.
   - `extend(&mut v, more)`, which moves the items of the `Vec` `more` to the end
   - `find(&v, test) -> Option[int]`
   - `any`, `all` and `count` with a test
-  - `fold(&v, start, step)`
+  - `fold(&v, start, step)`, and `v.sum()` of numbers
 
   Each one takes a function that gets `&T`.
 - `std.set`: a `set.Set[T]` holds each value once, `T` is anything a `Map` key can be. `set.new()` and
@@ -802,6 +803,13 @@ own imports can use.
     `t.since_1970()`. `==` and `<` compare the moment, whatever the offset
   - `days_in(year, month)` and `is_leap(year)`
 - `std.json`:
+  - `decode(text) -> Result[T, String]` makes a value of the type it goes to, `team: Team = json.decode(text)?;`, and
+    `encode(&x) -> String` writes one. `T` is a number, `bool`, `String`, `Vec`, `Option`, `Box`, `Map` with `String`
+    keys, `Json`, or a struct of them. An enum whose variants hold nothing is the name of the variant. A key no field has
+    is ignored, a missing one gives an `Option` field `None` and a field with a default value that one. For a key that is
+    a word of the language write `_` after it, the field `in_` is the key `"in"`. Private fields stay out. The error says
+    where it is, `team.0.age: expected a whole number, found a text`
+  - `from_json(&v)`, `decode` for a `Json`
   - `parse(text) -> Result[Json, String]`, the error with a line and column
   - `write(&v) -> String`, compact with the keys of each object sorted, and `quote(text)`, a json string
   - `Json` is `Null`, `Bool(bool)`, `Whole(int)`, `Number(float)`, `Text(String)`, `List(Vec[Json])` or
@@ -825,6 +833,10 @@ own imports can use.
   - `https` goes through the `curl` program, which Linux, macOS and Windows 10 and later have. The url, headers and body
     go to curl on its stdin, so a key never shows on a command line. Plain `http` needs no other program, unless a
     proxy is set. `Err` means there was no answer at all, a 404 is a `Response`
+- `std.hash`: `sha256(text) -> String` in hex, `sha256_bytes(&bytes) -> Vec[u8]`. Not for passwords
+- `std.base64`: `encode(&bytes) -> String`, `decode(text) -> Result[Vec[u8], String]`
+- `std.csv`: `parse(text, separator = ',') -> Result[Vec[Vec[String]], String]` and `write(&rows, separator = ',')`. Fields
+  in quotes can hold the separator, quotes and new lines
 - `std.random`, a seeded generator that is not for secrets:
   - `random.new(seed)` or `random.from_time()`, then `r.next() -> u64`
   - `r.below(n)`, from 0 up to `n`; `r.between(low, high)`, `high` included
