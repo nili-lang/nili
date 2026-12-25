@@ -1,0 +1,5 @@
+tests/errors/loan_global_mut_match.nili:3:16: error: this looks into global 'O' while it is lent with &mut
+ 3 | func main() { f(&mut O); }
+   |                ^
+   = help: inside, use what was lent and not 'O' by its name
+exit 1

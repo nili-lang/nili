@@ -391,10 +391,12 @@ struct Loan {
     loose: bool,
 }
 
-// a global that is lent while a function runs, which may not change it. decl is -1 for any func value
+// a global that is lent while a function runs, which may not change it. decl is -1 for any func value. when it is lent
+// with &mut the function may not lend it itself either, what it was given could change it meanwhile
 struct LentGlobal {
     sym: int,
     place: int,
+    mutable: bool,
     decl: int,
     at: int,
     module: int,
@@ -432,6 +434,8 @@ struct Reach {
     globals: Vec[Change],
     // mut globals it looks at
     reads: Vec[int],
+    // globals it lends to a loop, a match or a call that can change something
+    lends: Vec[Loan],
     calls: Vec[int],
     // it calls a plain func value, which can be any function used as one
     indirect: bool,
@@ -5037,15 +5041,46 @@ impl Sema {
                 }
             }
             if loans[i].sym >= 0 && (loans[i].loose || self.types.owned(self.ty(loans[i].place))) {
-                self.runs(loans[i], e);
+                mutable = self.gives_mut(parts[i]) || (receiver_mut && parts[i] == self.field_parts(callee));
+                for j in 0..len(parts) {
+                    if j != i && !mutable && self.gives_mut(parts[j]) {
+                        self.lends_global(loans[i]);
+                    }
+                }
+                self.runs(loans[i], e, mutable);
                 for j in 0..len(parts) {
                     if self.notes[parts[j]].lambda >= 0 || self.is_func(parts[j]) {
-                        self.runs(loans[i], parts[j]);
+                        self.runs(loans[i], parts[j], mutable);
                     }
                 }
             }
         }
         return true;
+    }
+
+    // &mut x, or a variable that is a &mut
+    func gives_mut(&self, e: int) -> bool {
+        match self.tree.exprs[e] {
+            ast.Expr.Ref(is_mut, _) => { return is_mut; }
+            _ => {}
+        }
+        t = self.ty(e);
+        return self.kind(t) == type.Kind.Ref && self.types.infos[self.at(t)].mutable;
+    }
+
+    func lends_global(mut self, l: Loan) {
+        if l.sym < 0 || !self.symbols[l.sym].is_global {
+            return;
+        }
+        for i in 0..len(self.reach_stack) {
+            self.reaches[self.reach_stack[i]].lends.push(l);
+        }
+    }
+
+    // what a loop or a match lends to its body
+    func lend_body(mut self, l: Loan) {
+        self.lends_global(l);
+        self.body_loans.push(l);
     }
 
     func is_func(&self, e: int) -> bool {
@@ -5140,7 +5175,7 @@ impl Sema {
     }
 
     // a function called by e while l is lent, checked when it is known what every function changes
-    func runs(mut self, l: Loan, e: int) {
+    func runs(mut self, l: Loan, e: int, mutable: bool) {
         if !self.symbols[l.sym].is_global {
             return;
         }
@@ -5151,7 +5186,7 @@ impl Sema {
         } else if decl < 0 {
             return;
         }
-        self.lent_globals.push(LentGlobal { sym: l.sym, place: l.place, decl: decl, at: e, module: self.module });
+        self.lent_globals.push(LentGlobal { sym: l.sym, place: l.place, mutable: mutable, decl: decl, at: e, module: self.module });
     }
 
     // the first expression in e that changes what l looks at, -1 when none does
@@ -5162,7 +5197,7 @@ impl Sema {
         if self.notes[e].is_move && self.root_sym(scope, e) == l.sym {
             return e;
         }
-        self.runs(l, e);
+        self.runs(l, e, false);
         mut parts: Vec[int] = Vec.new();
         match self.tree.exprs[e] {
             ast.Expr.Ident(name) => {
@@ -5282,7 +5317,7 @@ impl Sema {
         for i in 0..len(self.body_loans) {
             l = self.body_loans[i];
             if self.symbols[l.sym].is_global {
-                self.lent_globals.push(LentGlobal { sym: l.sym, place: l.place, decl: decl, at: at, module: self.module });
+                self.lent_globals.push(LentGlobal { sym: l.sym, place: l.place, mutable: false, decl: decl, at: at, module: self.module });
             }
         }
     }
@@ -5320,6 +5355,15 @@ impl Sema {
                         self.had_error = false;
                         self.fail_expr(l.at, f1("this changes global '", name, "' while a part of it is lent"));
                         return self.help(f1("copy what is needed out of '", name, "' first, or pass it along and change it only through that"));
+                    }
+                }
+                for k in 0..len(self.reaches[r].lends) {
+                    if l.mutable && self.reaches[r].lends[k].sym == l.sym && self.overlap(self.reaches[r].lends[k].place, l.place) {
+                        name = self.text(self.symbols[l.sym].name);
+                        self.module = l.module;
+                        self.had_error = false;
+                        self.fail_expr(l.at, f1("this looks into global '", name, "' while it is lent with &mut"));
+                        return self.help(f1("inside, use what was lent and not '", name, "' by its name"));
                     }
                 }
                 for k in 0..len(self.reaches[r].calls) {
@@ -7911,7 +7955,7 @@ impl Sema {
         self.return_type = return_type;
         self.ikwid_depth = 0;
         self.reach_stack.push(len(self.reaches));
-        self.reaches.push(Reach { decl: s, globals: Vec.new(), reads: Vec.new(), calls: Vec.new(), indirect: false, uses: Vec.new() });
+        self.reaches.push(Reach { decl: s, globals: Vec.new(), reads: Vec.new(), lends: Vec.new(), calls: Vec.new(), indirect: false, uses: Vec.new() });
         if self.tree.funcs[f].is_ikwid {
             self.ikwid_depth = 1;
             self.uses_cap(4, String.from("ikwid func"), -1, self.tree.funcs[f].name);
@@ -8223,7 +8267,7 @@ impl Sema {
                 lent = self.symbols[held].is_global;
             }
             if lent {
-                self.body_loans.push(Loan { sym: held, place: from, loose: true });
+                self.lend_body(Loan { sym: held, place: from, loose: true });
             }
             mark = len(self.touched);
             ok = self.check_stmt(block, loop, current);
@@ -8412,7 +8456,7 @@ impl Sema {
             self.symbols[held].looped += 1;
         }
         if lent {
-            self.body_loans.push(Loan { sym: held, place: from, loose: true });
+            self.lend_body(Loan { sym: held, place: from, loose: true });
         }
         ok = self.check_stmt(block, loop, current);
         if lent {
@@ -9378,7 +9422,7 @@ impl Sema {
             }
             lends = lent.sym >= 0 && owned;
             if lends {
-                self.body_loans.push(lent);
+                self.lend_body(lent);
             }
             ok = (arm.guard < 0 || self.check_guard(arm_scope, arm.guard)) && self.check_stmt(arm_scope, arm.body, current);
             if lends {
@@ -9451,7 +9495,7 @@ impl Sema {
         self.undos.push(Undo { stmt: s, module: self.module, mark: len(self.symbols), outside: outside,
                                lambdas: len(self.lambda_stack), repeats: self.repeats, reach: len(self.reaches),
                                fails: false, changes: Vec.new() });
-        self.reaches.push(Reach { decl: -1, globals: Vec.new(), reads: Vec.new(), calls: Vec.new(), indirect: false, uses: Vec.new() });
+        self.reaches.push(Reach { decl: -1, globals: Vec.new(), reads: Vec.new(), lends: Vec.new(), calls: Vec.new(), indirect: false, uses: Vec.new() });
         ok = self.check_stmt(scope, body, current);
         self.undo_stack.pop();
         self.reach_stack.pop();
@@ -12289,7 +12333,7 @@ impl Sema {
 
     // checks the whole program, the errors are in errors
     func check(mut self) -> bool {
-        self.reaches.push(Reach { decl: -1, globals: Vec.new(), reads: Vec.new(), calls: Vec.new(), indirect: false, uses: Vec.new() });
+        self.reaches.push(Reach { decl: -1, globals: Vec.new(), reads: Vec.new(), lends: Vec.new(), calls: Vec.new(), indirect: false, uses: Vec.new() });
         self.new_scope(-1);
         for i in 0..len(self.tree.files) {
             self.new_scope(0);

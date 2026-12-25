@@ -1,0 +1,16 @@
+// a global lent with &mut can still be read by its name, and other parts of it can be lent
+struct S { a: Vec[String], b: Vec[String] }
+
+mut G = S { a: Vec.from([String.from("x"), String.from("y")]), b: Vec.new() };
+
+func copy_over(to: &mut Vec[String]) {
+    for y in G.a {
+        to.push(y.clone());
+    }
+    print(len(G.b));
+}
+
+func main() {
+    copy_over(&mut G.b);
+    print(G.b);
+}
