@@ -2016,6 +2016,8 @@ impl Codegen {
             move_in = self.new_block("put.entry");
             step = self.new_block("put.step");
             self.branch(llvm.LLVMBuildAnd(bu, used, self.is_used(entry, from), ""), both, not_both);
+            // the hash there may be of another key
+            self.copy_bytes(here, from, self.i64_const(8));
             self.call_put(key, self.part(entry, here, 1), self.part(entry, from, 1));
             self.call_put(value, self.part(entry, here, 2), self.part(entry, from, 2));
             self.jump(step, not_both);

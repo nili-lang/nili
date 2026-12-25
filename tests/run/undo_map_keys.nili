@@ -1,0 +1,52 @@
+// an undo that takes a key out and puts another into its place finds the first one again
+struct Id { a: int, b: int }
+
+func swap(m: &mut Map[String, int], a: int, b: int) -> Result[int, str] {
+    undo {
+        m.remove(f"k{a}");
+        m.insert(f"k{b}", b);
+        return Err("no");
+    }
+}
+
+func swap_ids(m: &mut Map[Id, String], a: int, b: int) -> Result[int, str] {
+    undo {
+        m.remove(Id { a: a, b: 1 });
+        m.insert(Id { a: b, b: 1 }, String.from("new"));
+        return Err("no");
+    }
+}
+
+func swap_ints(m: &mut Map[int, int], a: int, b: int) -> Result[int, str] {
+    undo {
+        m.remove(a);
+        m.insert(b, b);
+        return Err("no");
+    }
+}
+
+func main() {
+    mut lost = 0;
+    for b in 100..400 {
+        mut names: Map[String, int] = Map.new();
+        mut ids: Map[Id, String] = Map.new();
+        mut ints: Map[int, int] = Map.new();
+        for i in 0..5 {
+            names.insert(f"k{i}", i);
+            ids.insert(Id { a: i, b: 1 }, f"v{i}");
+            ints.insert(i, i);
+        }
+        for a in 0..5 {
+            _ = swap(&mut names, a, b);
+            _ = swap_ids(&mut ids, a, b);
+            _ = swap_ints(&mut ints, a, b);
+        }
+        for i in 0..5 {
+            if !names.contains(f"k{i}") || names[f"k{i}"] != i { lost += 1; }
+            if !ids.contains(Id { a: i, b: 1 }) || ids[Id { a: i, b: 1 }] != f"v{i}" { lost += 1; }
+            if !ints.contains(i) || ints[i] != i { lost += 1; }
+        }
+        if len(names) != 5 || names.contains(f"k{b}") || ids.contains(Id { a: b, b: 1 }) || ints.contains(b) { lost += 1; }
+    }
+    print("lost", lost);
+}
