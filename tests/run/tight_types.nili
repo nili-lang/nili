@@ -1,0 +1,101 @@
+// fields and tags take no more room than they need, what raw pointers reach stays as it was written
+
+struct Mixed { a: bool, b: int, c: bool, d: int, e: u16 }
+struct Raw { a: bool, b: int, c: bool }
+struct Outer { flag: bool, inside: Raw, name: String, last: bool }
+struct Texts { a: Option[String], b: Option[str], c: Option[Vec[int]], d: Option[Map[int, int]] }
+struct Small { a: Option[bool], b: Option[u16], c: Option[char] }
+
+enum Mood { Calm, Loud }
+
+impl Mixed {
+    func total(&self) -> int {
+        return int(self.a) + self.b + int(self.c) + self.d + int(self.e);
+    }
+}
+
+func maybe(s: str) -> Option[String] {
+    if s == "" {
+        return None;
+    }
+    return Some(String.from(s));
+}
+
+func both(a: str, b: str) -> Option[String] {
+    first = maybe(a)?;
+    second = maybe(b)?;
+    return Some(f"{first}+{second}");
+}
+
+func change(t: &mut Texts, fail: bool) -> Result[int, String] {
+    undo {
+        t.a = Some(String.from("changed"));
+        t.b = None;
+        t.c = None;
+        t.d = None;
+        if fail {
+            return Err(f"{t.a} {t.b} {t.c}");
+        }
+    }
+    return Ok(1);
+}
+
+mut kept: Option[String] = None;
+mut mood = Mood.Loud;
+
+func swap(fail: bool) -> Result[int, str] {
+    undo {
+        kept = if fail { None } else { Some(String.from("new")) };
+        mood = Mood.Calm;
+        if fail {
+            return Err("no");
+        }
+    }
+    return Ok(1);
+}
+
+func main() {
+    print(size_of(Mixed), size_of(Raw), size_of(Texts), size_of(Small), size_of(Mood));
+    m = Mixed { a: true, b: 2, c: true, d: 40, e: 500 };
+    print(m, m.total(), m == Mixed { a: true, b: 2, c: true, d: 40, e: 500 });
+
+    mut raw = Raw { a: true, b: 7, c: true };
+    ikwid {
+        p: *u8 = ptr_from(uint(ptr_to(raw)));
+        print(p.read(), p.offset(8).read(), p.offset(16).read());
+    }
+    o = Outer { flag: true, inside: raw, name: String.from("o"), last: false };
+    print(o.flag, o.inside, o.name, o.last);
+
+    // an empty text is not a missing one
+    empty: Option[String] = Some(String.new());
+    none: Option[String] = None;
+    print(empty, none, empty == none, none == None, empty == Some(String.new()));
+    no_list: Option[Vec[int]] = Some(Vec.new());
+    print(no_list, no_list.is_some());
+    e: Option[str] = Some("");
+    print(e, e.is_none());
+    print(both("a", "b"), both("a", ""), both("", "b"));
+
+    mut words: Vec[String] = Vec.new();
+    words.push(String.from("x"));
+    words.push(String.new());
+    print(words.pop(), words.pop(), words.pop());
+    mut names: Map[int, String] = Map.new();
+    names.insert(1, String.new());
+    print(names.remove(1), names.remove(1));
+    mut flags: Map[Mood, bool] = Map.new();
+    flags.insert(Mood.Loud, false);
+    print(flags.get(Mood.Loud), flags.get(Mood.Calm));
+
+    mut lists: Map[int, int] = Map.new();
+    lists.insert(3, 4);
+    mut t = Texts { a: Some(String.from("a")), b: Some("b"), c: Some(Vec.from([1, 2])), d: Some(lists) };
+    print(change(&mut t, true), t);
+    print(change(&mut t, false), t);
+
+    kept = Some(String.from("old"));
+    print(swap(true), kept, mood);
+    print(swap(false), kept, mood);
+    print(Small { a: Some(false), b: None, c: Some('x') });
+}

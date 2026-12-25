@@ -1,0 +1,17 @@
+24 24 88 16 1
+Mixed { a: true, b: 2, c: true, d: 40, e: 500 } 544 true
+1 7 1
+true Raw { a: true, b: 7, c: true } o false
+Some("") None false true true
+Some([]) true
+Some("") false
+Some("a+b") None None
+Some("") Some("x") None
+Some("") None
+Some(false) None
+Err("Some("changed") None None") Texts { a: Some("a"), b: Some("b"), c: Some([1, 2]), d: Some({3: 4}) }
+Ok(1) Texts { a: Some("changed"), b: None, c: None, d: None }
+Err("no") Some("old") Loud
+Ok(1) Some("new") Calm
+Small { a: Some(false), b: None, c: Some('x') }
+exit 0
