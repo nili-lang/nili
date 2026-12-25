@@ -68,6 +68,97 @@ anything by itself.
 `nili build` is given only the main file. It finds the rest through the imports, so there is no project file to
 keep up to date.
 
+## What comes along
+
+The modules under `std` come with the compiler. `std.fs` has directories and big files, `std.time` dates, `std.regex`
+patterns, `std.json` data, `std.http` a server and requests, `std.math` and `std.random` what they say. This program takes
+apart a line of a log:
+
+```nili
+import std.regex;
+import std.time;
+
+func main() {
+    line = "2026-12-23T14:05:09Z ada logged in";
+    r = regex.new(r"^(\S+) (\w+) logged (in|out)$").unwrap();
+    let Some(m) = r.find(line) else {
+        print("not a line of the log");
+        return;
+    }
+    print(m.groups[1], m.groups[2]);
+    when = time.parse(line.slice(0, 20)).unwrap();
+    print(when.plus(3 * time.DAY).format("%d %B %Y"));
+}
+```
+
+```output
+Some("ada") Some("in")
+26 December 2026
+```
+
+`std.cli` reads the options of a program and writes its `--help`:
+
+```nili
+import std.cli;
+
+func main() {
+    mut a = cli.new("says hello");
+    loud = a.flag("loud", "l", "in capitals");
+    times = a.number("times", "t", "how often", 2);
+    a.done();
+    for _ in 0..times {
+        print(if loud { "HELLO" } else { "hello" });
+    }
+}
+```
+
+```output
+hello
+hello
+```
+
+`nili docs json` prints every function of `std.json`, and `nili docs std` lists the modules.
+
+## Macros
+
+A function takes values. Now and then what repeats is something else: a type, a name, or a variable to assign to. A
+`macro` takes those, and `name!(...)` puts its body in place before anything is checked:
+
+```nili
+macro swap(a, b) {
+    old = a;
+    a = b;
+    b = old;
+}
+
+macro id(Name) {
+    struct Name { n: int }
+
+    impl Name {
+        func next(&self) -> Name { return Name { n: self.n + 1 }; }
+    }
+}
+
+id!(UserId);
+id!(OrderId);
+
+func main() {
+    mut old = 1;
+    mut new = 2;
+    swap!(old, new);
+    print(old, new);
+    print(UserId { n: 4 }.next(), OrderId { n: 9 }.next());
+}
+```
+
+```output
+2 1
+UserId { n: 5 } OrderId { n: 10 }
+```
+
+The `old` in the macro and the one in `main` are two variables, a macro never touches a name it was not given. Use a
+function wherever one can do it, its errors are easier to read. `pub macro` is for other files, like `pub func`.
+
 ## A project
 
 `nili new hello` makes a directory with a `nili.toml` in it:

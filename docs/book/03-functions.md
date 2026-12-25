@@ -149,6 +149,31 @@ func main() {
 5
 ```
 
+A range can take steps, also down. A loop inside a loop can be left together with the outer one when that has a name:
+
+```nili
+func main() {
+    for i in 10..0 step -4 {
+        print(i);
+    }
+    search: for a in 2..50 {
+        for b in 2..=a {
+            if a * b == 391 {
+                print(a, "times", b);
+                break search;
+            }
+        }
+    }
+}
+```
+
+```output
+10
+6
+2
+23 times 17
+```
+
 ## defer
 
 `defer` runs a call when the block it is in ends, however it ends: at the closing brace, at a `return` or at a

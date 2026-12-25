@@ -12,7 +12,8 @@ ideas behind the language.
 6. [Text, lists and maps](06-collections.md)
 7. [When things go wrong](07-errors.md)
 8. [Programs in many files](08-modules.md)
-9. [Close to the machine](09-low-level.md)
+9. [Many things at once](09-threads.md)
+10. [Close to the machine](10-low-level.md)
 
 Every example marked as Nili code in this book is a whole program, and `make test` builds it. When the book shows
 what a program prints, the test runs the program and checks that it prints exactly that. So the examples always
