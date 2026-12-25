@@ -21,7 +21,7 @@ Check that it works:
 
 ```
 $ nili --version
-nili 0.7.2
+nili 0.7.3
 ```
 
 ## Hello

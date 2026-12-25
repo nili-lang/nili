@@ -49,8 +49,8 @@ cd hello
 nili run
 ```
 
-Nili is one file and needs no C compiler. There are releases for Linux and Windows on x86_64 and for Macs with Apple
-silicon. The same command updates it, and the [install page](https://www.nili-lang.org/install) has the rest.
+Nili is one file and needs no C compiler. There are releases for Linux on x86_64 and ARM, Windows on x86_64 and Macs with
+Apple silicon. The same command updates it, and the [install page](https://www.nili-lang.org/install) has the rest.
 
 ## When it fails, it never happened
 
