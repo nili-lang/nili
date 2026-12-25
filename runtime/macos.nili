@@ -24,6 +24,11 @@ struct Time { seconds: int, nanoseconds: int }
 // MAP_PRIVATE and MAP_ANONYMOUS of mmap
 PRIVATE_MEMORY: i32 = 0x1002;
 
+// how many bytes of its steps malloc keeps for itself
+func malloc_head() -> int {
+    return 0;
+}
+
 ikwid func standard_output() -> *u8 {
     return __stdoutp;
 }
