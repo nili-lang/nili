@@ -11,8 +11,10 @@ pub func new[T]() -> Set[T] {
 // a set of what is in v
 pub func from[T](v: Vec[T]) -> Set[T] {
     mut s: Set[T] = new();
-    for x in v {
-        s.insert(x.clone());
+    // taken out and not cloned, the clone of a str would be a String
+    mut left = v;
+    while let Some(x) = left.pop() {
+        s.insert(x);
     }
     return s;
 }
@@ -52,8 +54,9 @@ impl Set[T] {
     // what is in either
     func union(&self, other: &Set[T]) -> Set[T] {
         mut out = self.clone();
-        for x in other.values() {
-            out.insert(x.clone());
+        mut left = other.values();
+        while let Some(x) = left.pop() {
+            out.insert(x);
         }
         return out;
     }
@@ -61,9 +64,10 @@ impl Set[T] {
     // what is in both
     func common(&self, other: &Set[T]) -> Set[T] {
         mut out: Set[T] = new();
-        for x in self.values() {
+        mut left = self.values();
+        while let Some(x) = left.pop() {
             if other.contains(&x) {
-                out.insert(x.clone());
+                out.insert(x);
             }
         }
         return out;
@@ -72,9 +76,10 @@ impl Set[T] {
     // what is in this one and not in other
     func without(&self, other: &Set[T]) -> Set[T] {
         mut out: Set[T] = new();
-        for x in self.values() {
+        mut left = self.values();
+        while let Some(x) = left.pop() {
             if !other.contains(&x) {
-                out.insert(x.clone());
+                out.insert(x);
             }
         }
         return out;
