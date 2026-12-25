@@ -216,6 +216,7 @@ func io_function(name: str) -> str {
     if name == "arg_count" { return "nili_arg_count"; }
     if name == "arg" { return "nili_arg"; }
     if name == "parse_int" { return "nili_parse_int"; }
+    if name == "parse_int.base" { return "nili_parse_int_base"; }
     if name == "parse_float" { return "nili_parse_float"; }
     if name == "from_c" { return "nili_string_from_c"; }
     return "";

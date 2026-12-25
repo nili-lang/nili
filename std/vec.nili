@@ -468,3 +468,12 @@ pub func fold[T, A](v: &Vec[T], start: A, step: &func(A, &T) -> A) -> A {
     }
     return acc;
 }
+
+// v.sum(), start is the zero of its type
+pub func sum[T](v: &Vec[T], start: T) -> T {
+    mut total = start;
+    for i in 0..len(v) {
+        total += v[i];
+    }
+    return total;
+}

@@ -164,7 +164,7 @@ STD_NAME = -2;
 OPTION_METHODS = "is_some is_none unwrap unwrap_or ok_or expect";
 RESULT_METHODS = "is_ok is_err unwrap unwrap_or expect";
 // the ones that are functions in std, v.map(f) is map(&v, f) of std.vec. those that change v are in CHANGING
-VEC_HELPERS = "last map filter retain find any all count fold sort sort_by reverse index_of max_at min_at extend join contains";
+VEC_HELPERS = "last map filter retain find any all count fold sort sort_by reverse index_of max_at min_at extend join contains sum";
 CHANGING = "retain sort sort_by reverse extend";
 OPTION_HELPERS = "map";
 RESULT_HELPERS = "map map_err";
@@ -352,6 +352,7 @@ struct Moves {
 
 // a loop being checked: what was moved where it starts, and what a break can leave moved behind it
 struct Loop {
+    stmt: int,
     label: int,
     start: Moves,
     after: Moves,
@@ -538,6 +539,8 @@ pub struct Sema {
     traits_known: bool,
     // the traits used as a type: the trait's stmt and the symbol of that type
     trait_values: Map[int, int],
+    // the loops a break leaves
+    left_loops: Map[int, bool],
     // the globals array lengths were taken from, by their value
     fixed: Map[int, int],
     // one representative declaration per C linker name, preferring the definition when present
@@ -637,6 +640,7 @@ pub func new(tree: ast.Tree) -> Sema {
         late_keys: Vec.new(),
         traits_known: false,
         trait_values: Map.new(),
+        left_loops: Map.new(),
         fixed: Map.new(),
         extern_procs: Map.new(),
         lends: Vec.new(),
@@ -3106,8 +3110,40 @@ impl Sema {
 
     // x? is the value inside a Some or Ok, a None or an Err is returned as it is, or turned into the error the
     // function gives
-    func check_try(mut self, scope: int, e: int, operand: int) -> bool {
-        if !self.check_expr(scope, operand, type.UNKNOWN) {
+    // x: T = f()?; and f().unwrap() tell a generic f what to give: what e should be when expected is wanted from inside it
+    func inner_hint(mut self, scope: int, e: int, expected: int) -> int {
+        callee = self.call_callee(e);
+        if expected == type.UNKNOWN || callee < 0 {
+            return type.UNKNOWN;
+        }
+        self.qualify(callee);
+        if !self.is_ident(callee) {
+            return type.UNKNOWN;
+        }
+        found = self.lookup_ident(scope, callee);
+        if found < 0 || self.symbols[found].is_type || self.symbols[found].generic < 0 {
+            return type.UNKNOWN;
+        }
+        ret = self.tree.funcs[self.func_of(self.symbols[found].generic)].ret;
+        if ret < 0 {
+            return type.UNKNOWN;
+        }
+        match self.tree.types[ret] {
+            ast.Type.Generic(module, name, start, count) => {
+                if self.is_word(name, "Option") {
+                    return self.types.option(expected);
+                }
+                if self.is_word(name, "Result") {
+                    return self.types.result(expected, type.UNKNOWN);
+                }
+                return type.UNKNOWN;
+            }
+            _ => { return type.UNKNOWN; }
+        }
+    }
+
+    func check_try(mut self, scope: int, e: int, operand: int, expected: int) -> bool {
+        if !self.check_expr(scope, operand, self.inner_hint(scope, operand, expected)) {
             return false;
         }
         t = self.ty(operand);
@@ -3197,7 +3233,7 @@ impl Sema {
 
     func check_unary(mut self, scope: int, e: int, op: token.Kind, operand: int, expected: int) -> bool {
         if op == token.Kind.Question {
-            return self.check_try(scope, e, operand);
+            return self.check_try(scope, e, operand, expected);
         }
         // ! flips a bool, or every bit of an integer
         if op == token.Kind.Bang {
@@ -4633,6 +4669,20 @@ impl Sema {
         return ok && self.check_borrows(scope, call, changes);
     }
 
+    // [1, 2, 3] where a Vec goes is Vec.from([1, 2, 3])
+    func check_vec_literal(mut self, scope: int, e: int, expected: int) -> bool {
+        at = self.tree.expr_at[e];
+        array = self.add_expr(self.tree.exprs[e], at);
+        base = self.made_ident("Vec", self.tok_line(at), self.tok_column(at));
+        from = self.add_tok(token.Kind.Identifier, "from", self.tok_line(at), self.tok_column(at));
+        callee = self.add_expr(ast.Expr.Field(base, from), at);
+        self.tree.exprs[e] = ast.Expr.Call(callee, self.add_list(&Vec.from([array])), 1);
+        self.notes[e] = note();
+        self.notes[callee].ty = type.FUNC;
+        self.notes[e].helper = Helper.Vec;
+        return self.check_vec_static(scope, e, expected);
+    }
+
     // Vec.new() takes its type from where it goes, Vec.from(array) from the array
     func check_vec_static(mut self, scope: int, call: int, expected: int) -> bool {
         callee = self.call_callee(call);
@@ -4905,6 +4955,9 @@ impl Sema {
             self.notes[call] = note();
             return Some(self.check_expr_at(scope, call, expected));
         }
+        if called == "sum" && !is_numeric(self.elem(t)) {
+            return Some(self.fail_tok(name, f1("sum() adds up numbers, not ", self.tname(self.elem(t)), "")));
+        }
         mut module = -1;
         for i in 0..len(self.tree.files) {
             if self.tree.files[i].path == file {
@@ -4921,6 +4974,14 @@ impl Sema {
         self.notes[base].checked = true;
         mut given: Vec[int] = Vec.new();
         given.push(if origin == VEC_ORIGIN { self.add_expr(ast.Expr.Ref(changes, base), self.tree.expr_at[base]) } else { base });
+        if called == "sum" && len(args) == 0 {
+            // the zero to start from
+            zero = self.made_number(if type.is_float(self.elem(t)) { "0.0" } else { "0" }, line, column);
+            if type.is_float(self.elem(t)) {
+                self.tree.toks[self.tree.expr_at[zero]].kind = token.Kind.Float;
+            }
+            given.push(zero);
+        }
         for a in args {
             given.push(a);
         }
@@ -4955,7 +5016,11 @@ impl Sema {
         }
         is_static = type_symbol >= 0 && self.symbols[type_symbol].is_type;
 
-        if !is_static && !self.check_expr(scope, base, type.UNKNOWN) {
+        mut hint = type.UNKNOWN;
+        if !is_static && self.is_one_of(name, "unwrap unwrap_or expect") {
+            hint = self.inner_hint(scope, base, expected);
+        }
+        if !is_static && !self.check_expr(scope, base, hint) {
             return FAIL;
         }
         if !is_static && self.is_word(name, "clone") && len(self.call_args(call)) == 0 && self.check_clone(call, base) {
@@ -5700,6 +5765,12 @@ impl Sema {
 
         for i in 0..len(args) {
             pattern = self.list(self.tree.funcs[f].params + 2 * i + 1);
+            if self.is_str_pattern(pattern) {
+                if !self.check_text(scope, args[i], type.STR) {
+                    return false;
+                }
+                continue;
+            }
             hint = self.pattern_hint(origin, pattern, params, count, &found);
             if hint == FAIL || !self.check_expr(scope, args[i], hint) ||
                !self.unify(pattern, self.ty(args[i]), params, count, &mut found, args[i]) {
@@ -5726,6 +5797,13 @@ impl Sema {
                 self.notes[args[i]].to_slice = true;
                 continue;
             }
+            // a String is lent to a str like in any other call
+            if self.is_str_pattern(self.list(self.tree.funcs[f].params + 2 * i + 1)) {
+                if !self.lend(scope, args[i], self.tree.funcs[self.func_of(self.symbols[sym].decl)].params + 2 * i) {
+                    return false;
+                }
+                continue;
+            }
             if !self.expect_checked(scope, args[i], want) {
                 return false;
             }
@@ -5738,6 +5816,13 @@ impl Sema {
         self.notes[e].ty = self.symbols[sym].return_type;
         self.calls(self.symbols[sym].decl, e);
         return true;
+    }
+
+    func is_str_pattern(&self, pattern: int) -> bool {
+        match self.tree.types[pattern] {
+            ast.Type.Name(module, name) => { return self.tree.toks[name].kind == token.Kind.TypeStr; }
+            _ => { return false; }
+        }
     }
 
     // f(a, b, c) for f(x: int, rest: ...int) becomes f(a, [b, c]) once, the array goes in as a slice
@@ -5990,6 +6075,10 @@ impl Sema {
             }
         }
 
+        if callee_name >= 0 && len(args) == 2 && self.is_word(callee_name, "parse_int") {
+            self.tree.exprs[callee] = ast.Expr.Ident(self.add_tok(token.Kind.Identifier, "parse_int.base", self.tok_line(callee_name),
+                                                                  self.tok_column(callee_name)));
+        }
         mut sym = -1;
         if callee_name >= 0 {
             sym = self.lookup_ident(scope, callee);
@@ -7243,6 +7332,9 @@ impl Sema {
                 return true;
             }
             ast.Expr.Array(start, count) => {
+                if self.kind(expected) == type.Kind.Vec {
+                    return self.check_vec_literal(scope, e, expected);
+                }
                 mut items: Vec[int] = Vec.new();
                 for i in 0..count {
                     items.push(self.list(start + i));
@@ -7250,6 +7342,9 @@ impl Sema {
                 return self.check_array(scope, e, &items, -1, expected);
             }
             ast.Expr.Repeat(value, count) => {
+                if self.kind(expected) == type.Kind.Vec {
+                    return self.check_vec_literal(scope, e, expected);
+                }
                 mut items: Vec[int] = Vec.new();
                 items.push(value);
                 return self.check_array(scope, e, &items, count, expected);
@@ -7726,9 +7821,16 @@ impl Sema {
                 return self.stmt_returns(s);
             }
             _ => {
-                return self.is_builtin_panic(e);
+                return self.is_builtin_panic(e) || self.is_exit(e);
             }
         }
+    }
+
+    // os.exit(code)
+    func is_exit(&self, e: int) -> bool {
+        decl = self.notes[e].target;
+        return decl >= 0 && self.stmt_module[decl] >= 0 && self.tree.files[self.stmt_module[decl]].path == "std/os.nili" &&
+               self.is_word(self.tree.funcs[self.func_of(decl)].name, "exit");
     }
 
     func is_builtin_panic(&self, e: int) -> bool {
@@ -7823,7 +7925,10 @@ impl Sema {
                 }
                 return true;
             }
-            // shortcut: a loop never counts as returning, even `while true`
+            // nothing gets past a while true that no break leaves
+            ast.Stmt.While(cond, body) => {
+                return self.is_true(cond) && !self.left_loops.contains(s);
+            }
             _ => {
                 return false;
             }
@@ -8299,7 +8404,7 @@ impl Sema {
                 return self.fail_tok(name, String.from("missing return in func value"));
             }
             self.fail_tok(name, f1("missing return in function '", self.text(name), "'"));
-            return self.help(String.from("every path has to end in a return, a loop never counts as one"));
+            return self.help(String.from("every path has to end in a return, a panic or a `while true` without a break"));
         }
         return ok;
     }
@@ -8414,7 +8519,7 @@ impl Sema {
         if !forever {
             self.add_moves(&mut after);
         }
-        self.loops.push(Loop { label: self.label_of(loop), start: start, after: after });
+        self.loops.push(Loop { stmt: loop, label: self.label_of(loop), start: start, after: after });
         self.loop_depth += 1;
         self.repeats += 1;
         ok = self.check_stmt(scope, body, current) && self.check_next_round(body, len(self.loops) - 1);
@@ -8443,6 +8548,7 @@ impl Sema {
 
     // what is moved at a break is still moved after the loop
     func note_break(mut self, n: int) {
+        self.left_loops.insert(self.loops[n].stmt, true);
         for i in 0..len(self.loops[n].after.syms) {
             id = self.loops[n].after.syms[i];
             if self.symbols[id].moved {
@@ -10846,6 +10952,7 @@ impl Sema {
         mut c_text: Vec[int] = Vec.new();
         c_text.push(self.types.ptr(type.U8));
         self.add_builtin("parse_int", false, &text, parsed_int);
+        self.add_builtin("parse_int.base", false, &Vec.from([type.STR, type.INT]), parsed_int);
         self.add_builtin("parse_float", false, &text, parsed_float);
         self.add_builtin("read_line", false, &none, line);
         self.add_builtin("read_file", false, &text, contents);
@@ -10968,6 +11075,7 @@ impl Sema {
             names.push(self.text(name));
         }
         self.types.set_variants(t, names, sizes, types);
+        self.types.infos[self.at(t)].home = self.stmt_module[s];
 
         // numbers like c: one not written is one more than the one before, the first is 0
         mut numbered = false;

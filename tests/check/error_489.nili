@@ -1,0 +1,1 @@
+func f(x: int) -> int { a: while true { while x > 0 { break a; } } }
