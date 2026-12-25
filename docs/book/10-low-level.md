@@ -137,6 +137,29 @@ func main() {
 This prints `42 7`, on x86_64 only, like the example before it. `extern mut` with a value goes the other way. It puts a global under its own C name, for a boot loader or C code
 that reads and writes it, and the optimizer never assumes it still holds what it was given.
 
+## Text without a heap
+
+A `str` is an address and a length, and what it shows can't be changed. Text you build yourself goes into an array of
+bytes, and `str_from` looks at those bytes as a `str` without copying them:
+
+```nili
+mut line: [u8; 32] = "tick 0";
+
+func main() {
+    line[5] = 55;
+    ikwid {
+        print(str_from(ptr_to(line[0]), 6));
+    }
+}
+```
+
+```output
+tick 7
+```
+
+It needs no `malloc`, so it works in a kernel from the first instruction. Nili can't check that the bytes are UTF-8 or
+that they stay there, so that is up to you.
+
 ## A kernel
 
 `--freestanding` builds an object with no C library under it, for a kernel or firmware to link:
