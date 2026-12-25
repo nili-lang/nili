@@ -4,10 +4,6 @@
 // sorts in place so that less(a, b) holds for every item before another. stable, equal items keep their order.
 // merge sort, n log n compares, with one extra Vec of positions
 pub func sort_by[T](v: &mut Vec[T], less: &func(&T, &T) -> bool) {
-    n = len(v);
-    if n < 2 {
-        return;
-    }
     // items that own nothing are copied around directly, the rest only ever swap places
     if !owns_memory(T) {
         sort_copies(v, less);
@@ -15,39 +11,16 @@ pub func sort_by[T](v: &mut Vec[T], less: &func(&T, &T) -> bool) {
     }
     // sort positions first, the items only move once at the end
     mut order: Vec[int] = Vec.new();
-    mut spare: Vec[int] = Vec.new();
-    for i in 0..n {
+    for i in 0..len(v) {
         order.push(i);
-        spare.push(0);
     }
-    mut width = 1;
-    while width < n {
-        mut lo = 0;
-        while lo < n {
-            mid = min(lo + width, n);
-            hi = min(lo + 2 * width, n);
-            mut a = lo;
-            mut b = mid;
-            mut k = lo;
-            while k < hi {
-                if a < mid && (b >= hi || !less(&v[order[b]], &v[order[a]])) {
-                    spare[k] = order[a];
-                    a += 1;
-                } else {
-                    spare[k] = order[b];
-                    b += 1;
-                }
-                k += 1;
-            }
-            lo = hi;
-        }
-        for i in 0..n {
-            order[i] = spare[i];
-        }
-        width *= 2;
-    }
-    // follow each cycle of the permutation, swapping items into place
-    for i in 0..n {
+    sort_copies(&mut order, func(a: &int, b: &int) -> bool { return less(&v[*a], &v[*b]); });
+    put_in_order(v, &mut order);
+}
+
+// v[order[i]] goes to i
+func put_in_order[T](v: &mut Vec[T], order: &mut Vec[int]) {
+    for i in 0..len(v) {
         mut at = i;
         while order[at] != i {
             next = order[at];
@@ -59,10 +32,66 @@ pub func sort_by[T](v: &mut Vec[T], less: &func(&T, &T) -> bool) {
     }
 }
 
+// the first 16 bytes of a text as two numbers that order like the text does. size is its length, 17 for anything longer
+// than 16, and at is where it is
+struct Head { first: u64, second: u64, size: i32, at: i32 }
+
+// up to eight bytes from start on, the first one highest and zeros for what isn't there
+ikwid func eight(text: *u8, start: int, count: int) -> u64 {
+    mut out: u64 = 0;
+    for k in start..start + 8 {
+        out = out << 8;
+        if k < count {
+            out = out | u64(text.offset(k).read());
+        }
+    }
+    return out;
+}
+
+ikwid func head_first(a: &Head, b: &Head, texts: &Vec[String]) -> bool {
+    if a.first != b.first {
+        return a.first < b.first;
+    }
+    if a.second != b.second {
+        return a.second < b.second;
+    }
+    // with the same 16 bytes a short one is the start of the other
+    if a.size <= 16 || b.size <= 16 {
+        return a.size < b.size;
+    }
+    return texts[int(a.at)] < texts[int(b.at)];
+}
+
+// v.sort() for texts. most compares end at the heads, which lie next to each other in memory
+pub func sort_texts(v: &mut Vec[String]) {
+    // shortcut: positions are 32 bits here, longer lists go the slower way
+    if len(v) > 2147483647 {
+        sort(v);
+        return;
+    }
+    mut order: Vec[int] = Vec.new();
+    ikwid {
+        mut heads: Vec[Head] = Vec.new();
+        for i in 0..len(v) {
+            text = v[i].as_ptr();
+            n = len(v[i]);
+            heads.push(Head { first: eight(text, 0, n), second: eight(text, 8, n), size: i32(min(n, 17)), at: i32(i) });
+        }
+        sort_copies(&mut heads, func(a: &Head, b: &Head) -> bool { return head_first(a, b, &*v); });
+        for h in heads {
+            order.push(int(h.at));
+        }
+    }
+    put_in_order(v, &mut order);
+}
+
 // parts of v that are in order already are kept, the rest is put in order 64 items at a time. then neighbours are
 // merged, back and forth between v and a copy of it
 ikwid func sort_copies[T](v: &mut Vec[T], less: &func(&T, &T) -> bool) {
     n = len(v);
+    if n < 2 {
+        return;
+    }
     here = v.as_ptr();
     mut spare: Vec[T] = Vec.new();
     mut there = here;
