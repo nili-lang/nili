@@ -3864,7 +3864,110 @@ impl Lowerer {
         self.emit(i);
     }
 
+    // { for.items = text.for.words(); for for.index in 0..len(for.items) { word = &for.items[for.index]; body } } without
+    // the list. nothing changes text in the body, so each word is looked for when its round starts. the same for
+    // for.split when what it splits by is written right there. false when the block is something else
+    func lower_pieces(mut self, start: int, count: int) -> bool {
+        if count != 2 {
+            return false;
+        }
+        mut call = -1;
+        match self.s.tree.stmts[self.list(start)] {
+            ast.Stmt.Var(_, _, name, _, value, _) => {
+                if self.named(name, "for.items") {
+                    call = value;
+                }
+            }
+            _ => {}
+        }
+        if call < 0 {
+            return false;
+        }
+        mut callee = -1;
+        mut sep = -1;
+        match self.s.tree.exprs[call] {
+            ast.Expr.Call(c, args, n) => {
+                callee = c;
+                if n == 1 {
+                    sep = self.list(args);
+                }
+            }
+            _ => {}
+        }
+        if callee < 0 || !self.is_field(callee) {
+            return false;
+        }
+        splits = self.named(self.field_name(callee), "for.split");
+        if !splits && !self.named(self.field_name(callee), "for.words") {
+            return false;
+        }
+        if splits {
+            match self.s.tree.exprs[sep] {
+                ast.Expr.Literal(_) => {}
+                _ => { return false; }
+            }
+        }
+        loop = self.list(start + 1);
+        mut wrap = -1;
+        match self.s.tree.stmts[loop] {
+            ast.Stmt.For(_, _, _, _, _, _, _, inner) => { wrap = inner; }
+            _ => { return false; }
+        }
+        mut parts = -1;
+        match self.s.tree.stmts[wrap] {
+            ast.Stmt.Block(first, _) => { parts = first; }
+            _ => { return false; }
+        }
+        decl = self.list(parts);
+        mut word = -1;
+        match self.s.tree.stmts[decl] {
+            ast.Stmt.Var(_, _, name, _, _, _) => { word = name; }
+            _ => { return false; }
+        }
+
+        base = self.field_base(callee);
+        text = self.hidden_slot(self.ty(base));
+        self.store(text, self.lower_expr(base));
+        at = self.hidden_slot(type.INT);
+        self.store(at, ir.int_operand(type.INT, 0));
+        piece = self.hidden_slot(type.STRING);
+        cond_block = self.new_block();
+        body_block = self.new_block();
+        exit_block = self.new_block();
+        self.jmp(cond_block);
+
+        self.block = cond_block;
+        mut args: Vec[ir.Operand] = Vec.new();
+        args.push(self.load(text, self.ty(base)));
+        if splits {
+            args.push(self.lower_expr(sep));
+        }
+        args.push(self.emit_addr(at, type.INT));
+        args.push(self.emit_addr(piece, type.STRING));
+        more = self.runtime(callee, if splits { "nili_string_next_piece" } else { "nili_string_next_word" }, &args, type.BOOL);
+        self.br(more, body_block, exit_block);
+
+        self.block = body_block;
+        mark = len(self.bindings);
+        self.scope_depth += 1;
+        self.loops.push(Loop { label: self.s.label_of(loop), continue_block: cond_block, break_block: exit_block, mark: mark });
+        slot = self.declare_slot(word, self.s.stmt_ty[decl]);
+        self.store(slot, self.emit_addr(piece, type.STRING));
+        self.lower_stmt(self.list(parts + 1));
+        self.loops.pop();
+        self.scope_depth -= 1;
+        self.truncate(mark);
+        if !self.terminated() {
+            self.jmp(cond_block);
+        }
+        self.block = exit_block;
+        return true;
+    }
+
     func lower_block(mut self, start: int, count: int) {
+        if self.lower_pieces(start, count) {
+            return;
+        }
         mark = len(self.bindings);
         self.scope_depth += 1;
         for i in 0..count {

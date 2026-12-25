@@ -105,7 +105,52 @@ func undone() -> String {
     return f"{len(parts)} {parts[1]}";
 }
 
+// a loop makes each piece when its round starts
+func rounds() {
+    text = String.from(",a,,bc,");
+    outer: for part in text.split(",") {
+        for other in text.split(",") {
+            if part == "" {
+                continue outer;
+            }
+            if other == "bc" {
+                print(part, other);
+                break;
+            }
+        }
+    }
+    mut n = 0;
+    for word in String.from("  ").words() {
+        n += len(word) + 1;
+    }
+    for part in String.new().split("::") {
+        n += len(part) + 10;
+    }
+    line = String.from("a::b:::c::");
+    for part in line.split("::") {
+        copy = part.clone();
+        defer print(f"<{copy}>");
+        n += 100;
+    }
+    by = String.from(":");
+    for part in line.split(by) {
+        n += 1000;
+    }
+    print(n);
+}
+
+func empty_sep() {
+    text = String.from("a");
+    mut shown = 0;
+    for part in text.split("a") {
+        shown += 1;
+    }
+    print(shown);
+}
+
 func main() {
+    rounds();
+    empty_sep();
     print(sum("a=1;bb=20;c;d=300"), gives("p q"), outlives(), changes(), moves());
     print(packs(String.from("m n o")).all, undone());
     mut text = String.from("one two  three");
