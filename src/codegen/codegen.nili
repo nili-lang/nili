@@ -1629,6 +1629,74 @@ impl Codegen {
         }
     }
 
+    // count items from one place to another, which may overlap
+    func move_items(mut self, elem: int, to: *u8, from: *u8, count: *u8) {
+        ikwid {
+            ty = self.llvm_type(elem);
+            size = llvm.LLVMBuildMul(self.builder, count, llvm.LLVMSizeOf(ty), "");
+            llvm.LLVMBuildMemMove(self.builder, to, 1, from, 1, size);
+        }
+    }
+
+    // shortcut: always in one order for all cores, a weaker one would need a name for it in the language
+    func emit_atomic(mut self, at: ir.Instr, p: *u8, value: *u8) -> *u8 {
+        ikwid {
+            bu = self.builder;
+            op = at.op;
+            if op == ir.Op.AtomicLoad {
+                load = llvm.LLVMBuildLoad2(bu, self.llvm_type(at.dst.ty), p, "");
+                llvm.LLVMSetOrdering(load, llvm.IN_ORDER);
+                return load;
+            }
+            if op == ir.Op.AtomicStore {
+                store = llvm.LLVMBuildStore(bu, value, p);
+                llvm.LLVMSetOrdering(store, llvm.IN_ORDER);
+                return store;
+            }
+            if op == ir.Op.AtomicCas {
+                pair = llvm.LLVMBuildAtomicCmpXchg(bu, p, value, self.operand(at.c), llvm.IN_ORDER, llvm.IN_ORDER, 0);
+                return llvm.LLVMBuildExtractValue(bu, pair, 1, "");
+            }
+            mut which = llvm.RMW_SWAP;
+            if op == ir.Op.AtomicAdd { which = llvm.RMW_ADD; }
+            if op == ir.Op.AtomicSub { which = llvm.RMW_SUB; }
+            if op == ir.Op.AtomicAnd { which = llvm.RMW_AND; }
+            if op == ir.Op.AtomicOr { which = llvm.RMW_OR; }
+            if op == ir.Op.AtomicXor { which = llvm.RMW_XOR; }
+            return llvm.LLVMBuildAtomicRMW(bu, which, p, value, llvm.IN_ORDER, 0);
+        }
+    }
+
+    func emit_bits(mut self, op: ir.Op, t: int, a: *u8, by: *u8) -> *u8 {
+        ikwid {
+            bu = self.builder;
+            ty = self.llvm_type(t);
+            types = one(ty);
+            if op == ir.Op.SwapBytes {
+                args = one(a);
+                return if type.bits(t) == 8 { a } else { self.call_intrinsic("llvm.bswap", &types, &args) };
+            }
+            if op == ir.Op.RotateLeft || op == ir.Op.RotateRight {
+                // both shifts stay under the width whatever the count is, and llvm makes one rotate of it
+                mask = llvm.LLVMConstInt(ty, u64(type.bits(t) - 1), 0);
+                n = llvm.LLVMBuildIntCast2(bu, by, ty, 0, "");
+                back = llvm.LLVMBuildAnd(bu, llvm.LLVMBuildSub(bu, llvm.LLVMConstInt(ty, 0, 0), n, ""), mask, "");
+                there = llvm.LLVMBuildAnd(bu, n, mask, "");
+                left = if op == ir.Op.RotateLeft { there } else { back };
+                right = if op == ir.Op.RotateLeft { back } else { there };
+                return llvm.LLVMBuildOr(bu, llvm.LLVMBuildShl(bu, a, left, ""), llvm.LLVMBuildLShr(bu, a, right, ""), "");
+            }
+            mut args = one(a);
+            mut name = "llvm.ctpop";
+            if op != ir.Op.CountOnes {
+                name = if op == ir.Op.LeadingZeros { "llvm.ctlz" } else { "llvm.cttz" };
+                // a zero is all zeros, not poison
+                args.push(llvm.LLVMConstInt(llvm.LLVMInt1TypeInContext(self.context), 0, 0));
+            }
+            return llvm.LLVMBuildIntCast2(bu, self.call_intrinsic(name, &types, &args), self.i64_type(), 0, "");
+        }
+    }
+
     func copy_value(mut self, t: int, to: *u8, from: *u8) {
         ikwid {
             self.copy_bytes(to, from, llvm.LLVMSizeOf(self.llvm_type(t)));
@@ -3584,6 +3652,24 @@ impl Codegen {
                 llvm.LLVMSetVolatile(result, 1);
             } else if op == ir.Op.PtrWrite {
                 llvm.LLVMSetVolatile(llvm.LLVMBuildStore(bu, b, a), 1);
+            } else if op == ir.Op.PtrCopy {
+                self.move_items(self.elem(at.a.ty), a, b, self.operand(at.c));
+            } else if op == ir.Op.CopyItems {
+                to = self.sequence(at.a.ty, a);
+                from = self.sequence(at.b.ty, b);
+                self.emit_check(at, llvm.LLVMBuildICmp(bu, i32(llvm.INT_NE), to.length, from.length, ""),
+                                "the two sides have different lengths");
+                self.move_items(to.elem, to.ptr, from.ptr, to.length);
+            } else if op == ir.Op.SliceFrom {
+                result = llvm.LLVMBuildInsertValue(bu, llvm.LLVMGetPoison(self.slice_type), a, 0, "");
+                result = llvm.LLVMBuildInsertValue(bu, result, b, 1, "");
+            } else if op == ir.Op.AtomicLoad || op == ir.Op.AtomicStore || op == ir.Op.AtomicSwap || op == ir.Op.AtomicAdd ||
+                      op == ir.Op.AtomicSub || op == ir.Op.AtomicAnd || op == ir.Op.AtomicOr || op == ir.Op.AtomicXor ||
+                      op == ir.Op.AtomicCas {
+                result = self.emit_atomic(at, a, b);
+            } else if op == ir.Op.CountOnes || op == ir.Op.LeadingZeros || op == ir.Op.TrailingZeros ||
+                      op == ir.Op.RotateLeft || op == ir.Op.RotateRight || op == ir.Op.SwapBytes {
+                result = self.emit_bits(op, at.a.ty, a, b);
             } else if op == ir.Op.PtrOffset {
                 // no inbounds, a raw address may point anywhere
                 elem = self.llvm_type(self.elem(at.a.ty));

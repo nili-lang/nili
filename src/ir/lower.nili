@@ -1416,13 +1416,44 @@ impl Lowerer {
         } else if self.named(name, "write") {
             i.op = ir.Op.PtrWrite;
         }
+        if self.named(name, "copy_from") { i.op = ir.Op.PtrCopy; }
+        if self.named(name, "atomic_load") { i.op = ir.Op.AtomicLoad; }
+        if self.named(name, "atomic_store") { i.op = ir.Op.AtomicStore; }
+        if self.named(name, "atomic_swap") { i.op = ir.Op.AtomicSwap; }
+        if self.named(name, "atomic_add") { i.op = ir.Op.AtomicAdd; }
+        if self.named(name, "atomic_sub") { i.op = ir.Op.AtomicSub; }
+        if self.named(name, "atomic_and") { i.op = ir.Op.AtomicAnd; }
+        if self.named(name, "atomic_or") { i.op = ir.Op.AtomicOr; }
+        if self.named(name, "atomic_xor") { i.op = ir.Op.AtomicXor; }
+        if self.named(name, "atomic_cas") { i.op = ir.Op.AtomicCas; }
         i.a = self.lower_expr(self.field_base(callee));
         if self.call_count(e) > 0 {
             i.b = self.lower_expr(self.call_arg(e, 0));
         }
+        if self.call_count(e) > 1 {
+            i.c = self.lower_expr(self.call_arg(e, 1));
+        }
         if self.ty(e) != type.VOID {
             i.dst = self.temp(self.ty(e));
         }
+        self.emit(i);
+        return i.dst;
+    }
+
+    func lower_bits(mut self, e: int) -> ir.Operand {
+        callee = self.call_callee(e);
+        name = self.field_name(callee);
+        mut i = ir.instr(ir.Op.CountOnes);
+        if self.named(name, "leading_zeros") { i.op = ir.Op.LeadingZeros; }
+        if self.named(name, "trailing_zeros") { i.op = ir.Op.TrailingZeros; }
+        if self.named(name, "rotate_left") { i.op = ir.Op.RotateLeft; }
+        if self.named(name, "rotate_right") { i.op = ir.Op.RotateRight; }
+        if self.named(name, "swap_bytes") { i.op = ir.Op.SwapBytes; }
+        i.a = self.lower_expr(self.field_base(callee));
+        if self.call_count(e) > 0 {
+            i.b = self.lower_expr(self.call_arg(e, 0));
+        }
+        i.dst = self.temp(self.ty(e));
         self.emit(i);
         return i.dst;
     }
@@ -1478,6 +1509,9 @@ impl Lowerer {
         }
         if helper == sema.Helper.Ptr {
             return self.lower_ptr(e);
+        }
+        if helper == sema.Helper.Bits {
+            return self.lower_bits(e);
         }
         if helper == sema.Helper.Clone {
             return self.lower_clone(e);
@@ -1571,11 +1605,11 @@ impl Lowerer {
                 self.emit(convert);
                 return convert.dst;
             }
-            if self.named(name, "str_from") {
-                mut text = ir.instr(ir.Op.StrFrom);
+            if self.named(name, "str_from") || self.named(name, "slice_from") {
+                mut text = ir.instr(if self.ty(e) == type.STR { ir.Op.StrFrom } else { ir.Op.SliceFrom });
                 text.a = self.lower_expr(self.call_arg(e, 0));
                 text.b = self.lower_expr(self.call_arg(e, 1));
-                text.dst = self.temp(type.STR);
+                text.dst = self.temp(self.ty(e));
                 self.emit(text);
                 return text.dst;
             }
@@ -3860,6 +3894,13 @@ impl Lowerer {
         is_var = self.is_ident(target) && !self.is_ref(target);
         t = self.ty(target);
         v = self.lower_expr(value);
+        if let ast.Expr.Slice(base, start, end) = self.s.tree.exprs[target] {
+            mut copy = self.at_expr(ir.Op.CopyItems, target);
+            copy.a = self.lower_slice(target, base, start, end);
+            copy.b = v;
+            self.emit(copy);
+            return;
+        }
         mut ptr = ir.none();
         if !is_var {
             ptr = self.lower_place(target);

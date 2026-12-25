@@ -38,6 +38,15 @@ pub CODE_MODEL_DEFAULT = 0;
 pub OBJECT_FILE = 1;
 pub DS_ERROR = 0;
 
+// how LLVMBuildAtomicRMW changes the value, and the one order everything atomic is in
+pub RMW_SWAP: i32 = 0;
+pub RMW_ADD: i32 = 1;
+pub RMW_SUB: i32 = 2;
+pub RMW_AND: i32 = 3;
+pub RMW_OR: i32 = 5;
+pub RMW_XOR: i32 = 6;
+pub IN_ORDER: i32 = 7;
+
 pub extern func LLVMContextCreate() -> *u8;
 pub extern func LLVMContextDispose(context: *u8);
 pub extern func LLVMModuleCreateWithNameInContext(name: str, context: *u8) -> *u8;
@@ -156,6 +165,10 @@ pub extern func LLVMBuildSelect(builder: *u8, cond: *u8, a: *u8, b: *u8, name: s
 pub extern func LLVMBuildCall2(builder: *u8, ty: *u8, function: *u8, args: **u8, count: u32, name: str) -> *u8;
 pub extern func LLVMBuildPhi(builder: *u8, ty: *u8, name: str) -> *u8;
 pub extern func LLVMBuildMemCpy(builder: *u8, to: *u8, to_align: u32, bytes: *u8, align: u32, size: *u8) -> *u8;
+pub extern func LLVMBuildMemMove(builder: *u8, to: *u8, to_align: u32, bytes: *u8, align: u32, size: *u8) -> *u8;
+pub extern func LLVMSetOrdering(access: *u8, ordering: i32);
+pub extern func LLVMBuildAtomicRMW(builder: *u8, op: i32, ptr: *u8, value: *u8, ordering: i32, one_thread: i32) -> *u8;
+pub extern func LLVMBuildAtomicCmpXchg(builder: *u8, ptr: *u8, old: *u8, new: *u8, ordering: i32, failed_ordering: i32, one_thread: i32) -> *u8;
 pub extern func LLVMBuildAdd(builder: *u8, a: *u8, b: *u8, name: str) -> *u8;
 pub extern func LLVMBuildSub(builder: *u8, a: *u8, b: *u8, name: str) -> *u8;
 pub extern func LLVMBuildMul(builder: *u8, a: *u8, b: *u8, name: str) -> *u8;

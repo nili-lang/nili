@@ -37,6 +37,15 @@ pub CODE_MODEL_DEFAULT = 0;
 pub OBJECT_FILE = 1;
 pub DS_ERROR = 0;
 
+// how LLVMBuildAtomicRMW changes the value, and the one order everything atomic is in
+pub RMW_SWAP: i32 = 0;
+pub RMW_ADD: i32 = 1;
+pub RMW_SUB: i32 = 2;
+pub RMW_AND: i32 = 3;
+pub RMW_OR: i32 = 5;
+pub RMW_XOR: i32 = 6;
+pub IN_ORDER: i32 = 7;
+
 VOID = 0;
 FLOAT = 2;
 DOUBLE = 3;
@@ -289,6 +298,13 @@ pub func LLVMIntrinsicGetType(context: *u8, which: u32, tys: **u8, count: u64) -
             fields = Vec.from([give(given[0]), LLVMInt1TypeInContext(context)]);
             params = Vec.from([give(given[0]), give(given[0])]);
             return LLVMFunctionType(LLVMStructTypeInContext(context, fields.as_ptr(), 2, 0), params.as_ptr(), 2, 0);
+        }
+        if name == "llvm.ctpop" || name == "llvm.bswap" {
+            return LLVMFunctionType(give(given[0]), tys, 1, 0);
+        }
+        if name == "llvm.ctlz" || name == "llvm.cttz" {
+            params = Vec.from([give(given[0]), LLVMInt1TypeInContext(context)]);
+            return LLVMFunctionType(give(given[0]), params.as_ptr(), 2, 0);
         }
         params: Vec[*u8] = if name == "llvm.stacksave" { Vec.new() } else { Vec.from([give(given[1])]) };
         return LLVMFunctionType(give(given[0]), params.as_ptr(), u32(len(params)), 0);
@@ -691,6 +707,35 @@ pub func LLVMBuildMemCpy(builder: *u8, to: *u8, to_align: u32, bytes: *u8, align
     v.c = id(size);
     return put(builder, v);
 }
+pub func LLVMBuildMemMove(builder: *u8, to: *u8, to_align: u32, bytes: *u8, align: u32, size: *u8) -> *u8 {
+    // memory.copy looks after an overlap on its own
+    return LLVMBuildMemCpy(builder, to, to_align, bytes, align, size);
+}
+
+// a page runs one thread, so nothing can get in between
+pub func LLVMSetOrdering(access: *u8, ordering: i32) {}
+pub func LLVMBuildAtomicRMW(builder: *u8, op: i32, ptr: *u8, value: *u8, ordering: i32, one_thread: i32) -> *u8 {
+    old = LLVMBuildLoad2(builder, LLVMTypeOf(value), ptr, "");
+    mut new = value;
+    if op == RMW_ADD { new = LLVMBuildAdd(builder, old, value, ""); }
+    if op == RMW_SUB { new = LLVMBuildSub(builder, old, value, ""); }
+    if op == RMW_AND { new = LLVMBuildAnd(builder, old, value, ""); }
+    if op == RMW_OR { new = LLVMBuildOr(builder, old, value, ""); }
+    if op == RMW_XOR { new = LLVMBuildXor(builder, old, value, ""); }
+    LLVMBuildStore(builder, new, ptr);
+    return old;
+}
+pub func LLVMBuildAtomicCmpXchg(builder: *u8, ptr: *u8, old: *u8, new: *u8, ordering: i32, failed_ordering: i32, one_thread: i32) -> *u8 {
+    ikwid {
+        ty = LLVMTypeOf(old);
+        there = LLVMBuildLoad2(builder, ty, ptr, "");
+        same = LLVMBuildICmp(builder, i32(INT_EQ), there, old, "");
+        LLVMBuildStore(builder, LLVMBuildSelect(builder, same, new, there, ""), ptr);
+        fields = Vec.from([ty, give(bool_type())]);
+        pair = LLVMGetPoison(LLVMStructTypeInContext(ptr_from(0), fields.as_ptr(), 2, 0));
+        return LLVMBuildInsertValue(builder, LLVMBuildInsertValue(builder, pair, there, 0, ""), same, 1, "");
+    }
+}
 pub func LLVMBuildAdd(builder: *u8, a: *u8, b: *u8, name: str) -> *u8 { return two(builder, Op.Add, a, b); }
 pub func LLVMBuildSub(builder: *u8, a: *u8, b: *u8, name: str) -> *u8 { return two(builder, Op.Sub, a, b); }
 pub func LLVMBuildMul(builder: *u8, a: *u8, b: *u8, name: str) -> *u8 { return two(builder, Op.Mul, a, b); }
@@ -953,6 +998,14 @@ impl Writer {
     func i64_const(mut self, value: int) {
         self.byte(0x42);
         sleb(&mut self.code, value);
+    }
+
+    func number(mut self, wide: bool, value: int) {
+        if wide {
+            self.i64_const(value);
+        } else {
+            self.i32_const(value);
+        }
     }
 
     func memory(mut self, op: int, off: int) {
@@ -1820,6 +1873,53 @@ impl Writer {
                 self.mask(bits);
                 self.free[I32 - F64].push(at);
             }
+            self.keep(value, next);
+            return;
+        }
+        if name.starts_with("llvm.ct") {
+            // ctpop, ctlz and cttz, a value of less than 32 bits has zeros above it
+            bits = types[v.ty].bits;
+            wide = bits == 64;
+            self.push(args[0]);
+            if name.starts_with("llvm.ctpop") {
+                self.byte(if wide { 0x7b } else { 0x69 });
+            } else if name.starts_with("llvm.ctlz") {
+                self.byte(if wide { 0x79 } else { 0x67 });
+                if bits < 32 {
+                    self.i32_const(32 - bits);
+                    self.byte(0x6b);
+                }
+            } else {
+                if bits < 32 {
+                    self.i32_const(1 << bits);
+                    self.byte(0x72);
+                }
+                self.byte(if wide { 0x7a } else { 0x68 });
+            }
+            self.keep(value, next);
+            return;
+        }
+        if name.starts_with("llvm.bswap") {
+            // each byte is shifted down, cut out and put in its new place
+            bits = types[v.ty].bits;
+            wide = bits == 64;
+            up = if wide { 18 } else { 0 };
+            at = self.take_local(if wide { I64 } else { I32 });
+            self.push(args[0]);
+            self.with(0x21, at);
+            for i in 0..bits / 8 {
+                self.with(0x20, at);
+                self.number(wide, 8 * i);
+                self.byte(0x76 + up);
+                self.number(wide, 255);
+                self.byte(0x71 + up);
+                self.number(wide, bits - 8 - 8 * i);
+                self.byte(0x74 + up);
+                if i > 0 {
+                    self.byte(0x72 + up);
+                }
+            }
+            self.free[if wide { I64 - F64 } else { I32 - F64 }].push(at);
             self.keep(value, next);
             return;
         }

@@ -1,0 +1,37 @@
+// counting, rotating and swapping bits, at every width
+trait Bits { func count_ones(&self) -> int; }
+
+// a method of the program goes before the one built in
+impl Bits for int { func count_ones(&self) -> int { return 99; } }
+
+func ones[T](x: T) -> int {
+    return x.count_ones();
+}
+
+func main() {
+    a: u8 = 0b10010110;
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros(), a.rotate_left(3), a.rotate_right(3), a.swap_bytes());
+    b: u16 = 0x1234;
+    print(b.count_ones(), b.leading_zeros(), b.trailing_zeros(), b.rotate_left(4), b.rotate_right(4), b.swap_bytes());
+    c: u32 = 0x12345678;
+    print(c.count_ones(), c.leading_zeros(), c.trailing_zeros(), c.rotate_left(8), c.rotate_right(8), c.swap_bytes());
+    d: uint = 0x0123456789abcdef;
+    print(d.count_ones(), d.leading_zeros(), d.trailing_zeros(), d.rotate_left(8), d.rotate_right(8), d.swap_bytes());
+
+    // signed ones keep their type
+    e: i8 = -2;
+    print(e.count_ones(), e.leading_zeros(), e.trailing_zeros(), e.rotate_left(1), e.rotate_right(1));
+    f: i16 = -256;
+    print(f.swap_bytes(), f.trailing_zeros());
+    g: i32 = 1;
+    print(g.rotate_right(1), g.swap_bytes());
+
+    // zero, and counts of the width, more and less than zero
+    zero: u8 = 0;
+    print(zero.leading_zeros(), zero.trailing_zeros(), zero.count_ones());
+    wide: u32 = 0;
+    print(wide.leading_zeros(), wide.trailing_zeros());
+    print(a.rotate_left(8), a.rotate_left(11), a.rotate_left(-3), c.rotate_left(32), d.rotate_right(-8));
+
+    print(ones(a), ones(5), (c & 0xff).count_ones());
+}

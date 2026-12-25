@@ -1,0 +1,4 @@
+func typo(x: u8) -> int { return x.count_one(); }
+func halves(x: float) -> int { return x.count_ones(); }
+func bare(x: int) -> int { return x.rotate_left(); }
+func many(x: int) -> int { return x.leading_zeros(1); }

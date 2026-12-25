@@ -71,6 +71,21 @@ done
 needs=$("$nm" -u "$tmp/sections.o" | awk '{print $2}' | tr '\n' ' ')
 [ "$needs" = "memcmp " ] || { echo "FAIL freestanding: sections.o needs $needs"; failed=1; }
 
+# atomics, bits and copies are instructions on every cpu, only a copy asks for memmove
+printf '%s\n' 'ikwid func panic(m: str) { }' 'SIZE = 8;' 'mut lines: [u16; SIZE * SIZE] = [0; SIZE * SIZE];' \
+    'extern func bits(x: u32, y: u64) -> int { return x.count_ones() + y.leading_zeros() + x.trailing_zeros(); }' \
+    'extern func turn(x: u64, n: int) -> u64 { return x.swap_bytes().rotate_left(n); }' \
+    'extern func take(lock: *u8) { ikwid { while !lock.atomic_cas(0, 1) {} } }' \
+    'extern func give(lock: *u8) { ikwid { lock.atomic_store(0); } }' \
+    'extern func count(p: *u64) -> u64 { ikwid { return p.atomic_add(1) + p.atomic_swap(2) + p.atomic_load(); } }' \
+    'extern func scroll(p: *u16) { lines[..SIZE] = lines[SIZE..2 * SIZE]; ikwid { p.copy_from(p.offset(80), 1920); } }' \
+    'extern func first(p: *u8, n: int) -> u8 { ikwid { return slice_from(p, n)[0]; } }' > "$tmp/low.nili"
+for arch in x86_64 aarch64 riscv64; do
+    "$nili" build "$tmp/low.nili" -o "$tmp/low.o" --freestanding --target $arch || exit 1
+    needs=$("$nm" -u "$tmp/low.o" | awk '{print $2}' | tr '\n' ' ')
+    [ "$needs" = "memmove " ] || { echo "FAIL freestanding: low.o for $arch needs $needs"; failed=1; }
+done
+
 # float text has to come out exactly like printf and strtod of the c library
 "$nili" build $dir/floats.nili -o "$tmp/floats.o" --freestanding || exit 1
 if [ -n "$runs" ]; then

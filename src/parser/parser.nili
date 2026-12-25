@@ -244,7 +244,7 @@ impl Parser {
             ast.Expr.SizeOf(t, ty) => { return 0; }
             ast.Expr.Unary(op, child) => { return self.child_depth(child); }
             ast.Expr.Cast(t, child) => { return self.child_depth(child); }
-            ast.Expr.Repeat(child, count) => { return self.child_depth(child); }
+            ast.Expr.Repeat(child, count) => { return max(self.child_depth(child), self.child_depth(count)); }
             ast.Expr.Field(child, t) | ast.Expr.Spec(child, t) => { return self.child_depth(child); }
             ast.Expr.Named(t, child) => { return self.child_depth(child); }
             ast.Expr.Deref(child) | ast.Expr.Show(child) => { return self.child_depth(child); }
@@ -368,7 +368,10 @@ impl Parser {
         // [elem; length]
         elem = self.parse_type()?;
         self.expect(token.Kind.Semicolon, "expected ';' after array element type")?;
-        length = self.expect(token.Kind.Integer, "expected array length")?;
+        if self.check(token.Kind.RightBracket) {
+            return Err(self.fail("expected array length"));
+        }
+        length = self.nested()?;
         self.expect(token.Kind.RightBracket, "expected ']' after array length")?;
         return Ok(self.add_type(ast.Type.Array(elem, length)));
     }
@@ -447,7 +450,10 @@ impl Parser {
         first = self.nested()?;
         // [value; count]
         if self.eat(token.Kind.Semicolon) {
-            count = self.expect(token.Kind.Integer, "expected repeat count")?;
+            if self.check(token.Kind.RightBracket) {
+                return Err(self.fail("expected repeat count"));
+            }
+            count = self.nested()?;
             self.expect(token.Kind.RightBracket, "expected ']' after repeat count")?;
             return self.add_expr(ast.Expr.Repeat(first, count), bracket);
         }

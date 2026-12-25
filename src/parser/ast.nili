@@ -15,7 +15,7 @@ pub enum Expr {
     Cast(int, int),
     // items start, count
     Array(int, int),
-    // value, count token
+    // value, count, which is worked out while compiling
     Repeat(int, int),
     Index(int, int),
     // base, start, end
@@ -355,6 +355,31 @@ impl Printer {
         self.out.push(t.toks[at].text);
     }
 
+    // the length of an array on one line
+    func length(mut self, t: &Tree, e: int) {
+        match t.exprs[e] {
+            Expr.Literal(at) | Expr.Ident(at) => { self.tok(t, at); }
+            Expr.Field(base, name) => {
+                self.length(t, base);
+                self.out.push(".");
+                self.tok(t, name);
+            }
+            Expr.Unary(op, operand) => {
+                self.out.push(f"({token.kind_name(op)} ");
+                self.length(t, operand);
+                self.out.push(")");
+            }
+            Expr.Binary(op, left, right) => {
+                self.out.push("(");
+                self.length(t, left);
+                self.out.push(f" {token.kind_name(op)} ");
+                self.length(t, right);
+                self.out.push(")");
+            }
+            _ => { self.out.push("..."); }
+        }
+    }
+
     func module(mut self, t: &Tree, module: int) {
         if module >= 0 {
             self.tok(t, module);
@@ -423,7 +448,7 @@ impl Printer {
                 self.out.push("[");
                 self.type_node(t, elem);
                 self.out.push("; ");
-                self.tok(t, length);
+                self.length(t, length);
                 self.out.push("]");
             }
             Type.Slice(elem) => {
@@ -543,7 +568,7 @@ impl Printer {
             }
             Expr.Repeat(value, count) => {
                 self.out.push("array repeat ");
-                self.tok(t, count);
+                self.length(t, count);
                 self.out.push("\n");
                 self.expr(t, value, depth + 1);
             }

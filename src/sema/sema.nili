@@ -153,6 +153,10 @@ pub struct Instance {
     module: int,
 }
 
+BIT_METHODS = "count_ones leading_zeros trailing_zeros rotate_left rotate_right swap_bytes";
+ATOMIC_METHODS = "atomic_load atomic_store atomic_swap atomic_add atomic_sub atomic_and atomic_or atomic_xor atomic_cas";
+// how deep an array length may go through other globals
+MAX_FIXED = 1000;
 VEC_METHODS = "push pop insert remove clear contains clone as_ptr swap reserve";
 MAP_METHODS = "insert get contains remove keys clear";
 // a name that is looked up in the module of module_index, whatever is imported
@@ -307,6 +311,8 @@ pub enum Helper {
     Vec,
     Map,
     Ptr,
+    // x.count_ones() and the like on an integer
+    Bits,
     // x.clone() of anything without a clone method of its own
     Clone,
     // a call through a value of a function type
@@ -532,6 +538,8 @@ pub struct Sema {
     traits_known: bool,
     // the traits used as a type: the trait's stmt and the symbol of that type
     trait_values: Map[int, int],
+    // the globals array lengths were taken from, by their value
+    fixed: Map[int, int],
     // one representative declaration per C linker name, preferring the definition when present
     extern_procs: Map[String, int],
     lends: Vec[Lend],
@@ -629,6 +637,7 @@ pub func new(tree: ast.Tree) -> Sema {
         late_keys: Vec.new(),
         traits_known: false,
         trait_values: Map.new(),
+        fixed: Map.new(),
         extern_procs: Map.new(),
         lends: Vec.new(),
         type_count: 0,
@@ -695,6 +704,28 @@ func digit_value(c: char) -> int {
 }
 
 // the value of an integer token, None when it does not fit in 64 bits
+func checked_add(a: int, b: int) -> Option[int] {
+    sum = wrapping_add(a, b);
+    return if (sum < a) == (b < 0) { Some(sum) } else { None };
+}
+
+func checked_sub(a: int, b: int) -> Option[int] {
+    left = wrapping_sub(a, b);
+    return if (left > a) == (b < 0) { Some(left) } else { None };
+}
+
+func checked_mul(a: int, b: int) -> Option[int] {
+    if a == 0 || b == 0 {
+        return Some(0);
+    }
+    product = wrapping_mul(a, b);
+    // the smallest int has no positive twin, so dividing it by -1 is left out
+    if a == -1 || b == -1 {
+        return checked_sub(0, if a == -1 { b } else { a });
+    }
+    return if product / b == a { Some(product) } else { None };
+}
+
 pub func int_value(text: str) -> Option[uint] {
     whole = String.from(text);
     cs = whole.chars();
@@ -1490,16 +1521,126 @@ impl Sema {
         return FAIL;
     }
 
-    func array_length(mut self, t: int) -> int {
-        match int_value(self.tree.toks[t].text) {
-            Some(v) => {
-                return int(v);
+    // the length of an array, a number that is known while compiling
+    func array_length(mut self, scope: int, e: int) -> int {
+        let Some(n) = self.fixed_value(scope, e, 0) else { return FAIL; };
+        if n < 0 {
+            self.fail_expr(e, String.from("array length out of range"));
+            return FAIL;
+        }
+        return n;
+    }
+
+    // what e is without running anything. types are read before the globals are checked, so it goes by how they are written
+    func fixed_value(mut self, scope: int, e: int, depth: int) -> Option[int] {
+        if depth > MAX_FIXED {
+            self.fail_expr(e, String.from("this array length depends on itself or on too many others"));
+            return None;
+        }
+        match self.tree.exprs[e] {
+            ast.Expr.Literal(tok) => {
+                if self.tree.toks[tok].kind == token.Kind.Integer {
+                    n = int_value(self.tree.toks[tok].text);
+                    if n.is_some() && n.unwrap() <= 9223372036854775807 {
+                        return Some(int(n.unwrap()));
+                    }
+                    self.fail_expr(e, String.from("array length out of range"));
+                    return None;
+                }
             }
-            None => {
-                self.fail_tok(t, String.from("array length out of range"));
-                return FAIL;
+            ast.Expr.Ident(name) => {
+                sym = self.lookup(scope, name);
+                if sym < 0 || self.symbols[sym].is_global {
+                    return self.fixed_global(self.module, name, name, depth);
+                }
+            }
+            ast.Expr.Field(base, name) => {
+                if self.is_ident(base) && self.find_import(self.ident_tok(base)) >= 0 {
+                    return self.fixed_global(self.find_import(self.ident_tok(base)), name, self.ident_tok(base), depth);
+                }
+            }
+            ast.Expr.Unary(op, operand) => {
+                if op == token.Kind.Minus {
+                    n = self.fixed_value(scope, operand, depth + 1)?;
+                    return self.in_range(e, checked_sub(0, n));
+                }
+            }
+            ast.Expr.Binary(op, left, right) => {
+                a = self.fixed_value(scope, left, depth + 1)?;
+                b = self.fixed_value(scope, right, depth + 1)?;
+                match op {
+                    token.Kind.Plus => { return self.in_range(e, checked_add(a, b)); }
+                    token.Kind.Minus => { return self.in_range(e, checked_sub(a, b)); }
+                    token.Kind.Star => { return self.in_range(e, checked_mul(a, b)); }
+                    token.Kind.Slash | token.Kind.Percent => {
+                        if b <= 0 {
+                            self.fail_expr(e, String.from("an array length can only be divided by more than 0"));
+                            return None;
+                        }
+                        return Some(if op == token.Kind.Slash { a / b } else { a % b });
+                    }
+                    token.Kind.LessLess => {
+                        return self.in_range(e, if b < 0 || b > 62 { None } else { checked_mul(a, 1 << b) });
+                    }
+                    token.Kind.GreaterGreater => {
+                        return self.in_range(e, if b < 0 || b > 63 { None } else { Some(a >> b) });
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        self.fail_expr(e, String.from("an array length has to be known while compiling"));
+        self.help(String.from("numbers, globals that never change and + - * / % << >> of those work"));
+        return None;
+    }
+
+    func in_range(mut self, e: int, n: Option[int]) -> Option[int] {
+        if n.is_none() {
+            self.fail_expr(e, String.from("array length out of range"));
+        }
+        return n;
+    }
+
+    func fixed_global(mut self, module: int, name: int, shown: int, depth: int) -> Option[int] {
+        for i in 0..len(self.prog) {
+            if self.prog_module[i] != module {
+                continue;
+            }
+            if let ast.Stmt.Var(is_pub, is_mut, own, type_at, value, align_tok) = self.tree.stmts[self.prog[i]] {
+                if !self.same(own, name) {
+                    continue;
+                }
+                if module != self.module && !is_pub && !self.text(shown).starts_with("file.") {
+                    self.fail_tok(name, f2("'", self.text(name), "' is not pub in ", self.text(shown), ""));
+                    return None;
+                }
+                if is_mut {
+                    self.fail_tok(name, f1("'", self.text(name), "' can change, an array length has to stay the same"));
+                    return None;
+                }
+                if self.fixed.contains(value) {
+                    return Some(self.fixed[value]);
+                }
+                outer = self.module;
+                self.module = module;
+                scope = self.module_scope(module);
+                mut n: Option[int] = None;
+                t = if type_at < 0 { type.INT } else { self.resolve_type(scope, type_at) };
+                if t != FAIL && !type.is_integer(t) {
+                    self.fail_tok(own, f1("an array length is a whole number, '", self.text(own), "' is not"));
+                } else if t != FAIL {
+                    n = self.fixed_value(scope, value, depth + 1);
+                }
+                self.module = outer;
+                if let Some(found) = n {
+                    self.fixed.insert(value, found);
+                }
+                return n;
             }
         }
+        self.fail_tok(name, f1("no global '", self.text(name), "' to take an array length from"));
+        return None;
     }
 
     // a generic struct or enum from the program
@@ -1641,7 +1782,7 @@ impl Sema {
                 if e == FAIL {
                     return FAIL;
                 }
-                n = self.array_length(length);
+                n = self.array_length(scope, length);
                 if n == FAIL {
                     return FAIL;
                 }
@@ -4287,8 +4428,15 @@ impl Sema {
         is_read = self.is_word(name, "read");
         is_write = self.is_word(name, "write");
 
+        if self.is_one_of(name, ATOMIC_METHODS) {
+            return self.check_atomic(scope, call, elem);
+        }
+        if self.is_word(name, "copy_from") {
+            return self.check_ptr_copy(scope, call, ptr);
+        }
         if !is_read && !is_write && !self.is_word(name, "offset") {
-            return self.fail_tok(name, f2("no method '", self.text(name), "' in ", self.tname(ptr), ""));
+            self.fail_tok(name, f2("no method '", self.text(name), "' in ", self.tname(ptr), ""));
+            return self.suggest_word(name, f"read write offset copy_from {ATOMIC_METHODS}");
         }
         mut wanted = 1;
         if is_read {
@@ -4325,6 +4473,69 @@ impl Sema {
         }
         self.notes[callee].ty = type.FUNC;
         return ok;
+    }
+
+    // p.atomic_add(1) and the others, in one step and in the same order for every core
+    func check_atomic(mut self, scope: int, call: int, elem: int) -> bool {
+        callee = self.call_callee(call);
+        name = self.field_name(callee);
+        args = self.call_args(call);
+        is_store = self.is_word(name, "atomic_store");
+        is_cas = self.is_word(name, "atomic_cas");
+        wanted = if is_cas { 2 } else if self.is_word(name, "atomic_load") { 0 } else { 1 };
+        if len(args) != wanted {
+            return self.fail_expr(call, f2("expected ", to_string(wanted), " arguments, got ", to_string(len(args)), ""));
+        }
+        if !type.is_integer(elem) {
+            return self.fail_tok(name, f2("'", self.text(name), "' works on integers, not on ", self.tname(elem), ""));
+        }
+        if !self.unchecked(callee, self.text(name)) {
+            return false;
+        }
+        for i in 0..wanted {
+            if !self.check_value(scope, args[i], elem) {
+                return false;
+            }
+        }
+        self.notes[call].ty = if is_store { type.VOID } else if is_cas { type.BOOL } else { elem };
+        self.notes[callee].ty = type.FUNC;
+        return true;
+    }
+
+    // p.copy_from(q, n), the two may overlap
+    func check_ptr_copy(mut self, scope: int, call: int, ptr: int) -> bool {
+        callee = self.call_callee(call);
+        args = self.call_args(call);
+        if len(args) != 2 {
+            return self.fail_expr(call, f1("expected 2 arguments, got ", to_string(len(args)), ""));
+        }
+        if self.types.owned(self.elem(ptr)) {
+            return self.fail_tok(self.field_name(callee), f1("cannot copy ", self.tname(self.elem(ptr)), " like this, it owns memory"));
+        }
+        if !self.unchecked(callee, "copy_from") || !self.check_value(scope, args[0], ptr) ||
+           !self.check_value(scope, args[1], type.INT) {
+            return false;
+        }
+        self.notes[call].ty = type.VOID;
+        self.notes[callee].ty = type.FUNC;
+        return true;
+    }
+
+    func check_bits(mut self, scope: int, call: int, t: int) -> bool {
+        callee = self.call_callee(call);
+        name = self.field_name(callee);
+        args = self.call_args(call);
+        rotates = self.is_word(name, "rotate_left") || self.is_word(name, "rotate_right");
+        if len(args) != int(rotates) {
+            return self.fail_expr(call, f2("expected ", to_string(int(rotates)), " arguments, got ", to_string(len(args)), ""));
+        }
+        if rotates && !self.check_value(scope, args[0], type.INT) {
+            return false;
+        }
+        self.notes[call].ty = if rotates || self.is_word(name, "swap_bytes") { t } else { type.INT };
+        self.notes[call].helper = Helper.Bits;
+        self.notes[callee].ty = type.FUNC;
+        return true;
     }
 
     // a key that only looks something up is read, and a String map takes a str too
@@ -4461,12 +4672,9 @@ impl Sema {
             }
             ast.Expr.Repeat(value, count) => {
                 if hint {
-                    mut length = 0;
-                    match int_value(self.tree.toks[count].text) {
-                        Some(v) => {
-                            length = int(v);
-                        }
-                        None => {}
+                    length = self.array_length(scope, count);
+                    if length == FAIL {
+                        return false;
                     }
                     array_hint = self.types.array(self.elem(expected), length);
                 }
@@ -4839,9 +5047,14 @@ impl Sema {
             }
             return FAIL;
         }
+        if method < 0 && !is_static && type.is_integer(owner) && self.is_one_of(name, BIT_METHODS) {
+            return if self.check_bits(scope, call, owner) { DONE } else { FAIL };
+        }
         if method < 0 {
             self.fail_tok(name, f2("no method '", self.text(name), "' in ", self.tname(owner), ""));
-            if self.is_trait_value(owner) && self.trait_has(owner, name) {
+            if type.is_integer(owner) && self.closest_word(name, BIT_METHODS) != "" {
+                self.suggest_word(name, BIT_METHODS);
+            } else if self.is_trait_value(owner) && self.trait_has(owner, name) {
                 self.help(String.from("the trait has it, but one with Self in its types or without self needs to know the type, take a [T: ...] there"));
             } else if is_text {
                 self.suggest_method(type.STRING, name);
@@ -5998,6 +6211,25 @@ impl Sema {
             return true;
         }
 
+        // slice_from(p, n) is the n items from an address on, looked at in place
+        if s.decl < 0 && callee_name >= 0 && self.is_word(callee_name, "slice_from") {
+            if len(args) != 2 {
+                return self.fail_expr(e, f1("expected 2 arguments, got ", to_string(len(args)), ""));
+            }
+            if !self.unchecked(callee, "slice_from") || !self.check_expr(scope, args[0], type.UNKNOWN) {
+                return false;
+            }
+            at = self.ty(args[0]);
+            if self.kind(at) != type.Kind.Ptr {
+                return self.fail_expr(args[0], f1("slice_from needs a pointer, found ", self.tname(at), ""));
+            }
+            if !self.check_value(scope, args[1], type.INT) {
+                return false;
+            }
+            self.notes[e].ty = self.types.slice(self.elem(at));
+            return true;
+        }
+
         if s.decl < 0 && callee_name >= 0 && self.is_word(callee_name, "asm") {
             return self.check_asm(scope, e, &args, expected);
         }
@@ -6273,7 +6505,7 @@ impl Sema {
         }
         mut length = len(items);
         if repeat >= 0 {
-            length = self.array_length(repeat);
+            length = self.array_length(scope, repeat);
             if length == FAIL {
                 return false;
             }
@@ -7898,6 +8130,9 @@ impl Sema {
     }
 
     func check_assign(mut self, scope: int, s: int, op: token.Kind, target: int, value: int) -> bool {
+        if let ast.Expr.Slice(base, start, end) = self.tree.exprs[target] {
+            return self.check_copy(scope, s, op, target, value);
+        }
         if let Some(done) = self.set_index(scope, s, op, target, value) {
             return done;
         }
@@ -7948,6 +8183,62 @@ impl Sema {
             self.symbols[part.sym].moved_parts = self.symbols[part.sym].moved_parts & ~(1 << part.field);
         }
         return true;
+    }
+
+    // a[i..j] = items; copies them over, both sides have to be as long
+    func check_copy(mut self, scope: int, s: int, op: token.Kind, target: int, value: int) -> bool {
+        let ast.Expr.Slice(base, start, end) = self.tree.exprs[target] else { return false; };
+        if op != token.Kind.Equal {
+            return self.fail_stmt(s, String.from("a part of an array only takes ="));
+        }
+        if !self.inner_place(scope, base, PLACE_ASSIGN) || !self.auto_deref(base) || !self.not_in_packed(base, "slice") {
+            return false;
+        }
+        t = self.ty(base);
+        if self.kind(t) == type.Kind.Slice {
+            return self.fail_expr(target, String.from("cannot assign through a slice, slices are read only"));
+        }
+        if self.kind(t) != type.Kind.Array && self.kind(t) != type.Kind.Vec {
+            return self.fail_expr(target, f1("cannot copy into a part of ", self.tname(t), ""));
+        }
+        elem = self.elem(t);
+        if self.types.owned(elem) {
+            self.fail_expr(target, f1("cannot copy ", self.tname(elem), " items over others, they own memory"));
+            return self.help(String.from("give the items new values one by one"));
+        }
+        if !self.changed(scope, base, false) || (start >= 0 && !self.check_position(scope, start)) ||
+           (end >= 0 && !self.check_position(scope, end)) {
+            return false;
+        }
+        want = self.types.slice(elem);
+        self.notes[target].ty = want;
+        mut hint = want;
+        match self.tree.exprs[value] {
+            ast.Expr.Array(first, n) => { hint = self.types.array(elem, n); }
+            ast.Expr.Repeat(item, count) => {
+                n = self.array_length(scope, count);
+                if n == FAIL {
+                    return false;
+                }
+                hint = self.types.array(elem, n);
+            }
+            _ => {}
+        }
+        if !self.check_expr(scope, value, hint) || !self.auto_deref(value) {
+            return false;
+        }
+        got = self.ty(value);
+        is_array = self.kind(got) == type.Kind.Array && self.elem(got) == elem;
+        if !is_array && got != want {
+            self.fail_expr(value, f2("expected ", self.tname(want), ", found ", self.tname(got), ""));
+            if self.kind(got) == type.Kind.Vec {
+                return self.help(String.from("[..] behind it is a slice of all of it"));
+            }
+            return false;
+        }
+        self.notes[value].to_slice = is_array;
+        // what the value looks at may not go away while the target is worked out
+        return self.check_pair(scope, value, target, is_array) && self.place_left(scope, base, false);
     }
 
     func check_func_body(mut self, scope: int, s: int, sym: int) -> bool {
@@ -8214,7 +8505,7 @@ impl Sema {
         mut ok = true;
         // the loop is all that sees its slice, so it can keep one while the array stays as it is
         from = self.sliced(start);
-        if from != start && self.place_root(from) >= 0 {
+        if (from != start && self.place_root(from) >= 0) || self.is_raw_slice(start) {
             self.notes[start].lends = true;
         }
 
@@ -8366,6 +8657,14 @@ impl Sema {
         }
     }
 
+    // slice_from(p, n), what it looks at is nobody's to give back
+    func is_raw_slice(&self, e: int) -> bool {
+        if let ast.Expr.Call(callee, start, count) = self.tree.exprs[e] {
+            return self.is_ident(callee) && self.is_word(self.ident_tok(callee), "slice_from");
+        }
+        return false;
+    }
+
     func two_names(mut self, at: int) -> bool {
         self.fail_tok(at, String.from("a map has a key and a value"));
         return self.help(String.from("give both a name, `for key, value in ...`, or loop over its keys()"));
@@ -8397,7 +8696,7 @@ impl Sema {
             if items < 0 {
                 return false;
             }
-        } else if from != start && self.place_root(from) >= 0 {
+        } else if (from != start && self.place_root(from) >= 0) || self.is_raw_slice(start) {
             self.notes[start].lends = true;
         }
         if !self.is_place_expr(items) {
@@ -10559,6 +10858,7 @@ impl Sema {
         c_bytes.push(self.types.ptr(type.U8));
         c_bytes.push(type.INT);
         self.add_builtin("str_from", false, &c_bytes, type.STR);
+        self.add_builtin("slice_from", false, &none, type.UNKNOWN);
         self.add_builtin("is_null", false, &none, type.BOOL);
         self.add_builtin("ptr_from", false, &none, type.UNKNOWN);
         self.add_builtin("ptr_to", false, &none, type.UNKNOWN);
