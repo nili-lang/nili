@@ -79,6 +79,20 @@ pub func read(root: &String) -> Result[Project, String] {
     }
 }
 
+// a file with nothing but lines like key = "text"
+pub func read_texts(path: &String) -> Result[Map[String, String], String] {
+    text = read_file(*path)?;
+    mut r = Reader { bytes: text.bytes(), at: 0, line: 1 };
+    match r.texts(&text) {
+        Ok(m) => {
+            return Ok(m);
+        }
+        Err(e) => {
+            return Err(f"{path}:{r.line}: {e}");
+        }
+    }
+}
+
 func is_key_byte(c: u8) -> bool {
     return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == u8('_') || c == u8('-');
 }
@@ -232,6 +246,27 @@ impl Reader {
         }
         if !self.take('}') || !no_space(&out.url) || !no_space(&out.version) {
             return Err(why);
+        }
+        return Ok(out);
+    }
+
+    func texts(mut self, text: &String) -> Result[Map[String, String], String] {
+        mut out: Map[String, String] = Map.new();
+        self.blank();
+        while self.at < len(self.bytes) {
+            key = self.key(text)?;
+            if !self.take('=') {
+                return Err(f"expected = after {key}");
+            }
+            if out.contains(key) {
+                return Err(f"{key} is there twice");
+            }
+            out.insert(key, self.quoted(text)?);
+            self.spaces();
+            if self.at < len(self.bytes) && self.peek() != u8('\n') && self.peek() != u8('#') {
+                return Err(String.from("expected the end of the line"));
+            }
+            self.blank();
         }
         return Ok(out);
     }

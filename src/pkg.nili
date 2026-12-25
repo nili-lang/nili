@@ -339,7 +339,7 @@ pub func get(root: &String) -> String {
     return String.new();
 }
 
-// where the list of packages is, a file list.txt with a line `name url what it is` each
+// where the list of packages is: packages/name.toml for each, with its url, version and commit
 func index_url() -> String {
     own = platform.packages_url();
     if len(own) > 0 {
@@ -353,6 +353,9 @@ pub struct Listed {
     name: String,
     url: String,
     about: String,
+    // the version somebody looked at and the commit it was, empty in a list.txt
+    version: String,
+    commit: String,
 }
 
 // the list as it is now, or the last one that was fetched when there is no network
@@ -378,6 +381,11 @@ pub func index() -> Result[Vec[Listed], String] {
             return Err(f"cannot move {part} to {kept}");
         }
     }
+    files = recipe_files(&kept);
+    if len(files) > 0 {
+        return read_recipes(&kept, &files);
+    }
+    // older lists are a list.txt with a line `name url what it is` each
     match read_file(f"{kept}/list.txt") {
         Ok(text) => {
             return Ok(read_index(&text));
@@ -387,7 +395,47 @@ pub func index() -> Result[Vec[Listed], String] {
     if out.code != 0 {
         return Err(f"cannot fetch the list of packages from {url}\n{out.err.trim()}");
     }
-    return Err(f"{url} has no list.txt");
+    return Err(f"{url} has no packages/name.toml");
+}
+
+// the names in packages/ that have a .toml, sorted
+func recipe_files(kept: &String) -> Vec[String] {
+    mut args: Vec[String] = Vec.new();
+    args.push(String.from("-C"));
+    args.push(kept.clone());
+    args.push(String.from("ls-files"));
+    args.push(String.from("packages"));
+    mut out: Vec[String] = Vec.new();
+    for raw in git(args).out.split("\n") {
+        file = raw.trim();
+        if file.starts_with("packages/") && file.ends_with(".toml") {
+            name = file.slice(9, len(file) - 5);
+            if is_name(&name) {
+                out.push(name);
+            }
+        }
+    }
+    return out;
+}
+
+func text_of(keys: &Map[String, String], key: str) -> String {
+    name = String.from(key);
+    return if keys.contains(name) { keys[name].clone() } else { String.new() };
+}
+
+func read_recipes(kept: &String, names: &Vec[String]) -> Result[Vec[Listed], String] {
+    mut out: Vec[Listed] = Vec.new();
+    for name in names {
+        path = f"{kept}/packages/{name}.toml";
+        keys = project.read_texts(&path)?;
+        l = Listed { name: name.clone(), url: text_of(&keys, "url"), about: text_of(&keys, "about"),
+                     version: text_of(&keys, "version"), commit: text_of(&keys, "commit") };
+        if len(l.url) == 0 || len(l.version) == 0 || !is_commit_hex(&l.commit) {
+            return Err(f"{path} needs a url, a version and the commit of that version");
+        }
+        out.push(l);
+    }
+    return Ok(out);
 }
 
 func read_index(text: &String) -> Vec[Listed] {
@@ -405,7 +453,7 @@ func read_index(text: &String) -> Vec[Listed] {
             }
             about.push(w[i].clone());
         }
-        out.push(Listed { name: w[0].clone(), url: w[1].clone(), about: about });
+        out.push(Listed { name: w[0].clone(), url: w[1].clone(), about: about, version: String.new(), commit: String.new() });
     }
     return out;
 }
@@ -551,6 +599,8 @@ pub func add(root: &String, what: &String) -> String {
         }
     }
     mut url = String.new();
+    // the commit the list has for this version
+    mut reviewed = String.new();
     if name.contains("/") {
         url = name.clone();
         parts = url.split("/");
@@ -567,6 +617,12 @@ pub func add(root: &String, what: &String) -> String {
                 for l in list {
                     if l.name == name {
                         url = l.url.clone();
+                        if len(tag) == 0 {
+                            tag = l.version.clone();
+                        }
+                        if tag == l.version {
+                            reviewed = l.commit.clone();
+                        }
                     }
                 }
             }
@@ -630,6 +686,11 @@ pub func add(root: &String, what: &String) -> String {
         if len(problem) > 0 {
             break;
         }
+        got = locked_commit(&read_lock(&lock_path), &name, &tag);
+        if len(reviewed) > 0 && got != reviewed {
+            problem = f"{name} {tag} is commit {got}, the list has {reviewed}\n  = help: the tag was moved after the package was looked at. nili add {url}@{tag} takes it anyway";
+            break;
+        }
         match missing(root) {
             Ok(needs) => {
                 for n in needs {
@@ -685,7 +746,8 @@ pub func search(word: &String) -> Result[String, String] {
             for l in list {
                 if lower(&f"{l.name} {l.about}").contains(wanted) {
                     wide = max(wide, len(l.name));
-                    found.push(Listed { name: l.name.clone(), url: l.url.clone(), about: l.about.clone() });
+                    found.push(Listed { name: l.name.clone(), url: l.url.clone(), about: l.about.clone(), version: l.version.clone(),
+                                        commit: l.commit.clone() });
                 }
             }
         }
@@ -699,7 +761,11 @@ pub func search(word: &String) -> Result[String, String] {
         for i in len(l.name)..wide + 2 {
             out.push(" ");
         }
-        out.push(f"{l.about}\n");
+        out.push(l.about.clone());
+        if len(l.version) > 0 {
+            out.push(f" ({l.version})");
+        }
+        out.push("\n");
     }
     return Ok(out);
 }
