@@ -67,7 +67,7 @@ It prints `tea, cake cost 75`. `main` returns nothing or an `int` exit code from
   `x: u8 = 1;` gives the type. Assigning to a variable that is not `mut` is an error.
 - Functions: `func add(a: int, b: int) -> int { return a + b; }`. Parameters can't be assigned to.
   Functions are found wherever they are in the file, order does not matter.
-- Comments are `//` only.
+- Comments are `//` and `/* */`.
 - Numbers: `int uint float` are 64 bit, also `i8 i16 i32 u8 u16 u32 f32`. They never convert by themselves:
   write `float(n)`, `int(x)`, `u8(c)`. Float to int saturates. Overflow and division by zero stop the program.
 - `bool` with `true false && || !`. `char` is one unicode code point, `'a'`, and `int(c)` is its code.
