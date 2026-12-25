@@ -1,0 +1,66 @@
+// bytes as text and back, the usual alphabet with + / and = at the end
+
+LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+pub func encode(data: &Vec[u8]) -> String {
+    letters = LETTERS.bytes();
+    mut out = String.new();
+    mut i = 0;
+    while i < len(data) {
+        left = len(data) - i;
+        a = int(data[i]);
+        b = if left > 1 { int(data[i + 1]) } else { 0 };
+        c = if left > 2 { int(data[i + 2]) } else { 0 };
+        n = (a << 16) | (b << 8) | c;
+        for k in 0..4 {
+            if k > left {
+                out.push_char('=');
+            } else {
+                out.push_char(char(letters[(n >> (18 - 6 * k)) & 63]));
+            }
+        }
+        i += 3;
+    }
+    return out;
+}
+
+func value(b: u8) -> int {
+    c = int(b);
+    if c >= int('A') && c <= int('Z') { return c - int('A'); }
+    if c >= int('a') && c <= int('z') { return c - int('a') + 26; }
+    if c >= int('0') && c <= int('9') { return c - int('0') + 52; }
+    if c == int('+') { return 62; }
+    if c == int('/') { return 63; }
+    return -1;
+}
+
+// the bytes text stands for, an Err when it is not base64
+pub func decode(text: str) -> Result[Vec[u8], String] {
+    data = text.bytes();
+    if len(data) % 4 != 0 {
+        return Err(String.from("the length of base64 is a multiple of 4"));
+    }
+    mut count = len(data);
+    while count > 0 && len(data) - count < 2 && data[count - 1] == u8('=') {
+        count -= 1;
+    }
+    mut out: Vec[u8] = Vec.new();
+    mut bits = 0;
+    mut held = 0;
+    for i in 0..count {
+        v = value(data[i]);
+        if v < 0 {
+            return Err(f"not a base64 letter at byte {i}");
+        }
+        bits = ((bits << 6) | v) & 0xffff;
+        held += 6;
+        if held >= 8 {
+            held -= 8;
+            out.push(u8((bits >> held) & 0xff));
+        }
+    }
+    if bits & ((1 << held) - 1) != 0 {
+        return Err(String.from("the last base64 letter has bits that belong nowhere"));
+    }
+    return Ok(out);
+}

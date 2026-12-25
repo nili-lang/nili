@@ -1,0 +1,94 @@
+// csv in and out: rows of fields, a field in quotes can hold the separator, quotes written twice and new lines
+
+// the rows in text, or what is wrong with it and the line it is on. empty lines are left out
+pub func parse(text: str, separator: char = ',') -> Result[Vec[Vec[String]], String] {
+    cs = text.chars();
+    mut rows: Vec[Vec[String]] = [];
+    mut row: Vec[String] = [];
+    mut field = String.new();
+    mut line = 1;
+    // some programs start the file with a byte order mark
+    mut i = if len(cs) > 0 && cs[0] == '\u{feff}' { 1 } else { 0 };
+    mut quoted = false;
+    while i < len(cs) {
+        c = cs[i];
+        if c == '"' && len(field) == 0 && !quoted {
+            quoted = true;
+            started = line;
+            i += 1;
+            while true {
+                if i >= len(cs) {
+                    return Err(f"the quote on line {started} never ends");
+                }
+                if cs[i] == '"' {
+                    if i + 1 < len(cs) && cs[i + 1] == '"' {
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if cs[i] == '\n' {
+                    line += 1;
+                }
+                field.push_char(cs[i]);
+                i += 1;
+            }
+        } else if c == separator {
+            row.push(field);
+            field = String.new();
+            quoted = false;
+        } else if c == '\n' || (c == '\r' && i + 1 < len(cs) && cs[i + 1] == '\n') {
+            if c == '\r' {
+                i += 1;
+            }
+            if len(row) > 0 || len(field) > 0 || quoted {
+                row.push(field);
+                rows.push(row);
+                row = [];
+                field = String.new();
+                quoted = false;
+            }
+            line += 1;
+        } else if quoted {
+            return Err(f"text after the closing quote on line {line}");
+        } else {
+            field.push_char(c);
+        }
+        i += 1;
+    }
+    if len(row) > 0 || len(field) > 0 || quoted {
+        row.push(field);
+        rows.push(row);
+    }
+    return Ok(rows);
+}
+
+// rows as csv, only the fields that need quotes get them
+pub func write(rows: &Vec[Vec[String]], separator: char = ',') -> String {
+    mut out = String.new();
+    for r in 0..len(rows) {
+        for i in 0..len(rows[r]) {
+            if i > 0 {
+                out.push_char(separator);
+            }
+            push_field(&rows[r][i], separator, len(rows[r]) == 1, &mut out);
+        }
+        out.push_char('\n');
+    }
+    return out;
+}
+
+func push_field(field: &String, separator: char, alone: bool, out: &mut String) {
+    // a row of one empty field would read as an empty line
+    mut quotes = alone && len(field) == 0;
+    for c in field.chars() {
+        quotes = quotes || c == separator || c == '"' || c == '\n' || c == '\r';
+    }
+    if !quotes {
+        out.push(field);
+        return;
+    }
+    out.push_char('"');
+    out.push(field.replace("\"", "\"\""));
+    out.push_char('"');
+}

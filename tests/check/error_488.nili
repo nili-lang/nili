@@ -1,0 +1,1 @@
+func main() { v: Vec[str] = ["a"]; print(v.sum()); w: Vec[int] = [1, "a"]; print(w); }

@@ -1,0 +1,79 @@
+// [1, 2] where a Vec goes, sum, a type that goes through ?, and functions that end in a loop or an exit
+import std.os;
+
+struct Team { names: Vec[String], points: Vec[int] }
+
+func count(v: Vec[u8]) -> int {
+    return len(v);
+}
+
+func look(v: &Vec[int]) -> int {
+    return v.sum();
+}
+
+func give() -> Vec[str] {
+    return ["x", "y"];
+}
+
+func make[T](ok: bool) -> Result[Vec[T], String] {
+    if ok {
+        return Ok([]);
+    }
+    return Err(String.from("no"));
+}
+
+func first[T](v: &Vec[T]) -> Option[Vec[T]] {
+    return if len(v) > 0 { Some([v[0]]) } else { None };
+}
+
+func through() -> Result[int, String] {
+    a: Vec[float] = make(true)?;
+    b: Vec[String] = make(true)?;
+    print(len(a), len(b));
+    c: Vec[int] = make(false)?;
+    return Ok(len(c));
+}
+
+func next(from: int) -> int {
+    mut n = from;
+    while true {
+        n += 1;
+        if n % 7 == 0 {
+            return n;
+        }
+    }
+}
+
+func skips(n: int) -> int {
+    if n > 0 {
+        return n;
+    }
+    ikwid { os.exit(3); }
+}
+
+func leaves() -> int {
+    outer: while true {
+        while true {
+            break outer;
+        }
+    }
+    return 4;
+}
+
+func main() {
+    v: Vec[int] = [1, 2, 3];
+    mut w: Vec[Vec[u8]] = [[1], [2, 3], []];
+    w.push([9; 3]);
+    empty: Vec[String] = [];
+    t = Team { names: [String.from("ada")], points: [4, 5] };
+    print(v, w, len(empty), t.names, t.points, count([1, 2]), look(&v), give());
+    floats: Vec[float] = [0.5, 0.25];
+    small: Vec[u8] = [200, 50];
+    print(floats.sum(), small.sum(), t.points.sum());
+    match through() {
+        Ok(n) => { print(n); }
+        Err(e) => { print("error", e); }
+    }
+    print(first(&v).unwrap(), next(8), leaves(), skips(1));
+    skips(0);
+}

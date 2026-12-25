@@ -1,0 +1,3 @@
+struct K { s: str }
+func keep[T](name: str, x: T) -> K { return K { s: name }; }
+func main() { s = String.from("a"); k = keep(s, 1); print(k.s); }

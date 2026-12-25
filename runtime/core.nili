@@ -362,6 +362,51 @@ extern func nili_parse_int(file: *u8, line: u32, column: u32, out: *OptionInt, b
     }
 }
 
+// the same with digits up to 35, written 0-9 and then a-z or A-Z
+extern func nili_parse_int_base(file: *u8, line: u32, column: u32, out: *OptionInt, bytes: *u8, count: int, base: int) {
+    ikwid {
+        if base < 2 || base > 36 {
+            why = "parse_int needs a base from 2 to 36";
+            nili_panic(file, line, column, why.as_ptr(), len(why));
+        }
+        out.write(OptionInt { tag: 0, value: 0 });
+        mut i = 0;
+        mut negative = false;
+        if count > 0 && (byte_at(bytes, 0) == 45 || byte_at(bytes, 0) == 43) {
+            negative = byte_at(bytes, 0) == 45;
+            i = 1;
+        }
+        if i == count {
+            return;
+        }
+        smallest = -9223372036854775807 - 1;
+        mut value = 0;
+        while i < count {
+            c = int(byte_at(bytes, i));
+            mut digit = 99;
+            if c >= 48 && c <= 57 {
+                digit = c - 48;
+            } else if c >= 97 && c <= 122 {
+                digit = c - 87;
+            } else if c >= 65 && c <= 90 {
+                digit = c - 55;
+            }
+            if digit >= base || value < (smallest + digit) / base {
+                return;
+            }
+            value = value * base - digit;
+            i += 1;
+        }
+        if !negative && value == smallest {
+            return;
+        }
+        if !negative {
+            value = 0 - value;
+        }
+        out.write(OptionInt { tag: 1, value: value });
+    }
+}
+
 // the digits of value written backwards from end, two at a time, and how many there are
 ikwid func digits_of(value: u64, end: *u8) -> int {
     pairs = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899".as_ptr();

@@ -1,0 +1,43 @@
+import std.hash;
+import std.base64;
+import std.csv;
+import std.text;
+
+func main() {
+    print(hash.sha256(""));
+    print(hash.sha256("abc"));
+    print(hash.sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"));
+    print(hash.sha256(text.repeat("a", 1000)));
+    print(text.to_hex(&hash.sha256_bytes(&"abc".bytes())));
+
+    for t in ["", "f", "fo", "foo", "foob", "fooba", "foobar"] {
+        coded = base64.encode(&t.bytes());
+        back = base64.decode(coded).unwrap();
+        print(coded, text.from_bytes(&back).unwrap() == t);
+    }
+    all: Vec[u8] = [0, 255, 128, 62, 63, 251, 255];
+    print(base64.encode(&all), base64.decode(base64.encode(&all)).unwrap() == all);
+    for t in ["Zg=", "Z===", "Zm9*", "Zh==", "Zg==Zg=="] {
+        match base64.decode(t) {
+            Ok(b) => { print("ok", b); }
+            Err(e) => { print(e); }
+        }
+    }
+
+    source = "\u{feff}name,note\r\nada,\"a \"\"b\"\", c\"\n\n\"two\nlines\",\n\"\"\nlast,x";
+    rows = csv.parse(source).unwrap();
+    print(rows);
+    print(csv.write(&rows));
+    print(csv.parse(csv.write(&rows)).unwrap() == rows);
+    print(csv.parse("a;b;1,5", ';').unwrap());
+    for t in ["a,\"b\nc", "\"a\"b", "x\n\"a\" ,b"] {
+        match csv.parse(t) {
+            Ok(r) => { print("ok", r); }
+            Err(e) => { print(e); }
+        }
+    }
+
+    print(parse_int("ff", 16), parse_int("-1010", 2), parse_int("Zz", 36), parse_int("12", 2), parse_int("", 16), parse_int("0x1", 16));
+    print(parse_int("7fffffffffffffff", 16), parse_int("8000000000000000", 16), parse_int("-8000000000000000", 16));
+    print(parse_int("1", 1));
+}
