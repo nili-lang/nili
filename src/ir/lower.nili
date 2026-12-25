@@ -197,6 +197,8 @@ func string_function(name: str) -> str {
     if name == "words" { return "nili_string_words"; }
     if name == "for.split" { return "nili_string_split_lent"; }
     if name == "for.words" { return "nili_string_words_lent"; }
+    // chars are never lent, only a loop makes them one by one
+    if name == "for.chars" { return "nili_string_chars"; }
     if name == "replace" { return "nili_string_replace"; }
     if name == "to_upper" { return "nili_string_to_upper"; }
     if name == "to_lower" { return "nili_string_to_lower"; }
@@ -3869,7 +3871,7 @@ impl Lowerer {
 
     // { for.items = text.for.words(); for for.index in 0..len(for.items) { word = &for.items[for.index]; body } } without
     // the list. nothing changes text in the body, so each word is looked for when its round starts. the same for
-    // for.split when what it splits by is written right there. false when the block is something else
+    // for.split when what it splits by is written right there, and for.chars. false when the block is something else
     func lower_pieces(mut self, start: int, count: int) -> bool {
         if count != 2 {
             return false;
@@ -3877,7 +3879,7 @@ impl Lowerer {
         mut call = -1;
         match self.s.tree.stmts[self.list(start)] {
             ast.Stmt.Var(_, _, name, _, value, _) => {
-                if self.named(name, "for.items") {
+                if self.named(name, "for.items") || self.named(name, "for.chars") {
                     call = value;
                 }
             }
@@ -3901,7 +3903,8 @@ impl Lowerer {
             return false;
         }
         splits = self.named(self.field_name(callee), "for.split");
-        if !splits && !self.named(self.field_name(callee), "for.words") {
+        chars = self.named(self.field_name(callee), "for.chars");
+        if !splits && !chars && !self.named(self.field_name(callee), "for.words") {
             return false;
         }
         if splits {
@@ -3933,29 +3936,33 @@ impl Lowerer {
         self.store(text, self.lower_expr(base));
         at = self.hidden_slot(type.INT);
         self.store(at, ir.int_operand(type.INT, 0));
-        piece = self.hidden_slot(type.STRING);
+        piece = self.hidden_slot(if chars { type.CHAR } else { type.STRING });
         cond_block = self.new_block();
         body_block = self.new_block();
         exit_block = self.new_block();
         self.jmp(cond_block);
 
         self.block = cond_block;
-        mut args: Vec[ir.Operand] = Vec.new();
-        args.push(self.load(text, self.ty(base)));
-        if splits {
-            args.push(self.lower_expr(sep));
+        if chars {
+            self.next_char(callee, text, at, piece, body_block, exit_block);
+        } else {
+            mut args: Vec[ir.Operand] = Vec.new();
+            args.push(self.load(text, self.ty(base)));
+            if splits {
+                args.push(self.lower_expr(sep));
+            }
+            args.push(self.emit_addr(at, type.INT));
+            args.push(self.emit_addr(piece, type.STRING));
+            more = self.runtime(callee, if splits { "nili_string_next_piece" } else { "nili_string_next_word" }, &args, type.BOOL);
+            self.br(more, body_block, exit_block);
         }
-        args.push(self.emit_addr(at, type.INT));
-        args.push(self.emit_addr(piece, type.STRING));
-        more = self.runtime(callee, if splits { "nili_string_next_piece" } else { "nili_string_next_word" }, &args, type.BOOL);
-        self.br(more, body_block, exit_block);
 
         self.block = body_block;
         mark = len(self.bindings);
         self.scope_depth += 1;
         self.loops.push(Loop { label: self.s.label_of(loop), continue_block: cond_block, break_block: exit_block, mark: mark });
         slot = self.declare_slot(word, self.s.stmt_ty[decl]);
-        self.store(slot, self.emit_addr(piece, type.STRING));
+        self.store(slot, if chars { self.load(piece, type.CHAR) } else { self.emit_addr(piece, type.STRING) });
         self.lower_stmt(self.list(parts + 1));
         self.loops.pop();
         self.scope_depth -= 1;
@@ -3965,6 +3972,74 @@ impl Lowerer {
         }
         self.block = exit_block;
         return true;
+    }
+
+    // the char where at is goes to piece and at moves past it, the end of the text goes to done. one byte chars need no call
+    func next_char(mut self, callee: int, text: ir.SlotRef, at: ir.SlotRef, piece: ir.SlotRef, found: int, done: int) {
+        t = self.slot_type(text);
+        inside = self.new_block();
+        short = self.new_block();
+        wide = self.new_block();
+        mut n = ir.instr(ir.Op.Len);
+        n.a = self.load(text, t);
+        n.dst = self.temp(type.INT);
+        self.emit(n);
+        more = self.temp(type.BOOL);
+        self.op2(ir.Op.Lt, more, self.load(at, type.INT), n.dst);
+        self.br(more, inside, done);
+
+        self.block = inside;
+        mut p = ir.instr(ir.Op.VecPtr);
+        p.a = self.emit_addr(text, t);
+        p.dst = self.temp(self.ptr(type.U8));
+        self.emit(p);
+        here = self.temp(self.ptr(type.U8));
+        self.op2(ir.Op.PtrOffset, here, p.dst, self.load(at, type.INT));
+        mut read = ir.instr(ir.Op.Read);
+        read.a = here;
+        read.dst = self.temp(type.U8);
+        self.emit(read);
+        small = self.temp(type.BOOL);
+        self.op2(ir.Op.Lt, small, read.dst, ir.int_operand(type.U8, 128));
+        self.br(small, short, wide);
+
+        self.block = short;
+        self.store(piece, self.converted(read.dst, type.CHAR));
+        self.move_on(at, ir.int_operand(type.INT, 1));
+        self.jmp(found);
+
+        self.block = wide;
+        mut rest = ir.instr(ir.Op.Len);
+        rest.a = self.load(text, t);
+        rest.dst = self.temp(type.INT);
+        self.emit(rest);
+        left = self.temp(type.INT);
+        self.op2(ir.Op.WrapSub, left, rest.dst, self.load(at, type.INT));
+        mut args: Vec[ir.Operand] = Vec.new();
+        args.push(here);
+        args.push(left);
+        both = self.runtime(callee, "nili_string_next_char", &args, type.INT);
+        code = self.temp(type.INT);
+        self.op2(ir.Op.And, code, both, ir.int_operand(type.INT, 0xffffffff));
+        self.store(piece, self.converted(code, type.CHAR));
+        used = self.temp(type.INT);
+        self.op2(ir.Op.Shr, used, both, ir.int_operand(type.INT, 32));
+        self.move_on(at, used);
+        self.jmp(found);
+    }
+
+    func move_on(mut self, at: ir.SlotRef, by: ir.Operand) {
+        next = self.temp(type.INT);
+        self.op2(ir.Op.WrapAdd, next, self.load(at, type.INT), by);
+        self.store(at, next);
+    }
+
+    func converted(mut self, from: ir.Operand, to: int) -> ir.Operand {
+        mut i = ir.instr(ir.Op.Convert);
+        i.a = from;
+        i.dst = self.temp(to);
+        self.emit(i);
+        return i.dst;
     }
 
     func lower_block(mut self, start: int, count: int) {
