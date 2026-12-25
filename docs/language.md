@@ -1095,7 +1095,7 @@ nili caps [--json] [--deny list] app.nili  what outside the program it can reach
 nili --version
 ```
 
-A build optimizes like `-O2` unless told otherwise. `-O0` builds about four times faster and keeps every
+A build optimizes like `-O3` unless told otherwise. `-O0` builds about four times faster and keeps every
 check, so it suits trying things out. A kernel object is always built at `-O2`. The runtime is compiled once
 and kept in `$XDG_CACHE_HOME/nili` (or `~/.cache/nili`, and `%LOCALAPPDATA%` on Windows), so later builds and
 `nili run` only link it. Up to 256 built programs are kept there as well, so building one again that has not changed only
@@ -1112,7 +1112,7 @@ start on an older cpu, so leave it out for one that you give to others.
 backtrace with file and line, and print the variables of a function. A struct shows its fields, an enum its `tag`
 and the values of every variant side by side (`Rect.0`, `Rect.1`), arrays their items. `String`, `str` and `Vec`
 show `ptr`, `len` and `cap`: `print *s.ptr@s.len` gives the text or the items. Maps, func values and an `Option` of
-a box show nothing yet. Use it with `-O0`, at `-O2` lines and variables get optimized away. Functions
+a box show nothing yet. Use it with `-O0`, otherwise lines and variables get optimized away. Functions
 are named `nili.name` in the debugger, `break app.nili:12` works too. On macOS the object file stays next to the
 program as `app.o`, lldb reads the debug info from there.
 
