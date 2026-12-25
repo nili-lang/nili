@@ -230,6 +230,12 @@ func main() {
 `read_line() -> Option[String]` (stdin without the newline, None at the end), `read_file(path) ->
 Result[String, String]`, `write_file(path, text) -> Result[int, String]`, `arg_count()`, `arg(i)` (`arg(0)` is
 the program), `wrapping_add wrapping_sub wrapping_mul`.
+Integers have `x.count_ones() leading_zeros() trailing_zeros() rotate_left(n) rotate_right(n) swap_bytes()`.
+An array length can be a global that never changes or a sum of those: `[u8; SIZE * 2]`, `[0; SIZE]`.
+`a[i..j] = items;` copies an array or slice over a part of an array or `Vec`, both sides as long.
+Raw memory, all in `ikwid`: `p.read() write(v) copy_from(q, n)`, `slice_from(p, n) -> []T`, `str_from(p, n) -> str`,
+`p.atomic_load() atomic_store(v) atomic_swap(v) atomic_add(v) atomic_sub atomic_and atomic_or atomic_xor` (they give the old
+value) and `p.atomic_cas(old, new) -> bool`.
 
 Projects: `nili.toml` has `name = "x"`, `version`, `main = "main.nili"`, `link = ["-lm"]` and a section `[packages]` with
 `colors = { url = "https://...", version = "v1.2.0" }`, all of it optional. In a project `nili run`, `nili run -- args`,

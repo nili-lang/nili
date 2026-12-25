@@ -174,6 +174,16 @@ by the new variable for the rest of its block. Every variable needs a value when
 
 Array items, call arguments and struct fields may end with a comma, so a long table can keep one item a line.
 
+The length of an array is a number, a global that never changes, from another file too, or a sum of those with
+`+ - * / % << >>`. It has to be known while compiling, so a local variable or a call can't be in it:
+
+```
+WIDTH = 80;
+HEIGHT = 25;
+mut screen = [0; WIDTH * HEIGHT];
+struct Line { cells: [u16; WIDTH] }
+```
+
 A variable with a type can ask for an alignment in bytes, a power of two. Page tables and stacks need this:
 
 ```
@@ -470,6 +480,9 @@ From loosest to tightest:
 - **Bits.** `&`, `|`, `^`, `<<` and `>>` work on integers of the same type, and `!x` or `~x` flips every bit of an
   integer. They bind tighter than comparisons, so `flags & MASK == 0` tests the masked bits. `>>` keeps the
   sign of a signed integer. Shifting by the width of the type or more stops the program.
+- **Counting and turning bits.** Every integer has `x.count_ones()`, `x.leading_zeros()` and `x.trailing_zeros()`, which
+  give an `int` and the width of the type for the zeros of a 0, `x.rotate_left(n)` and `x.rotate_right(n)`, where `n` can
+  be anything, and `x.swap_bytes()` for the other byte order. A method of your own with one of these names goes first.
 - **Comparing with `==`.** Works on numbers, `bool`, `char`, text, pointers, and on structs, enums, arrays,
   `Vec`s and `Box`es made of those, which compare field by field, value by value and item by item. Two enum
   values are equal when they are the same variant with equal values. Two `Map`s are equal when they have the same keys
@@ -479,6 +492,9 @@ From loosest to tightest:
 - **Slices.** `a[i..j]`, `a[..j]` and `a[i..]` slice an array or a slice. A slice is lent like a
   reference: it goes straight into a call or a `for`, and can't be kept in a variable or a struct or returned. It
   can't be made inside a `Box`, a `Vec` or a `Map`, because what they hold can move.
+- **Copying items.** `a[i..j] = items;` copies an array or a slice over a part of a mutable array or `Vec`, like
+  `line[..4] = line[4..8]`. Both sides have to have the same length, or the program stops. They may overlap. The items
+  can't own memory.
 - **`x?`.** Gives the value inside a `Some` or an `Ok`. On `None` or `Err` it returns that from the current
   function, which has to return an `Option` too, or a `Result`. An error of another type is turned into the
   function's: into a `String` the way `print` shows it, or into the one variant of an enum that holds just that
@@ -640,6 +656,7 @@ lent on, but not kept or moved. Until the loop ends, the variable holding the it
 | `ptr_to(x)` | the address of a variable or a part of one, see [Raw pointers](#raw-pointers) |
 | `from_c(p)` | a nul ended C string as a `String`, needs `ikwid` |
 | `str_from(p, n)` | the `n` bytes at a `*u8` as a `str`, needs `ikwid`, see [Raw pointers](#raw-pointers) |
+| `slice_from(p, n)` | the `n` items at a `*T` as a `[]T`, needs `ikwid`, see [Raw pointers](#raw-pointers) |
 | `wrapping_add(a, b)`, `wrapping_sub(a, b)`, `wrapping_mul(a, b)` | on integers, going around instead of stopping on overflow |
 | `size_of(T)`, `align_of(T)` | the size and alignment of a type in bytes, as a `uint` |
 | `owns_memory(T)` | whether a `T` owns memory, like `String` or a struct holding a `Vec`. `if owns_memory(T)` in a generic function is decided per type, so only the side that is taken has to make sense for it |
@@ -1007,9 +1024,41 @@ ikwid func clear_screen() {
 - `str_from(p, n)` is the `n` bytes at a `*u8` as a `str`. Nothing is copied, so it needs no heap, and the `str` changes
   when the bytes do. The bytes have to be UTF-8, `n` can't be negative, and they have to stay where they are for as
   long as the `str` is used. Nili checks none of it, so it needs `ikwid`. `String.from(...)` of it is a copy to keep.
+- `slice_from(p, n)` is the same for any `*T`, the `n` items there as a `[]T`. It goes where a slice goes, straight into a
+  call or a `for`, and its indexes are checked against `n`.
+- `p.copy_from(q, n)` copies `n` items from `q` to `p`, which may overlap. It needs `ikwid`, and it is a plain copy, not
+  a volatile one.
 - The item can't own memory, because nothing would free it.
 - On a pointer to a struct, `p.x` is a pointer to the field, so `p.x.read()` reads it and `p.x.write(v)`
   writes it. Assigning `p.x = v` is an error, because it would hide that memory is written.
+
+### Atomics
+
+A pointer to an integer can change it in one step that no other core or interrupt gets into the middle of. All of these
+need `ikwid`:
+
+| | |
+|---|---|
+| `p.atomic_load()`, `p.atomic_store(v)` | reads or writes it |
+| `p.atomic_swap(v)` | writes `v` and gives what was there |
+| `p.atomic_add(v)`, `p.atomic_sub(v)` | changes it, going around on overflow, and gives what was there before |
+| `p.atomic_and(v)`, `p.atomic_or(v)`, `p.atomic_xor(v)` | the same for bits |
+| `p.atomic_cas(old, new)` | writes `new` only when `old` is there, and gives whether it did |
+
+```
+mut lock: u32 = 0;
+
+ikwid func take() {
+    while !ptr_to(lock).atomic_cas(0, 1) { }
+}
+
+ikwid func give() {
+    ptr_to(lock).atomic_store(0);
+}
+```
+
+Every core sees all of them in the same order, and what is written before one is there for whoever sees it. There is no
+weaker order to ask for and no fence of its own. The address has to be a multiple of the size of the integer.
 
 ## Inline assembly
 
@@ -1090,9 +1139,9 @@ the compiler runs on.
 `ikwid { ... }` and `ikwid func` mark code that nili can't check:
 
 - calls to `extern` functions that have no body
-- `from_c` and `str_from`
+- `from_c`, `str_from` and `slice_from`
 - `as_ptr()` on a `Vec`, a `String` or a `str`
-- `read()` and `write()` through a raw pointer
+- `read()`, `write()`, `copy_from()` and the atomics of a raw pointer
 - `asm`
 
 An `ikwid func` can also replace a builtin, like `print` or `panic`, for the whole program. Replacing a builtin
