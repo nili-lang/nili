@@ -304,5 +304,34 @@ a round one
 `[T: Shape]` is for a function that works with any one type that is a shape. `Shape` on its own is a type for values
 that can be any of them, so one list can hold rects and circles.
 
+Operators are traits as well. `impl Add` gives a type its `+`, and `Sub`, `Mul`, `Div` and `Rem` do the others. Both
+sides are only lent:
+
+```nili
+struct Vector { x: float, y: float }
+
+impl Add for Vector {
+    func add(&self, o: &Vector) -> Vector {
+        return Vector { x: self.x + o.x, y: self.y + o.y };
+    }
+}
+
+impl Mul for Vector {
+    func mul(&self, by: float) -> Vector {
+        return Vector { x: self.x * by, y: self.y * by };
+    }
+}
+
+func main() {
+    a = Vector { x: 1.0, y: 2.0 };
+    b = Vector { x: 3.0, y: 0.5 };
+    print((a + b) * 2.0);
+}
+```
+
+```output
+Vector { x: 8.0, y: 5.0 }
+```
+
 `Show` is a trait that `print` uses. Write `impl Show for Rect` with a `func show(&self) -> String`, and `print` shows a
 `Rect` your way. `Eq` does the same for `==`, and `Ord` for `<`.

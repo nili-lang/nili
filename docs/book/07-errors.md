@@ -152,8 +152,6 @@ func main() {
 cannot open b.txt: No such file or directory
 ```
 
-## Taking it back with undo
-
 The errors do not have to be the same type. When the function gives a `String` error, `?` makes one out of any other,
 the way `print` would show it. When it gives an enum, `?` puts the error into the variant that holds that type. An
 `Option` has no error, so `ok_or` says what it should be:
@@ -189,6 +187,31 @@ Ok(7)
 Err(BadLine(7))
 Err(Missing("no names"))
 ```
+
+When a missing value ends the work, `let` with an `else` takes the value out for the rest of the function. The `else` has to
+leave:
+
+```nili
+func double(text: str) {
+    let Some(n) = parse_int(text) else {
+        print(text, "is not a number");
+        return;
+    }
+    print(n * 2);
+}
+
+func main() {
+    double("21");
+    double("x");
+}
+```
+
+```output
+42
+x is not a number
+```
+
+## Taking it back with undo
 
 `?` leaves a function in the middle, and what it changed before that stays changed. Money can leave one account
 and never reach the other. `undo { ... }` puts all of it back when the block fails:

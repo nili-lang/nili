@@ -202,3 +202,34 @@ ada 1
 
 The owner frees its value at the end of its block, after any `defer` there has run. That is all the memory
 management a Nili program does, and you never write it yourself.
+
+When a value stands for something else than memory, like a connection that has to be closed, `impl Drop` says what
+happens as it goes away:
+
+```nili
+struct Door { name: str }
+
+impl Drop for Door {
+    func drop(mut self) {
+        print("closing the", self.name);
+    }
+}
+
+func main() {
+    front = Door { name: "front door" };
+    {
+        back = Door { name: "back door" };
+        print("through the", back.name);
+    }
+    print("still inside, the", front.name, "is open");
+}
+```
+
+```output
+through the back door
+closing the back door
+still inside, the front door is open
+closing the front door
+```
+
+It runs exactly once, also after a `?` or a `return` in the middle, and a value that was moved takes it along.

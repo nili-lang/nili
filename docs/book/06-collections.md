@@ -114,6 +114,27 @@ func main() {
 `Vec.new()` takes its item type from where it goes, here the `Vec[int]` written on the variable.
 `Vec.from([...])` makes one from an array.
 
+A list has methods that take a function, for picking and changing what is in it:
+
+```nili
+func main() {
+    mut words = Vec.from(["seal", "ice", "water", "fin"]);
+    words.sort();
+    print(words);
+    print(words.filter(func(w: &str) -> bool { return len(*w) > 3; }));
+    print(words.map(func(w: &str) -> int { return len(*w); }));
+}
+```
+
+```output
+["fin", "ice", "seal", "water"]
+["seal", "water"]
+[3, 3, 4, 5]
+```
+
+`Vec.from(["seal"]).last()`, `any`, `all`, `find` and `fold` are there too. [language.md](../language.md#builtins) lists all of
+them.
+
 ## Map
 
 A `Map` finds a value by its key. Keys are numbers, `char`, `bool` or text:
@@ -165,6 +186,23 @@ func main() {
 1 ice
 ["sea!", "ice!"]
 ada 39
+```
+
+When only the keys matter, `std.set` has a `Set`:
+
+```nili
+import std.set;
+
+func main() {
+    mut seen = set.from(Vec.from([3, 1, 3]));
+    print(seen.insert(1), seen.insert(7), seen.len());
+    print(seen.contains(&3), seen.contains(&4));
+}
+```
+
+```output
+false true 3
+true false
 ```
 
 ## Counting words
