@@ -1,3 +1,4 @@
+import lib.first_name;
 import lib.macros as macros_lib;
 import std.text;
 
@@ -135,4 +136,5 @@ func shown[T: Show](x: T) -> String { return f"<{both!(x, square!(3))}>"; }
 func more() {
     find!([1, 2], 2);
     print(shown("a"), f"{square!(5):>4}", later!(8), call!(func(x: int) -> int { return x * 3; }));
+    print(first_name.more!(1), len(first_name.row!(7)));
 }
