@@ -1070,7 +1070,7 @@ without `ikwid` is an error.
 ## The compiler
 
 ```
-nili build app.nili -o app [-O0..-O3] [-g] [-Ldir -lname -Wl,opt -static lib.a...]
+nili build app.nili -o app [-O0..-O3] [-g] [--march=native] [-Ldir -lname -Wl,opt -static lib.a...]
                                            build a program
 nili build k.nili -o k.o --freestanding [--target cpu]
                                            build an object for a kernel
@@ -1098,7 +1098,11 @@ nili --version
 A build optimizes like `-O2` unless told otherwise. `-O0` builds about four times faster and keeps every
 check, so it suits trying things out. A kernel object is always built at `-O2`. The runtime is compiled once
 and kept in `$XDG_CACHE_HOME/nili` (or `~/.cache/nili`, and `%LOCALAPPDATA%` on Windows), so later builds and
-`nili run` only link it.
+`nili run` only link it. Up to 256 built programs are kept there as well, so building one again that has not changed only
+links it too.
+
+`--march=native` builds for the cpu of this machine. Code with many numbers can get faster, but the program may not
+start on an older cpu, so leave it out for one that you give to others.
 
 `-g` adds DWARF debug info, so gdb and lldb can stop at a line of the nili source, step through it, show a
 backtrace with file and line, and print the variables of a function. A struct shows its fields, an enum its `tag`
