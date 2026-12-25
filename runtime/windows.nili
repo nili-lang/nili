@@ -15,6 +15,8 @@ extern func SetInformationJobObject(job: *u8, class: i32, info: *u64, size: u32)
 extern func AssignProcessToJobObject(job: *u8, process: *u8) -> i32;
 extern func GetCurrentProcess() -> *u8;
 extern func _wremove(path: *u16) -> i32;
+extern func _aligned_malloc(size: uint, step: uint) -> *u8;
+extern func _aligned_free(at: *u8);
 
 extern func _wfopen(path: *u16, mode: *u16) -> *u8;
 extern func _errno() -> *i32;
@@ -31,6 +33,19 @@ extern func WideCharToMultiByte(page: u32, flags: u32, wide: *u16, size: i32, ou
                                 used_missing: *i32) -> i32;
 
 UTF8: u32 = 65001;
+
+func chunks_go_back() -> bool {
+    return true;
+}
+
+// size bytes at a multiple of size, a power of two
+ikwid func chunk_memory(size: uint) -> *u8 {
+    return _aligned_malloc(size, size);
+}
+
+ikwid func chunk_back(chunk: *u8) {
+    _aligned_free(chunk);
+}
 
 ikwid func standard_output() -> *u8 {
     return __acrt_iob_func(1);

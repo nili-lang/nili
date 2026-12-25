@@ -27,6 +27,19 @@ extern func nili_stack_limit() -> u64 {
     return 8650752;
 }
 
+// a page never gives memory back, so chunks can lie anywhere
+func chunks_go_back() -> bool {
+    return false;
+}
+
+ikwid func chunk_memory(size: uint) -> *u8 {
+    return malloc(size);
+}
+
+ikwid func chunk_back(chunk: *u8) {
+    free(chunk);
+}
+
 ikwid func standard_output() -> *u8 {
     return ptr_from(1);
 }

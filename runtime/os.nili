@@ -1058,17 +1058,29 @@ extern func nili_shared_new(size: int) -> *u8 {
 
 // small boxes. each thread has a list of free blocks per size, which the program takes from and gives back to by
 // itself. a full list is kept as the spare one, and the spare before it goes to the other threads
-// shortcut: their memory is used again for boxes of that size but never goes back to the system, fine until a
-// program makes a lot of boxes once and then runs on for long
+// blocks are cut from chunks that lie at a multiple of their size, so a block knows its chunk. when a lot of free ones
+// lie around for a second, or the program wants a lot of other memory, the chunks with nothing in use go back to the system, see sweep_boxes
 struct BoxList { free: *u8, count: int, spare: *u8 }
 
 BOX_STEP = 16;
 BOX_CLASSES = 16;
 BOX_BATCH = 8192;
 BOX_CHUNK = 262144;
+BOX_HEAD = 32;
+
+struct Chunk { next: uint, free: int, cut: int }
 
 // lists of lists: the first word of a block is the next one, the second word of a first block the next list
 mut box_shared: [uint; 16] = [0; 16];
+mut box_lists = 0;
+// the newest chunk comes first, it is the one blocks are still cut from
+mut box_chunks: uint = 0;
+mut box_chunk_count = 0;
+// how many shared lists make a sweep worth it, 32 MB. more when it found little or what it gave back was needed again
+mut box_limit = 4096;
+mut box_swept = false;
+// when there were that many, 0 for not now
+mut box_since = 0;
 mut box_at: *u8 = ptr_from(0);
 mut box_left = 0;
 
@@ -1080,19 +1092,148 @@ ikwid func share_boxes(class: int, list: *u8) {
     lock(box_lock);
     second_word(list).write(box_shared[class]);
     box_shared[class] = uint(list);
+    box_lists += 1;
+    if box_lists >= box_limit {
+        // not at once, a program that takes them back soon or is about to end would only lose time
+        now = clock_ms();
+        if box_since == 0 {
+            box_since = now;
+        } else if now - box_since > 1000 {
+            sweep_boxes();
+        }
+    }
     unlock(box_lock);
+}
+
+// before the program takes this much memory in one piece
+ikwid func large_memory(bytes: int) {
+    if bytes >= 4194304 && box_lists >= box_limit {
+        lock(box_lock);
+        sweep_boxes();
+        unlock(box_lock);
+    }
+}
+
+ikwid func chunk_of(block: uint) -> *Chunk {
+    return ptr_from(block & ~uint(BOX_CHUNK - 1));
+}
+
+// gives back each chunk whose blocks are all in the shared lists. what other threads hold in their own counts as used
+ikwid func sweep_boxes() {
+    box_since = 0;
+    if !chunks_go_back() || box_lists < box_limit || box_lists * BOX_BATCH / 3 * 4 < box_chunk_count * BOX_CHUNK {
+        return;
+    }
+    mut at = box_chunks;
+    while at != 0 {
+        chunk: *Chunk = ptr_from(at);
+        chunk.free.write(0);
+        at = chunk.next.read();
+    }
+    for class in 0..BOX_CLASSES {
+        size = (class + 1) * BOX_STEP;
+        mut list = box_shared[class];
+        while list != 0 {
+            mut block = list;
+            list = second_word(ptr_from(list)).read();
+            while block != 0 {
+                chunk = chunk_of(block);
+                chunk.free.write(chunk.free.read() + size);
+                here: *uint = ptr_from(block);
+                block = here.read();
+            }
+        }
+    }
+
+    mut empty = 0;
+    at = box_chunks;
+    while at != 0 {
+        chunk: *Chunk = ptr_from(at);
+        empty += if is_empty_chunk(chunk) { 1 } else { 0 };
+        at = chunk.next.read();
+    }
+    if empty < box_chunk_count / 4 {
+        box_limit = box_lists * 2;
+        return;
+    }
+
+    // the blocks that stay, in lists of the usual length again
+    box_lists = 0;
+    for class in 0..BOX_CLASSES {
+        full = BOX_BATCH / ((class + 1) * BOX_STEP);
+        mut list = box_shared[class];
+        mut made: uint = 0;
+        mut first: uint = 0;
+        mut count = 0;
+        while list != 0 {
+            mut block = list;
+            list = second_word(ptr_from(list)).read();
+            while block != 0 {
+                here: *uint = ptr_from(block);
+                next = here.read();
+                if !is_empty_chunk(chunk_of(block)) {
+                    here.write(first);
+                    first = block;
+                    count += 1;
+                    if count == full {
+                        second_word(ptr_from(first)).write(made);
+                        made = first;
+                        first = 0;
+                        count = 0;
+                        box_lists += 1;
+                    }
+                }
+                block = next;
+            }
+        }
+        if first != 0 {
+            second_word(ptr_from(first)).write(made);
+            made = first;
+            box_lists += 1;
+        }
+        box_shared[class] = made;
+    }
+
+    mut before: *Chunk = ptr_from(box_chunks);
+    at = before.next.read();
+    while at != 0 {
+        chunk: *Chunk = ptr_from(at);
+        at = chunk.next.read();
+        if is_empty_chunk(chunk) {
+            before.next.write(at);
+            chunk_back(ptr_from(uint(chunk)));
+            box_chunk_count -= 1;
+            box_swept = true;
+        } else {
+            before = chunk;
+        }
+    }
+    box_limit = max(box_limit, box_lists * 2);
+}
+
+ikwid func is_empty_chunk(chunk: *Chunk) -> bool {
+    return chunk.free.read() == chunk.cut.read() && uint(chunk) != box_chunks;
 }
 
 // blocks cut from a chunk, linked in the order they lie in memory. null when there is no memory left
 ikwid func cut_boxes(class: int) -> *u8 {
     size = (class + 1) * BOX_STEP;
     if box_left < size {
-        chunk = malloc(uint(BOX_CHUNK));
-        if is_null(chunk) {
-            return chunk;
+        made = chunk_memory(uint(BOX_CHUNK));
+        if is_null(made) {
+            return made;
         }
-        box_at = chunk;
-        box_left = BOX_CHUNK;
+        chunk: *Chunk = ptr_from(uint(made));
+        chunk.next.write(box_chunks);
+        chunk.cut.write(0);
+        box_chunks = uint(made);
+        box_chunk_count += 1;
+        box_at = made.offset(BOX_HEAD);
+        box_left = BOX_CHUNK - BOX_HEAD;
+        if box_swept {
+            box_swept = false;
+            box_limit *= 2;
+        }
     }
     first = box_at;
     count = min(BOX_BATCH, box_left) / size;
@@ -1106,6 +1247,8 @@ ikwid func cut_boxes(class: int) -> *u8 {
     }
     box_at = first.offset(count * size);
     box_left -= count * size;
+    chunk: *Chunk = ptr_from(box_chunks);
+    chunk.cut.write(chunk.cut.read() + count * size);
     return first;
 }
 
@@ -1123,6 +1266,10 @@ extern func nili_box_more(at: *u8, class: int) -> *u8 {
                 first = cut_boxes(class);
             } else {
                 box_shared[class] = second_word(first).read();
+                box_lists -= 1;
+                if box_lists < box_limit {
+                    box_since = 0;
+                }
             }
             unlock(box_lock);
             if is_null(first) {
