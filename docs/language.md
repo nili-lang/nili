@@ -626,7 +626,8 @@ Methods of the builtin types:
   - `contains(s)`, `find(s) -> Option[int]`, `slice(start, end)`, `clone()`
   - `starts_with(s)`, `ends_with(s)`, `trim()`, which drops spaces, tabs and line ends at both ends
   - `split(sep) -> Vec[String]`, the pieces between each `sep`, empty ones too, and `words() -> Vec[String]`,
-    the runs of text between spaces, tabs and line ends
+    the runs of text between spaces, tabs and line ends. `for word in text.words()` copies nothing as long as its
+    body leaves `text` alone, the same for `split`
   - `replace(old, new)`, every `old` as a new text, `to_upper()` and `to_lower()`, for Latin, Greek, Cyrillic and
     Armenian letters. Each letter becomes one letter, so `ß` stays, and `i` becomes `I` in every language
   - `chars() -> Vec[char]`, `bytes() -> Vec[u8]`
