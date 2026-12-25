@@ -1,0 +1,86 @@
+// json straight into structs and back
+import std.json;
+
+enum Role { Admin, Guest }
+
+struct Address { city: String, zip: Option[int] }
+
+struct User {
+    name: String,
+    age: u8,
+    role: Role,
+    address: Address,
+    tags: Vec[String],
+    more: Map[String, f32],
+    boss: Option[Box[User]],
+    any: json.Json,
+    score: float = 1.5,
+    type_: String = String.from("user"),
+    private secret: int = 7,
+}
+
+struct Pair[T] { left: T, right: Option[T] }
+
+struct Empty {}
+
+func load(text: str) -> Result[User, String] {
+    return json.decode(text);
+}
+
+func boss(text: str) -> Result[String, String] {
+    u: User = json.decode(text)?;
+    if let Some(b) = &u.boss {
+        return Ok(b.name.clone());
+    }
+    return Err(String.from("no boss"));
+}
+
+func numbers[T](text: str) -> Result[Vec[T], String] {
+    return json.decode(text);
+}
+
+func main() {
+    ada = String.from("{\"name\":\"Ada \\\"A\\\"\",\"age\":36,\"role\":\"Admin\",\"address\":{\"city\":\"Izmir\"},\"tags\":[\"a\",\"b\"],\"more\":{\"y\":2.5,\"x\":1},\"any\":[1,{}],\"secret\":1,\"zzz\":1}");
+    u = load(ada).unwrap();
+    text = json.encode(&u);
+    print(text);
+    again = load(text).unwrap();
+    print(json.encode(&again) == text, again.secret);
+    two = f"{{\"name\":\"Bo\",\"age\":1,\"role\":\"Guest\",\"address\":{{\"city\":\"\",\"zip\":3}},\"tags\":[],\"more\":{{}},\"any\":null,\"score\":2,\"type\":\"x\",\"boss\":{ada}}}";
+    bo = load(two).unwrap();
+    print(bo.score, bo.type_, bo.address.zip, bo.role, boss(two), boss(ada));
+
+    head = "{\"name\":\"a\",\"age\":3,\"role\":\"Guest\",\"address\":";
+    for t in [String.from("{}"), String.from("[]"), String.from("{\"name\":1}"), String.from("{\"name\":\"a\",\"age\":300}"),
+              String.from("{\"name\":\"a\",\"age\":3.5}"), String.from("{\"name\":\"a\",\"age\":3,\"role\":\"Boss\"}"),
+              String.from("{\"name\":\"a\",\"age\":3,\"role\":1}"), f"{head}{{\"city\":null}}}}",
+              f"{head}{{\"city\":\"\",\"zip\":\"3\"}},\"tags\":[]}}", f"{head}{{\"city\":\"\"}},\"tags\":[\"a\",2]}}",
+              f"{head}{{\"city\":\"\"}},\"tags\":[],\"more\":{{\"k\":\"v\"}}}}", String.from("{")] {
+        match load(t) {
+            Ok(_) => { print("ok"); }
+            Err(e) => { print(e); }
+        }
+    }
+
+    small: Result[Vec[i8], String] = numbers("[1, -128, 127]");
+    big: Result[Vec[i8], String] = numbers("[1, 128]");
+    wide: Result[Vec[int], String] = numbers("[-9223372036854775808, 9223372036854775807]");
+    unsigned: Result[Vec[uint], String] = numbers("[0, -1]");
+    print(small, big, wide, unsigned);
+
+    p: Pair[int] = json.decode("{\"left\": 4}").unwrap();
+    print(json.encode(&p));
+    p2 = Pair { left: String.from("l"), right: Some(String.from("r")) };
+    print(json.encode(&p2), json.encode(&Empty {}));
+    m: Map[String, Vec[Option[bool]]] = json.decode("{\"b\":[true,null],\"a\":[]}").unwrap();
+    print(json.encode(&m), json.encode(&1.0), json.encode(&"tab\t"), json.encode(&Role.Guest));
+
+    v = json.parse("{\"user\": {\"city\": \"Van\"}}").unwrap();
+    match v {
+        json.Json.Object(fields) => {
+            a: Address = json.from_json(&fields["user"]).unwrap();
+            print(a.city, a.zip);
+        }
+        _ => {}
+    }
+}

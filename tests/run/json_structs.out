@@ -1,0 +1,21 @@
+{"name":"Ada \"A\"","age":36,"role":"Admin","address":{"city":"Izmir","zip":null},"tags":["a","b"],"more":{"x":1,"y":2.5},"boss":null,"any":[1,{}],"score":1.5,"type":"user"}
+true 7
+2.0 x Some(3) Guest Ok("Ada "A"") Err("no boss")
+name: missing
+expected an object, found a list
+name: expected a text, found a whole number
+age: 300 does not fit, it goes from 0 to 255
+age: expected a whole number, found a number
+role: expected one of Admin, Guest, found "Boss"
+role: expected one of Admin, Guest, found a whole number
+address.city: expected a text, found null
+address.zip: expected a whole number, found a text
+tags.1: expected a text, found a whole number
+more.k: expected a number, found a text
+expected a key in quotes at 1:2
+Ok([1, -128, 127]) Err("1: 128 does not fit, it goes from -128 to 127") Ok([-9223372036854775808, 9223372036854775807]) Err("1: -1 does not fit, it goes from 0 to 9223372036854775807")
+{"left":4,"right":null}
+{"left":"l","right":"r"} {}
+{"a":[],"b":[true,null]} 1 "tab\t" "Guest"
+Van None
+exit 0

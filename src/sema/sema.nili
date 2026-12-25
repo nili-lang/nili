@@ -2157,6 +2157,9 @@ impl Sema {
         self.tree.funcs[copy].type_param_count = 0;
         self.func_owner[copy] = owner;
         self.instances[i].decl = decl;
+        if self.in_json(origin) && (self.tree.toks[name].text == "read" || self.tree.toks[name].text == "put") {
+            self.made_json(copy, args[0], self.tree.toks[name].text == "read");
+        }
 
         caller = self.module;
         self.module = self.stmt_module[origin];
@@ -5782,6 +5785,12 @@ impl Sema {
            !self.check_bounds(self.tree.expr_at[e], origin, params, count, &found) {
             return false;
         }
+        if self.in_json(origin) && self.tree.funcs[f].is_pub {
+            mut seen: Vec[int] = Vec.new();
+            if !self.json_holds(e, found[0], self.is_word(self.tree.funcs[f].name, "encode"), "", &mut seen) {
+                return false;
+            }
+        }
         instance = self.instance_func(origin, &found, owner, params);
         if instance < 0 {
             return false;
@@ -5897,6 +5906,245 @@ impl Sema {
         self.had_error = !ok;
         return ok;
     }
+}
+
+// json.decode and json.encode: std/json.nili has what they need for the types that come with the language, structs and
+// enums get their own code here
+impl Sema {
+    func in_json(&self, decl: int) -> bool {
+        return self.stmt_module[decl] >= 0 && self.tree.files[self.stmt_module[decl]].path == "std/json.nili";
+    }
+
+    func is_json(&self, t: int) -> bool {
+        return self.kind(t) == type.Kind.Enum && self.types.infos[self.at(t)].name.ends_with("Json") &&
+               self.tree.files[self.types.infos[self.at(t)].home].path == "std/json.nili";
+    }
+
+    // whether json can hold a t, at is where it was asked for and place the field that has one
+    func json_holds(mut self, at: int, t: int, out: bool, place: str, seen: &mut Vec[int]) -> bool {
+        if t == type.UNKNOWN || type.is_integer(t) || type.is_float(t) || t == type.BOOL || t == type.STRING ||
+           seen.contains(t) {
+            return true;
+        }
+        if out && t == type.STR {
+            return true;
+        }
+        seen.push(t);
+        k = self.kind(t);
+        g = self.generic_of(t);
+        if self.is_json(t) {
+            return true;
+        }
+        if k == type.Kind.Vec || k == type.Kind.Box || g == type.Generic.Option ||
+           (k == type.Kind.Map && self.types.infos[self.at(t)].key == type.STRING) {
+            return self.json_holds(at, self.elem(t), out, place, seen);
+        }
+        in_field = if place == "" { String.new() } else { f", in {place}" };
+        if k == type.Kind.Struct && g == type.Generic.NoGeneric {
+            for i in 0..self.types.field_count(t) {
+                field = self.types.infos[self.at(t)].field_names[i].clone();
+                if self.is_private(t, i) {
+                    if !out && !self.tree.defaults.contains(self.types.infos[self.at(t)].field_toks[i]) {
+                        self.fail_expr(at, f"{self.tname(t)} has a private field '{field}'{in_field}");
+                        return self.help(String.from("json.decode leaves private fields out, so it needs a default value"));
+                    }
+                    continue;
+                }
+                if !self.json_holds(at, self.types.field_type(t, i), out, f"{self.tname(t)}.{field}", seen) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if k == type.Kind.Enum && g == type.Generic.NoGeneric {
+            for size in self.types.infos[self.at(t)].variant_sizes {
+                if size > 0 {
+                    self.fail_expr(at, f"json has no way to write the values in a {self.tname(t)}{in_field}");
+                    return self.help(String.from("only an enum whose variants hold nothing goes in, as the name of the variant"));
+                }
+            }
+            return true;
+        }
+        self.fail_expr(at, f"json cannot hold a {self.tname(t)}{in_field}");
+        if t == type.STR {
+            return self.help(String.from("a str is a view of text that belongs to someone else, use a String"));
+        }
+        return self.help(String.from("numbers, bool, String, Vec, Option, Box, Map with String keys, structs and enums of them can go in"));
+    }
+
+    // the body of read or put in std/json.nili for a t
+    func made_json(mut self, f: int, t: int, reads: bool) {
+        at = self.tree.funcs[f].name;
+        module = self.stmt_module[self.instances[len(self.instances) - 1].origin];
+        k = self.kind(t);
+        g = self.generic_of(t);
+        mut stmts: Vec[int] = Vec.new();
+        mut helper = "";
+        if type.is_integer(t) {
+            helper = "whole";
+        } else if type.is_float(t) {
+            helper = "float";
+        } else if t == type.BOOL {
+            helper = "bool";
+        } else if t == type.STRING {
+            helper = "text";
+        } else if t == type.STR {
+            helper = "str";
+        } else if self.is_json(t) {
+            helper = "json";
+        } else if g == type.Generic.Option {
+            helper = "option";
+        } else if k == type.Kind.Box {
+            helper = "box";
+        } else if k == type.Kind.Vec {
+            helper = "vec";
+        } else if k == type.Kind.Map {
+            helper = "map";
+        }
+        v = self.json_name("v", at);
+        if helper != "" && reads {
+            mut args = Vec.from([v]);
+            if type.is_integer(t) {
+                // shortcut: a uint over the biggest int is refused, Json has no room for one
+                mut bits = type.bits(t);
+                if type.is_signed(t) {
+                    bits -= 1;
+                }
+                high = if bits >= 63 { 9223372036854775807 } else { (1 << bits) - 1 };
+                low = if type.is_signed(t) { -high - 1 } else { 0 };
+                args.push(self.json_number(low, at));
+                args.push(self.json_number(high, at));
+            }
+            mut value = self.json_call(f"read_{helper}", &args, at);
+            if type.is_integer(t) || type.is_float(t) {
+                tried = self.add_expr(ast.Expr.Unary(token.Kind.Question, value), at);
+                made = self.add_tok(token.Kind.Identifier, "T", self.tok_line(at), self.tok_column(at));
+                value = self.json_call("Ok", &Vec.from([self.add_expr(ast.Expr.Cast(made, tried), at)]), at);
+            }
+            stmts.push(self.add_stmt(ast.Stmt.Return(value), at, module));
+        } else if g == type.Generic.Option {
+            // an owned x is already lent
+            mut x = self.json_name("x", at);
+            if !self.types.owned(self.elem(t)) {
+                x = self.add_expr(ast.Expr.Ref(false, x), at);
+            }
+            some = self.made_arm(at, "Some", "x", self.json_do("put", &Vec.from([x, self.json_name("out", at)]), at, module));
+            none = self.made_arm(at, "None", "", self.json_push("null", at, module));
+            start = len(self.tree.arms);
+            self.tree.arms.push(some);
+            self.tree.arms.push(none);
+            stmts.push(self.add_stmt(ast.Stmt.Match(v, start, 2), at, module));
+        } else if helper != "" {
+            stmts.push(self.json_do(f"put_{helper}", &Vec.from([v, self.json_name("out", at)]), at, module));
+        } else if k == type.Kind.Struct && reads {
+            stmts.push(self.add_stmt(ast.Stmt.Return(self.read_struct(t, at, module)), at, module));
+        } else if k == type.Kind.Struct {
+            mut before = "{";
+            for i in 0..self.types.field_count(t) {
+                if self.is_private(t, i) {
+                    continue;
+                }
+                field = self.types.infos[self.at(t)].field_toks[i];
+                stmts.push(self.json_push(f"{before}\"{json_key(&self.text(field))}\":", at, module));
+                before = ",";
+                part = self.add_expr(ast.Expr.Field(self.json_name("v", at), field), at);
+                lent = self.add_expr(ast.Expr.Ref(false, part), at);
+                stmts.push(self.json_do("put", &Vec.from([lent, self.json_name("out", at)]), at, module));
+            }
+            stmts.push(self.json_push(if before == "{" { "{}" } else { "}" }, at, module));
+        } else {
+            names = self.types.infos[self.at(t)].variant_names.clone();
+            start = len(self.tree.arms);
+            mut arms: Vec[ast.Arm] = Vec.new();
+            for name in names {
+                if !reads {
+                    arms.push(self.made_arm(at, name, "", self.json_push(f"\"{name}\"", at, module)));
+                    continue;
+                }
+                same = self.json_call("is_name", &Vec.from([self.json_name("v", at), self.json_text(name, at)]), at);
+                variant = self.add_expr(ast.Expr.Field(self.json_name("T", at), self.add_tok(token.Kind.Identifier, name, self.tok_line(at), self.tok_column(at))), at);
+                gives = self.add_stmt(ast.Stmt.Return(self.json_call("Ok", &Vec.from([variant]), at)), at, module);
+                then = self.add_stmt(ast.Stmt.Block(self.add_list(&Vec.from([gives])), 1), at, module);
+                stmts.push(self.add_stmt(ast.Stmt.If(same, then, -1), at, module));
+            }
+            if reads {
+                none = self.json_call("no_name", &Vec.from([v, self.json_text(names.join(", "), at)]), at);
+                stmts.push(self.add_stmt(ast.Stmt.Return(none), at, module));
+            } else {
+                for arm in arms {
+                    self.tree.arms.push(arm);
+                }
+                stmts.push(self.add_stmt(ast.Stmt.Match(v, start, len(names)), at, module));
+            }
+        }
+        self.tree.funcs[f].body = self.add_stmt(ast.Stmt.Block(self.add_list(&stmts), len(stmts)), at, module);
+    }
+
+    // Ok(T { a: read_field(v, "a")?, b: if has_field(v, "b") { read_field(v, "b")? } else { its default } })
+    func read_struct(mut self, t: int, at: int, module: int) -> int {
+        home = self.types.infos[self.at(t)].home;
+        mut items: Vec[int] = Vec.new();
+        for i in 0..self.types.field_count(t) {
+            if self.is_private(t, i) {
+                continue;
+            }
+            field = self.types.infos[self.at(t)].field_toks[i];
+            key = json_key(&self.text(field));
+            found = self.json_call("read_field", &Vec.from([self.json_name("v", at), self.json_text(&key, at)]), at);
+            mut value = self.add_expr(ast.Expr.Unary(token.Kind.Question, found), at);
+            if self.tree.defaults.contains(field) {
+                has = self.json_call("has_field", &Vec.from([self.json_name("v", at), self.json_text(&key, at)]), at);
+                there = self.add_stmt(ast.Stmt.Give(value), at, module);
+                not_there = self.add_stmt(ast.Stmt.Give(self.default_of(field, home, at)), at, module);
+                then = self.add_stmt(ast.Stmt.Block(self.add_list(&Vec.from([there])), 1), at, module);
+                other = self.add_stmt(ast.Stmt.Block(self.add_list(&Vec.from([not_there])), 1), at, module);
+                value = self.add_expr(ast.Expr.Choice(self.add_stmt(ast.Stmt.If(has, then, other), at, module)), at);
+            }
+            items.push(field);
+            items.push(value);
+        }
+        name = self.add_tok(token.Kind.Identifier, "T", self.tok_line(at), self.tok_column(at));
+        made = self.add_expr(ast.Expr.Struct(-1, name, self.add_list(&items), len(items) / 2), at);
+        return self.json_call("Ok", &Vec.from([made]), at);
+    }
+
+    func json_name(mut self, name: str, at: int) -> int {
+        return self.made_ident(name, self.tok_line(at), self.tok_column(at));
+    }
+
+    func json_text(mut self, text: str, at: int) -> int {
+        quoted = f"\"{text.replace("\"", "\\\"")}\"";
+        return self.add_expr(ast.Expr.Literal(self.add_tok(token.Kind.String, quoted, self.tok_line(at), self.tok_column(at))), at);
+    }
+
+    func json_number(mut self, n: int, at: int) -> int {
+        if n >= 0 {
+            return self.made_number(to_string(n), self.tok_line(at), self.tok_column(at));
+        }
+        digits = to_string(n).slice(1, len(to_string(n)));
+        return self.add_expr(ast.Expr.Unary(token.Kind.Minus, self.made_number(digits, self.tok_line(at), self.tok_column(at))), at);
+    }
+
+    func json_call(mut self, name: str, args: &Vec[int], at: int) -> int {
+        return self.add_expr(ast.Expr.Call(self.json_name(name, at), self.add_list(args), len(args)), at);
+    }
+
+    func json_do(mut self, name: str, args: &Vec[int], at: int, module: int) -> int {
+        return self.add_stmt(ast.Stmt.Expr(self.json_call(name, args, at)), at, module);
+    }
+
+    // out.push(text)
+    func json_push(mut self, text: str, at: int, module: int) -> int {
+        push = self.add_tok(token.Kind.Identifier, "push", self.tok_line(at), self.tok_column(at));
+        callee = self.add_expr(ast.Expr.Field(self.json_name("out", at), push), at);
+        given = self.json_text(text, at);
+        return self.add_stmt(ast.Stmt.Expr(self.add_expr(ast.Expr.Call(callee, self.add_list(&Vec.from([given])), 1), at)), at, module);
+    }
+}
+
+// the key a field goes by, type_ is there for keys that are words of the language
+func json_key(field: &String) -> String {
+    return if field.ends_with("_") { field.slice(0, len(field) - 1) } else { field.clone() };
 }
 
 impl Sema {

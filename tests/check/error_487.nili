@@ -1,0 +1,2 @@
+import std.json;
+func main() { m: Map[int, int] = Map.new(); print(json.encode(&m)); }
