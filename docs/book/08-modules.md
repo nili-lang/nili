@@ -178,12 +178,12 @@ A package is a git repo with `.nili` files in it. Look for one in the
 
 ```
 $ nili search color
-colors  Named colors and palettes for the terminal
+colors  Named colors and palettes for the terminal (v1.2.0)
 $ nili add colors
 colors v1.2.0 3f2c9a1e...
 ```
 
-Now `import colors.palette;` is `palette.nili` of that package.
+Now `import colors.palette;` is `palette.nili` of that package, and `import colors;` is its `colors.nili`.
 
 `nili add` writes the package and its version into `nili.toml`, and the exact commit of it into `nili.lock`. Keep both in git. Whoever gets your program runs `nili get` once and has the same code
 as you. Run `nili add colors` again to update it.

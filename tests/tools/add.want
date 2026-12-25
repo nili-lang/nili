@@ -91,4 +91,31 @@ exit 0
 > nili search loud
 error: cannot fetch the list of packages from file://<dir>/list
 exit 1
+> nili search
+shout  Says it loudly (v1)
+words  Text with a comma (v0.9.0)
+exit 0
+> nili add words
+words v0.9.0 <commit>
+exit 0
+> nili add words@v0.10.0
+words v0.10.0 <commit>
+exit 0
+> nili add shout
+error: shout v1 is commit <commit>, the list has <commit>
+  = help: the tag was moved after the package was looked at. nili add file://<dir>/shout@v1 takes it anyway
+words v0.10.0 <commit>
+shout v1 <commit>
+exit 1
+[packages]
+words = { url = "file://<dir>/words", version = "v0.10.0" }
+> nili run main.nili
+a, b
+exit 0
+> nili run main.nili
+mine ab
+exit 0
+> nili add words
+error: <dir>/cache/nili/index/packages/words.toml needs a url, a version and the commit of that version
+exit 1
 exit 0

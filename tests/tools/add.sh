@@ -70,3 +70,25 @@ mv ../list ../away
 say "$nili" search loud
 rm -rf ../cache
 say "$nili" search loud
+# a list with a file for each package has the version and the commit somebody looked at
+mv ../away ../list && cd ../list && mkdir packages
+recipe() {
+    printf 'about = "%s"\nurl = "%s"\nlicense = "MIT"\nversion = "%s"\ncommit = "%s"\n' "$2" "$here/$1" "$3" "$4" > "packages/$1.toml"
+}
+recipe words "Text with a comma" v0.9.0 "$(cd ../words && git rev-parse v0.9.0)"
+recipe shout "Says it loudly" v1 0123456789012345678901234567890123456789
+git add packages && git commit -qm recipes
+mkdir ../short && cd ../short
+say "$nili" search
+say "$nili" add words
+say "$nili" add words@v0.10.0
+say "$nili" add shout
+cat nili.toml
+# the module with the name of its package needs no second word, a file next to main goes first
+printf 'import words;\n\nfunc main() {\n    print(words.join("a", "b"));\n}\n' > main.nili
+say "$nili" run main.nili
+printf 'pub func join(a: str, b: str) -> String { return f"mine {a}{b}"; }\n' > words.nili
+say "$nili" run main.nili
+rm words.nili
+sed -i.old 's/^commit.*/commit = "123"/' ../list/packages/words.toml && (cd ../list && git commit -qam short)
+say "$nili" add words 2>&1 | sed 's/index-[0-9a-f]*/index/'

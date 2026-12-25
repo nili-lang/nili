@@ -62,24 +62,28 @@ packages and `link` of the project count for it too.
 ### Packages
 
 Packages come from git, each at a tag or branch. `nili search [word]` shows those of
-[nili-lang/packages](https://github.com/nili-lang/packages), and `nili add colors` puts the newest version of one
+[nili-lang/packages](https://github.com/nili-lang/packages), and `nili add colors` puts one
 into `nili.toml`, together with the packages it needs, and fetches them. It makes the file when there is none. Run
 it again to update. `nili add colors@v1.2.0` takes that version, and
-`nili add https://github.com/someone/colors` one that is not listed. When something goes wrong, `nili.toml` and
-`nili.lock` stay as they were. The newest version is the highest tag like `v1.2.0`, so a tag like `v2.0.0-rc1` is
-only taken when you name it.
+`nili add https://github.com/someone/colors` one that is not listed, at its highest tag like `v1.2.0`, so a tag like
+`v2.0.0-rc1` is only taken when you name it. When something goes wrong, `nili.toml` and `nili.lock` stay as they were.
+
+The list has a file for each package, `packages/colors.toml`, with the version somebody looked at and the commit it
+was. `nili add colors` takes that version and refuses it when its tag is another commit by now.
 
 `nili get` fetches what `nili.toml` lists into the cache (`~/.cache/nili/pkg/name/tag`) and writes `nili.lock` with
 the commit each tag was. Keep both files in git: when a tag later points somewhere else, `nili get` refuses it
 and says so. Then `import colors.palette;` is `palette.nili` in the package, and inside the package its own
-imports are found from its own top directory. A package wins over a directory of the same name next to the main
-file. A package that needs another one has it listed in the program's `nili.toml` too, `nili add` does that.
+imports are found from its own top directory. `import colors;` is `colors.nili` in the package `colors`, so a
+package of one module needs its name only once. A package wins over a directory of the same name next to the main
+file, but a file `colors.nili` there wins over `import colors;`. A package that needs another one has it listed in the program's `nili.toml` too, `nili add` does that.
 
 Older projects have a `nili.pkg` instead, a line `name url tag` each. It is still read, only next to the file that
 is built, and `nili add` keeps using it. A project can't have both.
 
-To list your own package, tag a version and send a pull request to nili-lang/packages. A list of your own is a git
-repo with the same `list.txt`, set `NILI_PACKAGES` to its url.
+To list your own package, tag a version and send a pull request with its file to nili-lang/packages, and another one
+for each new version. A list of your own is a git repo with the same `packages` directory, set `NILI_PACKAGES` to its
+url.
 
 ## Lexical structure
 
