@@ -11,12 +11,17 @@ enum T {
     Vec(Box<T>),
     Array(Box<T>),
     Map(Box<T>),
+    /// a map with texts as keys
+    Named(Box<T>),
     Boxed(Box<T>),
     Maybe(Box<T>),
     Slice(Box<T>),
     S,
     E,
     Tree,
+    /// fields of every size, so their order in memory is not the one here
+    Mixed,
+    Bool,
 }
 use T::*;
 
@@ -53,13 +58,28 @@ fn types() -> std::vec::Vec<T> {
         of(Maybe, S),
         of(Maybe, of(Boxed, Tree)),
         of(Vec, E),
+        of(Named, Text),
+        of(Named, of(Vec, Text)),
+        of(Map, Int),
+        of(Map, Mixed),
+        of(Maybe, of(Vec, Text)),
+        of(Maybe, of(Map, Text)),
+        of(Maybe, Bool),
+        of(Maybe, E),
+        of(Maybe, of(Maybe, Text)),
+        of(Vec, of(Maybe, Text)),
+        of(Vec, Mixed),
+        of(Vec, of(Boxed, Int)),
+        Mixed,
+        Mixed,
     ]
 }
 
-const PRELUDE: &str = "import std.vec; \
+const PRELUDE: &str = "import std.vec; import std.thread; \
     struct S { a: String, v: Vec[String], r: [String; 2], b: Box[String] } \
     enum E { A(String), B(Vec[String]), C } \
     struct Tree { v: String, kids: Vec[Tree] } \
+    struct Mixed { on: bool, n: int, t: String, k: u8, o: Option[String], w: Option[bool], l: Option[Vec[String]], h: u16 } \
     func twice(f: &func(int)) { f(0); f(1); } \
     func with[T](x: &T, f: &func(&T)) { f(x); f(x); } \
     func change[T](x: &mut T, f: &func(&mut T)) { f(x); f(x); } \
@@ -75,12 +95,15 @@ impl T {
             Vec(t) => format!("Vec[{}]", t.name()),
             Array(t) => format!("[{}; 2]", t.name()),
             Map(t) => format!("Map[int, {}]", t.name()),
+            Named(t) => format!("Map[String, {}]", t.name()),
             Boxed(t) => format!("Box[{}]", t.name()),
             Maybe(t) => format!("Option[{}]", t.name()),
             Slice(t) => format!("[]{}", t.name()),
             S => "S".into(),
             E => "E".into(),
             Tree => "Tree".into(),
+            Mixed => "Mixed".into(),
+            Bool => "bool".into(),
         }
     }
 }
@@ -146,6 +169,14 @@ impl Gen<'_> {
             let parts = match ty {
                 Vec(t) | Array(t) | Slice(t) => vec![(format!("{p}[0]"), *t.clone()), (format!("{p}[1]"), *t)],
                 Map(t) => vec![(format!("{p}[1]"), *t)],
+                Named(t) => vec![(format!("{p}[\"one\"]"), *t)],
+                Mixed => vec![
+                    (format!("{p}.n"), Int),
+                    (format!("{p}.t"), Text),
+                    (format!("{p}.o"), of(Maybe, Text)),
+                    (format!("{p}.w"), of(Maybe, Bool)),
+                    (format!("{p}.l"), of(Maybe, of(Vec, Text))),
+                ],
                 Boxed(t) => vec![(format!("(*{p})"), *t)],
                 S => vec![
                     (format!("{p}.a"), Text),
@@ -171,6 +202,17 @@ impl Gen<'_> {
         }
     }
 
+    /// a text that starts with its number. most lengths are next to where a String gets another kind of memory
+    fn letters(&mut self, kind: &str, n: usize) -> String {
+        let long = *self.g.pick(&[0, 1, 5, 14, 15, 16, 16, 17, 23, 24, 25, 32, 40]);
+        let mut s = format!("{kind}{n} ");
+        while s.len() < long {
+            s.push((b'a' + (s.len() % 26) as u8) as char);
+        }
+        s.truncate(long);
+        s
+    }
+
     fn fresh(&mut self, ty: &T) -> std::vec::Vec<Part> {
         self.names += 1;
         let n = self.names;
@@ -190,12 +232,16 @@ impl Gen<'_> {
         };
         match ty {
             Int => vec![text(self.g.int(0..=2).to_string())],
-            Text => vec![text(format!("String.from(\"text {n} on the heap\")"))],
-            View => vec![text(format!("\"view {n}\""))],
+            Bool => vec![text(self.g.bool().to_string())],
+            Text => vec![text(format!("String.from(\"{}\")", self.letters("t", n)))],
+            View => vec![text(format!("\"{}\"", self.letters("w", n)))],
+            Maybe(_) | Map(_) | Named(_) if self.g.bool_with(0.2) => {
+                vec![text(if matches!(ty, Maybe(_)) { "None" } else { "Map.new()" })]
+            }
             Vec(t) => list(self, "Vec.from([", t, "])"),
             Array(t) => list(self, "[", t, "]"),
             Slice(t) => list(self, "[", t, "][..]"),
-            Map(_) => vec![text("Map.new()")],
+            Map(_) | Named(_) => vec![text("Map.new()")],
             Boxed(t) => around(self, "box(", t, ")"),
             Maybe(t) => around(self, "Some(", t, ")"),
             S => {
@@ -206,6 +252,17 @@ impl Gen<'_> {
                 parts.push(text(", b: "));
                 parts.extend(self.fresh(&of(Boxed, Text)));
                 parts.push(text(" }"));
+                parts
+            }
+            Mixed => {
+                let (on, k) = (self.g.bool(), self.g.int(0..=255));
+                let mut parts = around(self, &format!("Mixed {{ on: {on}, n: {n}, k: {k}, t: "), &Text, ", o: ");
+                parts.extend(self.fresh(&of(Maybe, Text)));
+                parts.push(text(", w: "));
+                parts.extend(self.fresh(&of(Maybe, Bool)));
+                parts.push(text(", l: "));
+                parts.extend(self.fresh(&of(Maybe, of(Vec, Text))));
+                parts.push(text(format!(", h: {} }}", self.g.int(0..=65535))));
                 parts
             }
             E if self.g.bool() => around(self, "E.A(", &Text, ")"),
@@ -266,8 +323,8 @@ impl Gen<'_> {
                             return vec![text(if self.g.bool() { p } else { format!("first({p})") })];
                         }
                     }
-                    Text => {
-                        if let Some((p, ..)) = self.place(|t| *t == Text) {
+                    Text | Map(_) | Named(_) | Vec(_) => {
+                        if let Some((p, ..)) = self.place(|t| t == ty) {
                             return vec![text(format!("{p}.clone()"))];
                         }
                     }
@@ -362,7 +419,7 @@ impl Gen<'_> {
     }
 
     fn stmt(&mut self, depth: usize) -> Node {
-        let kind = self.g.int(0..=27);
+        let kind = self.g.int(0..=30);
         match kind {
             0..=3 => self.declare(),
             4 | 5 => {
@@ -457,13 +514,39 @@ impl Gen<'_> {
                 }
                 _ => self.change(),
             },
+            28 | 29 if depth > 0 => {
+                let Some((p, ty, _)) = self.place(|t| matches!(t, Map(_) | Named(_))) else { return self.declare() };
+                let (key, item) = match ty {
+                    Map(item) => (Int, *item),
+                    Named(item) => (Text, *item),
+                    _ => unreachable!(),
+                };
+                let (k, x) = (self.name("k"), self.name("x"));
+                let body = self.block(depth - 1, &[(&k, key, true), (&x, item, true)]);
+                let how = if self.g.bool_with(0.3) { "mut " } else { "" };
+                stmt(vec![text(format!("for {k}, {how}{x} in {p} {{")), body, text("}")])
+            }
+            // values that are made in one thread and let go in another
+            30 => {
+                let ty = self.any();
+                let name = self.name("v");
+                let value = self.value_kid(&ty);
+                let i = self.name("n");
+                let of_all = of(Vec, ty.clone());
+                self.vars.push(Var { name: name.clone(), ty: of_all, lent: false });
+                stmt(vec![
+                    text(format!("mut {name}: Vec[{0}] = thread.map(3, func({i}: int) -> {0} {{ return ", ty.name())),
+                    value,
+                    text("; });"),
+                ])
+            }
             _ => self.change(),
         }
     }
 
     /// changes what a collection holds
     fn change(&mut self) -> Node {
-        let Some((p, ty, _)) = self.place(|t| matches!(t, Vec(_) | Map(_) | Text)) else { return self.declare() };
+        let Some((p, ty, _)) = self.place(|t| matches!(t, Vec(_) | Map(_) | Named(_) | Text)) else { return self.declare() };
         match ty {
             Vec(item) => {
                 let item = self.value_kid(&item);
@@ -478,10 +561,20 @@ impl Gen<'_> {
             Map(item) => {
                 let item = self.value_kid(&item);
                 match self.g.int(0..=3) {
-                    0 => stmt(vec![text(format!("{p}.remove(1);"))]),
+                    0 => stmt(vec![text(format!("{p}.remove({});", self.g.int(-1..=2)))]),
                     1 => stmt(vec![text(format!("{p}.clear();"))]),
-                    2 => stmt(vec![text(format!("{p}.insert({}, ", self.g.int(2..=40))), item, text(");")]),
+                    2 => stmt(vec![text(format!("{p}.insert({}, ", self.g.int(-3..=40))), item, text(");")]),
                     _ => stmt(vec![text(format!("{p}.insert(1, ")), item, text(");")]),
+                }
+            }
+            Named(item) => {
+                let item = self.value_kid(&item);
+                let key = self.names % 7;
+                let key = if self.g.bool() { "one".to_string() } else { self.letters("key", key) };
+                match self.g.int(0..=4) {
+                    0 => stmt(vec![text(format!("{p}.remove(\"{key}\");"))]),
+                    1 => stmt(vec![text(format!("{p}.clear();"))]),
+                    _ => stmt(vec![text(format!("{p}.insert(String.from(\"{key}\"), ")), item, text(");")]),
                 }
             }
             _ => {
@@ -571,8 +664,9 @@ impl Gen<'_> {
             let ty = owned(self);
             let (var, node) = declare(self, ty.clone(), "v");
             body.push(node);
-            if let Map(item) = &ty {
-                let mut parts = vec![text(format!("{}.insert(1, ", var.name))];
+            if let Map(item) | Named(item) = &ty {
+                let key = if matches!(ty, Map(_)) { "1" } else { "String.from(\"one\")" };
+                let mut parts = vec![text(format!("{}.insert({key}, ", var.name))];
                 parts.extend(self.fresh(item));
                 parts.push(text(");"));
                 body.push(stmt(parts));
@@ -623,8 +717,9 @@ impl Gen<'_> {
         self.result = None;
         let mut body: std::vec::Vec<Node> = (0..self.g.int(2..=4)).map(|_| self.declare()).collect();
         for v in self.vars.clone() {
-            if let Map(item) = &v.ty {
-                let mut parts = vec![text(format!("{}.insert(1, ", v.name))];
+            if let Map(item) | Named(item) = &v.ty {
+                let key = if matches!(v.ty, Map(_)) { "1" } else { "String.from(\"one\")" };
+                let mut parts = vec![text(format!("{}.insert({key}, ", v.name))];
                 parts.extend(self.fresh(item));
                 parts.push(text(");"));
                 body.push(stmt(parts));
