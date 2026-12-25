@@ -1,0 +1,74 @@
+import std.vec;
+
+// v.sort() on texts looks at 16 bytes kept aside, so this has texts that are the same up to there, end there or
+// have zeros and high bytes in them
+func made(kind: int, n: int, seed: int) -> Vec[String] {
+    mut v: Vec[String] = Vec.new();
+    mut x = uint(seed * 7919 + 88172645463325252);
+    for i in 0..n {
+        x = x ^ (x << 13);
+        x = x ^ (x >> 7);
+        x = x ^ (x << 17);
+        r = int(x >> 2);
+        mut text = String.new();
+        if kind == 1 {
+            text.push("12345678");
+        }
+        if kind == 2 {
+            text.push("0123456789abcdef");
+        }
+        if kind == 3 {
+            text.push("0123456789abcde");
+        }
+        if kind == 4 {
+            text.push("user");
+            text.push(to_string(r % 100000));
+        } else {
+            for k in 0..r % 5 {
+                c = (r >> (k * 3 + 4)) % 6;
+                text.push_char(if c == 0 { '\0' } else if c == 1 { 'é' } else if c == 2 { '日' } else { char(94 + c) });
+            }
+        }
+        v.push(text);
+    }
+    return v;
+}
+
+func main() {
+    mut wrong = 0;
+    for kind in 0..5 {
+        for n in [0, 1, 2, 3, 5, 63, 64, 65, 200, 3000] {
+            mut a = made(kind, n, n + kind);
+            mut b = a.clone();
+            a.sort();
+            vec.sort_by(&mut b, func(x: &String, y: &String) -> bool { return x < y; });
+            if a != b {
+                wrong += 1;
+            }
+            for i in 1..len(a) {
+                if a[i] < a[i - 1] {
+                    wrong += 1;
+                }
+            }
+        }
+    }
+    print(wrong);
+    mut names = ["pear", "apple", "fig"];
+    mut v: Vec[String] = Vec.new();
+    for n in names {
+        v.push(String.from(n));
+    }
+    v.sort();
+    print(v);
+    // items that own memory keep their order when they are equal
+    mut pairs: Vec[(String, int)] = Vec.new();
+    for i in 0..500 {
+        pairs.push((to_string(i * 7 % 10), i));
+    }
+    pairs.sort_by(func(a: &(String, int), b: &(String, int)) -> bool { return a.0 < b.0; });
+    mut kept = true;
+    for i in 1..len(pairs) {
+        kept = kept && (pairs[i - 1].0 < pairs[i].0 || (pairs[i - 1].0 == pairs[i].0 && pairs[i - 1].1 < pairs[i].1));
+    }
+    print(kept, len(pairs));
+}
