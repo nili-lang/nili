@@ -1,0 +1,13 @@
+import std.thread;
+
+func deep(n: int) -> int {
+    if n == 0 {
+        return 0;
+    }
+    return 1 + deep(n + 1) * 2 % 7;
+}
+
+func main() {
+    a = async deep(1);
+    print(await a);
+}

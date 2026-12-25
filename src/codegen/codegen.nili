@@ -3311,7 +3311,8 @@ impl Codegen {
                     self.debug_slots(index);
                 }
                 // threads of std.thread start here, on a stack of 8 MB
-                if !is_null(self.stack_limit) && self.l.m.funcs[index].name == "nili_pool_part" {
+                starts_thread = self.l.m.funcs[index].name == "nili_pool_part" || self.l.m.funcs[index].name == "nili_thread_job";
+                if !is_null(self.stack_limit) && starts_thread {
                     size = self.i64_const(STACK_SIZE - STACK_SPARE);
                     llvm.LLVMBuildStore(self.builder, llvm.LLVMBuildSub(self.builder, self.stack_now(), size, ""),
                                         self.stack_limit);
