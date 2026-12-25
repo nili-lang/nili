@@ -11,3 +11,15 @@ func large_memory(_bytes: int) {}
 func malloc_head() -> int {
     return 8;
 }
+
+extern func nili_text_take() -> *u8 {
+    ikwid {
+        return malloc(uint(tiny()));
+    }
+}
+
+extern func nili_text_give(at: *u8) {
+    ikwid {
+        free(at);
+    }
+}

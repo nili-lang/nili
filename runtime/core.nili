@@ -53,6 +53,27 @@ func next_capacity(current: int, needed: int, minimum: int, limit: int) -> int {
     return cap;
 }
 
+// a text with room for this much has it from the 16 byte boxes, no other text has just this much
+func tiny() -> int {
+    return 16;
+}
+
+ikwid func tiny_text(file: *u8, line: u32, column: u32, s: *Text) {
+    s.ptr.write(nili_text_take());
+    if is_null(s.ptr.read()) {
+        out_of_memory(file, line, column);
+    }
+    s.cap.write(tiny());
+}
+
+ikwid func free_text(s: *Text) {
+    if s.cap.read() == tiny() {
+        nili_text_give(s.ptr.read());
+    } else {
+        free(s.ptr.read());
+    }
+}
+
 ikwid func reserve(file: *u8, line: u32, column: u32, s: *Text, extra: int) {
     length = s.len.read();
     current = s.cap.read();
@@ -60,6 +81,10 @@ ikwid func reserve(file: *u8, line: u32, column: u32, s: *Text, extra: int) {
         return;
     }
     needed = needed_capacity(file, line, column, length, extra);
+    if current == 0 && needed <= tiny() {
+        tiny_text(file, line, column, s);
+        return;
+    }
     // the first room is for what comes in, after that it doubles. malloc hands out steps of 16 bytes less what it keeps
     // for itself, and what is left of the last step is room too
     head = malloc_head();
@@ -67,10 +92,17 @@ ikwid func reserve(file: *u8, line: u32, column: u32, s: *Text, extra: int) {
     if current > 0 {
         cap = next_capacity(current, needed, 16, max_capacity());
     }
-    cap = min(max((cap + head + 15) / 16 * 16 - head, 16 + head), max_capacity());
-    grown = realloc(s.ptr.read(), uint(cap));
+    if cap < max_capacity() - 32 {
+        cap = max((cap + head + 15) / 16 * 16 - head, 32 - head);
+    }
+    old = s.ptr.read();
+    grown = realloc(if current == tiny() { ptr_from(0) } else { old }, uint(cap));
     if is_null(grown) {
         out_of_memory(file, line, column);
+    }
+    if current == tiny() {
+        memcpy(grown, old, uint(length));
+        nili_text_give(old);
     }
     s.ptr.write(grown);
     s.cap.write(cap);
@@ -686,14 +718,17 @@ ikwid func push_piece(file: *u8, line: u32, column: u32, out: *Text, bytes: *u8,
         return;
     }
     // pieces seldom grow, so they get no room for it
-    text = malloc(uint(count));
-    if is_null(text) {
+    if count <= tiny() {
+        tiny_text(file, line, column, slot);
+    } else {
+        slot.ptr.write(malloc(uint(count)));
+        slot.cap.write(count);
+    }
+    if is_null(slot.ptr.read()) {
         out_of_memory(file, line, column);
     }
-    memcpy(text, bytes, uint(count));
-    slot.ptr.write(text);
+    memcpy(slot.ptr.read(), bytes, uint(count));
     slot.len.write(count);
-    slot.cap.write(count);
 }
 
 // the pieces between each sep, empty ones too, so "a,,b" gives "a", "" and "b"

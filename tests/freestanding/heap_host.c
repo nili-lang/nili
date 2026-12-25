@@ -58,7 +58,7 @@ int main(int argc, char **argv) {
         if (index == 6)
             return 2;
         reject_request = index != 1;
-        expected_request = (UINT64_C(1) << 62) + 1;
+        expected_request = (UINT64_C(1) << 62) + 8;
         heap_capacity(index + 1);
     }
     return 7; // the configured panic hook must terminate instead

@@ -1559,6 +1559,21 @@ impl Codegen {
         }
     }
 
+    // a text with room for just 16 bytes has them from the boxes, see tiny in runtime/core.nili
+    func free_text(mut self, bytes: *u8, cap: *u8) {
+        ikwid {
+            tiny = self.new_block("free.tiny");
+            other = self.new_block("free.other");
+            done = self.new_block("free.done");
+            self.branch(llvm.LLVMBuildICmp(self.builder, i32(llvm.INT_EQ), cap, self.i64_const(16), ""), tiny, other);
+            args = one(bytes);
+            self.call_runtime("nili_text_give", self.void_type(), &args);
+            self.jump(done, other);
+            self.free(bytes);
+            self.jump(done, done);
+        }
+    }
+
     // frees everything the value at ptr owns, by kind
     func emit_drop_body(mut self, t: int, at: *u8) {
         ikwid {
@@ -1571,8 +1586,7 @@ impl Codegen {
                 owns = self.new_block("drop.text");
                 done = self.new_block("drop.done");
                 self.branch(llvm.LLVMBuildICmp(bu, i32(llvm.INT_NE), cap, self.i64_const(0), ""), owns, done);
-                bytes = llvm.LLVMBuildLoad2(bu, self.ptr_type(), at, "");
-                self.free(bytes);
+                self.free_text(llvm.LLVMBuildLoad2(bu, self.ptr_type(), at, ""), cap);
                 self.jump(done, done);
                 return;
             }
@@ -1784,11 +1798,15 @@ impl Codegen {
             bu = self.builder;
             k = self.kind(t);
             zero = self.i64_const(0);
-            if t == type.STRING || k == type.Kind.Vec {
-                mut item = self.i64_const(1);
-                if k == type.Kind.Vec {
-                    item = llvm.LLVMSizeOf(self.llvm_type(self.elem(t)));
-                }
+            if t == type.STRING {
+                parts = self.vec_parts(at);
+                mut args = three(self.source_name, line, column);
+                args.push(at);
+                args.push(parts.ptr);
+                args.push(parts.length);
+                self.call_runtime("nili_string_from", self.void_type(), &args);
+            } else if k == type.Kind.Vec {
+                item = llvm.LLVMSizeOf(self.llvm_type(self.elem(t)));
                 parts = self.vec_parts(at);
                 some = self.new_block("copy.some");
                 empty = self.new_block("copy.empty");
@@ -1797,7 +1815,7 @@ impl Codegen {
                 made = self.copy_memory(parts.ptr, parts.length, item, line, column);
                 llvm.LLVMBuildStore(bu, made, self.part(self.vec_type, at, 0));
                 llvm.LLVMBuildStore(bu, parts.length, self.part(self.vec_type, at, 2));
-                if k == type.Kind.Vec && self.owned(self.elem(t)) {
+                if self.owned(self.elem(t)) {
                     c = self.items_start(parts.length);
                     self.call_copy(self.elem(t), self.item_at(self.llvm_type(self.elem(t)), made, c.index), line, column);
                     self.items_end(c, parts.length);
@@ -2006,7 +2024,11 @@ impl Codegen {
                     self.put_items(t, now, old);
                 }
                 llvm.LLVMBuildStore(bu, old.length, self.part(self.vec_type, at, 1));
-                self.free(old.ptr);
+                if t == type.STRING {
+                    self.free_text(old.ptr, llvm.LLVMBuildLoad2(bu, self.i64_type(), self.part(self.vec_type, saved, 2), ""));
+                } else {
+                    self.free(old.ptr);
+                }
             }
             self.jump(done, other);
             self.replace(t, at, saved);
@@ -2272,6 +2294,36 @@ impl Codegen {
             }
             args = one(value);
             llvm.LLVMBuildCall2(self.builder, self.free_type, self.box_func(class, false), args.as_ptr(), 1, "");
+        }
+    }
+
+    // where the runtime gets the 16 bytes of a short text from and gives them back to
+    func emit_text_func(mut self, name: str, takes: bool) {
+        ikwid {
+            none: Vec[*u8] = Vec.new();
+            mut ty = self.free_type;
+            if takes {
+                ty = llvm.LLVMFunctionType(self.ptr_type(), none.as_ptr(), 0, 0);
+            }
+            mut f = llvm.LLVMGetNamedFunction(self.module, name);
+            if is_null(f) {
+                f = llvm.LLVMAddFunction(self.module, name, ty);
+            }
+            self.cur = f;
+            llvm.LLVMPositionBuilderAtEnd(self.builder, self.new_block(""));
+            if takes && self.pools_boxes {
+                boxes = self.box_func(0, true);
+                llvm.LLVMBuildRet(self.builder, llvm.LLVMBuildCall2(self.builder, ty, boxes, none.as_ptr(), 0, ""));
+            } else if takes {
+                size = one(self.i64_const(16));
+                made = llvm.LLVMBuildCall2(self.builder, self.malloc_type, self.malloc_func, size.as_ptr(), 1, "");
+                llvm.LLVMBuildRet(self.builder, made);
+            } else {
+                args = one(llvm.LLVMGetParam(f, 0));
+                back = if self.pools_boxes { self.box_func(0, false) } else { self.free_func };
+                llvm.LLVMBuildCall2(self.builder, ty, back, args.as_ptr(), 1, "");
+                llvm.LLVMBuildRetVoid(self.builder);
+            }
         }
     }
 
@@ -4254,8 +4306,12 @@ impl Codegen {
                 self.add_init();
             } else if self.is_runtime {
                 self.add_init();
-            } else if !self.emit_entry() {
-                return false;
+            } else {
+                self.emit_text_func("nili_text_take", true);
+                self.emit_text_func("nili_text_give", false);
+                if !self.emit_entry() {
+                    return false;
+                }
             }
 
             mut message: Vec[*u8] = Vec.new();

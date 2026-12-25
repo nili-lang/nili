@@ -15,8 +15,6 @@ extern func SetInformationJobObject(job: *u8, class: i32, info: *u64, size: u32)
 extern func AssignProcessToJobObject(job: *u8, process: *u8) -> i32;
 extern func GetCurrentProcess() -> *u8;
 extern func _wremove(path: *u16) -> i32;
-extern func _aligned_malloc(size: uint, step: uint) -> *u8;
-extern func _aligned_free(at: *u8);
 
 extern func _wfopen(path: *u16, mode: *u16) -> *u8;
 extern func _errno() -> *i32;
@@ -34,17 +32,17 @@ extern func WideCharToMultiByte(page: u32, flags: u32, wide: *u16, size: i32, ou
 
 UTF8: u32 = 65001;
 
+// boxes come from malloc on windows, see pools_boxes in src/codegen/codegen.nili
 func chunks_go_back() -> bool {
-    return true;
+    return false;
 }
 
-// size bytes at a multiple of size, a power of two
 ikwid func chunk_memory(size: uint) -> *u8 {
-    return _aligned_malloc(size, size);
+    return malloc(size);
 }
 
 ikwid func chunk_back(chunk: *u8) {
-    _aligned_free(chunk);
+    free(chunk);
 }
 
 // how many bytes of its steps malloc keeps for itself
@@ -338,7 +336,7 @@ ikwid func list_directory(path: *u8, out: *Text) -> i32 {
     nili_string_push(path, 0, 0, ptr_to(pattern), path, c_length(path));
     nili_string_push(path, 0, 0, ptr_to(pattern), "/*\0".as_ptr(), 3);
     wide = wide_from_utf8(pattern.ptr);
-    free(pattern.ptr);
+    free_text(ptr_to(pattern));
     if is_null(wide) {
         return 12;
     }

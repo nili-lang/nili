@@ -10,6 +10,9 @@ extern func calloc(count: uint, size: uint) -> *u8;
 extern func strerror(code: i32) -> *u8;
 extern func exit(code: i32);
 extern func getenv(name: *u8) -> *u8;
+// these come with the program, a thread has its own boxes
+extern func nili_text_take() -> *u8;
+extern func nili_text_give(at: *u8);
 extern func strtol(text: *u8, end: *u8, base: i32) -> i64;
 
 // Option and Result in memory are the tag, then the value. None and Ok are 0. Ok and Err share the place, so a
@@ -367,6 +370,8 @@ mut arg_values: *uint = ptr_from(0);
 // the c main hands these over before anything else runs
 extern func nili_set_args(count: i32, values: *uint) {
     ikwid {
+        // first of all, the texts below take boxes
+        box_lock = nili_shared_new(0);
         args = platform_args(Args { count: count, values: values });
         arg_count = args.count;
         arg_values = args.values;
@@ -380,7 +385,6 @@ extern func nili_set_args(count: i32, values: *uint) {
         tape_args();
         // the thread pool's lock, made here so any thread can ask for the pool first without racing to make it
         pool_at = nili_shared_new(0);
-        box_lock = nili_shared_new(0);
         // nili test and nili mcp set it for the programs they run, so one that never ends doesn't hang them
         limit = getenv("NILI_STOP_AFTER\0".as_ptr());
         if !is_null(limit) {
@@ -502,7 +506,7 @@ extern func nili_read_file(file: *u8, line: u32, column: u32, out: *OptionText, 
         if ferror(f) != 0 {
             out.tag.write(1);
             reason = last_error();
-            free(ok.ptr.read());
+            free_text(ok);
             io_error_of(file, line, column, ok, "read", path, reason);
         }
         fclose(f);
@@ -608,7 +612,7 @@ ikwid func tape_add_int(kind: u8, value: int) {
     mut digits = Text { ptr: ptr_from(0), len: 0, cap: 0 };
     nili_string_push_int("record\0".as_ptr(), 0, 0, ptr_to(digits), value);
     tape_add(kind, digits.ptr, digits.len);
-    free(digits.ptr);
+    free_text(ptr_to(digits));
 }
 
 ikwid func replay_lost(input: int) {
