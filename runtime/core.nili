@@ -1086,7 +1086,20 @@ extern func nili_key_text(file: *u8, line: u32, column: u32, hash: int, data: *u
 
 struct Key { bytes: *u8, count: int }
 
+// a kind of -1 is an int key without a hash in front. there a place with the key 0 is empty, but for the one whose index
+// stands after the last entry
+ikwid func zero_place(m: *Text, size: int) -> *int {
+    return ptr_from(uint(m.ptr.read().offset(m.cap.read() * size)));
+}
+
+ikwid func is_used(m: *Text, size: int, kind: int, i: u64) -> bool {
+    return word_at(entry_at(m.ptr.read(), i, size)) != 0 || (kind < 0 && zero_place(m, size).read() == int(i));
+}
+
 ikwid func entry_key(entry: *u8, kind: int, key_size: int) -> Key {
+    if kind < 0 {
+        return Key { bytes: entry, count: key_size };
+    }
     if kind == 0 || kind > 2 {
         return Key { bytes: entry.offset(8), count: key_size };
     }
@@ -1104,24 +1117,41 @@ ikwid func mark_of(hash: u64) -> int {
 
 // the hash of the key in a used entry, good for its place in the table
 ikwid func entry_hash(entry: *u8, kind: int, key_size: int) -> u64 {
+    if kind < 0 {
+        return key_hash(entry, 8);
+    }
     if kind == 0 && key_size == 8 {
         return key_hash(entry.offset(8), 8);
     }
     return u64(word_at(entry));
 }
 
-// the entry holding the key, or the empty one where it would go. cap is a power of two and never full
-ikwid func map_probe(m: *Text, size: int, kind: int, key_size: int, data: *u8, count: int, hash: u64) -> *u8 {
+// where the key is, or the empty place where it would go. cap is a power of two and never full
+ikwid func map_probe(m: *Text, size: int, kind: int, key_size: int, data: *u8, count: int, hash: u64) -> u64 {
     mask = wrapping_sub(u64(m.cap.read()), 1);
     entries = m.ptr.read();
     mut i = hash & mask;
+    if kind < 0 {
+        key = word_at(data);
+        zero = zero_place(m, size).read();
+        if key == 0 && zero >= 0 {
+            return u64(zero);
+        }
+        while true {
+            here = word_at(entry_at(entries, i, size));
+            if here == key || (here == 0 && zero != int(i)) {
+                return i;
+            }
+            i = wrapping_add(i, 1) & mask;
+        }
+    }
     // a fixed 8 byte key is compared as one word
     if kind == 0 && key_size == 8 {
         key = word_at(data);
         while true {
             entry = entry_at(entries, i, size);
             if word_at(entry) == 0 || word_at(entry.offset(8)) == key {
-                return entry;
+                return i;
             }
             i = wrapping_add(i, 1) & mask;
         }
@@ -1131,7 +1161,7 @@ ikwid func map_probe(m: *Text, size: int, kind: int, key_size: int, data: *u8, c
         entry = entry_at(entries, i, size);
         used = word_at(entry);
         if used == 0 {
-            return entry;
+            return i;
         }
         if used != mark {
             i = wrapping_add(i, 1) & mask;
@@ -1140,46 +1170,56 @@ ikwid func map_probe(m: *Text, size: int, kind: int, key_size: int, data: *u8, c
         other = entry_key(entry, kind, key_size);
         if kind > 2 {
             if ask_key(kind, other.bytes, data, 1) != 0 {
-                return entry;
+                return i;
             }
             i = wrapping_add(i, 1) & mask;
             continue;
         }
         if other.count == count && memcmp(other.bytes, data, uint(count)) == 0 {
-            return entry;
+            return i;
         }
         i = wrapping_add(i, 1) & mask;
     }
-    return ptr_from(0);
+    return 0;
 }
 
 ikwid func map_grow(file: *u8, line: u32, column: u32, m: *Text, size: int, kind: int, key_size: int) {
     old_cap = m.cap.read();
-    limit = max_capacity() / size;
+    limit = max_capacity() / size - 1;
     if limit < 8 || old_cap > limit / 2 {
         out_of_memory(file, line, column);
     }
     cap = max(old_cap * 2, 8);
     bytes = uint(cap * size);
-    entries = malloc(bytes);
+    entries = malloc(if kind < 0 { bytes + 8 } else { bytes });
     if is_null(entries) {
         out_of_memory(file, line, column);
     }
     memset(entries, 0, bytes);
     old = m.ptr.read();
+    mut old_zero = -1;
+    if kind < 0 && old_cap > 0 {
+        old_zero = zero_place(m, size).read();
+    }
     m.ptr.write(entries);
     m.cap.write(cap);
+    if kind < 0 {
+        zero_place(m, size).write(-1);
+    }
 
     for i in 0..old_cap {
         entry = old.offset(i * size);
-        if word_at(entry) != 0 {
+        if word_at(entry) != 0 || i == old_zero {
             // no key is there twice, so the first empty place is right
             mask = wrapping_sub(u64(cap), 1);
             mut at = entry_hash(entry, kind, key_size) & mask;
-            while word_at(entry_at(entries, at, size)) != 0 {
+            while is_used(m, size, kind, at) {
                 at = wrapping_add(at, 1) & mask;
             }
             memcpy(entry_at(entries, at, size), entry, uint(size));
+            if i == old_zero {
+                zero_place(m, size).write(int(at));
+            }
         }
     }
     if !is_null(old) {
@@ -1196,11 +1236,19 @@ extern func nili_map_slot(file: *u8, line: u32, column: u32, m: *Text, size: int
             map_grow(file, line, column, m, size, kind, key_size);
         }
         hash = hash_of(kind, data, count);
-        entry = map_probe(m, size, kind, key_size, data, count, hash);
-        used: *int = ptr_from(uint(entry));
-        if used.read() == 0 {
+        at = map_probe(m, size, kind, key_size, data, count, hash);
+        entry = entry_at(m.ptr.read(), at, size);
+        first: *int = ptr_from(uint(entry));
+        if !is_used(m, size, kind, at) {
             fresh.write(1);
-            used.write(mark_of(hash));
+            if kind >= 0 {
+                first.write(mark_of(hash));
+            } else {
+                first.write(word_at(data));
+                if word_at(data) == 0 {
+                    zero_place(m, size).write(int(at));
+                }
+            }
             m.len.write(m.len.read() + 1);
         } else {
             fresh.write(0);
@@ -1214,11 +1262,11 @@ extern func nili_map_find(m: *Text, size: int, kind: int, key_size: int, data: *
         if m.cap.read() == 0 {
             return ptr_from(0);
         }
-        entry = map_probe(m, size, kind, key_size, data, count, hash_of(kind, data, count));
-        if word_at(entry) == 0 {
+        at = map_probe(m, size, kind, key_size, data, count, hash_of(kind, data, count));
+        if !is_used(m, size, kind, at) {
             return ptr_from(0);
         }
-        return entry;
+        return entry_at(m.ptr.read(), at, size);
     }
 }
 
@@ -1234,8 +1282,11 @@ extern func nili_map_remove(m: *Text, size: int, kind: int, key_size: int, data:
         entries = m.ptr.read();
         mask = wrapping_sub(u64(m.cap.read()), 1);
         mut hole = u64((uint(entry) - uint(entries)) / uint(size));
+        if kind < 0 && word_at(entry) == 0 {
+            zero_place(m, size).write(-1);
+        }
         mut i = (hole + 1) & mask;
-        while word_at(entry_at(entries, i, size)) != 0 {
+        while is_used(m, size, kind, i) {
             next = entry_at(entries, i, size);
             home = entry_hash(next, kind, key_size) & mask;
             mut stays = hole < home || home <= i;
@@ -1244,6 +1295,9 @@ extern func nili_map_remove(m: *Text, size: int, kind: int, key_size: int, data:
             }
             if !stays {
                 memcpy(entry_at(entries, hole, size), next, uint(size));
+                if kind < 0 && word_at(next) == 0 {
+                    zero_place(m, size).write(int(hole));
+                }
                 hole = i;
             }
             i = wrapping_add(i, 1) & mask;
@@ -1262,10 +1316,10 @@ extern func nili_map_keys(file: *u8, line: u32, column: u32, out: *Text, m: *Tex
         empty(out);
         for i in 0..m.cap.read() {
             entry = m.ptr.read().offset(i * size);
-            if word_at(entry) != 0 {
+            if is_used(m, size, kind, u64(i)) {
                 slot = nili_vec_push(file, line, column, out, key_size);
                 if kind != 1 {
-                    memcpy(slot, entry.offset(8), uint(key_size));
+                    memcpy(slot, entry.offset(if kind < 0 { 0 } else { 8 }), uint(key_size));
                 } else {
                     key = entry_key(entry, kind, key_size);
                     text: *Text = ptr_from(uint(slot));

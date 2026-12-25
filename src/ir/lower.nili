@@ -1441,6 +1441,7 @@ impl Lowerer {
         if self.named(name, "remove") { op = ir.Op.MapRemove; }
         if self.named(name, "keys") { op = ir.Op.MapKeys; }
         if self.named(name, "for.entries") { op = ir.Op.MapEntries; }
+        if self.named(name, "for.zero") { op = ir.Op.MapZero; }
         if self.named(name, "clear") { op = ir.Op.MapClear; }
         changes = op == ir.Op.MapInsert || op == ir.Op.MapRemove || op == ir.Op.MapClear;
         i = self.receiver_op(e, op, changes);
@@ -3014,7 +3015,11 @@ impl Lowerer {
         key = self.s.types.infos[self.at(t)].key;
         value = self.s.types.elem(t);
         target = self.key_func(e, key);
-        slot = Vec.from([type.INT, key, value]);
+        bare = type.is_bare_key(key);
+        mut slot = Vec.from([key, value]);
+        if !bare {
+            slot.insert(0, type.INT);
+        }
         entry = self.s.types.tuple(&slot);
         entries = self.s.types.slice(entry);
         mut lens: Vec[ir.Operand] = Vec.new();
@@ -3037,6 +3042,12 @@ impl Lowerer {
         list.a = a;
         list.dst = self.temp(entries);
         self.emit(list);
+        mut zero = ir.instr(ir.Op.MapZero);
+        if bare {
+            zero.a = a;
+            zero.dst = self.temp(type.INT);
+            self.emit(zero);
+        }
         mut count = ir.instr(ir.Op.Len);
         count.a = list.dst;
         count.dst = self.temp(type.INT);
@@ -3063,18 +3074,26 @@ impl Lowerer {
         item.b = i;
         item.dst = self.temp(self.ptr(entry));
         self.emit(item);
-        flag_at = self.temp(self.ptr(type.INT));
+        first = if bare { key } else { type.INT };
+        flag_at = self.temp(self.ptr(first));
         self.op2(ir.Op.Field, flag_at, item.dst, ir.int_operand(type.INT, 0));
         mut flag = ir.instr(ir.Op.Read);
         flag.a = flag_at;
-        flag.dst = self.temp(type.INT);
+        flag.dst = self.temp(first);
         self.emit(flag);
-        empty = self.temp(type.BOOL);
-        self.op2(ir.Op.Eq, empty, flag.dst, ir.int_operand(type.INT, 0));
+        mut empty = self.temp(type.BOOL);
+        self.op2(ir.Op.Eq, empty, flag.dst, ir.int_operand(first, 0));
+        if bare {
+            other = self.temp(type.BOOL);
+            self.op2(ir.Op.Ne, other, i, zero.dst);
+            both = self.temp(type.BOOL);
+            self.op2(ir.Op.And, both, empty, other);
+            empty = both;
+        }
         self.br(empty, step, used);
         self.block = used;
         key_at = self.temp(self.ptr(key));
-        self.op2(ir.Op.Field, key_at, item.dst, ir.int_operand(type.INT, 1));
+        self.op2(ir.Op.Field, key_at, item.dst, ir.int_operand(type.INT, uint(len(slot) - 2)));
         mut k = ir.instr(ir.Op.Read);
         k.a = key_at;
         k.dst = self.temp(key);
@@ -3095,7 +3114,7 @@ impl Lowerer {
         found.dst = self.temp(self.ptr(value));
         self.emit(found);
         mine = self.temp(self.ptr(value));
-        self.op2(ir.Op.Field, mine, item.dst, ir.int_operand(type.INT, 2));
+        self.op2(ir.Op.Field, mine, item.dst, ir.int_operand(type.INT, uint(len(slot) - 1)));
         self.store(all, self.equal_at(e, mine, found.dst, value));
         self.jmp(step);
         self.block = step;

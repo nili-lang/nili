@@ -4345,8 +4345,10 @@ impl Sema {
         counts.push(0);
         names.push("clear");
         counts.push(0);
-        // only the compiler writes this one, for a loop over a map
+        // only the compiler writes these two, for a loop over a map
         names.push("for.entries");
+        counts.push(0);
+        names.push("for.zero");
         counts.push(0);
         wanted = self.method_args(name, &names, &counts);
         if wanted < 0 {
@@ -4383,9 +4385,14 @@ impl Sema {
         } else if self.is_word(name, "keys") {
             self.notes[call].ty = self.types.vec_of(key);
         } else if self.is_word(name, "for.entries") {
-            slot = Vec.from([type.INT, key, value]);
+            mut slot = Vec.from([key, value]);
+            if !type.is_bare_key(key) {
+                slot.insert(0, type.INT);
+            }
             entry = self.types.tuple(&slot);
             self.notes[call].ty = self.types.slice(entry);
+        } else if self.is_word(name, "for.zero") {
+            self.notes[call].ty = type.INT;
         }
         self.notes[callee].ty = type.FUNC;
         return ok && self.check_borrows(scope, call, changes);
@@ -4619,7 +4626,7 @@ impl Sema {
             m = self.find_method(type.STRING, name);
             return m >= 0 && self.symbols[m].decl < 0;
         }
-        return self.is_one_of(name, words) || self.is_word(name, "for.entries");
+        return self.is_one_of(name, words) || self.is_word(name, "for.entries") || self.is_word(name, "for.zero");
     }
 
     // v.map(f) as map(&v, f) of std.vec, None when name is no such method
@@ -8337,8 +8344,9 @@ impl Sema {
 
     // a loop with an index or a key, or one that changes its items. for i, x in items is a block
     //     { for for.index in 0..len(items) { i = for.index; x = items[for.index]; body } }
-    // a map goes over the slots it has, for.list = items.for.entries(), and skips the empty ones. with mut the body has
-    // items[for.index] wherever it says x, for a map that is items[for.list[for.index]] with a copy of the keys
+    // a map goes over the slots it has, for.list = items.for.entries(), and skips the empty ones, see is_bare_key.
+    // with mut the body has items[for.index] wherever it says x, for a map that is items[for.list[for.index]] with a
+    // copy of the keys
     func check_for_pairs(mut self, scope: int, s: int, first: int, second: int, is_mut: bool, start: int, body: int,
                          current: int) -> bool {
         at = self.tree.expr_at[start];
@@ -8399,6 +8407,15 @@ impl Sema {
         }
 
         mut list = items;
+        mut zero = -1;
+        bare = is_map && type.is_bare_key(self.types.infos[self.at(t)].key);
+        if is_map && !is_mut && bare {
+            made = self.made_method(self.clone_expr(items), "for.zero");
+            zero = self.name_value(block, s, f"for.zero{mark}", made, &mut parts, current);
+            if zero < 0 {
+                return false;
+            }
+        }
         if is_map {
             made = self.made_method(items, if is_mut { "keys" } else { "for.entries" });
             self.notes[made].lends = !is_mut;
@@ -8411,10 +8428,10 @@ impl Sema {
         mut inner: Vec[int] = Vec.new();
         mut item = self.made_item(list, &index);
         if is_map {
-            key = if is_mut { item } else { self.made_part(item, "1") };
+            key = if is_mut { item } else { self.made_part(item, if bare { "0" } else { "1" }) };
             self.bind_item(first, key, self.types.infos[self.at(t)].key, s, &mut inner);
             item = if is_mut { self.add_expr(ast.Expr.Index(self.clone_expr(items), self.clone_expr(item)), at) }
-            else { self.made_part(item, "2") };
+            else { self.made_part(item, if bare { "1" } else { "2" }) };
         } else if second >= 0 {
             self.bind_item(first, self.made_ident(&index, line, column), type.INT, s, &mut inner);
         }
@@ -8433,8 +8450,12 @@ impl Sema {
         }
         mut wrap = self.add_stmt(ast.Stmt.Block(self.add_list(&inner), len(inner)), here, module);
         if is_map && !is_mut {
-            used = self.add_expr(ast.Expr.Binary(token.Kind.BangEqual, self.made_part(self.made_item(list, &index), "0"),
-                                                 self.made_number("0", line, column)), at);
+            mut used = self.add_expr(ast.Expr.Binary(token.Kind.BangEqual, self.made_part(self.made_item(list, &index), "0"),
+                                                     self.made_number("0", line, column)), at);
+            if bare {
+                is_zero = self.add_expr(ast.Expr.Binary(token.Kind.EqualEqual, self.made_ident(&index, line, column), zero), at);
+                used = self.add_expr(ast.Expr.Binary(token.Kind.PipePipe, used, is_zero), at);
+            }
             wrap = self.add_stmt(ast.Stmt.If(used, wrap, -1), here, module);
         }
         count = self.made_call(self.made_ident("len", line, column), self.clone_expr(list));

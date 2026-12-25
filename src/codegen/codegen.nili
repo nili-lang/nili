@@ -1483,9 +1483,22 @@ impl Codegen {
             a = self.at(map);
             key = self.l.s.types.infos[a].key;
             value = self.l.s.types.infos[a].elem;
-            fields = three(self.i64_type(), self.llvm_type(key), self.llvm_type(value));
-            return llvm.LLVMStructTypeInContext(self.context, fields.as_ptr(), 3, 0);
+            mut fields = two(self.llvm_type(key), self.llvm_type(value));
+            if !type.is_bare_key(key) {
+                fields.insert(0, self.i64_type());
+            }
+            return llvm.LLVMStructTypeInContext(self.context, fields.as_ptr(), u32(len(fields)), 0);
         }
+    }
+
+    // where the key is in an entry, the value comes after it
+    func key_part(&self, map: int) -> int {
+        return if type.is_bare_key(self.l.s.types.infos[self.at(map)].key) { 0 } else { 1 };
+    }
+
+    // where a map with bare keys keeps the index of its key 0, -1 for none
+    func zero_place(mut self, entry: *u8, entries: *u8, cap: *u8) -> *u8 {
+        return self.item_at(entry, entries, cap);
     }
 
     // drops the keys and values of every used entry, then the entries themselves
@@ -1514,15 +1527,14 @@ impl Codegen {
                 index = llvm.LLVMBuildPhi(bu, t64, "");
                 indices = one(index);
                 here = llvm.LLVMBuildGEP2(bu, entry, entries, indices.as_ptr(), 1, "");
-                flag = llvm.LLVMBuildLoad2(bu, t64, llvm.LLVMBuildStructGEP2(bu, entry, here, 0, ""), "");
-                llvm.LLVMBuildCondBr(bu, llvm.LLVMBuildICmp(bu, i32(llvm.INT_NE), flag, zero, ""), used, step);
+                llvm.LLVMBuildCondBr(bu, self.is_used(map, entries, index, cap), used, step);
 
                 llvm.LLVMPositionBuilderAtEnd(bu, used);
                 if self.owned(key) {
-                    self.call_drop(key, llvm.LLVMBuildStructGEP2(bu, entry, here, 1, ""));
+                    self.call_drop(key, self.part(entry, here, self.key_part(map)));
                 }
                 if self.owned(value) {
-                    self.call_drop(value, llvm.LLVMBuildStructGEP2(bu, entry, here, 2, ""));
+                    self.call_drop(value, self.part(entry, here, self.key_part(map) + 1));
                 }
                 llvm.LLVMBuildBr(bu, step);
 
@@ -1819,7 +1831,14 @@ impl Codegen {
                 some = self.new_block("copy.map");
                 done = self.new_block("copy.done");
                 self.branch(llvm.LLVMBuildICmp(bu, i32(llvm.INT_NE), cap, zero, ""), some, done);
-                made = self.copy_memory(parts.ptr, cap, llvm.LLVMSizeOf(entry), line, column);
+                mut made = self.nothing;
+                if self.key_part(t) == 0 {
+                    bytes = llvm.LLVMBuildMul(bu, cap, llvm.LLVMSizeOf(entry), "");
+                    whole = llvm.LLVMBuildAdd(bu, bytes, self.i64_const(8), "");
+                    made = self.copy_memory(parts.ptr, whole, self.i64_const(1), line, column);
+                } else {
+                    made = self.copy_memory(parts.ptr, cap, llvm.LLVMSizeOf(entry), line, column);
+                }
                 llvm.LLVMBuildStore(bu, made, self.part(self.vec_type, at, 0));
                 key = self.l.s.types.infos[a].key;
                 if self.owned(key) || self.owned(self.elem(t)) {
@@ -1827,9 +1846,9 @@ impl Codegen {
                     here = self.item_at(entry, made, c.index);
                     used = self.new_block("copy.used");
                     step = self.new_block("copy.step");
-                    self.branch(self.is_used(entry, here), used, step);
-                    self.call_copy(key, self.part(entry, here, 1), line, column);
-                    self.call_copy(self.elem(t), self.part(entry, here, 2), line, column);
+                    self.branch(self.is_used(t, made, c.index, cap), used, step);
+                    self.call_copy(key, self.part(entry, here, self.key_part(t)), line, column);
+                    self.call_copy(self.elem(t), self.part(entry, here, self.key_part(t) + 1), line, column);
                     self.jump(step, step);
                     self.items_end(c, cap);
                 }
@@ -1872,10 +1891,24 @@ impl Codegen {
         return false;
     }
 
-    func is_used(mut self, entry: *u8, at: *u8) -> *u8 {
+    func is_marked(mut self, entry: *u8, at: *u8) -> *u8 {
         ikwid {
             flag = llvm.LLVMBuildLoad2(self.builder, self.i64_type(), self.part(entry, at, 0), "");
             return llvm.LLVMBuildICmp(self.builder, i32(llvm.INT_NE), flag, self.i64_const(0), "");
+        }
+    }
+
+    // whether there is something at index. an entry starts with its key when that is bare, else with its hash
+    func is_used(mut self, map: int, entries: *u8, index: *u8, cap: *u8) -> *u8 {
+        ikwid {
+            bu = self.builder;
+            entry = self.entry_type(map);
+            used = self.is_marked(entry, self.item_at(entry, entries, index));
+            if self.key_part(map) == 1 {
+                return used;
+            }
+            zero = llvm.LLVMBuildLoad2(bu, self.i64_type(), self.zero_place(entry, entries, cap), "");
+            return llvm.LLVMBuildOr(bu, used, llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), index, zero, ""), "");
         }
     }
 
@@ -1959,6 +1992,15 @@ impl Codegen {
                     old_cap = llvm.LLVMBuildLoad2(bu, self.i64_type(), self.part(self.vec_type, saved, 2), "");
                     self.branch(llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), cap, old_cap, ""), same, other);
                     self.put_entries(t, now.ptr, old.ptr, cap);
+                    if self.key_part(t) == 0 {
+                        // an empty map has no memory for it
+                        some = self.new_block("put.zero");
+                        rest = self.new_block("put.entries");
+                        self.branch(llvm.LLVMBuildICmp(bu, i32(llvm.INT_NE), cap, self.i64_const(0), ""), some, rest);
+                        entry = self.entry_type(t);
+                        self.copy_bytes(self.zero_place(entry, now.ptr, cap), self.zero_place(entry, old.ptr, cap), self.i64_const(8));
+                        self.jump(rest, rest);
+                    }
                 } else {
                     self.branch(llvm.LLVMBuildICmp(bu, i32(llvm.INT_SGE), cap, old.length, ""), same, other);
                     self.put_items(t, now, old);
@@ -2009,21 +2051,24 @@ impl Codegen {
             c = self.items_start(cap);
             here = self.item_at(entry, now, c.index);
             from = self.item_at(entry, old, c.index);
-            used = self.is_used(entry, here);
+            k = self.key_part(map);
+            used = self.is_used(map, now, c.index, cap);
             both = self.new_block("put.both");
             not_both = self.new_block("put.one");
             added = self.new_block("put.added");
             move_in = self.new_block("put.entry");
             step = self.new_block("put.step");
-            self.branch(llvm.LLVMBuildAnd(bu, used, self.is_used(entry, from), ""), both, not_both);
+            self.branch(llvm.LLVMBuildAnd(bu, used, self.is_used(map, old, c.index, cap), ""), both, not_both);
             // the hash there may be of another key
-            self.copy_bytes(here, from, self.i64_const(8));
-            self.call_put(key, self.part(entry, here, 1), self.part(entry, from, 1));
-            self.call_put(value, self.part(entry, here, 2), self.part(entry, from, 2));
+            if k == 1 {
+                self.copy_bytes(here, from, self.i64_const(8));
+            }
+            self.call_put(key, self.part(entry, here, k), self.part(entry, from, k));
+            self.call_put(value, self.part(entry, here, k + 1), self.part(entry, from, k + 1));
             self.jump(step, not_both);
             self.branch(used, added, move_in);
-            self.drop_owned(key, self.part(entry, here, 1));
-            self.drop_owned(value, self.part(entry, here, 2));
+            self.drop_owned(key, self.part(entry, here, k));
+            self.drop_owned(value, self.part(entry, here, k + 1));
             self.jump(move_in, move_in);
             self.copy_bytes(here, from, llvm.LLVMSizeOf(entry));
             self.jump(step, step);
@@ -2467,7 +2512,7 @@ impl Codegen {
     }
 
     // Some(value) or None from an entry pointer that may be null, the value is only read when it is there
-    func entry_option(mut self, entry: *u8, found: *u8, option: int, value: int) -> *u8 {
+    func entry_option(mut self, entry: *u8, found: *u8, option: int, value: int, part: int) -> *u8 {
         ikwid {
             bu = self.builder;
             ty = self.llvm_type(option);
@@ -2480,7 +2525,7 @@ impl Codegen {
 
             llvm.LLVMPositionBuilderAtEnd(bu, some);
             value_type = self.llvm_type(value);
-            inside = llvm.LLVMBuildLoad2(bu, value_type, llvm.LLVMBuildStructGEP2(bu, entry, found, 2, ""), "");
+            inside = llvm.LLVMBuildLoad2(bu, value_type, self.part(entry, found, part), "");
             llvm.LLVMBuildStore(bu, self.some(option, inside), slot);
             llvm.LLVMBuildBr(bu, done);
 
@@ -2619,20 +2664,40 @@ impl Codegen {
             slot = self.item_at(entry, parts.ptr, index);
             // the mark of the key like mark_of in the runtime, a one word key is compared itself
             mut mark = self.i64_const(1);
-            if is_null(word) {
+            // an empty place among bare keys has the key 0, so a found 0 and an empty place are told apart by zero
+            bare = type.is_bare_key(key);
+            mut zero = self.nothing;
+            if bare {
+                zero = self.zero_place(entry, parts.ptr, cap);
+                mark = word;
+                here = llvm.LLVMBuildLoad2(bu, t64, slot, "");
+                other = self.new_block("map.other");
+                blank = self.new_block("map.blank");
+                same = self.new_block("map.same");
+                self.branch(llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), here, word, ""), same, other);
+                is_zero = llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), word, self.i64_const(0), "");
+                llvm.LLVMBuildCondBr(bu, is_zero, check, found);
+                llvm.LLVMPositionBuilderAtEnd(bu, other);
+                self.branch(llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), here, self.i64_const(0), ""), blank, step);
+                held = llvm.LLVMBuildLoad2(bu, t64, zero, "");
+                llvm.LLVMBuildCondBr(bu, llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), held, index, ""), step, empty);
+            } else if is_null(word) {
                 mark = llvm.LLVMBuildOr(bu, hash, llvm.LLVMConstInt(t64, 1 << 63, 0), "");
                 maybe = self.new_block("map.used");
-                llvm.LLVMBuildCondBr(bu, self.is_used(entry, slot), maybe, empty);
+                llvm.LLVMBuildCondBr(bu, self.is_marked(entry, slot), maybe, empty);
                 llvm.LLVMPositionBuilderAtEnd(bu, maybe);
                 used = llvm.LLVMBuildLoad2(bu, t64, self.part(entry, slot, 0), "");
                 llvm.LLVMBuildCondBr(bu, llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), used, mark, ""), check, step);
             } else {
-                llvm.LLVMBuildCondBr(bu, self.is_used(entry, slot), check, empty);
+                llvm.LLVMBuildCondBr(bu, self.is_marked(entry, slot), check, empty);
             }
 
             llvm.LLVMPositionBuilderAtEnd(bu, check);
             mut equal = self.nothing;
-            if !is_null(word) {
+            if bare {
+                held = llvm.LLVMBuildLoad2(bu, t64, zero, "");
+                equal = llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), held, index, "");
+            } else if !is_null(word) {
                 here = llvm.LLVMBuildLoad2(bu, t64, self.part(entry, slot, 1), "");
                 equal = llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), here, word, "");
             } else if key == type.STRING || key == type.STR {
@@ -2643,7 +2708,7 @@ impl Codegen {
                 same = llvm.LLVMBuildCall2(bu, self.memcmp_type, self.memcmp_func, cargs.as_ptr(), 3, "");
                 equal = llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), same, self.i32_const(0), "");
             }
-            llvm.LLVMBuildCondBr(bu, equal, found, step);
+            llvm.LLVMBuildCondBr(bu, equal, found, if bare { empty } else { step });
 
             llvm.LLVMPositionBuilderAtEnd(bu, step);
             next = llvm.LLVMBuildAnd(bu, llvm.LLVMBuildAdd(bu, index, self.i64_const(1), ""), mask, "");
@@ -2657,6 +2722,11 @@ impl Codegen {
             if for_insert {
                 empty_value = slot;
                 llvm.LLVMBuildStore(bu, mark, self.part(entry, slot, 0));
+                if bare {
+                    is_zero = llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), word, self.i64_const(0), "");
+                    held = llvm.LLVMBuildLoad2(bu, t64, zero, "");
+                    llvm.LLVMBuildStore(bu, llvm.LLVMBuildSelect(bu, is_zero, index, held, ""), zero);
+                }
                 length_at = self.part(self.vec_type, a, 1);
                 llvm.LLVMBuildStore(bu, llvm.LLVMBuildAdd(bu, llvm.LLVMBuildLoad2(bu, t64, length_at, ""), self.i64_const(1), ""),
                                     length_at);
@@ -2693,7 +2763,10 @@ impl Codegen {
                 key_kind = 1;
             } else if key == type.STR {
                 key_kind = 2;
+            } else if type.is_bare_key(key) {
+                key_kind = u64(-1);
             }
+            k = self.key_part(map);
             mut kind = llvm.LLVMConstInt(t64, key_kind, 0);
             if self.kind(key) != type.Kind.Basic {
                 kind = llvm.LLVMBuildPtrToInt(bu, self.funcs[at.target], t64, "");
@@ -2729,7 +2802,7 @@ impl Codegen {
                 if inlineable {
                     // with room to spare the entry is found here, a full map grows in the runtime like before
                     mut word = self.nothing;
-                    if key_kind == 0 && type.bytes(key) == 8 {
+                    if key_kind != 1 && key_kind != 2 && type.bytes(key) == 8 {
                         word = llvm.LLVMBuildLoad2(bu, t64, data, "");
                     }
                     parts = self.vec_parts(a);
@@ -2761,7 +2834,7 @@ impl Codegen {
                 llvm.LLVMBuildCondBr(bu, is_fresh, put_key, replace);
 
                 llvm.LLVMPositionBuilderAtEnd(bu, put_key);
-                llvm.LLVMBuildStore(bu, b, llvm.LLVMBuildStructGEP2(bu, entry, slot, 1, ""));
+                llvm.LLVMBuildStore(bu, b, self.part(entry, slot, k));
                 llvm.LLVMBuildBr(bu, store);
 
                 llvm.LLVMPositionBuilderAtEnd(bu, replace);
@@ -2771,12 +2844,12 @@ impl Codegen {
                     self.call_drop(key, spare);
                 }
                 if self.owned(value_type) {
-                    self.call_drop(value_type, llvm.LLVMBuildStructGEP2(bu, entry, slot, 2, ""));
+                    self.call_drop(value_type, self.part(entry, slot, k + 1));
                 }
                 llvm.LLVMBuildBr(bu, store);
 
                 llvm.LLVMPositionBuilderAtEnd(bu, store);
-                llvm.LLVMBuildStore(bu, value, llvm.LLVMBuildStructGEP2(bu, entry, slot, 2, ""));
+                llvm.LLVMBuildStore(bu, value, self.part(entry, slot, k + 1));
                 return self.nothing;
             }
 
@@ -2784,7 +2857,7 @@ impl Codegen {
                 mut found = self.nothing;
                 if inlineable {
                     mut word = self.nothing;
-                    if key_kind == 0 && type.bytes(key) == 8 {
+                    if key_kind != 1 && key_kind != 2 && type.bytes(key) == 8 {
                         word = llvm.LLVMBuildLoad2(bu, t64, data, "");
                     }
                     found = self.map_probe_inline(a, entry, data, length, key, b, word, key_size, self.nothing, false);
@@ -2799,10 +2872,10 @@ impl Codegen {
                     return llvm.LLVMBuildIsNotNull(bu, found, "");
                 }
                 if at.op == ir.Op.MapGet {
-                    return self.entry_option(entry, found, at.dst.ty, value_type);
+                    return self.entry_option(entry, found, at.dst.ty, value_type, k + 1);
                 }
                 self.emit_check(at, llvm.LLVMBuildIsNull(bu, found, ""), "key not found in map");
-                return llvm.LLVMBuildStructGEP2(self.builder, entry, found, 2, "");
+                return self.part(entry, found, k + 1);
             }
 
             // the removed entry lands in a zeroed slot, so dropping its key is fine even when nothing was there
@@ -2816,11 +2889,11 @@ impl Codegen {
                 args.push(slot);
                 got = self.call_runtime("nili_map_remove", t64, &args);
                 if self.owned(key) {
-                    self.call_drop(key, llvm.LLVMBuildStructGEP2(bu, entry, slot, 1, ""));
+                    self.call_drop(key, self.part(entry, slot, k));
                 }
 
                 inside_type = self.llvm_type(value_type);
-                inside = llvm.LLVMBuildLoad2(bu, inside_type, llvm.LLVMBuildStructGEP2(bu, entry, slot, 2, ""), "");
+                inside = llvm.LLVMBuildLoad2(bu, inside_type, self.part(entry, slot, k + 1), "");
                 some = self.some(at.dst.ty, inside);
                 has = llvm.LLVMBuildICmp(bu, i32(llvm.INT_NE), got, llvm.LLVMConstInt(t64, 0, 0), "");
                 return llvm.LLVMBuildSelect(bu, has, some, self.none(at.dst.ty), "");
@@ -2845,7 +2918,23 @@ impl Codegen {
                 return llvm.LLVMBuildLoad2(bu, self.vec_type, result, "");
             }
 
-            // all entries as a slice of (int, key, value), the int is 0 where there is none
+            if at.op == ir.Op.MapZero {
+                parts = self.vec_parts(a);
+                cap = llvm.LLVMBuildLoad2(bu, t64, self.part(self.vec_type, a, 2), "");
+                before = llvm.LLVMGetInsertBlock(bu);
+                some = self.new_block("map.zero");
+                done = self.new_block("map.done");
+                self.branch(llvm.LLVMBuildICmp(bu, i32(llvm.INT_NE), cap, self.i64_const(0), ""), some, done);
+                zero = llvm.LLVMBuildLoad2(bu, t64, self.zero_place(entry, parts.ptr, cap), "");
+                self.jump(done, done);
+                result = llvm.LLVMBuildPhi(bu, t64, "");
+                values = two(self.i64_const(-1), zero);
+                froms = two(before, some);
+                llvm.LLVMAddIncoming(result, values.as_ptr(), froms.as_ptr(), 2);
+                return result;
+            }
+
+            // all entries as a slice of (int, key, value), the int is 0 where there is none. bare keys have no int
             if at.op == ir.Op.MapEntries {
                 parts = self.vec_parts(a);
                 cap = llvm.LLVMBuildLoad2(bu, t64, self.part(self.vec_type, a, 2), "");
@@ -3576,7 +3665,8 @@ impl Codegen {
                 // a Vec, a String and a str all start with their pointer
                 result = self.vec_parts(a).ptr;
             } else if op == ir.Op.MapInsert || op == ir.Op.MapGet || op == ir.Op.MapContains || op == ir.Op.MapRemove ||
-                      op == ir.Op.MapKeys || op == ir.Op.MapEntries || op == ir.Op.MapClear || op == ir.Op.MapAt {
+                      op == ir.Op.MapKeys || op == ir.Op.MapEntries || op == ir.Op.MapClear || op == ir.Op.MapAt ||
+                      op == ir.Op.MapZero {
                 result = self.emit_map(at, a, b);
             } else if op == ir.Op.Call {
                 return self.emit_call(at);
