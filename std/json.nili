@@ -614,3 +614,232 @@ pub func write_at(v: &Json, path: str) -> Option[String] {
     }
     return None;
 }
+
+// ---- structs. the compiler writes what goes in read and put for each type
+
+// what is wrong and the way to it, "team.0.name"
+struct Trouble { at: String, what: String }
+
+// the value of type T that text holds. fields are found by their name, a key no field has is ignored, one that is
+// not there gives an Option None and a field with a default value that. type_ is the key "type"
+pub func decode[T](text: str) -> Result[T, String] {
+    v = parse(text)?;
+    return from_json(&v);
+}
+
+// decode for json that is already parsed
+pub func from_json[T](v: &Json) -> Result[T, String] {
+    got: Result[T, Trouble] = read(v);
+    match got {
+        Ok(x) => { return Ok(x); }
+        Err(t) => { return Err(if len(t.at) == 0 { t.what } else { f"{t.at}: {t.what}" }); }
+    }
+}
+
+// v as compact json, the fields of a struct in the order they are declared in
+pub func encode[T](v: &T) -> String {
+    mut out = String.new();
+    put(v, &mut out);
+    return out;
+}
+
+func read[T](v: &Json) -> Result[T, Trouble] {
+    panic("made by the compiler");
+}
+
+func put[T](v: &T, out: &mut String) {
+    panic("made by the compiler");
+}
+
+func wrong[T](wanted: str, v: &Json) -> Result[T, Trouble] {
+    found = match v {
+        Json.Null => "null",
+        Json.Bool(_) => "a bool",
+        Json.Number(_) => "a number",
+        Json.Whole(_) => "a whole number",
+        Json.Text(_) => "a text",
+        Json.List(_) => "a list",
+        Json.Object(_) => "an object",
+    };
+    return Err(Trouble { at: String.new(), what: f"expected {wanted}, found {found}" });
+}
+
+func inside(name: str, t: Trouble) -> Trouble {
+    return Trouble { at: if len(t.at) == 0 { String.from(name) } else { f"{name}.{t.at}" }, what: t.what };
+}
+
+func has_field(v: &Json, name: str) -> bool {
+    match v {
+        Json.Object(fields) => { return fields.contains(name); }
+        _ => { return false; }
+    }
+}
+
+func read_field[T](v: &Json, name: str) -> Result[T, Trouble] {
+    match v {
+        Json.Object(fields) => {
+            if fields.contains(name) {
+                got: Result[T, Trouble] = read(&fields[name]);
+                match got {
+                    Ok(x) => { return Ok(x); }
+                    Err(t) => { return Err(inside(name, t)); }
+                }
+            }
+            // an Option takes null
+            got: Result[T, Trouble] = read(&Json.Null);
+            match got {
+                Ok(x) => { return Ok(x); }
+                Err(_) => { return Err(Trouble { at: String.from(name), what: String.from("missing") }); }
+            }
+        }
+        _ => { return wrong("an object", v); }
+    }
+}
+
+func read_whole(v: &Json, low: int, high: int) -> Result[int, Trouble] {
+    match v {
+        Json.Whole(n) => {
+            if n < low || n > high {
+                return Err(Trouble { at: String.new(), what: f"{n} does not fit, it goes from {low} to {high}" });
+            }
+            return Ok(n);
+        }
+        _ => { return wrong("a whole number", v); }
+    }
+}
+
+func read_float(v: &Json) -> Result[float, Trouble] {
+    match v {
+        Json.Whole(n) => { return Ok(float(n)); }
+        Json.Number(n) => { return Ok(n); }
+        _ => { return wrong("a number", v); }
+    }
+}
+
+func read_bool(v: &Json) -> Result[bool, Trouble] {
+    match v {
+        Json.Bool(b) => { return Ok(b); }
+        _ => { return wrong("a bool", v); }
+    }
+}
+
+func read_text(v: &Json) -> Result[String, Trouble] {
+    match v {
+        Json.Text(s) => { return Ok(s.clone()); }
+        _ => { return wrong("a text", v); }
+    }
+}
+
+func read_json(v: &Json) -> Result[Json, Trouble] {
+    return Ok(v.clone());
+}
+
+func read_option[T](v: &Json) -> Result[Option[T], Trouble] {
+    match v {
+        Json.Null => { return Ok(None); }
+        _ => { return Ok(Some(read(v)?)); }
+    }
+}
+
+func read_box[T](v: &Json) -> Result[Box[T], Trouble] {
+    x: T = read(v)?;
+    return Ok(box(x));
+}
+
+func read_vec[T](v: &Json) -> Result[Vec[T], Trouble] {
+    match v {
+        Json.List(items) => {
+            mut out: Vec[T] = [];
+            for i in 0..len(items) {
+                got: Result[T, Trouble] = read(&items[i]);
+                match got {
+                    Ok(x) => { out.push(x); }
+                    Err(t) => { return Err(inside(to_string(i), t)); }
+                }
+            }
+            return Ok(out);
+        }
+        _ => { return wrong("a list", v); }
+    }
+}
+
+func read_map[T](v: &Json) -> Result[Map[String, T], Trouble] {
+    match v {
+        Json.Object(fields) => {
+            mut out: Map[String, T] = Map.new();
+            for name, x in fields {
+                out.insert(name.clone(), read_field(v, name)?);
+            }
+            return Ok(out);
+        }
+        _ => { return wrong("an object", v); }
+    }
+}
+
+func is_name(v: &Json, name: str) -> bool {
+    match v {
+        Json.Text(s) => { return s == name; }
+        _ => { return false; }
+    }
+}
+
+func no_name[T](v: &Json, names: str) -> Result[T, Trouble] {
+    match v {
+        Json.Text(s) => { return Err(Trouble { at: String.new(), what: f"expected one of {names}, found {quote(s)}" }); }
+        _ => { return wrong(f"one of {names}", v); }
+    }
+}
+
+func put_whole[T](v: &T, out: &mut String) {
+    out.push(to_string(*v));
+}
+
+func put_bool(v: &bool, out: &mut String) {
+    out.push(to_string(*v));
+}
+
+func put_float[T](v: &T, out: &mut String) {
+    write_number(float(*v), out);
+}
+
+func put_text(v: &String, out: &mut String) {
+    push_quoted(v, out);
+}
+
+func put_str(v: &str, out: &mut String) {
+    push_quoted(*v, out);
+}
+
+func put_json(v: &Json, out: &mut String) {
+    write_to(v, out);
+}
+
+func put_box[T](v: &Box[T], out: &mut String) {
+    put(&**v, out);
+}
+
+func put_vec[T](v: &Vec[T], out: &mut String) {
+    out.push_char('[');
+    for i in 0..len(v) {
+        if i > 0 {
+            out.push_char(',');
+        }
+        put(&v[i], out);
+    }
+    out.push_char(']');
+}
+
+func put_map[T](v: &Map[String, T], out: &mut String) {
+    mut keys = v.keys();
+    sort(&mut keys);
+    out.push_char('{');
+    for i in 0..len(keys) {
+        if i > 0 {
+            out.push_char(',');
+        }
+        push_quoted(keys[i], out);
+        out.push_char(':');
+        put(&v[keys[i]], out);
+    }
+    out.push_char('}');
+}

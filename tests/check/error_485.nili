@@ -1,0 +1,4 @@
+import std.json;
+enum E { V(int) }
+struct A { e: Vec[E] }
+func main() { a: Result[A, String] = json.decode("{}"); }

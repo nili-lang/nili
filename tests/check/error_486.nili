@@ -1,0 +1,3 @@
+import std.json;
+struct A { private x: int }
+func main() { a: Result[A, String] = json.decode("{}"); }

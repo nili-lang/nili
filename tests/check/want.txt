@@ -43,7 +43,7 @@ exit 1
 tests/check/error_008.nili:1:6: error: missing return in function 'f'
  1 | func f() -> int { }
    |      ^
-   = help: every path has to end in a return, a loop never counts as one
+   = help: every path has to end in a return, a panic or a `while true` without a break
 exit 1
 == tests/check/error_009.nili
 tests/check/error_009.nili:1:32: error: match is missing variant 'B'
@@ -337,7 +337,7 @@ exit 1
 tests/check/error_084.nili:1:13: error: missing return in function 'k'
  1 | extern func k() -> int { }
    |             ^
-   = help: every path has to end in a return, a loop never counts as one
+   = help: every path has to end in a return, a panic or a `while true` without a break
 exit 1
 == tests/check/error_085.nili
 tests/check/error_085.nili:1:27: error: integer literal out of range for u8
@@ -530,13 +530,13 @@ exit 1
 tests/check/error_138.nili:1:6: error: missing return in function 'f'
  1 | func f(a: int) -> int { if a > 0 { return 1; } }
    |      ^
-   = help: every path has to end in a return, a loop never counts as one
+   = help: every path has to end in a return, a panic or a `while true` without a break
 exit 1
 == tests/check/error_139.nili
 tests/check/error_139.nili:1:6: error: missing return in function 'f'
  1 | func f(a: int) -> int { if a > 0 { return 1; } else { x = 2; } }
    |      ^
-   = help: every path has to end in a return, a loop never counts as one
+   = help: every path has to end in a return, a panic or a `while true` without a break
 exit 1
 == tests/check/error_143.nili
 tests/check/error_143.nili:1:18: error: expected bool, found int
@@ -555,9 +555,9 @@ tests/check/error_145.nili:1:22: error: continue outside loop
 exit 1
 == tests/check/error_146.nili
 tests/check/error_146.nili:1:6: error: missing return in function 'f'
- 1 | func f() -> int { while true { return 1; } }
+ 1 | func f() -> int { while true { break; } }
    |      ^
-   = help: every path has to end in a return, a loop never counts as one
+   = help: every path has to end in a return, a panic or a `while true` without a break
 exit 1
 == tests/check/error_147.nili
 tests/check/error_147.nili:1:40: error: undefined name 'x'
@@ -775,7 +775,7 @@ exit 1
 tests/check/error_213.nili:2:6: error: missing return in function 'f'
  2 | func f() -> int { panic("a"); }
    |      ^
-   = help: every path has to end in a return, a loop never counts as one
+   = help: every path has to end in a return, a panic or a `while true` without a break
 exit 1
 == tests/check/error_214.nili
 tests/check/error_214.nili:1:18: error: undefined name 'x'
@@ -1752,6 +1752,50 @@ tests/check/error_482.nili:1:63: error: cannot change or move 'v' while a for lo
  1 | func f() { mut v = Vec.from([String.from("a")]); for s in v { v.clear(); } }
    |                                                               ^
    = help: the loop lends each item, note what to change and do it after the loop
+exit 1
+== tests/check/error_484.nili
+tests/check/error_484.nili:3:49: error: json cannot hold a str, in A.x
+ 3 | func main() { a: Result[A, String] = json.decode("{}"); }
+   |                                                 ^
+   = help: a str is a view of text that belongs to someone else, use a String
+exit 1
+== tests/check/error_485.nili
+tests/check/error_485.nili:4:49: error: json has no way to write the values in a E, in A.e
+ 4 | func main() { a: Result[A, String] = json.decode("{}"); }
+   |                                                 ^
+   = help: only an enum whose variants hold nothing goes in, as the name of the variant
+exit 1
+== tests/check/error_486.nili
+tests/check/error_486.nili:3:49: error: A has a private field 'x'
+ 3 | func main() { a: Result[A, String] = json.decode("{}"); }
+   |                                                 ^
+   = help: json.decode leaves private fields out, so it needs a default value
+exit 1
+== tests/check/error_487.nili
+tests/check/error_487.nili:2:62: error: json cannot hold a Map[int, int]
+ 2 | func main() { m: Map[int, int] = Map.new(); print(json.encode(&m)); }
+   |                                                              ^
+   = help: numbers, bool, String, Vec, Option, Box, Map with String keys, structs and enums of them can go in
+exit 1
+== tests/check/error_488.nili
+tests/check/error_488.nili:1:44: error: sum() adds up numbers, not str
+ 1 | func main() { v: Vec[str] = ["a"]; print(v.sum()); w: Vec[int] = [1, "a"]; print(w); }
+   |                                            ^
+tests/check/error_488.nili:1:70: error: expected int, found str
+ 1 | func main() { v: Vec[str] = ["a"]; print(v.sum()); w: Vec[int] = [1, "a"]; print(w); }
+   |                                                                      ^
+exit 1
+== tests/check/error_489.nili
+tests/check/error_489.nili:1:6: error: missing return in function 'f'
+ 1 | func f(x: int) -> int { a: while true { while x > 0 { break a; } } }
+   |      ^
+   = help: every path has to end in a return, a panic or a `while true` without a break
+exit 1
+== tests/check/error_490.nili
+tests/check/error_490.nili:3:46: error: 'name' is kept by the function, pass a str or make it take String
+ 3 | func main() { s = String.from("a"); k = keep(s, 1); print(k.s); }
+   |                                              ^
+   = help: the function keeps the str after it returns, a lent String would be freed under it
 exit 1
 == tests/check/error_array_size.nili
 tests/check/error_array_size.nili:8:13: error: an array length has to be known while compiling
