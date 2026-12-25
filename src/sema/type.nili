@@ -129,6 +129,12 @@ pub func from_word(word: str) -> int {
     return UNKNOWN;
 }
 
+// a map with these keys keeps only keys and values: an empty place has the key 0, and where a real 0 is stands after
+// the entries. other maps keep a word in front of each entry, 0 for an empty place and else its hash
+pub func is_bare_key(t: int) -> bool {
+    return t == INT || t == UINT;
+}
+
 pub func is_integer(t: int) -> bool {
     return t == INT || t == UINT || (t >= I8 && t <= U32);
 }
