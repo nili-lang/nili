@@ -1,0 +1,3 @@
+exit 101
+stderr:
+panic at tests/run/stack_overflow_async.nili:3:6: stack overflow, this function calls itself too deep
