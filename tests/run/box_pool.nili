@@ -1,0 +1,75 @@
+import std.thread;
+
+// boxes of every size the pool has, and one it leaves to malloc
+struct Big { words: [int; 40] }
+
+struct Node { value: int, next: Option[Box[Node]] }
+
+func chain(n: int) -> Option[Box[Node]] {
+    mut head: Option[Box[Node]] = None;
+    for i in 0..n {
+        head = Some(box(Node { value: i, next: head }));
+    }
+    return head;
+}
+
+func total(list: &Option[Box[Node]]) -> int {
+    match list {
+        Some(node) => { return node.value + total(&node.next); }
+        None => { return 0; }
+    }
+}
+
+func round(seed: int) -> int {
+    mut small: Vec[Box[int]] = Vec.new();
+    mut middle: Vec[Box[[int; 5]]] = Vec.new();
+    mut wide: Vec[Box[[int; 32]]] = Vec.new();
+    mut big: Vec[Box[Big]] = Vec.new();
+    for i in 0..1500 {
+        small.push(box(seed + i));
+        middle.push(box([i; 5]));
+        wide.push(box([seed; 32]));
+        big.push(box(Big { words: [i; 40] }));
+    }
+    mut sum = 0;
+    for i in 0..1500 {
+        sum += *small[i] + (*middle[i])[4] + (*wide[i])[31] + (*big[i]).words[39];
+    }
+    return sum;
+}
+
+func main() {
+    print(round(1), round(2));
+
+    list = chain(5000);
+    copy = list.clone();
+    print(total(&list), total(&copy));
+
+    // more boxes than a thread keeps, made on one and freed on another
+    let (out, incoming): (thread.Sender[Box[int]], thread.Receiver[Box[int]]) = thread.channel();
+    maker = thread.spawn(out, func(out: thread.Sender[Box[int]]) -> int {
+        for i in 0..20000 {
+            out.send(box(i));
+        }
+        return 1;
+    });
+    mut sum = 0;
+    for i in 0..20000 {
+        match incoming.receive() {
+            Some(b) => { sum += *b; }
+            None => {}
+        }
+    }
+    print(sum, maker.join());
+
+    // threads that end and leave their boxes to the next ones
+    mut all = 0;
+    for i in 0..200 {
+        all += await async round(i);
+    }
+    print(all);
+    parts = thread.map(64, func(i: int) -> int { return round(i); });
+    mut same = 0;
+    for p in parts { same += p; }
+    print(same);
+}

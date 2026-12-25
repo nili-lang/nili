@@ -171,6 +171,11 @@ pub struct Codegen {
     malloc_func: *u8,
     free_type: *u8,
     free_func: *u8,
+    // boxes come from lists of free blocks each thread keeps, by size. off for a kernel and -O0
+    pools_boxes: bool,
+    box_lists: *u8,
+    box_takes: Map[int, *u8],
+    box_gives: Map[int, *u8],
     // LLVM aggregate types indexed by sema type ID, not by displayed name
     struct_types: Vec[*u8],
     // one drop function per owned type, made the first time it is needed
@@ -346,6 +351,12 @@ FILL_LIMIT = 65536;
 STACK_SIZE = 8388608;
 STACK_SPARE = 262144;
 
+// the sizes of boxes that are pooled, and the bytes a thread keeps of one before it shares them. runtime/os.nili
+// has the same numbers
+BOX_STEP = 16;
+BOX_CLASSES = 16;
+BOX_BATCH = 8192;
+
 // tarjan's strongly connected components: functions that can reach each other are deep
 struct Walk {
     calls: Vec[Vec[int]],
@@ -486,6 +497,10 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         malloc_func: nothing,
         free_type: nothing,
         free_func: nothing,
+        pools_boxes: false,
+        box_lists: nothing,
+        box_takes: Map.new(),
+        box_gives: Map.new(),
         struct_types: Vec.new(),
         drop_types: Vec.new(),
         drop_funcs: Vec.new(),
@@ -1376,7 +1391,7 @@ impl Codegen {
                 if self.owned(self.elem(t)) {
                     self.call_drop(self.elem(t), inner);
                 }
-                self.free(inner);
+                self.free_box(self.elem(t), inner);
                 llvm.LLVMBuildBr(bu, done);
                 llvm.LLVMPositionBuilderAtEnd(bu, done);
             } else if k == type.Kind.Array {
@@ -1545,6 +1560,26 @@ impl Codegen {
         }
     }
 
+    // a new box around a copy of the t at from
+    func copy_box(mut self, t: int, from: *u8, line: *u8, column: *u8) -> *u8 {
+        ikwid {
+            bu = self.builder;
+            made = self.box_memory(t);
+            none = self.new_block("copy.none");
+            some = self.new_block("copy.some");
+            self.branch(llvm.LLVMBuildIsNull(bu, made, ""), none, some);
+            message = "out of memory";
+            mut args = three(self.source_name, line, column);
+            args.push(self.const_cstr(message));
+            args.push(self.i64_const(len(message)));
+            llvm.LLVMBuildCall2(bu, self.panic_type, self.panic_func, args.as_ptr(), 5, "");
+            llvm.LLVMBuildUnreachable(bu);
+            llvm.LLVMPositionBuilderAtEnd(bu, some);
+            self.copy_value(t, made, from);
+            return made;
+        }
+    }
+
     func emit_copy_body(mut self, t: int, at: *u8, line: *u8, column: *u8) {
         ikwid {
             bu = self.builder;
@@ -1582,7 +1617,7 @@ impl Codegen {
                 some = self.new_block("copy.box");
                 done = self.new_block("copy.done");
                 self.branch(llvm.LLVMBuildIsNotNull(bu, inner, ""), some, done);
-                made = self.copy_memory(inner, self.i64_const(1), llvm.LLVMSizeOf(self.llvm_type(self.elem(t))), line, column);
+                made = self.copy_box(self.elem(t), inner, line, column);
                 llvm.LLVMBuildStore(bu, made, at);
                 self.call_copy(self.elem(t), made, line, column);
                 self.jump(done, done);
@@ -1712,7 +1747,7 @@ impl Codegen {
                 both = llvm.LLVMBuildSelect(bu, llvm.LLVMBuildIsNull(bu, now, ""), now, old, "");
                 self.branch(llvm.LLVMBuildIsNotNull(bu, both, ""), same, other);
                 self.call_put(self.elem(t), now, old);
-                self.free(old);
+                self.free_box(self.elem(t), old);
             } else if k == type.Kind.Enum {
                 tag = llvm.LLVMBuildLoad2(bu, self.i64_type(), self.part(ty, at, 0), "");
                 old = llvm.LLVMBuildLoad2(bu, self.i64_type(), self.part(ty, saved, 0), "");
@@ -1888,12 +1923,130 @@ impl Codegen {
         }
     }
 
+    // the size class of a box around t, or -1 when malloc takes care of it
+    func box_class(mut self, t: int) -> int {
+        if !self.pools_boxes {
+            return -1;
+        }
+        ikwid {
+            size = int(llvm.LLVMABISizeOfType(llvm.LLVMGetModuleDataLayout(self.module), self.llvm_type(t)));
+            if size > BOX_STEP * BOX_CLASSES {
+                return -1;
+            }
+            return (max(size, 1) - 1) / BOX_STEP;
+        }
+    }
+
+    // list, count and spare of a class, the BoxList of runtime/os.nili
+    func box_word(mut self, class: int, word: int) -> *u8 {
+        ikwid {
+            if is_null(self.box_lists) {
+                ty = llvm.LLVMArrayType2(self.i64_type(), u64(BOX_CLASSES * 3));
+                self.box_lists = llvm.LLVMAddGlobal(self.module, ty, "nili.box_lists");
+                llvm.LLVMSetInitializer(self.box_lists, llvm.LLVMConstNull(ty));
+                llvm.LLVMSetLinkage(self.box_lists, i32(llvm.INTERNAL_LINKAGE));
+                llvm.LLVMSetThreadLocal(self.box_lists, 1);
+                llvm.LLVMSetThreadLocalMode(self.box_lists, llvm.LOCAL_EXEC_TLS_MODEL);
+            }
+            at = one(self.i64_const(class * 3 + word));
+            return llvm.LLVMBuildGEP2(self.builder, self.i64_type(), self.box_lists, at.as_ptr(), 1, "");
+        }
+    }
+
+    // the function that takes a block of this class off the list, or gives one back
+    func box_func(mut self, class: int, takes: bool) -> *u8 {
+        ikwid {
+            if takes && self.box_takes.contains(class) {
+                return self.box_takes[class];
+            }
+            if !takes && self.box_gives.contains(class) {
+                return self.box_gives[class];
+            }
+            p = self.ptr_type();
+            t64 = self.i64_type();
+            mut ty = self.free_type;
+            mut name = "nili.box_give";
+            if takes {
+                none: Vec[*u8] = Vec.new();
+                ty = llvm.LLVMFunctionType(p, none.as_ptr(), 0, 0);
+                name = "nili.box_take";
+            }
+            f = llvm.LLVMAddFunction(self.module, name, ty);
+            llvm.LLVMSetLinkage(f, i32(llvm.INTERNAL_LINKAGE));
+            saved_builder = self.builder;
+            saved_func = self.cur;
+            self.builder = llvm.LLVMCreateBuilderInContext(self.context);
+            self.cur = f;
+            bu = self.builder;
+            llvm.LLVMPositionBuilderAtEnd(bu, self.new_block(""));
+
+            list = self.box_word(class, 0);
+            count_at = self.box_word(class, 1);
+            slow = two(list, self.i64_const(class));
+            some = self.new_block("some");
+            other = self.new_block("other");
+            if takes {
+                block = llvm.LLVMBuildLoad2(bu, p, list, "");
+                self.branch(llvm.LLVMBuildIsNotNull(bu, block, ""), some, other);
+                llvm.LLVMBuildStore(bu, llvm.LLVMBuildLoad2(bu, p, block, ""), list);
+                count = llvm.LLVMBuildLoad2(bu, t64, count_at, "");
+                llvm.LLVMBuildStore(bu, llvm.LLVMBuildSub(bu, count, self.i64_const(1), ""), count_at);
+                llvm.LLVMBuildRet(bu, block);
+                llvm.LLVMPositionBuilderAtEnd(bu, other);
+                llvm.LLVMBuildRet(bu, self.call_runtime("nili_box_more", p, &slow));
+                self.box_takes.insert(class, f);
+            } else {
+                block = llvm.LLVMGetParam(f, 0);
+                count = llvm.LLVMBuildLoad2(bu, t64, count_at, "");
+                full = self.i64_const(BOX_BATCH / ((class + 1) * BOX_STEP));
+                self.branch(llvm.LLVMBuildICmp(bu, i32(llvm.INT_SGE), count, full, ""), some, other);
+                self.call_runtime("nili_box_full", self.void_type(), &slow);
+                self.jump(other, other);
+                llvm.LLVMBuildStore(bu, llvm.LLVMBuildLoad2(bu, p, list, ""), block);
+                llvm.LLVMBuildStore(bu, block, list);
+                now = llvm.LLVMBuildLoad2(bu, t64, count_at, "");
+                llvm.LLVMBuildStore(bu, llvm.LLVMBuildAdd(bu, now, self.i64_const(1), ""), count_at);
+                llvm.LLVMBuildRetVoid(bu);
+                self.box_gives.insert(class, f);
+            }
+            llvm.LLVMDisposeBuilder(bu);
+            self.builder = saved_builder;
+            self.cur = saved_func;
+            return f;
+        }
+    }
+
+    // memory for a box around t, null when there is none left
+    func box_memory(mut self, t: int) -> *u8 {
+        ikwid {
+            class = self.box_class(t);
+            if class >= 0 {
+                f = self.box_func(class, true);
+                none: Vec[*u8] = Vec.new();
+                return llvm.LLVMBuildCall2(self.builder, llvm.LLVMGlobalGetValueType(f), f, none.as_ptr(), 0, "");
+            }
+            size = one(llvm.LLVMSizeOf(self.llvm_type(t)));
+            return llvm.LLVMBuildCall2(self.builder, self.malloc_type, self.malloc_func, size.as_ptr(), 1, "");
+        }
+    }
+
+    // the memory of a box around t, never null
+    func free_box(mut self, t: int, value: *u8) {
+        ikwid {
+            class = self.box_class(t);
+            if class < 0 {
+                self.free(value);
+                return;
+            }
+            args = one(value);
+            llvm.LLVMBuildCall2(self.builder, self.free_type, self.box_func(class, false), args.as_ptr(), 1, "");
+        }
+    }
+
     // malloc never fails quietly, running out of memory panics where the box was made
     func emit_box(mut self, at: ir.Instr, value: *u8) -> *u8 {
         ikwid {
-            ty = self.llvm_type(at.a.ty);
-            size = one(llvm.LLVMSizeOf(ty));
-            p = llvm.LLVMBuildCall2(self.builder, self.malloc_type, self.malloc_func, size.as_ptr(), 1, "");
+            p = self.box_memory(at.a.ty);
             self.emit_check(at, llvm.LLVMBuildIsNull(self.builder, p, ""), "out of memory");
             llvm.LLVMBuildStore(self.builder, value, p);
             return p;
@@ -3139,7 +3292,7 @@ impl Codegen {
                 if self.elem(at.a.ty) == t {
                     self.copy_value(t, a, b);
                 } else {
-                    to = self.copy_memory(b, self.i64_const(1), llvm.LLVMSizeOf(self.llvm_type(t)), line, column);
+                    to = self.copy_box(t, b, line, column);
                     llvm.LLVMBuildStore(bu, to, a);
                 }
                 self.call_copy(t, to, line, column);
@@ -3149,7 +3302,7 @@ impl Codegen {
                 } else {
                     inner = llvm.LLVMBuildLoad2(bu, self.ptr_type(), b, "");
                     self.call_put(self.elem(at.a.ty), a, inner);
-                    self.free(inner);
+                    self.free_box(self.elem(at.a.ty), inner);
                 }
             } else if op == ir.Op.Cut {
                 self.emit_cut(self.elem(at.a.ty), a, b);
@@ -3166,6 +3319,11 @@ impl Codegen {
             } else if op == ir.Op.Call {
                 return self.emit_call(at);
             } else if op == ir.Op.Ret {
+                // a thread that ends leaves its free boxes to the others
+                if self.pools_boxes && self.l.m.funcs[f].name == "nili_thread_job" {
+                    lists = one(self.box_word(0, 0));
+                    self.call_runtime("nili_box_leave", self.void_type(), &lists);
+                }
                 if !is_null(a) {
                     llvm.LLVMBuildRet(bu, a);
                 } else {
@@ -4212,6 +4370,8 @@ impl Codegen {
                 return false;
             }
             defer llvm.LLVMDisposeTargetMachine(machine);
+            // shortcut: malloc on windows, thread locals there need the startup code to know about them
+            self.pools_boxes = level > 0 && !self.freestanding && !os.is_windows();
             if !self.build_module() {
                 return false;
             }
