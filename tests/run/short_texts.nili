@@ -1,0 +1,63 @@
+// texts of every length around the 16 bytes that come from the boxes: grown, cloned, put back by undo, split and handed
+// from thread to thread
+import std.thread;
+
+func letters(n: int) -> String {
+    mut s = String.new();
+    for i in 0..n { s.push_char('a'); }
+    return s;
+}
+
+func change(s: &mut String, n: int, fail: bool) -> Result[int, str] {
+    undo {
+        s.push(letters(n));
+        s.push("!");
+        if fail { return Err("no"); }
+    }
+    return Ok(len(s));
+}
+
+func work(seed: int) -> Vec[String] {
+    mut kept: Vec[String] = Vec.new();
+    for i in 0..20000 {
+        mut s = f"{seed}-{i}";
+        if i % 3 == 0 { s.push("-and some more of it"); }
+        if i % 7 == 0 { kept.push(s); }
+    }
+    return kept;
+}
+
+func main() {
+    mut wrong = 0;
+    for n in 0..40 {
+        for more in 0..40 {
+            mut s = letters(n);
+            copy = s.clone();
+            _ = change(&mut s, more, true);
+            if s != copy || len(s) != n { wrong += 1; }
+            _ = change(&mut s, more, false);
+            if len(s) != n + more + 1 || !s.ends_with("!") || len(copy) != n { wrong += 1; }
+            s = copy;
+            s.push(s.clone());
+            if len(s) != n * 2 { wrong += 1; }
+        }
+        joined = f"{letters(n)},{letters(n + 1)},b";
+        parts = joined.split(",");
+        if len(parts) != 3 || parts[0] != letters(n) || parts[1] != letters(n + 1) || parts[2] != "b" { wrong += 1; }
+        mut m: Map[String, String] = Map.new();
+        m.insert(letters(n), letters(n + 1));
+        m.insert(letters(n), letters(n));
+        if m.keys()[0] != letters(n) || m.remove(letters(n)) != Some(letters(n)) || len(m) != 0 { wrong += 1; }
+    }
+    for round in 0..5 {
+        all = thread.map(8, work);
+        for seed, list in all {
+            for j, s in list {
+                i = j * 7;
+                want = if i % 3 == 0 { f"{seed}-{i}-and some more of it" } else { f"{seed}-{i}" };
+                if s != want { wrong += 1; }
+            }
+        }
+    }
+    print("wrong", wrong);
+}
