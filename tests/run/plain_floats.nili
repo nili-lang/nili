@@ -1,0 +1,17 @@
+// plain numbers are read with one division, with many zeros in front the same number goes the exact way
+func main() {
+    mut wrong = 0; mut seed: u64 = 7;
+    for i in 0..20000 {
+        seed = wrapping_add(wrapping_mul(seed, 6364136223846793005), 1442695040888963407);
+        a = (seed >> 20) % 1000000000; n = int(seed >> 60); cut = int((seed >> 55) & 31) % 9;
+        mut text = to_string(a);
+        for k in 0..n % 7 { text.push(to_string(int((seed >> uint(k * 3 + 1)) % 10))); }
+        cut2 = min(cut, len(text));
+        whole = f"{text.slice(0, len(text) - cut2)}.{text.slice(len(text) - cut2, len(text))}";
+        x = parse_float(whole); y = parse_float(f"0000000000000000000000{whole}");
+        z = parse_float(f"-{whole}");
+        if x.is_none() || y.is_none() || x.unwrap() != y.unwrap() || z.unwrap() != -x.unwrap() { wrong += 1; if wrong < 5 { print(whole); } }
+    }
+    print(wrong);
+    for t in ["-0", "0", "-0.0", ".", "-", "1.", ".5", "-.5", "1.2.3", "", "1e3", "+4", "1_0", "999999999999999", "9999999999999999", "123456789012345.6"] { print(t, parse_float(t)); }
+}

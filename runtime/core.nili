@@ -183,12 +183,39 @@ ikwid func matches(bytes: *u8, i: int, needle: *u8, needle_count: int) -> bool {
     return byte_at(bytes, i) == byte_at(needle, 0) && memcmp(bytes.offset(i), needle, uint(needle_count)) == 0;
 }
 
+// the first c, eight bytes at a time. x has a zero byte where c is and hit the top bit of that byte, one above it may
+// have it too, so only the lowest counts. low has every bit below it, a 1 in each byte up to there
+ikwid func find_byte(bytes: *u8, count: int, c: u8) -> int {
+    ones: u64 = 0x0101010101010101;
+    all = wrapping_mul(u64(c), ones);
+    mut i = 0;
+    while i + 8 <= count {
+        x = u64(word_at(bytes.offset(i))) ^ all;
+        hit = wrapping_sub(x, ones) & (x ^ 0xffffffffffffffff) & 0x8080808080808080;
+        if hit != 0 {
+            low = wrapping_sub(hit, 1) & (hit ^ 0xffffffffffffffff);
+            return i + int(wrapping_mul(low & ones, ones) >> 56) - 1;
+        }
+        i += 8;
+    }
+    while i < count {
+        if byte_at(bytes, i) == c {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
 ikwid func find(bytes: *u8, count: int, needle: *u8, needle_count: int) -> int {
     if needle_count == 0 {
         return 0;
     }
+    if needle_count == 1 {
+        return find_byte(bytes, count, byte_at(needle, 0));
+    }
     mut i = 0;
-    // most are near, like the next comma
+    // most are near
     near = min(16, count - needle_count + 1);
     while i < near {
         if matches(bytes, i, needle, needle_count) {
@@ -620,7 +647,7 @@ extern func nili_string_ends_with(file: *u8, line: u32, column: u32, bytes: *u8,
 }
 
 func is_space(c: u8) -> bool {
-    return c == 32 || c == 9 || c == 10 || c == 13;
+    return c <= 32 && (c == 32 || c == 9 || c == 10 || c == 13);
 }
 
 // spaces, tabs and line ends at either end go
@@ -855,6 +882,52 @@ extern func nili_string_words(file: *u8, line: u32, column: u32, out: *Text, byt
 
 extern func nili_string_words_lent(file: *u8, line: u32, column: u32, out: *Text, bytes: *u8, count: int) {
     ikwid { words_of(file, line, column, out, bytes, count, true); }
+}
+
+// a loop over words or split goes from piece to piece with these, at is where the next one starts. 1 and a piece that
+// looks into bytes, or 0 after the last one
+extern func nili_string_next_word(file: *u8, line: u32, column: u32, bytes: *u8, count: int, at: *int, out: *Text) -> int {
+    ikwid {
+        mut i = at.read();
+        while i < count && is_space(byte_at(bytes, i)) {
+            i += 1;
+        }
+        start = i;
+        while i < count && !is_space(byte_at(bytes, i)) {
+            i += 1;
+        }
+        at.write(i);
+        out.ptr.write(bytes.offset(start));
+        out.len.write(i - start);
+        out.cap.write(0);
+        return if i > start { 1 } else { 0 };
+    }
+}
+
+// after the last piece at is past the end
+extern func nili_string_next_piece(file: *u8, line: u32, column: u32, bytes: *u8, count: int, sep: *u8, sep_count: int,
+                                   at: *int, out: *Text) -> int {
+    ikwid {
+        if sep_count == 0 {
+            message = "split by an empty string";
+            nili_panic(file, line, column, message.as_ptr(), len(message));
+        }
+        start = at.read();
+        if start > count {
+            return 0;
+        }
+        mut length = find(bytes.offset(start), count - start, sep, sep_count);
+        if length < 0 {
+            length = count - start;
+            at.write(count + 1);
+        } else {
+            at.write(start + length + sep_count);
+        }
+        out.ptr.write(bytes.offset(start));
+        out.len.write(length);
+        out.cap.write(0);
+        return 1;
+    }
 }
 
 // 1 and the last item in out, or 0 when the vec is empty
@@ -1687,8 +1760,47 @@ ikwid func exponent_at(bytes: *u8, count: int, at: int, letter: u8) -> Exponent 
     return Exponent { value: value, end: i };
 }
 
+// numbers like -12.75: up to 15 digits and the power of ten under them are both exact floats, so one division rounds
+// right. ok is false for anything else, zero too since it may have a sign
+ikwid func plain_float(bytes: *u8, count: int) -> Parsed {
+    failed = Parsed { ok: false, erange: false, value: 0.0 };
+    negative = count > 0 && byte_at(bytes, 0) == 45;
+    mut i = if negative { 1 } else { 0 };
+    if count - i > 16 {
+        return failed;
+    }
+    mut whole = 0;
+    mut digits = 0;
+    mut point = false;
+    mut under = 1.0;
+    while i < count {
+        c = byte_at(bytes, i);
+        if c >= 48 && c <= 57 {
+            whole = wrapping_add(wrapping_mul(whole, 10), int(c) - 48);
+            digits += 1;
+            if point {
+                under = under * 10.0;
+            }
+        } else if c == 46 && !point {
+            point = true;
+        } else {
+            return failed;
+        }
+        i += 1;
+    }
+    if whole == 0 || digits > 15 {
+        return failed;
+    }
+    value = float(if negative { 0 - whole } else { whole }) / under;
+    return Parsed { ok: true, erange: false, value: value };
+}
+
 // the float strtod reads from all of the text
 ikwid func parse_float_text(bytes: *u8, count: int) -> Parsed {
+    plain = plain_float(bytes, count);
+    if plain.ok {
+        return plain;
+    }
     failed = Parsed { ok: false, erange: false, value: 0.0 };
     if count == 0 || byte_at(bytes, 0) == 32 || byte_at(bytes, 0) == 9 || byte_at(bytes, 0) == 10 {
         return failed;
