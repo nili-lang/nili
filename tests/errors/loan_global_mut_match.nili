@@ -1,0 +1,3 @@
+mut O: Option[String] = Some(String.from("text 3 on the heap"));
+func f(x: &mut Option[String]) { if let Some(y) = &O { *x = None; print(y); } }
+func main() { f(&mut O); }

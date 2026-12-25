@@ -1,0 +1,4 @@
+mut G: Vec[String] = Vec.from([String.from("text 5 on the heap")]);
+func two(a: &String, x: &mut Vec[String]) { x.clear(); print(a); }
+func f(x: &mut Vec[String]) { two(&G[0], x); }
+func main() { f(&mut G); }

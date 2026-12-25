@@ -577,6 +577,8 @@ These are the rules from [why.md](why.md) in short:
   an error, and so is `v[0].push(grow(&mut v))`. Work the second part out first and keep it in a variable.
 - A function that a global that owns memory, or a part of one, is lent to can't change that global on its own, and
   neither can the functions it calls. The same goes for the body of a loop over a global.
+- When it was lent with `&mut`, the function can't loop over that part by the global's name, `match` on it or lend it
+  to a call that changes something either. Reading it is fine.
 - A `match` through a `&` lends what its names are bound to, so the arm can't change or move that part.
 - A `String` given to a `str` parameter is lent, unless the function keeps the `str`, for example by storing it
   or returning it. The compiler works that out for every function.

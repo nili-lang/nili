@@ -1,0 +1,5 @@
+tests/errors/loan_global_mut.nili:5:30: error: this looks into global 'G' while it is lent with &mut
+ 5 | func main() { change(&mut G, func(x: &mut S) { for y in G.v { x.v.clear(); print(y); } }); }
+   |                              ^
+   = help: inside, use what was lent and not 'G' by its name
+exit 1

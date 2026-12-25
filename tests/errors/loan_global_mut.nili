@@ -1,0 +1,5 @@
+struct S { a: String, v: Vec[String] }
+func change[T](x: &mut T, f: &func(&mut T)) { f(x); }
+func look[T](x: &T, f: &func(&T)) { f(x); }
+mut G: S = S { a: String.from("text 3 on the heap"), v: Vec.from([String.from("text 5 on the heap")]) };
+func main() { change(&mut G, func(x: &mut S) { for y in G.v { x.v.clear(); print(y); } }); }
