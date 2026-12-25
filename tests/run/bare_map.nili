@@ -1,0 +1,105 @@
+// maps with int keys against a plain list of what is in them, with 0 as a key too
+import std.random;
+
+struct Model { keys: Vec[int], values: Vec[int] }
+
+impl Model {
+    func find(&self, key: int) -> int {
+        for i, k in self.keys {
+            if k == key { return i; }
+        }
+        return -1;
+    }
+
+    func insert(mut self, key: int, value: int) {
+        at = self.find(key);
+        if at >= 0 {
+            self.values[at] = value;
+        } else {
+            self.keys.push(key);
+            self.values.push(value);
+        }
+    }
+
+    func remove(mut self, key: int) -> Option[int] {
+        at = self.find(key);
+        if at < 0 { return None; }
+        value = self.values[at];
+        self.keys.remove(at);
+        self.values.remove(at);
+        return Some(value);
+    }
+}
+
+func same(m: &Map[int, int], model: &Model) -> bool {
+    mut count = 0;
+    for k, v in m {
+        at = model.find(k);
+        if at < 0 || model.values[at] != v { return false; }
+        count += 1;
+    }
+    for i, k in model.keys {
+        if m.get(k) != Some(model.values[i]) || !m.contains(k) { return false; }
+    }
+    return count == len(model.keys) && len(m) == count && len(m.keys()) == count;
+}
+
+func mess(m: &mut Map[int, int], r: &mut random.Random, fail: bool) -> Result[int, str] {
+    undo {
+        for i in 0..r.between(0, 12) {
+            if r.between(0, 2) == 0 { m.insert(r.between(-3, 9), i); } else { m.remove(r.between(-3, 9)); }
+        }
+        if fail { return Err("no"); }
+    }
+    return Ok(1);
+}
+
+func texts() {
+    mut m: Map[uint, String] = Map.new();
+    for i in 0..20 { m.insert(uint(i), f"v{i}"); }
+    m.insert(0, String.from("zero"));
+    for k, mut v in m { v.push(if k == 0 { "!" } else { "." }); }
+    copy = m.clone();
+    print(m[0], m[19], copy == m);
+    print(m.remove(0), m.remove(0));
+    print(len(m), copy == m, copy[0]);
+    m.insert(0, String.from("back"));
+    print(m.contains(0), m[0]);
+    m.clear();
+    print(len(m), m.contains(0), m);
+}
+
+func main() {
+    mut r = random.new(7);
+    mut wrong = 0;
+    for round in 0..300 {
+        mut m: Map[int, int] = Map.new();
+        mut model = Model { keys: Vec.new(), values: Vec.new() };
+        for step in 0..60 {
+            key = r.between(-4, 24);
+            match r.between(0, 5) {
+                0 | 1 | 2 => {
+                    m.insert(key, step);
+                    model.insert(key, step);
+                }
+                3 => {
+                    if m.remove(key) != model.remove(key) { wrong += 1; }
+                }
+                _ => {
+                    before = m.clone();
+                    _ = mess(&mut m, &mut r, true);
+                    if m != before { wrong += 1; }
+                }
+            }
+            if !same(&m, &model) { wrong += 1; }
+        }
+    }
+    print("wrong", wrong);
+    texts();
+    mut only: Map[int, bool] = Map.new();
+    print(only.get(0), only.remove(0), only);
+    for k, v in only { print("nothing", k, v); }
+    only.insert(0, true);
+    for k, v in only { print("there", k, v); }
+    print(only, only.get(0));
+}
