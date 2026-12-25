@@ -274,3 +274,38 @@ ikwid func socket_timeout(socket: int, ms: int) {
 ikwid func socket_close(socket: int) {
     close(i32(socket));
 }
+
+extern func mmap(at: *u8, size: uint, protection: i32, flags: i32, fd: i32, offset: i64) -> *u8;
+extern func munmap(at: *u8, size: uint) -> i32;
+
+func chunks_go_back() -> bool {
+    return true;
+}
+
+// size bytes at a multiple of size, a power of two
+ikwid func chunk_memory(size: uint) -> *u8 {
+    failed = ~uint(0);
+    none: *u8 = ptr_from(0);
+    at = uint(mmap(none, size, 3, PRIVATE_MEMORY, -1, 0));
+    if at == failed {
+        return none;
+    }
+    if at % size == 0 {
+        return ptr_from(at);
+    }
+    munmap(ptr_from(at), size);
+    wide = uint(mmap(none, size * 2, 3, PRIVATE_MEMORY, -1, 0));
+    if wide == failed {
+        return none;
+    }
+    start = (wide + size - 1) / size * size;
+    if start != wide {
+        munmap(ptr_from(wide), start - wide);
+    }
+    munmap(ptr_from(start + size), wide + size - start);
+    return ptr_from(start);
+}
+
+ikwid func chunk_back(chunk: *u8) {
+    munmap(chunk, uint(BOX_CHUNK));
+}

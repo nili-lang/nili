@@ -21,6 +21,9 @@ extern mut __stderrp: *u8;
 
 struct Time { seconds: int, nanoseconds: int }
 
+// MAP_PRIVATE and MAP_ANONYMOUS of mmap
+PRIVATE_MEMORY: i32 = 0x1002;
+
 ikwid func standard_output() -> *u8 {
     return __stdoutp;
 }

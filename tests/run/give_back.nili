@@ -1,0 +1,51 @@
+// boxes that come and go in any order while chunks of them go back to the system
+struct N { v: int, next: Option[Box[N]] }
+struct Wide { a: int, b: [int; 9] }
+
+func round(count: int, step: int) -> int {
+    mut small: Vec[Option[Box[N]]] = Vec.new();
+    mut wide: Vec[Option[Box[Wide]]] = Vec.new();
+    for i in 0..count {
+        small.push(Some(box(N { v: i, next: Some(box(N { v: i, next: None })) })));
+        if i % 8 == 0 { wide.push(Some(box(Wide { a: i, b: [i; 9] }))); }
+    }
+    // one in a thousand stays, spread over all of them
+    for i in 0..count {
+        at = i * step % count;
+        if at % 1000 != 0 { small[at] = None; }
+    }
+    for i in 0..len(wide) {
+        if i % 1000 != 0 { wide[i] = None; }
+    }
+    mut again: Vec[Box[N]] = Vec.new();
+    for i in 0..count / 2 { again.push(box(N { v: 1, next: None })); }
+    mut sum = 0;
+    for i, s in small {
+        match s {
+            Some(n) => {
+                sum += n.v;
+                match &n.next {
+                    Some(m) => { if m.v != i { return -1; } }
+                    None => { return -2; }
+                }
+            }
+            None => {}
+        }
+    }
+    for i, w in wide {
+        match w {
+            Some(x) => { if x.a != i * 8 || x.b[8] != i * 8 { return -3; } }
+            None => {}
+        }
+    }
+    for i in 0..len(again) { sum += again[i].v; }
+    return sum;
+}
+
+func main() {
+    for i in 0..3 { print(round(600000, 7)); }
+    // a lot of other memory in one piece takes the free chunks back first
+    mut many: Vec[int] = Vec.new();
+    for i in 0..2000000 { many.push(i); }
+    print(len(many), round(600000, 7));
+}
