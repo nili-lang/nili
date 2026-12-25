@@ -444,6 +444,7 @@ pub func LLVMSetAlignment(value: *u8, bytes: u32) {
         vals[id(value)].b = max(v.b, int(bytes));
     }
 }
+pub func LLVMSetSection(global: *u8, name: str) {}
 pub func LLVMSetVolatile(value: *u8, volatile: i32) {}
 pub func LLVMGetModuleDataLayout(module: *u8) -> *u8 { return give(1); }
 pub func LLVMAppendModuleInlineAsm(module: *u8, code: *u8, length: u64) { problem = String.from("asm does not work in the browser"); }

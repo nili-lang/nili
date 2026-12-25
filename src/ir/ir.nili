@@ -62,7 +62,7 @@ pub enum Op {
     Eq, Ne, Lt, Le, Gt, Ge,
     Addr, Index, Read, Write, Field,
     Array, Struct, Fill, Slice, Len, Box, Drop,
-    VecPush, VecPop, VecInsert, VecRemove, VecClear, VecContains, VecFrom, VecClone, VecPtr, VecReserve,
+    VecPush, VecPop, VecInsert, VecRemove, VecClear, VecContains, VecFrom, VecClone, VecPtr, VecReserve, StrFrom,
     PtrRead, PtrWrite, PtrOffset, FuncAddr, SizeOf, AlignOf, Asm,
     MapInsert, MapGet, MapContains, MapRemove, MapKeys, MapClear, MapAt, MapEntries, MapZero,
     Call, Ret, Jmp, Br, Unreachable,
@@ -141,6 +141,8 @@ pub struct Slot {
     ty: int,
     // align(n) from the declaration, 0 for the type's own
     align: int,
+    // section("name"), empty for where the compiler puts it
+    section: String,
     // an `extern mut` global keeps its own name and is never folded, others may change it
     is_extern: bool,
     // `extern mut x: T;` with no value, c, assembly or the linker define it
@@ -305,6 +307,7 @@ func op_name(op: Op) -> str {
         Op.VecFrom => { return "vec.from"; }
         Op.VecClone => { return "vec.clone"; }
         Op.VecPtr => { return "vec.ptr"; }
+        Op.StrFrom => { return "str.from"; }
         Op.PtrRead => { return "ptr_read"; }
         Op.PtrWrite => { return "ptr_write"; }
         Op.PtrOffset => { return "ptr_offset"; }
@@ -571,6 +574,9 @@ impl Printer {
             if m.globals[i].align > 0 {
                 self.out.push(" align ");
                 self.out.push(to_string(m.globals[i].align));
+            }
+            if m.globals[i].section != "" {
+                self.out.push(f" section {m.globals[i].section}");
             }
             if m.globals[i].is_extern {
                 self.out.push(" extern");

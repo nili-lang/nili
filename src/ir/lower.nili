@@ -568,7 +568,7 @@ impl Lowerer {
         global = self.scope_depth == 0;
         text = self.s.tree.toks[name].text.clone();
         v = self.version(global, text);
-        slot = ir.Slot { name: text, version: v, ty: t, align: 0, is_extern: false, outside: false };
+        slot = ir.Slot { name: text, version: v, ty: t, align: 0, section: String.new(), is_extern: false, outside: false };
         mut r = ir.SlotRef { is_global: global, index: 0 };
         if global {
             r.index = len(self.m.globals);
@@ -588,7 +588,7 @@ impl Lowerer {
     // a hidden slot in the current function, used when a value has to cross blocks
     func hidden_slot(mut self, t: int) -> ir.SlotRef {
         v = self.version(false, ".tmp");
-        hidden = ir.Slot { name: String.from(".tmp"), version: v, ty: t, align: 0, is_extern: false, outside: false };
+        hidden = ir.Slot { name: String.from(".tmp"), version: v, ty: t, align: 0, section: String.new(), is_extern: false, outside: false };
         self.m.funcs[self.cur].slots.push(hidden);
         return ir.SlotRef { is_global: false, index: len(self.m.funcs[self.cur].slots) - 1 };
     }
@@ -1570,6 +1570,14 @@ impl Lowerer {
                 convert.dst = self.temp(self.ty(e));
                 self.emit(convert);
                 return convert.dst;
+            }
+            if self.named(name, "str_from") {
+                mut text = ir.instr(ir.Op.StrFrom);
+                text.a = self.lower_expr(self.call_arg(e, 0));
+                text.b = self.lower_expr(self.call_arg(e, 1));
+                text.dst = self.temp(type.STR);
+                self.emit(text);
+                return text.dst;
             }
             // the address lower_place finds anyway, only its type says it is a raw pointer now
             if self.named(name, "ptr_to") {
@@ -3553,7 +3561,8 @@ impl Lowerer {
                 }
                 if k == token.Kind.String {
                     text = self.s.tree.toks[tok].text.slice(1, len(self.s.tree.toks[tok].text) - 1);
-                    mut o = ir.operand(ir.OperandKind.Str, type.STR);
+                    // a str, or the [u8; N] it fills
+                    mut o = ir.operand(ir.OperandKind.Str, t);
                     o.text = len(self.m.texts);
                     self.m.texts.push(text);
                     return o;
@@ -3831,8 +3840,19 @@ impl Lowerer {
                 self.m.funcs[self.cur].slots[slot.index].align = n;
             }
         }
+        if slot.is_global {
+            self.m.globals[slot.index].section = self.section_of(s);
+        }
         self.store(slot, v);
         self.own();
+    }
+
+    func section_of(&self, s: int) -> String {
+        if !self.s.tree.sections.contains(s) {
+            return String.new();
+        }
+        text = self.s.tree.toks[self.s.tree.sections[s]].text.clone();
+        return text.slice(1, len(text) - 1);
     }
 
     // the value runs first, then the target is read for compound ops
@@ -5323,6 +5343,7 @@ impl Lowerer {
                 slot = self.declare_slot(name, self.s.stmt_ty[s]);
                 self.m.globals[slot.index].is_extern = true;
                 self.m.globals[slot.index].outside = true;
+                self.m.globals[slot.index].section = self.section_of(s);
                 if align >= 0 {
                     self.m.globals[slot.index].align = int(sema.int_value(self.s.tree.toks[align].text).unwrap_or(0));
                 }

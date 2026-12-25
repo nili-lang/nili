@@ -58,6 +58,19 @@ if [ -n "$runs" ]; then
     done
 fi
 
+# globals go to the section they ask for, and text over bytes needs nothing from the kernel but memcmp to compare it
+printf '%s\n' 'ikwid func panic(m: str) { }' 'mut stack: [u8; 4096] align(4096) section(".bss.early") = [0; 4096];' \
+    'mut name: [u8; 16] section(".data.boot") = "nili";' 'extern mut request: u64 section(".requests") = 5;' \
+    'extern func at(i: int) -> u8 { stack[i] += 1; name[i & 15] += 1; return stack[i] + name[i & 15]; }' \
+    'extern func same(p: *u8, n: int) -> bool { ikwid { return str_from(p, n) == "nili"; } }' > "$tmp/sections.nili"
+"$nili" build "$tmp/sections.nili" -o "$tmp/sections.o" --freestanding || exit 1
+"$readelf" -SW "$tmp/sections.o" > "$tmp/sections"
+for want in '\.bss\.early  *NOBITS' '\.data\.boot  *PROGBITS' '\.requests  *PROGBITS'; do
+    grep -q "$want" "$tmp/sections" || { echo "FAIL freestanding: no section like $want"; failed=1; }
+done
+needs=$("$nm" -u "$tmp/sections.o" | awk '{print $2}' | tr '\n' ' ')
+[ "$needs" = "memcmp " ] || { echo "FAIL freestanding: sections.o needs $needs"; failed=1; }
+
 # float text has to come out exactly like printf and strtod of the c library
 "$nili" build $dir/floats.nili -o "$tmp/floats.o" --freestanding || exit 1
 if [ -n "$runs" ]; then
@@ -103,6 +116,7 @@ expect 'ikwid func panic(m: str) { } extern func f() -> int { return arg_count()
 expect 'ikwid func panic(m: str) { } mut b = box(1);' 'nothing that runs code before it starts'
 expect 'ikwid func panic(m: str) { } mut s = String.from("a"); extern func f() -> int { return len(s); }' \
     'left to set at start: s'
+expect 'ikwid func panic(m: str) { } extern mut x: int section(".bss.x") = 5;' "BSS section '.bss.x' cannot have non-zero bytes"
 expect_for x86_64 'ikwid func panic(m: str) { }
 extern func f() { ikwid { asm("cli\nbogus", ""); } }' 'bad.nili:2:27: error: invalid instruction mnemonic '"'bogus'"
 

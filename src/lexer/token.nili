@@ -180,3 +180,62 @@ pub func kind_name(kind: Kind) -> str {
         Kind.FString => { return "FSTRING"; }
     }
 }
+
+func hex_value(d: char) -> int {
+    if d >= 'a' && d <= 'f' {
+        return int(d) - 87;
+    }
+    if d >= 'A' && d <= 'F' {
+        return int(d) - 55;
+    }
+    return int(d) - 48;
+}
+
+// the bytes of a string literal with its escapes read
+pub func decode(raw: &String) -> String {
+    cs = raw.chars();
+    mut out = String.new();
+    mut i = 0;
+    while i < len(cs) {
+        c = cs[i];
+        if c != '\\' {
+            out.push_char(c);
+            i += 1;
+        } else {
+            e = cs[i + 1];
+            i += 2;
+            if e == 'n' {
+                out.push_char('\n');
+            } else if e == 't' {
+                out.push_char('\t');
+            } else if e == 'r' {
+                out.push_char('\r');
+            } else if e == '0' {
+                out.push_char('\0');
+            } else if e == 'x' {
+                out.push_char(char(u32(hex_value(cs[i]) * 16 + hex_value(cs[i + 1]))));
+                i += 2;
+            } else if e == 'u' {
+                // \u{1f600}
+                mut value: u32 = 0;
+                i += 1;
+                while cs[i] != '}' {
+                    d = cs[i];
+                    mut digit = u32(d) - 48;
+                    if d >= 'a' && d <= 'f' {
+                        digit = u32(d) - 87;
+                    } else if d >= 'A' && d <= 'F' {
+                        digit = u32(d) - 55;
+                    }
+                    value = value * 16 + digit;
+                    i += 1;
+                }
+                i += 1;
+                out.push_char(char(value));
+            } else {
+                out.push_char(e);
+            }
+        }
+    }
+    return out;
+}

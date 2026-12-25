@@ -1,0 +1,1 @@
+func f(p: *u8) -> str { return str_from(p, 3); }

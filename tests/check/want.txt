@@ -1753,10 +1753,32 @@ tests/check/error_482.nili:1:63: error: cannot change or move 'v' while a for lo
    |                                                               ^
    = help: the loop lends each item, note what to change and do it after the loop
 exit 1
+== tests/check/error_byte_text.nili
+tests/check/error_byte_text.nili:1:14: error: this text is 4 bytes and does not fit in [u8; 3]
+ 1 | x: [u8; 3] = "four";
+   |              ^
+exit 1
 == tests/check/error_global_not_pub.nili
 tests/check/error_global_not_pub.nili:3:18: error: 'name' is not pub in consts
  3 |     print(consts.name);
    |                  ^
+exit 1
+== tests/check/error_section_local.nili
+tests/check/error_section_local.nili:1:31: error: only a global can be put in a section
+ 1 | func f() { mut x: int section(".bss") = 0; x += 1; }
+   |                               ^
+   = help: a local lives on the stack or in a register, declare it at the top of the file
+exit 1
+== tests/check/error_section_name.nili
+tests/check/error_section_name.nili:1:20: error: a section needs a plain name, like section(".bss.stack")
+ 1 | mut x: int section("") = 0;
+   |                    ^
+exit 1
+== tests/check/error_str_from.nili
+tests/check/error_str_from.nili:1:32: error: str_from needs ikwid { } or an ikwid func
+ 1 | func f(p: *u8) -> str { return str_from(p, 3); }
+   |                                ^
+   = help: nili cannot check this, wrap it in ikwid { } once you know it is safe
 exit 1
 == tests/check/ok_012.nili
 exit 0

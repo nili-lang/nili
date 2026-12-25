@@ -284,6 +284,8 @@ pub struct Tree {
     import_files: Vec[int],
     // the `extern mut` globals, which c, assembly or a boot loader also read and write
     extern_vars: Vec[int],
+    // the token with the name in section("name") of a variable, by its statement
+    sections: Map[int, int],
     // impl Trait for Type: pairs of the impl statement and the trait's name
     trait_impls: Vec[int],
     // [T: Show + Ord]: pairs of the type parameter's token and a trait's name. trait A: B has its own name first
@@ -327,6 +329,7 @@ pub func new_tree() -> Tree {
         imports: Vec.new(),
         import_files: Vec.new(),
         extern_vars: Vec.new(),
+        sections: Map.new(),
         trait_impls: Vec.new(),
         bounds: Vec.new(),
         trait_args: Map.new(),
@@ -772,6 +775,10 @@ impl Printer {
                 if align_tok >= 0 {
                     self.out.push(" align ");
                     self.tok(t, align_tok);
+                }
+                if t.sections.contains(at) {
+                    self.out.push(" section ");
+                    self.tok(t, t.sections[at]);
                 }
                 self.out.push("\n");
                 if value >= 0 {
