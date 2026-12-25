@@ -7,8 +7,9 @@ on:
   pull_request:
 
 jobs:
-  linux:
-    # the oldest supported ubuntu, so the release runs on older glibc too
+  # there is no release for arm linux to start from yet, so the x86_64 compiler is told it runs there and its objects
+  # become the first one. goes away once boot.sh has a release with it
+  first-arm:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -19,16 +20,73 @@ jobs:
           sudo bash llvm.sh 23
           sudo apt-get install -y llvm-23-dev liblld-23-dev
 
+      - name: objects for arm
+        run: |
+          make LLVM_CONFIG=llvm-config-23
+          mkdir -p arm/bin arm/cache
+          echo '#include <string.h>
+          char *LLVMGetDefaultTargetTriple(void) { return strdup("aarch64-unknown-linux-gnu"); }' > arm/host.c
+          cc -shared -fPIC arm/host.c -o arm/host.so
+          # instead of linking, keep what would be linked
+          cat > arm/bin/cc <<'X'
+          #!/bin/sh
+          i=0
+          for a in "$@"; do
+              case $a in *.o) i=$((i + 1)); cp "$a" "$OUT/$i.o" ;; esac
+          done
+          X
+          chmod +x arm/bin/cc
+          OUT=$PWD/arm XDG_CACHE_HOME=$PWD/arm/cache PATH=$PWD/arm/bin:$PATH LD_PRELOAD=$PWD/arm/host.so \
+              ./build/nili build src/main.nili -o arm/nili -lLLVM
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: first-arm
+          path: arm/*.o
+
+  linux:
+    needs: first-arm
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # the oldest supported ubuntu, so the release runs on older glibc too
+        include:
+          - { name: linux, cpu: x86_64, runner: ubuntu-22.04 }
+          - { name: linux-arm, cpu: arm64, runner: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install llvm 23
+        run: |
+          wget -qO llvm.sh https://apt.llvm.org/llvm.sh
+          sudo bash llvm.sh 23
+          sudo apt-get install -y llvm-23-dev liblld-23-dev
+
+      - uses: actions/download-artifact@v4
+        if: matrix.cpu == 'arm64'
+        with:
+          name: first-arm
+          path: first
+
+      - name: the first compiler for arm
+        if: matrix.cpu == 'arm64'
+        run: |
+          cc first/1.o first/2.o -o first/nili -L$(llvm-config-23 --libdir) -llldELF -llldCommon \
+              $(llvm-config-23 --ldflags --libs) -lz -lzstd -lstdc++ -lm
+          echo "NILI=$PWD/first/nili" >> $GITHUB_ENV
+
       - name: test
-        run: make test LLVM_CONFIG=llvm-config-23
+        run: make test LLVM_CONFIG=llvm-config-23 ${NILI:+NILI=$NILI}
 
       - name: the compiler for the browser
-        run: make web LLVM_CONFIG=llvm-config-23
+        run: make web LLVM_CONFIG=llvm-config-23 ${NILI:+NILI=$NILI}
 
       - name: build the release compiler
         run: |
           rm -f build/nili
-          make LLVM_CONFIG=llvm-config-23 LLVM_LINK=--link-static
+          make LLVM_CONFIG=llvm-config-23 LLVM_LINK=--link-static ${NILI:+NILI=$NILI}
           sh tests/run.sh build/nili
           ./build/nili run tests/llvm_nan.nili
           ./build/nili --version
@@ -43,12 +101,12 @@ jobs:
 
       - name: package
         run: |
-          name=nili-${GITHUB_REF_NAME//\//-}-linux-x86_64
+          name=nili-${GITHUB_REF_NAME//\//-}-linux-${{ matrix.cpu }}
           mkdir $name && cp build/nili $name/ && tar czf $name.tar.gz $name
 
       - uses: actions/upload-artifact@v4
         with:
-          name: linux
+          name: ${{ matrix.name }}
           path: nili-*.tar.gz
 
   macos:
@@ -160,6 +218,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: "{linux,linux-arm,macos,windows}"
           merge-multiple: true
 
       - name: publish
