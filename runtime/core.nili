@@ -809,34 +809,29 @@ ikwid func change_case(file: *u8, line: u32, column: u32, out: *Text, bytes: *u8
     if count == 0 {
         return;
     }
-    reserve(file, line, column, out, count);
+    // 128 less than a and z + 1, or A and Z + 1, in every byte
+    ones: u64 = 0x0101010101010101;
+    from = wrapping_mul(ones, if upper { 31 } else { 63 });
+    past = wrapping_mul(ones, if upper { 5 } else { 37 });
     mut i = 0;
     while i < count {
-        // 32 bytes at once as long as they are ascii, in loops with no way out
-        while i + 32 <= count {
-            reserve(file, line, column, out, 32);
-            from = bytes.offset(i);
-            to = out.ptr.read().offset(out.len.read());
-            mut all: u8 = 0;
-            if upper {
-                for k in 0..32 {
-                    c = byte_at(from, k);
-                    all = all | c;
-                    to.offset(k).write(if c >= 97 && c <= 122 { c & 223 } else { c });
-                }
-            } else {
-                for k in 0..32 {
-                    c = byte_at(from, k);
-                    all = all | c;
-                    to.offset(k).write(if c >= 65 && c <= 90 { c | 32 } else { c });
-                }
-            }
-            if all >= 128 {
+        // eight bytes at once as long as they are ascii. a letter to change is the one place where adding from pushes a
+        // byte over 127 and adding past doesn't, and the case is the bit two below that
+        reserve(file, line, column, out, count - i);
+        to = out.ptr.read().offset(out.len.read());
+        mut done = 0;
+        while i + done + 8 <= count {
+            word = u64(word_at(bytes.offset(i + done)));
+            if word & 0x8080808080808080 != 0 {
                 break;
             }
-            out.len.write(out.len.read() + 32);
-            i += 32;
+            over = wrapping_add(word, from) & (wrapping_add(word, past) ^ 0xffffffffffffffff) & 0x8080808080808080;
+            at: *int = ptr_from(uint(to.offset(done)));
+            at.write(int(word ^ (over >> 2)));
+            done += 8;
         }
+        out.len.write(out.len.read() + done);
+        i += done;
         if i == count {
             break;
         }
@@ -901,6 +896,14 @@ extern func nili_string_next_word(file: *u8, line: u32, column: u32, bytes: *u8,
         out.len.write(i - start);
         out.cap.write(0);
         return if i > start { 1 } else { 0 };
+    }
+}
+
+// the char at the start of bytes, and how many bytes it takes from bit 32 on
+extern func nili_string_next_char(file: *u8, line: u32, column: u32, bytes: *u8, count: int) -> int {
+    ikwid {
+        decoded = decode_char(bytes, count);
+        return int(decoded.c) | (decoded.used << 32);
     }
 }
 

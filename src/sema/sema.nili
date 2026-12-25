@@ -4681,6 +4681,9 @@ impl Sema {
         for a in args {
             given.push(a);
         }
+        if origin == VEC_ORIGIN && called == "sort" && self.elem(self.ty(base)) == type.STRING {
+            called = String.from("sort_texts");
+        }
         callee = self.made_ident(&called, line, column);
         self.notes[callee].module_tok = STD_NAME;
         self.notes[callee].module_index = module;
@@ -8127,6 +8130,7 @@ impl Sema {
         mut parts: Vec[int] = Vec.new();
         block = self.new_scope(scope);
         mut items = start;
+        mut made = start;
         mut ok = true;
         // the loop is all that sees its slice, so it can keep one while the array stays as it is
         from = self.sliced(start);
@@ -8159,6 +8163,7 @@ impl Sema {
             method = self.add_expr(ast.Expr.Field(items, chars), chars);
             empty: Vec[int] = Vec.new();
             call = self.add_expr(ast.Expr.Call(method, self.add_list(&empty), 0), chars);
+            made = call;
             items = self.name_value(block, s, "for.chars", call, &mut parts, current);
             ok = items >= 0;
             t = self.types.vec_of(type.CHAR);
@@ -8226,7 +8231,7 @@ impl Sema {
                 self.body_loans.pop();
             }
             if ok {
-                self.lend_pieces(block, start, mark);
+                self.lend_pieces(block, made, mark);
             }
             if held >= 0 {
                 self.symbols[held].looped -= 1;
@@ -8255,7 +8260,7 @@ impl Sema {
                             return;
                         }
                         sym = self.lookup_ident(scope, root);
-                        if sym < 0 || self.symbols[sym].is_global || !(self.is_word(name, "split") || self.is_word(name, "words")) {
+                        if sym < 0 || self.symbols[sym].is_global || !(self.is_word(name, "split") || self.is_word(name, "words") || self.is_word(name, "chars")) {
                             return;
                         }
                         mut t = self.symbols[sym].ty;
@@ -8270,7 +8275,7 @@ impl Sema {
                                 return;
                             }
                         }
-                        lent = self.add_tok(token.Kind.Identifier, if self.is_word(name, "split") { "for.split" } else { "for.words" },
+                        lent = self.add_tok(token.Kind.Identifier, f"for.{self.text(name)}",
                                             self.tok_line(name), self.tok_column(name));
                         self.tree.exprs[method] = ast.Expr.Field(base, lent);
                     }
@@ -10417,6 +10422,7 @@ impl Sema {
         // what lend_pieces makes of them
         self.add_string_method("for.split", 1, &text, pieces);
         self.add_string_method("for.words", 1, &none, pieces);
+        self.add_string_method("for.chars", 1, &none, chars);
         mut two: Vec[int] = Vec.new();
         two.push(type.STR);
         two.push(type.STR);

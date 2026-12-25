@@ -1,0 +1,56 @@
+// a loop over a text takes its chars one by one, broken bytes give U+FFFD like chars() does
+func same(text: &String) -> bool {
+    all = text.chars();
+    mut n = 0;
+    for c in text {
+        if c != all[n] {
+            return false;
+        }
+        n += 1;
+    }
+    for c in text.chars() {
+        n -= 1;
+    }
+    return n == 0;
+}
+
+func grows() -> String {
+    mut text = String.from("añ");
+    for c in text {
+        text.push_char(c);
+    }
+    return text;
+}
+
+func main() {
+    print(same(&String.new()), same(&String.from("abc")), same(&String.from("şeker 日本 🦭 x")));
+    mut wrong = 0;
+    for a in [65, 128, 195, 226, 240, 255] {
+        for b in [65, 128, 169, 130, 255] {
+            mut bytes = [u8(a), u8(b), u8(172), 0];
+            ikwid {
+                if !same(&from_c(ptr_to(bytes[0]))) {
+                    wrong += 1;
+                }
+            }
+        }
+    }
+    print(wrong, grows());
+    outer: for c in "a-b" {
+        for d in "xy" {
+            if c == '-' {
+                continue outer;
+            }
+            print(c, d);
+        }
+    }
+    line = String.from("say \"hi\"");
+    mut out = String.new();
+    for c in line {
+        if c == '"' {
+            break;
+        }
+        out.push_char(c);
+    }
+    print(out, len(out));
+}
