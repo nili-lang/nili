@@ -75,6 +75,8 @@ func no_binding() -> Binding {
 
 pub struct Lowerer {
     s: sema.Sema,
+    // how many types there were before lowering, a pointer type among them is one the program uses itself
+    own_types: int,
     m: ir.Module,
     // the ir function being lowered into
     cur: int,
@@ -110,7 +112,9 @@ pub struct Lowerer {
 }
 
 pub func new(s: sema.Sema) -> Lowerer {
+    own_types = len(s.types.infos);
     mut l = Lowerer {
+        own_types: own_types,
         s: s,
         m: ir.new_module(),
         cur: 0,
@@ -3261,13 +3265,16 @@ impl Lowerer {
                 hash = self.hash_field(e, hash, a, i, self.s.types.field_type(t, i));
             }
         } else {
-            hash = self.hash_field(e, hash, a, 0, type.INT);
             tag_at = self.temp(self.ptr(type.INT));
             self.op2(ir.Op.Field, tag_at, a, ir.int_operand(type.INT, 0));
             mut tag = ir.instr(ir.Op.Read);
             tag.a = tag_at;
             tag.dst = self.temp(type.INT);
             self.emit(tag);
+            // the bytes of a slot are hashed, the tag in the enum may be a smaller number
+            whole = self.hidden_slot(type.INT);
+            self.store(whole, tag.dst);
+            hash = self.hash_at(e, hash, self.emit_addr(whole, type.INT), type.INT);
             for v in 0..len(self.s.types.infos[info].variant_names) {
                 size = self.s.types.infos[info].variant_sizes[v];
                 if size == 0 {

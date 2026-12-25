@@ -71,6 +71,9 @@ ikwid func clear_screen() {
 
 ## Layouts the hardware wants
 
+The compiler puts the fields of a struct in the order that takes the least room. A struct that a raw pointer like
+`*Entry` reaches anywhere in the program keeps the order you wrote, laid out like C does it.
+
 Some structures must look exactly like the hardware says. A `packed` struct has no gaps between its fields, and
 `align(n)` puts a variable on an address that is a multiple of `n`. `size_of` and `align_of` tell you what the
 compiler made:

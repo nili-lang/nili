@@ -178,6 +178,10 @@ pub struct Codegen {
     box_gives: Map[int, *u8],
     // LLVM aggregate types indexed by sema type ID, not by displayed name
     struct_types: Vec[*u8],
+    // where each field of a struct is, empty when they are in the order they were written
+    field_order: Vec[Vec[int]],
+    // structs and enums that raw pointers reach, so c or hardware may know how they look
+    seen_raw: Vec[bool],
     // one drop function per owned type, made the first time it is needed
     drop_types: Vec[int],
     drop_funcs: Vec[*u8],
@@ -197,8 +201,8 @@ pub struct Codegen {
     temps: Vec[*u8],
     // addresses inside a packed struct, what goes through them may sit on any byte
     unaligned: Vec[bool],
-    // temps that are the tag of an enum kept as one pointer, see niche
-    niche_tags: Vec[bool],
+    // temps that are the address of an enum's tag have the enum here, the others -1
+    tag_of: Vec[int],
     blocks: Vec[*u8],
 }
 
@@ -505,6 +509,8 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         box_takes: Map.new(),
         box_gives: Map.new(),
         struct_types: Vec.new(),
+        field_order: Vec.new(),
+        seen_raw: Vec.new(),
         drop_types: Vec.new(),
         drop_funcs: Vec.new(),
         source_name: nothing,
@@ -518,7 +524,7 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         slots: Vec.new(),
         temps: Vec.new(),
         unaligned: Vec.new(),
-        niche_tags: Vec.new(),
+        tag_of: Vec.new(),
         blocks: Vec.new(),
     };
     g.start();
@@ -626,13 +632,14 @@ impl Codegen {
             }
             while len(self.struct_types) <= a {
                 self.struct_types.push(self.nothing);
+                self.field_order.push(Vec.new());
             }
             name = name_of("nili.", &self.l.s.types.infos[a].name);
             ty = llvm.LLVMStructCreateNamed(self.context, name);
             self.struct_types[a] = ty;
             mut fields: Vec[*u8] = Vec.new();
             if self.l.s.types.infos[a].kind == type.Kind.Enum {
-                fields.push(self.i64_type());
+                fields.push(self.tag_type(t));
             }
             if self.shares(t) {
                 self.shared_words(t, &mut fields);
@@ -644,8 +651,174 @@ impl Codegen {
                 fields.push(self.llvm_type(ft));
             }
             packed = i32(int(self.l.s.types.infos[a].is_packed));
+            if packed == 0 && self.l.s.types.infos[a].kind == type.Kind.Struct && !self.is_seen_raw(t) {
+                order = self.tight_order(&fields);
+                mut placed = fields.clone();
+                for i in 0..len(order) {
+                    placed[order[i]] = fields[i];
+                }
+                fields = placed;
+                self.field_order[a] = order;
+            }
             llvm.LLVMStructSetBody(ty, fields.as_ptr(), u32(len(fields)), packed);
             return ty;
+        }
+    }
+
+    // the place of each field with the ones that need the most alignment first, empty when that saves nothing
+    func tight_order(&self, fields: &Vec[*u8]) -> Vec[int] {
+        none: Vec[int] = Vec.new();
+        mut layouts: Vec[Layout] = Vec.new();
+        for field in fields {
+            layouts.push(self.abi_layout(field));
+        }
+        mut widest = 1;
+        mut size = 0;
+        mut sum = 0;
+        for l in layouts {
+            widest = max(widest, l.align);
+            size = (size + l.align - 1) / l.align * l.align + l.size;
+            sum += l.size;
+        }
+        // sizes are multiples of their alignment, so sorted there are no gaps in between
+        if (sum + widest - 1) / widest == (size + widest - 1) / widest {
+            return none;
+        }
+        mut order: Vec[int] = Vec.new();
+        for _l in layouts {
+            order.push(0);
+        }
+        mut next = 0;
+        mut align = widest;
+        while align > 0 {
+            for i in 0..len(layouts) {
+                if layouts[i].align == align {
+                    order[i] = next;
+                    next += 1;
+                }
+            }
+            align /= 2;
+        }
+        return order;
+    }
+
+    // field i of a struct, or of an enum that does not share
+    func field_part(mut self, t: int, at: *u8, i: int) -> *u8 {
+        ty = self.llvm_type(t);
+        return self.part(ty, at, self.place_of(t, i));
+    }
+
+    func place_of(&self, t: int, i: int) -> int {
+        a = self.at(t);
+        if a < len(self.field_order) && len(self.field_order[a]) > 0 {
+            return self.field_order[a][i];
+        }
+        return i;
+    }
+
+    func is_seen_raw(&self, t: int) -> bool {
+        a = self.at(t);
+        return a < len(self.seen_raw) && self.seen_raw[a];
+    }
+
+    // what a *T of the program or an extern variable reaches, or a reference that is turned into an address
+    func find_seen_raw(mut self) {
+        for i in 0..self.l.own_types {
+            if self.l.s.types.infos[i].kind == type.Kind.Ptr {
+                self.see_raw(self.l.s.types.infos[i].elem);
+            }
+        }
+        for i in 0..len(self.l.m.globals) {
+            if self.l.m.globals[i].outside || self.l.m.globals[i].is_extern {
+                self.see_raw(self.l.m.globals[i].ty);
+            }
+        }
+        for f in 0..len(self.l.m.funcs) {
+            for b in 0..len(self.l.m.funcs[f].blocks) {
+                for i in 0..len(self.l.m.funcs[f].blocks[b].instrs) {
+                    if self.l.m.funcs[f].blocks[b].instrs[i].op == ir.Op.Convert {
+                        t = self.l.m.funcs[f].blocks[b].instrs[i].a.ty;
+                        if self.kind(t) == type.Kind.Ref {
+                            self.see_raw(self.elem(t));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func see_raw(mut self, t: int) {
+        k = self.kind(t);
+        if k == type.Kind.Array {
+            self.see_raw(self.elem(t));
+        }
+        if k != type.Kind.Struct && k != type.Kind.Enum {
+            return;
+        }
+        a = self.at(t);
+        while len(self.seen_raw) <= a {
+            self.seen_raw.push(false);
+        }
+        if self.seen_raw[a] {
+            return;
+        }
+        self.seen_raw[a] = true;
+        for i in 0..self.l.s.types.field_count(t) {
+            self.see_raw(self.l.s.types.field_type(t, i));
+        }
+    }
+
+    // a tag is as wide as what comes after it needs, the gap would be there anyway
+    func tag_kind(mut self, t: int) -> int {
+        a = self.at(t);
+        if self.is_seen_raw(t) || self.shares(t) {
+            return type.INT;
+        }
+        mut align = 1;
+        if len(self.l.s.types.infos[a].variant_names) > 256 {
+            align = 4;
+        }
+        for i in 0..len(self.l.s.types.infos[a].field_types) {
+            field = self.llvm_type(self.l.s.types.infos[a].field_types[i]);
+            align = max(align, self.abi_layout(field).align);
+        }
+        if align == 1 { return type.U8; }
+        if align == 2 { return type.U16; }
+        if align == 4 { return type.U32; }
+        return type.INT;
+    }
+
+    func tag_type(mut self, t: int) -> *u8 {
+        kind = self.tag_kind(t);
+        return self.llvm_type(kind);
+    }
+
+    // which variant the enum at an address is, as an int
+    func read_tag(mut self, t: int, at: *u8, unaligned: bool) -> *u8 {
+        ikwid {
+            bu = self.builder;
+            count = self.count_niche(t);
+            mut ty = self.i64_type();
+            mut from = at;
+            if self.niche(t) {
+                ty = self.ptr_type();
+            } else if count > 0 {
+                from = self.part(self.llvm_type(t), at, count);
+            } else {
+                ty = self.tag_type(t);
+            }
+            tag = llvm.LLVMBuildLoad2(bu, ty, from, "");
+            if unaligned {
+                llvm.LLVMSetAlignment(tag, 1);
+            }
+            if self.niche(t) {
+                return llvm.LLVMBuildZExt(bu, llvm.LLVMBuildIsNotNull(bu, tag, ""), self.i64_type(), "");
+            }
+            if count > 0 {
+                some = llvm.LLVMBuildICmp(bu, i32(llvm.INT_NE), tag, self.i64_const(-1), "");
+                return llvm.LLVMBuildZExt(bu, some, self.i64_type(), "");
+            }
+            return llvm.LLVMBuildIntCast2(bu, tag, self.i64_type(), 0, "");
         }
     }
 
@@ -688,6 +861,9 @@ impl Codegen {
 
     // where value f of an enum is
     func enum_part(mut self, t: int, at: *u8, f: int) -> *u8 {
+        if self.count_niche(t) > 0 {
+            return at;
+        }
         if !self.shares(t) {
             return self.part(self.llvm_type(t), at, f + 1);
         }
@@ -800,6 +976,9 @@ impl Codegen {
             }
             if self.niche(t) {
                 return self.ptr_type();
+            }
+            if self.count_niche(t) > 0 {
+                return self.llvm_type(self.l.s.types.infos[self.at(t)].field_types[0]);
             }
             if k == type.Kind.Struct || k == type.Kind.Enum {
                 return self.struct_type(t);
@@ -1429,14 +1608,14 @@ impl Codegen {
                 field_types = self.l.s.types.infos[a].field_types.clone();
                 for i in 0..len(field_types) {
                     if self.owned(field_types[i]) {
-                        self.call_drop(field_types[i], llvm.LLVMBuildStructGEP2(bu, ty, at, u32(i), ""));
+                        self.call_drop(field_types[i], self.field_part(t, at, i));
                     }
                 }
             } else if self.niche(t) {
                 self.call_drop(self.l.s.types.infos[a].field_types[0], at);
             } else if k == type.Kind.Enum {
                 // only the fields of the variant the tag names hold anything
-                tag = llvm.LLVMBuildLoad2(bu, self.i64_type(), llvm.LLVMBuildStructGEP2(bu, ty, at, 0, ""), "");
+                tag = self.read_tag(t, at, false);
                 field_types = self.l.s.types.infos[a].field_types.clone();
                 starts = self.l.s.types.infos[a].variant_starts.clone();
                 sizes = self.l.s.types.infos[a].variant_sizes.clone();
@@ -1591,7 +1770,6 @@ impl Codegen {
     func emit_copy_body(mut self, t: int, at: *u8, line: *u8, column: *u8) {
         ikwid {
             bu = self.builder;
-            ty = self.llvm_type(t);
             k = self.kind(t);
             zero = self.i64_const(0);
             if t == type.STRING || k == type.Kind.Vec {
@@ -1658,12 +1836,12 @@ impl Codegen {
                 self.jump(done, done);
             } else if k == type.Kind.Struct {
                 for i in 0..self.l.s.types.field_count(t) {
-                    self.call_copy(self.l.s.types.field_type(t, i), self.part(ty, at, i), line, column);
+                    self.call_copy(self.l.s.types.field_type(t, i), self.field_part(t, at, i), line, column);
                 }
             } else if self.niche(t) {
                 self.call_copy(self.l.s.types.infos[a].field_types[0], at, line, column);
             } else if k == type.Kind.Enum {
-                tag = llvm.LLVMBuildLoad2(bu, self.i64_type(), self.part(ty, at, 0), "");
+                tag = self.read_tag(t, at, false);
                 done = self.new_block("copy.done");
                 for v in 0..len(self.l.s.types.infos[a].variant_sizes) {
                     if !self.variant_owns(t, v) {
@@ -1723,12 +1901,11 @@ impl Codegen {
     func emit_put_body(mut self, t: int, at: *u8, saved: *u8) {
         ikwid {
             bu = self.builder;
-            ty = self.llvm_type(t);
             k = self.kind(t);
             a = self.at(t);
             if k == type.Kind.Struct {
                 for i in 0..self.l.s.types.field_count(t) {
-                    self.call_put(self.l.s.types.field_type(t, i), self.part(ty, at, i), self.part(ty, saved, i));
+                    self.call_put(self.l.s.types.field_type(t, i), self.field_part(t, at, i), self.field_part(t, saved, i));
                 }
                 return;
             }
@@ -1757,8 +1934,8 @@ impl Codegen {
                 self.call_put(self.elem(t), now, old);
                 self.free_box(self.elem(t), old);
             } else if k == type.Kind.Enum {
-                tag = llvm.LLVMBuildLoad2(bu, self.i64_type(), self.part(ty, at, 0), "");
-                old = llvm.LLVMBuildLoad2(bu, self.i64_type(), self.part(ty, saved, 0), "");
+                tag = self.read_tag(t, at, false);
+                old = self.read_tag(t, saved, false);
                 self.branch(llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), tag, old, ""), same, other);
                 for v in 0..len(self.l.s.types.infos[a].variant_sizes) {
                     if !self.variant_owns(t, v) {
@@ -2182,10 +2359,9 @@ impl Codegen {
                 args = three(a, size, slot);
                 got = self.call_runtime("nili_vec_pop", t64, &args);
 
-                option = self.llvm_type(at.dst.ty);
                 some = self.some(at.dst.ty, llvm.LLVMBuildLoad2(bu, item, slot, ""));
                 has = llvm.LLVMBuildICmp(bu, i32(llvm.INT_NE), got, llvm.LLVMConstInt(t64, 0, 0), "");
-                return llvm.LLVMBuildSelect(bu, has, some, llvm.LLVMConstNull(option), "");
+                return llvm.LLVMBuildSelect(bu, has, some, self.none(at.dst.ty), "");
             }
             if at.op == ir.Op.VecInsert {
                 value = self.operand(at.c);
@@ -2294,7 +2470,7 @@ impl Codegen {
             bu = self.builder;
             ty = self.llvm_type(option);
             slot = self.entry_alloca(ty);
-            llvm.LLVMBuildStore(bu, llvm.LLVMConstNull(ty), slot);
+            llvm.LLVMBuildStore(bu, self.none(option), slot);
 
             some = llvm.LLVMAppendBasicBlockInContext(self.context, self.cur, "map.some");
             done = llvm.LLVMAppendBasicBlockInContext(self.context, self.cur, "map.done");
@@ -2641,12 +2817,11 @@ impl Codegen {
                     self.call_drop(key, llvm.LLVMBuildStructGEP2(bu, entry, slot, 1, ""));
                 }
 
-                option = self.llvm_type(at.dst.ty);
                 inside_type = self.llvm_type(value_type);
                 inside = llvm.LLVMBuildLoad2(bu, inside_type, llvm.LLVMBuildStructGEP2(bu, entry, slot, 2, ""), "");
                 some = self.some(at.dst.ty, inside);
                 has = llvm.LLVMBuildICmp(bu, i32(llvm.INT_NE), got, llvm.LLVMConstInt(t64, 0, 0), "");
-                return llvm.LLVMBuildSelect(bu, has, some, llvm.LLVMConstNull(option), "");
+                return llvm.LLVMBuildSelect(bu, has, some, self.none(at.dst.ty), "");
             }
 
             if at.op == ir.Op.MapKeys {
@@ -2699,14 +2874,54 @@ impl Codegen {
                self.kind(self.l.s.types.infos[a].field_types[0]) == type.Kind.Box;
     }
 
+    // an enum like that around a String, Vec, Map, str or slice is that alone too, with a count of -1 when it is the
+    // first. gives the field of the count, 0 when t is not like that
+    func count_niche(&self, t: int) -> int {
+        if self.kind(t) != type.Kind.Enum || self.is_seen_raw(t) {
+            return 0;
+        }
+        a = self.at(t);
+        if len(self.l.s.types.infos[a].variant_sizes) != 2 || self.l.s.types.infos[a].variant_sizes[0] != 0 ||
+           self.l.s.types.infos[a].variant_sizes[1] != 1 || self.l.s.types.infos[a].is_packed {
+            return 0;
+        }
+        inside = self.l.s.types.infos[a].field_types[0];
+        k = self.kind(inside);
+        if inside == type.STRING || k == type.Kind.Vec || k == type.Kind.Map {
+            return 2;
+        }
+        if inside == type.STR || k == type.Kind.Slice {
+            return 1;
+        }
+        return 0;
+    }
+
+    // None of option type t
+    func none(mut self, t: int) -> *u8 {
+        ikwid {
+            count = self.count_niche(t);
+            ty = self.llvm_type(t);
+            if count == 0 {
+                return llvm.LLVMConstNull(ty);
+            }
+            mut fields = one(llvm.LLVMConstNull(self.ptr_type()));
+            if count == 2 {
+                fields.push(self.i64_const(0));
+            }
+            fields.push(self.i64_const(-1));
+            return llvm.LLVMConstNamedStruct(ty, fields.as_ptr(), u32(count + 1));
+        }
+    }
+
     // Some(inside) of option type t
     func some(mut self, t: int, inside: *u8) -> *u8 {
         ikwid {
-            if self.niche(t) {
+            if self.niche(t) || self.count_niche(t) > 0 {
                 return inside;
             }
             bu = self.builder;
-            made = llvm.LLVMBuildInsertValue(bu, llvm.LLVMGetPoison(self.llvm_type(t)), self.i64_const(1), 0, "");
+            tag = self.const_int(self.tag_type(t), 1);
+            made = llvm.LLVMBuildInsertValue(bu, llvm.LLVMGetPoison(self.llvm_type(t)), tag, 0, "");
             return llvm.LLVMBuildInsertValue(bu, made, inside, 1, "");
         }
     }
@@ -2717,13 +2932,26 @@ impl Codegen {
             if self.niche(at.dst.ty) {
                 return self.operand(self.l.m.args[at.args + 1]);
             }
+            if self.count_niche(at.dst.ty) > 0 {
+                if self.l.m.args[at.args].bits == 0 {
+                    return self.none(at.dst.ty);
+                }
+                return self.operand(self.l.m.args[at.args + 1]);
+            }
             if self.shares(at.dst.ty) {
                 return self.shared_enum(at);
             }
+            k = self.kind(at.dst.ty);
             mut whole = llvm.LLVMGetPoison(self.llvm_type(at.dst.ty));
             for i in 0..at.arg_count {
-                item = self.operand(self.l.m.args[at.args + i]);
-                whole = llvm.LLVMBuildInsertValue(self.builder, whole, item, u32(i), "");
+                mut item = self.operand(self.l.m.args[at.args + i]);
+                mut place = i;
+                if k == type.Kind.Struct {
+                    place = self.place_of(at.dst.ty, i);
+                } else if k == type.Kind.Enum && i == 0 {
+                    item = llvm.LLVMBuildIntCast2(self.builder, item, self.tag_type(at.dst.ty), 0, "");
+                }
+                whole = llvm.LLVMBuildInsertValue(self.builder, whole, item, u32(place), "");
             }
             return whole;
         }
@@ -2962,8 +3190,16 @@ impl Codegen {
 
             mut args = three(self.source_name, self.i32_const(at.line), self.i32_const(at.column));
             mut out = self.nothing;
+            // the runtime writes an option as an int tag and the value
+            plain_option = makes_string && self.count_niche(dst) > 0;
+            mut out_type = self.nothing;
             if makes_string {
-                out = self.entry_alloca(self.llvm_type(dst));
+                out_type = self.llvm_type(dst);
+                if plain_option {
+                    fields = two(t64, out_type);
+                    out_type = llvm.LLVMStructTypeInContext(self.context, fields.as_ptr(), 2, 0);
+                }
+                out = self.entry_alloca(out_type);
                 args.push(out);
             }
             for i in 0..at.arg_count {
@@ -2997,8 +3233,13 @@ impl Codegen {
             mut result = llvm.LLVMBuildCall2(bu, ty, f, args.as_ptr(), u32(len(args)), "");
 
             // numbers come back as an t64
-            if makes_string {
-                result = llvm.LLVMBuildLoad2(bu, self.llvm_type(dst), out, "");
+            if plain_option {
+                tag = llvm.LLVMBuildLoad2(bu, t64, out, "");
+                inside = llvm.LLVMBuildLoad2(bu, self.llvm_type(dst), self.part(out_type, out, 1), "");
+                has = llvm.LLVMBuildICmp(bu, i32(llvm.INT_NE), tag, self.i64_const(0), "");
+                result = llvm.LLVMBuildSelect(bu, has, inside, self.none(dst), "");
+            } else if makes_string {
+                result = llvm.LLVMBuildLoad2(bu, out_type, out, "");
             } else if dst == type.BOOL {
                 result = llvm.LLVMBuildICmp(bu, i32(llvm.INT_NE), result, llvm.LLVMConstInt(t64, 0, 0), "");
             }
@@ -3238,10 +3479,8 @@ impl Codegen {
             } else if op == ir.Op.Index {
                 result = self.emit_index(at, a, b);
                 self.unaligned[at.dst.index] = self.is_unaligned(at.a);
-            } else if op == ir.Op.Read && at.a.kind == ir.OperandKind.Temp && self.niche_tags[at.a.index] {
-                // the tag of a niche enum: the pointer is there or it is not
-                inner = llvm.LLVMBuildLoad2(bu, self.ptr_type(), a, "");
-                result = llvm.LLVMBuildZExt(bu, llvm.LLVMBuildIsNotNull(bu, inner, ""), self.i64_type(), "");
+            } else if op == ir.Op.Read && at.a.kind == ir.OperandKind.Temp && self.tag_of[at.a.index] >= 0 {
+                result = self.read_tag(self.tag_of[at.a.index], a, self.is_unaligned(at.a));
             } else if op == ir.Op.Read {
                 result = llvm.LLVMBuildLoad2(bu, self.llvm_type(at.dst.ty), a, "");
                 if self.is_unaligned(at.a) {
@@ -3276,16 +3515,18 @@ impl Codegen {
                 if self.is_unaligned(at.a) {
                     llvm.LLVMSetAlignment(store, 1);
                 }
-            } else if op == ir.Op.Field && self.niche(self.elem(at.a.ty)) {
-                // tag and box share the one pointer
-                result = a;
-                self.niche_tags[at.dst.index] = at.b.bits == 0;
             } else if op == ir.Op.Field {
                 owner = self.elem(at.a.ty);
-                if self.shares(owner) && at.b.bits > 0 {
-                    result = self.enum_part(owner, a, int(at.b.bits) - 1);
+                if self.kind(owner) != type.Kind.Enum {
+                    result = self.field_part(owner, a, int(at.b.bits));
+                } else if at.b.bits == 0 {
+                    // read_tag knows where in there it is
+                    result = a;
+                    self.tag_of[at.dst.index] = owner;
+                } else if self.niche(owner) {
+                    result = a;
                 } else {
-                    result = self.part(self.llvm_type(owner), a, int(at.b.bits));
+                    result = self.enum_part(owner, a, int(at.b.bits) - 1);
                 }
                 self.unaligned[at.dst.index] = self.is_unaligned(at.a) ||
                                                self.l.s.types.infos[self.at(owner)].is_packed;
@@ -3506,12 +3747,12 @@ impl Codegen {
             self.slots.clear();
             self.temps.clear();
             self.unaligned.clear();
-            self.niche_tags.clear();
+            self.tag_of.clear();
             self.blocks.clear();
             for i in 0..self.l.m.funcs[index].temp_count {
                 self.temps.push(self.nothing);
                 self.unaligned.push(false);
-                self.niche_tags.push(false);
+                self.tag_of.push(-1);
             }
 
             block_count = len(self.l.m.funcs[index].blocks);
@@ -3873,6 +4114,7 @@ impl Codegen {
             self.panic_slice_func = llvm.LLVMAddFunction(self.module, "nili_panic_slice", self.panic_slice_type);
             self.noreturn(self.panic_slice_func);
 
+            self.find_seen_raw();
             if !self.declare_funcs() {
                 return false;
             }
@@ -4030,7 +4272,7 @@ impl Codegen {
                 l = self.abi_layout(field);
                 mut offset: u64 = 0;
                 if i == 0 || !self.shares(t) {
-                    offset = llvm.LLVMOffsetOfElement(data, aggregate, u32(i));
+                    offset = llvm.LLVMOffsetOfElement(data, aggregate, u32(self.place_of(t, i)));
                 } else {
                     v = self.variant_of(t, i - 1);
                     offset = llvm.LLVMOffsetOfElement(data, self.variant_type(t, v),
@@ -4132,10 +4374,14 @@ impl Codegen {
                                                              ranges.as_ptr(), 1);
                 }
             }
+            // a cap or len of -1 is the None
+            if self.count_niche(t) > 0 {
+                return self.debug_type(self.l.s.types.infos[a].field_types[0]);
+            }
             if (k == type.Kind.Struct || k == type.Kind.Enum) && !self.niche(t) {
                 mut members: Vec[Member] = Vec.new();
                 if k == type.Kind.Enum {
-                    members.push(Member { name: String.from("tag"), ty: type.INT });
+                    members.push(Member { name: String.from("tag"), ty: self.tag_kind(t) });
                     for v in 0..len(self.l.s.types.infos[a].variant_names) {
                         for i in 0..self.l.s.types.infos[a].variant_sizes[v] {
                             mut name = self.l.s.types.infos[a].variant_names[v].clone();
