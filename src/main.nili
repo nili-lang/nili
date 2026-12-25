@@ -262,7 +262,8 @@ struct Loader {
 impl Loader {
     // import a.b names root/a/b.nili, whichever file the import is in. import std.name is std/name.nili from
     // inside the compiler, that path is only its name. import p.a, with p a package of nili.pkg, is a.nili in
-    // p, and inside a package root is the package's own directory
+    // p, and inside a package root is the package's own directory. import p alone is p.nili in p, unless root has a
+    // p.nili itself
     func import_path(&self, from: &String, start: int, count: int) -> String {
         first = self.parser.tree.toks[self.parser.tree.lists[start]].text.clone();
         if count == 2 && first == "std" {
@@ -281,9 +282,9 @@ impl Loader {
         }
         mut from_word = start;
         for i in 0..len(self.pkgs) {
-            if count >= 2 && self.pkgs[i].name == first {
+            if self.pkgs[i].name == first && (count >= 2 || !platform.exists(&f"{path}/{first}.nili")) {
                 path = self.pkg_dirs[i].clone();
-                from_word = start + 1;
+                from_word = if count >= 2 { start + 1 } else { start };
             }
         }
         for i in from_word..start + count {
