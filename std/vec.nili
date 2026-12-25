@@ -59,108 +59,235 @@ pub func sort_by[T](v: &mut Vec[T], less: &func(&T, &T) -> bool) {
     }
 }
 
-// runs of 24 by insertion, then merges back and forth between v and a copy of it
-func sort_copies[T](v: &mut Vec[T], less: &func(&T, &T) -> bool) {
+// parts of v that are in order already are kept, the rest is put in order 64 items at a time. then neighbours are
+// merged, back and forth between v and a copy of it
+ikwid func sort_copies[T](v: &mut Vec[T], less: &func(&T, &T) -> bool) {
     n = len(v);
-    run = 24;
+    here = v.as_ptr();
+    mut spare: Vec[T] = Vec.new();
+    mut there = here;
+    // where each part ends
+    mut ends: Vec[int] = Vec.new();
     mut lo = 0;
     while lo < n {
-        hi = min(lo + run, n);
-        for i in lo + 1..hi {
-            x = v[i];
-            mut j = i;
-            while j > lo && less(&x, &v[j - 1]) {
-                v[j] = v[j - 1];
-                j -= 1;
+        mut hi = lo + 1;
+        if hi < n {
+            falls = less(&v[hi], &v[lo]);
+            hi += 1;
+            while hi < n && less(&v[hi], &v[hi - 1]) == falls {
+                hi += 1;
             }
-            v[j] = x;
+            // each one is smaller than the one before, so no two are equal and turning them around is stable
+            if falls && (hi - lo >= SORTED_PART || hi == n) {
+                mut a = lo;
+                mut b = hi - 1;
+                while a < b {
+                    v.swap(a, b);
+                    a += 1;
+                    b -= 1;
+                }
+            }
         }
+        if hi - lo < SORTED_PART && hi < n {
+            hi = min(lo + SORTED_PART, n);
+            if len(spare) == 0 {
+                spare = v.clone();
+                there = spare.as_ptr();
+            }
+            sort_part(here, there, lo, hi, less);
+        }
+        ends.push(hi);
         lo = hi;
     }
-    if n <= run {
-        return;
+    if len(ends) > 1 && len(spare) == 0 {
+        spare = v.clone();
+        there = spare.as_ptr();
     }
-    mut spare = v.clone();
-    mut width = run;
-    mut in_v = true;
-    while width < n {
-        if in_v {
-            merge_pass(&*v, &mut spare, width, less);
+    mut steps: Vec[int] = Vec.new();
+    plan_merges(&ends, 0, len(ends), false, &mut steps);
+    for i in 0..len(steps) / 4 {
+        start = steps[4 * i];
+        mid = steps[4 * i + 1];
+        hi = steps[4 * i + 2];
+        if steps[4 * i + 3] == 1 {
+            merge_two(here, there, start, mid, hi, less);
         } else {
-            merge_pass(&spare, v, width, less);
-        }
-        in_v = !in_v;
-        width *= 2;
-    }
-    if !in_v {
-        for i in 0..n {
-            v[i] = spare[i];
+            merge_two(there, here, start, mid, hi, less);
         }
     }
 }
 
-// each pair of sorted runs of width in from becomes one run in to
-func merge_pass[T](from: &Vec[T], to: &mut Vec[T], width: int, less: &func(&T, &T) -> bool) {
-    n = len(from);
-    mut lo = 0;
-    while lo < n {
-        mid = min(lo + width, n);
-        hi = min(mid + width, n);
-        // already in order, the two runs are copied as they are
-        if mid == hi || !less(&from[mid], &from[mid - 1]) {
-            for k in lo..hi {
-                to[k] = from[k];
-            }
-        } else {
-            mut a = lo;
-            mut b = mid;
-            mut k = lo;
-            mut a_back = mid - 1;
-            mut b_back = hi - 1;
-            mut k_back = hi - 1;
-            // the front takes the smallest and the back the largest, two chains the cpu runs side by side.
-            // both runs keep two items, so the ends never take the same one even if less is inconsistent
-            while a < a_back && b < b_back {
-                x = from[a];
-                y = from[b];
-                takes_b = less(&y, &x);
-                to[k] = if takes_b { y } else { x };
-                b += int(takes_b);
-                a += 1 - int(takes_b);
-                k += 1;
-                xl = from[a_back];
-                yl = from[b_back];
-                takes_a = less(&yl, &xl);
-                to[k_back] = if takes_a { xl } else { yl };
-                a_back -= int(takes_a);
-                b_back -= 1 - int(takes_a);
-                k_back -= 1;
-            }
-            // what is left of both runs fills to[k..k_back], front to back
-            a_end = a_back + 1;
-            b_end = b_back + 1;
-            // without a branch on which side wins, random data costs no mispredictions
-            while a < a_end && b < b_end {
-                x = from[a];
-                y = from[b];
-                takes_b = less(&y, &x);
-                to[k] = if takes_b { y } else { x };
-                b += int(takes_b);
-                a += 1 - int(takes_b);
-                k += 1;
-            }
-            while a < a_end {
-                to[k] = from[a];
-                a += 1;
-                k += 1;
-            }
-            while b < b_end {
-                to[k] = from[b];
-                b += 1;
-                k += 1;
+// the merges that make one of the parts first..last, as start, middle, end and whether it goes to the copy. each is
+// split near its middle, so a long part is moved once and the short ones meet before it
+func plan_merges(ends: &Vec[int], first: int, last: int, to_copy: bool, steps: &mut Vec[int]) {
+    start = if first == 0 { 0 } else { ends[first - 1] };
+    hi = ends[last - 1];
+    mut mid = hi;
+    if last - first > 1 {
+        half = start + (hi - start) / 2;
+        mut low = first;
+        mut high = last - 2;
+        while low < high {
+            at = (low + high) / 2;
+            if ends[at] < half {
+                low = at + 1;
+            } else {
+                high = at;
             }
         }
-        lo = hi;
+        if low > first && half - ends[low - 1] < ends[low] - half {
+            low -= 1;
+        }
+        mid = ends[low];
+        plan_merges(ends, first, low + 1, !to_copy, steps);
+        plan_merges(ends, low + 1, last, !to_copy, steps);
+    } else if !to_copy {
+        return;
+    }
+    steps.push(start);
+    steps.push(mid);
+    steps.push(hi);
+    steps.push(int(to_copy));
+}
+
+SORTED_PART = 64;
+
+ikwid func copy_items[T](from: *T, to: *T, lo: int, hi: int) {
+    for i in lo..hi {
+        to.offset(i).write(from.offset(i).read());
+    }
+}
+
+// at most SORTED_PART items: fours, then merges to 8, 16, 32 and 64, which end up in v again
+ikwid func sort_part[T](v: *T, spare: *T, lo: int, hi: int, less: &func(&T, &T) -> bool) {
+    mut at = lo;
+    while at + 4 <= hi {
+        sort_four(v.offset(at), less);
+        at += 4;
+    }
+    for i in at + 1..hi {
+        x = v.offset(i).read();
+        mut j = i;
+        v.offset(j).write(x);
+        while j > at && comes_first(v, j, j - 1, less) {
+            v.offset(j).write(v.offset(j - 1).read());
+            j -= 1;
+            v.offset(j).write(x);
+        }
+    }
+    mut width = 4;
+    for round in 0..2 {
+        for back in 0..2 {
+            at = lo;
+            while at < hi {
+                mid = min(at + width, hi);
+                end = min(mid + width, hi);
+                if back == 0 {
+                    merge_two(v, spare, at, mid, end, less);
+                } else {
+                    merge_two(spare, v, at, mid, end, less);
+                }
+                at = end;
+            }
+            width *= 2;
+        }
+    }
+}
+
+// whether item i of v goes before item j
+ikwid func comes_first[T](v: *T, i: int, j: int, less: &func(&T, &T) -> bool) -> bool {
+    x = v.offset(i).read();
+    y = v.offset(j).read();
+    return less(&x, &y);
+}
+
+// yes when it is, else no, without a branch
+func pick(it_is: bool, yes: int, no: int) -> int {
+    return no ^ ((no ^ yes) & -int(it_is));
+}
+
+// five compares and no branches. a, b, c and d are positions, a and b in order and c and d in order
+ikwid func sort_four[T](v: *T, less: &func(&T, &T) -> bool) {
+    first = comes_first(v, 1, 0, less);
+    second = comes_first(v, 3, 2, less);
+    a = int(first);
+    b = 1 - a;
+    c = 2 + int(second);
+    d = 5 - c;
+    c_first = comes_first(v, c, a, less);
+    b_last = comes_first(v, d, b, less);
+    low = pick(c_first, c, a);
+    high = pick(b_last, b, d);
+    left = pick(c_first, a, pick(b_last, c, b));
+    right = pick(b_last, d, pick(c_first, b, c));
+    turned = comes_first(v, right, left, less);
+    w = v.offset(low).read();
+    x = v.offset(pick(turned, right, left)).read();
+    y = v.offset(pick(turned, left, right)).read();
+    z = v.offset(high).read();
+    v.write(w);
+    v.offset(1).write(x);
+    v.offset(2).write(y);
+    v.offset(3).write(z);
+}
+
+// lo..mid and mid..hi of from, each in order, become one in to
+ikwid func merge_two[T](from: *T, to: *T, lo: int, mid: int, hi: int, less: &func(&T, &T) -> bool) {
+    if mid >= hi || !comes_first(from, mid, mid - 1, less) {
+        copy_items(from, to, lo, hi);
+        return;
+    }
+    mut a = lo;
+    mut b = mid;
+    mut k = lo;
+    mut a_back = mid - 1;
+    mut b_back = hi - 1;
+    mut k_back = hi - 1;
+    // the front takes the smallest and the back the largest, two chains the cpu runs side by side. neither can take
+    // more items than the shorter side has, so they stay inside, nothing is checked and nothing branches on which side wins
+    for i in 0..min(mid - lo, hi - mid) {
+        x = from.offset(a).read();
+        y = from.offset(b).read();
+        takes_b = int(less(&y, &x));
+        to.offset(k).write(from.offset(pick(takes_b != 0, b, a)).read());
+        b = wrapping_add(b, takes_b);
+        a = wrapping_add(a, 1 - takes_b);
+        k = wrapping_add(k, 1);
+        xl = from.offset(a_back).read();
+        yl = from.offset(b_back).read();
+        takes_a = int(less(&yl, &xl));
+        to.offset(k_back).write(from.offset(pick(takes_a != 0, a_back, b_back)).read());
+        a_back = wrapping_sub(a_back, takes_a);
+        b_back = wrapping_sub(b_back, 1 - takes_a);
+        k_back = wrapping_sub(k_back, 1);
+    }
+    // a less that contradicts itself, like < with a nan, can make both ends take the same item. from still has all of
+    // them, so it is done again from the front only
+    if a > a_back + 1 || b > b_back + 1 {
+        a = lo;
+        b = mid;
+        k = lo;
+        a_back = mid - 1;
+        b_back = hi - 1;
+    }
+    while a <= a_back && b <= b_back {
+        x = from.offset(a).read();
+        y = from.offset(b).read();
+        takes_b = int(less(&y, &x));
+        to.offset(k).write(from.offset(pick(takes_b != 0, b, a)).read());
+        b = wrapping_add(b, takes_b);
+        a = wrapping_add(a, 1 - takes_b);
+        k = wrapping_add(k, 1);
+    }
+    while a <= a_back {
+        to.offset(k).write(from.offset(a).read());
+        a = wrapping_add(a, 1);
+        k = wrapping_add(k, 1);
+    }
+    while b <= b_back {
+        to.offset(k).write(from.offset(b).read());
+        b = wrapping_add(b, 1);
+        k = wrapping_add(k, 1);
     }
 }
 
