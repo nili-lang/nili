@@ -1,0 +1,227 @@
+// ---- what runtime/linux.nili is on linux, for a program in the browser. web/nili.mjs has the functions without a body.
+// there are no processes and no sockets, and std.thread runs a job right where it was started
+extern func fopen(path: *u8, mode: *u8) -> *u8;
+extern func access(path: *u8, mode: i32) -> i32;
+extern func mkdir(path: *u8, mode: u32) -> i32;
+extern func rmdir(path: *u8) -> i32;
+extern func rename(from: *u8, to: *u8) -> i32;
+extern func remove(path: *u8) -> i32;
+extern func opendir(path: *u8) -> *u8;
+extern func readdir(dir: *u8) -> *u8;
+extern func closedir(dir: *u8) -> i32;
+extern func nili_web_error() -> i32;
+extern func nili_web_now() -> int;
+extern func nili_web_sleep(ms: int);
+extern func nili_web_local_time(seconds: int, room: *u64);
+
+extern func system(command: *u8) -> i32 {
+    return -1;
+}
+
+extern func nili_is_windows() -> bool {
+    return false;
+}
+
+// 8 MB under where main starts, and 256 KB for functions that don't check
+extern func nili_stack_limit() -> u64 {
+    return 8650752;
+}
+
+ikwid func standard_output() -> *u8 {
+    return ptr_from(1);
+}
+
+ikwid func standard_error() -> *u8 {
+    return ptr_from(2);
+}
+
+ikwid func last_error() -> i32 {
+    return nili_web_error();
+}
+
+ikwid func open_file(path: *u8, mode: *u8) -> *u8 {
+    return fopen(path, mode);
+}
+
+ikwid func platform_args(given: Args) -> Args {
+    return given;
+}
+
+func clock_ms() -> int {
+    ikwid { return nili_web_now(); }
+}
+
+ikwid func make_private(file: *u8) -> bool {
+    return true;
+}
+
+ikwid func delete_file(path: *u8) -> i32 {
+    return remove(path);
+}
+
+ikwid func limit_time(seconds: int) {
+}
+
+ikwid func unbuffer(file: *u8) {
+}
+
+ikwid func thread_start(entry: *u8, arg: *u8) -> u64 {
+    return 0;
+}
+
+ikwid func thread_join(thread: u64) {
+}
+
+ikwid func thread_id() -> u64 {
+    return 1;
+}
+
+ikwid func thread_detach(thread: u64) {
+}
+
+ikwid func cores() -> int {
+    return 1;
+}
+
+ikwid func make_print_lock() {
+}
+
+ikwid func lock_print() {
+}
+
+ikwid func unlock_print() {
+}
+
+ikwid func make_lock(at: *u8) {
+}
+
+ikwid func lock(at: *u8) {
+}
+
+ikwid func unlock(at: *u8) {
+}
+
+ikwid func wait_lock(at: *u8) {
+    fflush(standard_output());
+    say("panic: a thread waits for one that has not run yet. in the browser a thread runs to its end where it is started\n");
+    exit(101);
+}
+
+ikwid func wake_lock(at: *u8) {
+}
+
+ikwid func close_lock(at: *u8) {
+}
+
+// ENOSYS
+ikwid func run_child(executable: *u8, argv: *uint, input: *u8, output: *u8, errors: *u8) -> i32 {
+    return -38;
+}
+
+ikwid func path_kind(path: *u8) -> int {
+    dir = opendir(path);
+    if !is_null(dir) {
+        closedir(dir);
+        return 2;
+    }
+    return int(access(path, 0) == 0);
+}
+
+ikwid func make_directory(path: *u8) -> i32 {
+    return if mkdir(path, 0o777) == 0 { 0 } else { last_error() };
+}
+
+ikwid func remove_directory(path: *u8) -> i32 {
+    return if rmdir(path) == 0 { 0 } else { last_error() };
+}
+
+ikwid func rename_path(from: *u8, to: *u8) -> i32 {
+    return if rename(from, to) == 0 { 0 } else { last_error() };
+}
+
+ikwid func list_directory(path: *u8, out: *Text) -> i32 {
+    dir = opendir(path);
+    if is_null(dir) {
+        return last_error();
+    }
+    while true {
+        entry = readdir(dir);
+        if is_null(entry) {
+            break;
+        }
+        name = entry.offset(19);
+        nili_string_push(path, 0, 0, out, name, c_length(name) + 1);
+    }
+    closedir(dir);
+    return 0;
+}
+
+ikwid func sleep_ms(ms: int) {
+    nili_web_sleep(ms);
+}
+
+ikwid func local_time(seconds: int, room: *u64) -> *i32 {
+    nili_web_local_time(seconds, room);
+    return ptr_from(uint(room));
+}
+
+// every host is unknown, so no socket is ever made
+extern func getaddrinfo(host: *u8, service: *u8, hints: *u64, out: *u64) -> i32 {
+    return 1;
+}
+
+extern func freeaddrinfo(list: *u8) {
+}
+
+extern func getnameinfo(address: *u8, size: u32, host: *u8, room: u32, service: *u8, service_room: u32, flags: i32) -> i32 {
+    return 1;
+}
+
+ikwid func numeric_host() -> i32 {
+    return 1;
+}
+
+ikwid func address_at() -> uint {
+    return 24;
+}
+
+ikwid func start_sockets() {
+}
+
+ikwid func socket_error() -> int {
+    return 38;
+}
+
+ikwid func socket_new(family: i32, kind: i32, protocol: i32) -> int {
+    return -1;
+}
+
+ikwid func socket_connect(socket: int, address: *u8, size: u32) -> bool {
+    return false;
+}
+
+ikwid func socket_listen(socket: int, address: *u8, size: u32) -> bool {
+    return false;
+}
+
+ikwid func socket_accept(socket: int) -> int {
+    return -1;
+}
+
+ikwid func socket_receive(socket: int, out: *u8, size: int) -> int {
+    return -1;
+}
+
+ikwid func socket_send(socket: int, bytes: *u8, size: int) -> int {
+    return -1;
+}
+
+ikwid func socket_name(socket: int, far: bool, address: *u8, size: *u32) -> bool {
+    return false;
+}
+
+ikwid func socket_timeout(socket: int, ms: int) {
+}
+
+ikwid func socket_close(socket: int) {
+}

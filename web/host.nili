@@ -1,0 +1,27 @@
+// takes the place of src/link/host.nili in the compiler for the browser. the object and the runtime are both in
+// codegen.llvm by now, so linking is writing them out
+import codegen.llvm;
+import std.c;
+import std.os;
+
+extern func fopen(path: str, mode: str) -> *u8;
+
+pub ikwid func link(object: &String, runtime: &String, out: &String, triple: &String, loud: bool, debug: bool) -> bool {
+    match llvm.write_module() {
+        Ok(bytes) => {
+            file = fopen(out, "wb");
+            if !is_null(file) {
+                wrote = c.fwrite(bytes.as_ptr(), 1, uint(len(bytes)), file) == uint(len(bytes));
+                if c.fclose(file) == 0 && wrote {
+                    return true;
+                }
+            }
+            os.eprint(f"error: cannot write {out}");
+        }
+        Err(problem) => {
+            os.eprint(f"error: {problem}");
+        }
+    }
+    os.exit(1);
+    return false;
+}

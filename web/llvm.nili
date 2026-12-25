@@ -1,0 +1,2553 @@
+// takes the place of src/codegen/llvm.nili in the compiler that makes webassembly: the part of llvm's c api that
+// codegen uses, on a small ir of its own, and a writer of .wasm at the end. so there is one codegen, and a program
+// means the same in the browser. memory looks like on a 64 bit machine, pointers are 8 bytes and lose their upper
+// half when they are used. handles are places in the lists below, 0 is null.
+
+pub EXTERNAL_LINKAGE = 0;
+pub APPENDING_LINKAGE = 7;
+pub INTERNAL_LINKAGE = 8;
+pub PRIVATE_LINKAGE = 9;
+pub GLOBAL_UNNAMED_ADDR = 2;
+pub INT_EQ = 32;
+pub INT_NE = 33;
+pub INT_UGT = 34;
+pub INT_UGE = 35;
+pub INT_ULT = 36;
+pub INT_ULE = 37;
+pub INT_SGT = 38;
+pub INT_SGE = 39;
+pub INT_SLT = 40;
+pub INT_SLE = 41;
+pub REAL_OEQ = 1;
+pub REAL_OGT = 2;
+pub REAL_OGE = 3;
+pub REAL_OLT = 4;
+pub REAL_OLE = 5;
+pub REAL_UNE = 14;
+pub RETURN_STATUS_ACTION = 2;
+pub STRUCT_TYPE_KIND: i32 = 10;
+pub ARRAY_TYPE_KIND: i32 = 11;
+pub POINTER_TYPE_KIND: i32 = 12;
+pub FUNCTION_INDEX: u32 = 4294967295;
+pub LOCAL_EXEC_TLS_MODEL: i32 = 4;
+pub DIALECT_ATT = 0;
+pub CODEGEN_LEVEL_DEFAULT = 2;
+pub RELOC_PIC = 2;
+pub CODE_MODEL_DEFAULT = 0;
+pub OBJECT_FILE = 1;
+pub DS_ERROR = 0;
+
+VOID = 0;
+FLOAT = 2;
+DOUBLE = 3;
+INTEGER = 8;
+FUNCTION = 9;
+STRUCT = 10;
+ARRAY = 11;
+POINTER = 12;
+
+struct Ty {
+    kind: int,
+    bits: int,
+    // the item of an array, what a function returns
+    elem: int,
+    count: int,
+    // of a struct, the parameters of a function
+    fields: Vec[int],
+    offsets: Vec[int],
+    size: int,
+    align: int,
+}
+
+enum Kind {
+    // an int, or a pointer that is a number
+    Number,
+    Real,
+    // all zeros, undef and poison too
+    Zero,
+    Undef,
+    List,
+    Bytes,
+    Global,
+    Func,
+    // bits after the global a
+    Inside,
+    Param,
+    Instr,
+    Asm,
+}
+
+enum Op {
+    None,
+    Alloca, Load, Store, Offset, Gep, Extract, Insert, Icmp, Fcmp, Select, Call, Phi, Copy,
+    Add, Sub, Mul, SDiv, UDiv, SRem, URem, And, Or, Xor, Shl, AShr, LShr,
+    FAdd, FSub, FMul, FDiv, FRem, FNeg,
+    SExt, ZExt, Trunc, FCast, SToF, UToF, Same,
+    Br, CondBr, Ret, Unreachable,
+}
+
+struct Val {
+    kind: Kind,
+    op: Op,
+    ty: int,
+    a: int,
+    b: int,
+    c: int,
+    bits: u64,
+    // in lists: arguments, indices, items of a constant, pairs of value and block for a phi
+    list: int,
+    count: int,
+    block: int,
+}
+
+struct Global { name: String, ty: int, init: int, align: int, value: int, address: int, used: bool }
+struct Func { name: String, ty: int, blocks: Vec[int], params: Vec[int], value: int, index: int, slot: int, used: bool }
+struct Block { instrs: Vec[int] }
+struct Builder { block: int, at: int }
+
+mut types: Vec[Ty] = Vec.new();
+mut type_ids: Map[String, int] = Map.new();
+mut vals: Vec[Val] = Vec.new();
+mut lists: Vec[int] = Vec.new();
+mut texts: Vec[Vec[u8]] = Vec.new();
+mut globals: Vec[Global] = Vec.new();
+mut funcs: Vec[Func] = Vec.new();
+mut func_ids: Map[String, int] = Map.new();
+mut blocks: Vec[Block] = Vec.new();
+mut builders: Vec[Builder] = Vec.new();
+mut intrinsics: Vec[String] = Vec.new();
+mut problem = String.new();
+
+func give(id: int) -> *u8 {
+    ikwid { return ptr_from(uint(id)); }
+}
+
+func id(handle: *u8) -> int {
+    ikwid { return int(uint(handle)); }
+}
+
+ikwid func ids(at: **u8, count: int) -> Vec[int] {
+    mut out: Vec[int] = Vec.new();
+    for i in 0..count {
+        out.push(id(at.offset(i).read()));
+    }
+    return out;
+}
+
+func round_up(value: int, to: int) -> int {
+    return (value + to - 1) / to * to;
+}
+
+// the program and the runtime go into the same lists, names join them like a linker does
+pub func LLVMContextCreate() -> *u8 {
+    if len(vals) > 0 {
+        return give(1);
+    }
+    new_type(VOID, 0, 0, 0);
+    new_val(blank(Kind.Zero, 0));
+    globals.push(Global { name: String.new(), ty: 0, init: 0, align: 1, value: 0, address: 0, used: false });
+    funcs.push(Func { name: String.new(), ty: 0, blocks: Vec.new(), params: Vec.new(), value: 0, index: 0, slot: 0, used: false });
+    blocks.push(Block { instrs: Vec.new() });
+    builders.push(Builder { block: 0, at: -1 });
+    intrinsics.push(String.new());
+    return give(1);
+}
+pub func LLVMContextDispose(context: *u8) {}
+pub func LLVMModuleCreateWithNameInContext(name: str, context: *u8) -> *u8 { return give(1); }
+pub func LLVMDisposeModule(module: *u8) {}
+pub func LLVMCreateBuilderInContext(context: *u8) -> *u8 {
+    builders.push(Builder { block: 0, at: -1 });
+    return give(len(builders) - 1);
+}
+pub func LLVMDisposeBuilder(builder: *u8) {}
+pub func LLVMPrintModuleToString(module: *u8) -> *u8 { return give(0); }
+pub func LLVMDisposeMessage(message: *u8) {}
+pub func LLVMCreateMessage(message: str) -> *u8 { return give(0); }
+pub func LLVMVerifyModule(module: *u8, action: i32, message: **u8) -> i32 { return 0; }
+
+// types, each different one is made once
+
+func new_type(kind: int, bits: int, size: int, align: int) -> int {
+    types.push(Ty { kind: kind, bits: bits, elem: 0, count: 0, fields: Vec.new(), offsets: Vec.new(), size: size, align: align });
+    return len(types) - 1;
+}
+
+func known(name: str, kind: int, bits: int, size: int) -> *u8 {
+    if !type_ids.contains(name) {
+        type_ids.insert(String.from(name), new_type(kind, bits, size, max(size, 1)));
+    }
+    return give(type_ids[name]);
+}
+
+func key_of(first: str, items: &Vec[int]) -> String {
+    mut key = String.from(first);
+    for i in items {
+        key.push_char(' ');
+        key.push(to_string(i));
+    }
+    return key;
+}
+
+func lay_out(t: int, fields: Vec[int], packed: bool) {
+    mut size = 0;
+    mut align = 1;
+    mut offsets: Vec[int] = Vec.new();
+    for f in fields {
+        a = if packed { 1 } else { types[f].align };
+        size = round_up(size, a);
+        offsets.push(size);
+        size += types[f].size;
+        align = max(align, a);
+    }
+    types[t].fields = fields;
+    types[t].offsets = offsets;
+    types[t].size = round_up(size, align);
+    types[t].align = align;
+}
+
+pub func LLVMInt1TypeInContext(context: *u8) -> *u8 { return known("i1", INTEGER, 1, 1); }
+pub func LLVMInt8TypeInContext(context: *u8) -> *u8 { return known("i8", INTEGER, 8, 1); }
+pub func LLVMInt16TypeInContext(context: *u8) -> *u8 { return known("i16", INTEGER, 16, 2); }
+pub func LLVMInt32TypeInContext(context: *u8) -> *u8 { return known("i32", INTEGER, 32, 4); }
+pub func LLVMInt64TypeInContext(context: *u8) -> *u8 { return known("i64", INTEGER, 64, 8); }
+pub func LLVMFloatTypeInContext(context: *u8) -> *u8 { return known("f32", FLOAT, 32, 4); }
+pub func LLVMDoubleTypeInContext(context: *u8) -> *u8 { return known("f64", DOUBLE, 64, 8); }
+pub func LLVMVoidTypeInContext(context: *u8) -> *u8 { return known("void", VOID, 0, 0); }
+pub func LLVMPointerTypeInContext(context: *u8, space: u32) -> *u8 { return known("ptr", POINTER, 64, 8); }
+pub func LLVMArrayType2(elem: *u8, count: u64) -> *u8 {
+    key = f"[{id(elem)} {count}";
+    if !type_ids.contains(key) {
+        item = id(elem);
+        size = types[item].size * int(count);
+        align = types[item].align;
+        t = new_type(ARRAY, 0, size, align);
+        types[t].elem = item;
+        types[t].count = int(count);
+        type_ids.insert(key.clone(), t);
+    }
+    return give(type_ids[key]);
+}
+pub func LLVMStructCreateNamed(context: *u8, name: str) -> *u8 { return give(new_type(STRUCT, 0, 0, 1)); }
+pub func LLVMStructSetBody(ty: *u8, fields: **u8, count: u32, packed: i32) {
+    ikwid { lay_out(id(ty), ids(fields, int(count)), packed != 0); }
+}
+pub func LLVMStructTypeInContext(context: *u8, fields: **u8, count: u32, packed: i32) -> *u8 {
+    ikwid {
+        items = ids(fields, int(count));
+        key = key_of("{", &items);
+        if !type_ids.contains(key) {
+            t = new_type(STRUCT, 0, 0, 1);
+            lay_out(t, items, packed != 0);
+            type_ids.insert(key.clone(), t);
+        }
+        return give(type_ids[key]);
+    }
+}
+pub func LLVMFunctionType(ret: *u8, params: **u8, count: u32, vararg: i32) -> *u8 {
+    ikwid {
+        items = ids(params, int(count));
+        key = key_of(f"({id(ret)}", &items);
+        if !type_ids.contains(key) {
+            t = new_type(FUNCTION, 0, 0, 1);
+            types[t].fields = items;
+            types[t].elem = id(ret);
+            type_ids.insert(key.clone(), t);
+        }
+        return give(type_ids[key]);
+    }
+}
+pub func LLVMTypeOf(value: *u8) -> *u8 { return give(vals[id(value)].ty); }
+pub func LLVMGlobalGetValueType(global: *u8) -> *u8 {
+    v = vals[id(global)];
+    if v.kind == Kind.Func {
+        return give(funcs[v.a].ty);
+    }
+    return give(globals[v.a].ty);
+}
+pub func LLVMLookupIntrinsicID(name: str, length: u64) -> u32 {
+    for i in 0..len(intrinsics) {
+        if intrinsics[i] == name {
+            return u32(i);
+        }
+    }
+    intrinsics.push(String.from(name));
+    return u32(len(intrinsics) - 1);
+}
+pub func LLVMGetIntrinsicDeclaration(module: *u8, which: u32, tys: **u8, count: u64) -> *u8 {
+    ty = LLVMIntrinsicGetType(module, which, tys, count);
+    name = key_of(f"{intrinsics[int(which)]} ", &Vec.from([id(ty)]));
+    if !func_ids.contains(name) {
+        return LLVMAddFunction(module, name, ty);
+    }
+    return give(funcs[func_ids[name]].value);
+}
+pub func LLVMIntrinsicGetType(context: *u8, which: u32, tys: **u8, count: u64) -> *u8 {
+    ikwid {
+        given = ids(tys, int(count));
+        name = intrinsics[int(which)].clone();
+        if name.ends_with(".with.overflow") {
+            fields = Vec.from([give(given[0]), LLVMInt1TypeInContext(context)]);
+            params = Vec.from([give(given[0]), give(given[0])]);
+            return LLVMFunctionType(LLVMStructTypeInContext(context, fields.as_ptr(), 2, 0), params.as_ptr(), 2, 0);
+        }
+        params: Vec[*u8] = if name == "llvm.stacksave" { Vec.new() } else { Vec.from([give(given[1])]) };
+        return LLVMFunctionType(give(given[0]), params.as_ptr(), u32(len(params)), 0);
+    }
+}
+
+// constants and globals
+
+func blank(kind: Kind, ty: int) -> Val {
+    return Val { kind: kind, op: Op.None, ty: ty, a: 0, b: 0, c: 0, bits: 0, list: 0, count: 0, block: 0 };
+}
+
+func new_val(v: Val) -> int {
+    vals.push(v);
+    return len(vals) - 1;
+}
+
+func low_bits(value: u64, bits: int) -> u64 {
+    if bits >= 64 {
+        return value;
+    }
+    return value & ((u64(1) << u64(bits)) - 1);
+}
+
+func number(ty: int, bits: u64) -> int {
+    mut v = blank(Kind.Number, ty);
+    v.bits = low_bits(bits, types[ty].bits);
+    return new_val(v);
+}
+
+func is_scalar(t: int) -> bool {
+    return types[t].kind != STRUCT && types[t].kind != ARRAY;
+}
+
+func with_list(v: Val, items: &Vec[int]) -> Val {
+    mut out = v;
+    out.list = len(lists);
+    out.count = len(items);
+    for i in items {
+        lists.push(i);
+    }
+    return out;
+}
+
+pub func LLVMConstInt(ty: *u8, value: u64, sign_extend: i32) -> *u8 { return give(number(id(ty), value)); }
+pub func LLVMConstReal(ty: *u8, value: float) -> *u8 {
+    mut v = blank(Kind.Real, id(ty));
+    v.bits = float_bits(value);
+    return give(new_val(v));
+}
+func float_bits(value: float) -> u64 {
+    mut kept = value;
+    ikwid {
+        at: *u64 = ptr_from(uint(ptr_to(kept)));
+        return at.read();
+    }
+}
+func f32_bits(value: float) -> u32 {
+    mut kept = f32(value);
+    ikwid {
+        at: *u32 = ptr_from(uint(ptr_to(kept)));
+        return at.read();
+    }
+}
+func bits_float(bits: u64) -> float {
+    mut kept = bits;
+    ikwid {
+        at: *float = ptr_from(uint(ptr_to(kept)));
+        return at.read();
+    }
+}
+pub func LLVMConstNull(ty: *u8) -> *u8 {
+    t = id(ty);
+    if !is_scalar(t) {
+        return give(new_val(blank(Kind.Zero, t)));
+    }
+    if types[t].kind == FLOAT || types[t].kind == DOUBLE {
+        return LLVMConstReal(ty, 0.0);
+    }
+    return give(number(t, 0));
+}
+pub func LLVMConstAllOnes(ty: *u8) -> *u8 { return give(number(id(ty), 0xffffffffffffffff)); }
+pub func LLVMConstStringInContext2(context: *u8, bytes: *u8, length: u64, no_nul: i32) -> *u8 {
+    ikwid {
+        mut text: Vec[u8] = Vec.new();
+        for i in 0..int(length) {
+            text.push(bytes.offset(i).read());
+        }
+        if no_nul == 0 {
+            text.push(0);
+        }
+        mut v = blank(Kind.Bytes, id(LLVMArrayType2(LLVMInt8TypeInContext(context), u64(len(text)))));
+        v.a = len(texts);
+        texts.push(text);
+        return give(new_val(v));
+    }
+}
+pub func LLVMConstNamedStruct(ty: *u8, values: **u8, count: u32) -> *u8 {
+    ikwid { return give(new_val(with_list(blank(Kind.List, id(ty)), &ids(values, int(count))))); }
+}
+pub func LLVMConstArray2(ty: *u8, values: **u8, count: u64) -> *u8 {
+    return LLVMConstNamedStruct(LLVMArrayType2(ty, count), values, u32(count));
+}
+pub func LLVMIsConstant(value: *u8) -> i32 {
+    kind = vals[id(value)].kind;
+    return i32(int(kind != Kind.Instr && kind != Kind.Param));
+}
+pub func LLVMIsNull(value: *u8) -> i32 {
+    v = vals[id(value)];
+    return i32(int(v.kind == Kind.Zero || ((v.kind == Kind.Number || v.kind == Kind.Real) && v.bits == 0)));
+}
+pub func LLVMGetPoison(ty: *u8) -> *u8 {
+    if is_scalar(id(ty)) {
+        return LLVMConstNull(ty);
+    }
+    return give(new_val(blank(Kind.Undef, id(ty))));
+}
+pub func LLVMGetUndef(ty: *u8) -> *u8 { return LLVMGetPoison(ty); }
+pub func LLVMSizeOf(ty: *u8) -> *u8 { return give(number(id(LLVMInt64TypeInContext(ty)), u64(types[id(ty)].size))); }
+pub func LLVMAlignOf(ty: *u8) -> *u8 { return give(number(id(LLVMInt64TypeInContext(ty)), u64(types[id(ty)].align))); }
+pub func LLVMAddGlobal(module: *u8, ty: *u8, name: str) -> *u8 {
+    mut v = blank(Kind.Global, id(LLVMPointerTypeInContext(module, 0)));
+    v.a = len(globals);
+    value = new_val(v);
+    globals.push(Global { name: String.from(name), ty: id(ty), init: 0, align: types[id(ty)].align, value: value, address: 0, used: false });
+    return give(value);
+}
+pub func LLVMGetNamedGlobal(module: *u8, name: str) -> *u8 { return give(0); }
+pub func LLVMGetInitializer(global: *u8) -> *u8 { return give(0); }
+pub func LLVMGetOperand(value: *u8, index: u32) -> *u8 { return give(0); }
+pub func LLVMGetNumOperands(value: *u8) -> i32 { return 0; }
+pub func LLVMIsAGlobalVariable(value: *u8) -> *u8 { return give(0); }
+pub func LLVMIsAConstantExpr(value: *u8) -> *u8 { return give(0); }
+pub func LLVMGetFirstBasicBlock(function: *u8) -> *u8 { return give(0); }
+pub func LLVMGetNextBasicBlock(block: *u8) -> *u8 { return give(0); }
+pub func LLVMGetNextInstruction(instruction: *u8) -> *u8 { return give(0); }
+pub func LLVMSetInitializer(global: *u8, value: *u8) { globals[vals[id(global)].a].init = id(value); }
+pub func LLVMSetGlobalConstant(global: *u8, constant: i32) {}
+pub func LLVMSetLinkage(global: *u8, linkage: i32) {
+    v = vals[id(global)];
+    if v.kind == Kind.Func && linkage == i32(INTERNAL_LINKAGE) && func_ids.contains(funcs[v.a].name) && func_ids[funcs[v.a].name] == v.a {
+        func_ids.remove(funcs[v.a].name);
+    }
+}
+pub func LLVMSetThreadLocal(global: *u8, thread_local: i32) {}
+pub func LLVMSetThreadLocalMode(global: *u8, mode: i32) {}
+pub func LLVMSetUnnamedAddress(global: *u8, kind: i32) {}
+pub func LLVMSetAlignment(value: *u8, bytes: u32) {
+    v = vals[id(value)];
+    if v.kind == Kind.Global {
+        globals[v.a].align = max(globals[v.a].align, int(bytes));
+    } else if v.op == Op.Alloca {
+        vals[id(value)].b = max(v.b, int(bytes));
+    }
+}
+pub func LLVMSetVolatile(value: *u8, volatile: i32) {}
+pub func LLVMGetModuleDataLayout(module: *u8) -> *u8 { return give(1); }
+pub func LLVMAppendModuleInlineAsm(module: *u8, code: *u8, length: u64) { problem = String.from("asm does not work in the browser"); }
+pub func LLVMABIAlignmentOfType(layout: *u8, ty: *u8) -> u32 { return u32(types[id(ty)].align); }
+pub func LLVMABISizeOfType(layout: *u8, ty: *u8) -> u64 { return u64(types[id(ty)].size); }
+pub func LLVMOffsetOfElement(layout: *u8, ty: *u8, index: u32) -> u64 { return u64(types[id(ty)].offsets[int(index)]); }
+
+// functions, what is known about them only helps an optimizer
+
+pub func LLVMAddFunction(module: *u8, name: str, ty: *u8) -> *u8 {
+    if func_ids.contains(name) {
+        return give(funcs[func_ids[name]].value);
+    }
+    f = len(funcs);
+    mut v = blank(Kind.Func, id(LLVMPointerTypeInContext(module, 0)));
+    v.a = f;
+    value = new_val(v);
+    mut params: Vec[int] = Vec.new();
+    for i in 0..len(types[id(ty)].fields) {
+        mut p = blank(Kind.Param, types[id(ty)].fields[i]);
+        p.a = i;
+        params.push(new_val(p));
+    }
+    funcs.push(Func { name: String.from(name), ty: id(ty), blocks: Vec.new(), params: params, value: value, index: 0, slot: 0, used: false });
+    func_ids.insert(String.from(name), f);
+    return give(value);
+}
+pub func LLVMGetNamedFunction(module: *u8, name: str) -> *u8 {
+    if func_ids.contains(name) {
+        return give(funcs[func_ids[name]].value);
+    }
+    return give(0);
+}
+pub func LLVMGetParam(function: *u8, index: u32) -> *u8 { return give(funcs[vals[id(function)].a].params[int(index)]); }
+pub func LLVMCountParams(function: *u8) -> u32 { return u32(len(funcs[vals[id(function)].a].params)); }
+pub func LLVMGetTypeKind(ty: *u8) -> i32 { return i32(types[id(ty)].kind); }
+pub func LLVMCountStructElementTypes(ty: *u8) -> u32 { return u32(len(types[id(ty)].fields)); }
+pub func LLVMStructGetTypeAtIndex(ty: *u8, index: u32) -> *u8 { return give(types[id(ty)].fields[int(index)]); }
+pub func LLVMGetElementType(ty: *u8) -> *u8 { return give(types[id(ty)].elem); }
+pub func LLVMGetArrayLength2(ty: *u8) -> u64 { return u64(types[id(ty)].count); }
+pub func LLVMGetFirstFunction(module: *u8) -> *u8 { return give(0); }
+pub func LLVMGetNextFunction(function: *u8) -> *u8 { return give(0); }
+pub func LLVMIsDeclaration(global: *u8) -> i32 { return i32(int(len(funcs[vals[id(global)].a].blocks) == 0)); }
+pub func LLVMGetFirstUse(value: *u8) -> *u8 { return give(0); }
+pub func LLVMGetValueName2(value: *u8, length: *u64) -> *u8 { return give(0); }
+pub func LLVMGetEnumAttributeKindForName(name: str, length: u64) -> u32 { return 1; }
+pub func LLVMCreateEnumAttribute(context: *u8, kind: u32, value: u64) -> *u8 { return give(1); }
+pub func LLVMCreateStringAttribute(context: *u8, key: str, key_length: u32, value: str, value_length: u32) -> *u8 { return give(1); }
+pub func LLVMAddAttributeAtIndex(function: *u8, index: u32, attribute: *u8) {}
+pub func LLVMAddCallSiteAttribute(call: *u8, index: u32, attribute: *u8) {}
+pub func LLVMGetInlineAsm(ty: *u8, code: *u8, code_length: u64, constraints: *u8, constraints_length: u64,
+                          side_effects: i32, align_stack: i32, dialect: i32, can_throw: i32) -> *u8 {
+    problem = String.from("asm does not work in the browser");
+    return give(new_val(blank(Kind.Asm, id(LLVMPointerTypeInContext(ty, 0)))));
+}
+
+// blocks and the builder
+
+pub func LLVMAppendBasicBlockInContext(context: *u8, function: *u8, name: str) -> *u8 {
+    f = vals[id(function)].a;
+    blocks.push(Block { instrs: Vec.new() });
+    funcs[f].blocks.push(len(blocks) - 1);
+    return give(len(blocks) - 1);
+}
+pub func LLVMGetEntryBasicBlock(function: *u8) -> *u8 { return give(funcs[vals[id(function)].a].blocks[0]); }
+pub func LLVMGetFirstInstruction(block: *u8) -> *u8 {
+    if len(blocks[id(block)].instrs) == 0 {
+        return give(0);
+    }
+    return give(blocks[id(block)].instrs[0]);
+}
+pub func LLVMGetInsertBlock(builder: *u8) -> *u8 { return give(builders[id(builder)].block); }
+pub func LLVMGetInstructionParent(instruction: *u8) -> *u8 { return give(vals[id(instruction)].block); }
+pub func LLVMPositionBuilderAtEnd(builder: *u8, block: *u8) { builders[id(builder)] = Builder { block: id(block), at: -1 }; }
+pub func LLVMPositionBuilderBefore(builder: *u8, instruction: *u8) {
+    b = vals[id(instruction)].block;
+    mut at = 0;
+    while blocks[b].instrs[at] != id(instruction) {
+        at += 1;
+    }
+    builders[id(builder)] = Builder { block: b, at: at };
+}
+pub func LLVMAddIncoming(phi: *u8, values: **u8, from: **u8, count: u32) {
+    ikwid {
+        p = id(phi);
+        mut items: Vec[int] = Vec.new();
+        for i in 0..vals[p].count {
+            items.push(lists[vals[p].list + i]);
+        }
+        for i in 0..int(count) {
+            items.push(id(values.offset(i).read()));
+            items.push(id(from.offset(i).read()));
+        }
+        vals[p] = with_list(vals[p], &items);
+    }
+}
+
+func put(builder: *u8, v: Val) -> *u8 {
+    at = builders[id(builder)];
+    mut kept = v;
+    kept.block = at.block;
+    i = new_val(kept);
+    if at.at < 0 {
+        blocks[at.block].instrs.push(i);
+    } else {
+        blocks[at.block].instrs.insert(at.at, i);
+        builders[id(builder)].at += 1;
+    }
+    return give(i);
+}
+
+func instr(op: Op, ty: int, a: int, b: int) -> Val {
+    mut v = blank(Kind.Instr, ty);
+    v.op = op;
+    v.a = a;
+    v.b = b;
+    return v;
+}
+
+func void_type() -> int { return id(LLVMVoidTypeInContext(give(0))); }
+func ptr_type() -> int { return id(LLVMPointerTypeInContext(give(0), 0)); }
+func bool_type() -> int { return id(LLVMInt1TypeInContext(give(0))); }
+
+func two(builder: *u8, op: Op, a: *u8, b: *u8) -> *u8 { return put(builder, instr(op, vals[id(a)].ty, id(a), id(b))); }
+func cast(builder: *u8, op: Op, value: *u8, ty: *u8) -> *u8 {
+    from = types[vals[id(value)].ty].bits;
+    if op != Op.SToF && op != Op.UToF && from == types[id(ty)].bits {
+        return put(builder, instr(Op.Same, id(ty), id(value), 0));
+    }
+    return put(builder, instr(op, id(ty), id(value), 0));
+}
+
+pub func LLVMBuildAlloca(builder: *u8, ty: *u8, name: str) -> *u8 { return put(builder, instr(Op.Alloca, ptr_type(), id(ty), types[id(ty)].align)); }
+pub func LLVMBuildLoad2(builder: *u8, ty: *u8, ptr: *u8, name: str) -> *u8 { return put(builder, instr(Op.Load, id(ty), id(ptr), 0)); }
+pub func LLVMBuildStore(builder: *u8, value: *u8, ptr: *u8) -> *u8 { return put(builder, instr(Op.Store, void_type(), id(ptr), id(value))); }
+
+// a place a known number of bytes further
+func further(builder: *u8, ptr: int, offset: int) -> *u8 {
+    if offset == 0 {
+        return give(ptr);
+    }
+    from = vals[ptr];
+    if from.kind == Kind.Global || from.kind == Kind.Inside {
+        mut v = blank(Kind.Inside, from.ty);
+        v.a = from.a;
+        v.bits = from.bits + u64(offset);
+        return give(new_val(v));
+    }
+    mut v = instr(Op.Offset, ptr_type(), ptr, 0);
+    v.bits = u64(offset);
+    return put(builder, v);
+}
+
+pub func LLVMBuildGEP2(builder: *u8, ty: *u8, ptr: *u8, indices: **u8, count: u32, name: str) -> *u8 {
+    ikwid {
+        given = ids(indices, int(count));
+        mut t = id(ty);
+        mut at = ptr;
+        for i in 0..len(given) {
+            mut step = types[t].size;
+            if i > 0 {
+                if types[t].kind == STRUCT {
+                    field = int(vals[given[i]].bits);
+                    at = further(builder, id(at), types[t].offsets[field]);
+                    t = types[t].fields[field];
+                    continue;
+                }
+                t = types[t].elem;
+                step = types[t].size;
+            }
+            index = vals[given[i]];
+            // only small steps forward, a wasm address can't go back
+            if index.kind == Kind.Number && index.bits < 65536 && step < 65536 {
+                at = further(builder, id(at), int(index.bits) * step);
+            } else {
+                mut v = instr(Op.Gep, ptr_type(), id(at), given[i]);
+                v.bits = u64(step);
+                at = put(builder, v);
+            }
+        }
+        return at;
+    }
+}
+pub func LLVMBuildGEPWithNoWrapFlags(builder: *u8, ty: *u8, ptr: *u8, indices: **u8, count: u32, name: str, flags: u32) -> *u8 {
+    return LLVMBuildGEP2(builder, ty, ptr, indices, count, name);
+}
+pub func LLVMBuildStructGEP2(builder: *u8, ty: *u8, ptr: *u8, index: u32, name: str) -> *u8 {
+    return further(builder, id(ptr), types[id(ty)].offsets[int(index)]);
+}
+
+func field_type(t: int, i: int) -> int {
+    if types[t].kind == ARRAY {
+        return types[t].elem;
+    }
+    return types[t].fields[i];
+}
+
+func field_offset(t: int, i: int) -> int {
+    if types[t].kind == ARRAY {
+        return types[types[t].elem].size * i;
+    }
+    return types[t].offsets[i];
+}
+
+pub func LLVMBuildExtractValue(builder: *u8, aggregate: *u8, index: u32, name: str) -> *u8 {
+    a = vals[id(aggregate)];
+    if a.kind == Kind.List {
+        return give(lists[a.list + int(index)]);
+    }
+    if a.kind == Kind.Zero || a.kind == Kind.Undef {
+        return LLVMConstNull(give(field_type(a.ty, int(index))));
+    }
+    return put(builder, instr(Op.Extract, field_type(a.ty, int(index)), id(aggregate), int(index)));
+}
+pub func LLVMBuildInsertValue(builder: *u8, aggregate: *u8, value: *u8, index: u32, name: str) -> *u8 {
+    mut v = instr(Op.Insert, vals[id(aggregate)].ty, id(aggregate), id(value));
+    v.c = int(index);
+    return put(builder, v);
+}
+pub func LLVMBuildICmp(builder: *u8, predicate: i32, a: *u8, b: *u8, name: str) -> *u8 {
+    mut v = instr(Op.Icmp, bool_type(), id(a), id(b));
+    v.c = int(predicate);
+    return put(builder, v);
+}
+pub func LLVMBuildFCmp(builder: *u8, predicate: i32, a: *u8, b: *u8, name: str) -> *u8 {
+    mut v = instr(Op.Fcmp, bool_type(), id(a), id(b));
+    v.c = int(predicate);
+    return put(builder, v);
+}
+pub func LLVMBuildSelect(builder: *u8, cond: *u8, a: *u8, b: *u8, name: str) -> *u8 {
+    mut v = instr(Op.Select, vals[id(a)].ty, id(a), id(b));
+    v.c = id(cond);
+    return put(builder, v);
+}
+pub func LLVMBuildCall2(builder: *u8, ty: *u8, function: *u8, args: **u8, count: u32, name: str) -> *u8 {
+    ikwid {
+        v = instr(Op.Call, types[id(ty)].elem, id(function), id(ty));
+        return put(builder, with_list(v, &ids(args, int(count))));
+    }
+}
+pub func LLVMBuildPhi(builder: *u8, ty: *u8, name: str) -> *u8 { return put(builder, instr(Op.Phi, id(ty), 0, 0)); }
+pub func LLVMBuildMemCpy(builder: *u8, to: *u8, to_align: u32, bytes: *u8, align: u32, size: *u8) -> *u8 {
+    mut v = instr(Op.Copy, void_type(), id(to), id(bytes));
+    v.c = id(size);
+    return put(builder, v);
+}
+pub func LLVMBuildAdd(builder: *u8, a: *u8, b: *u8, name: str) -> *u8 { return two(builder, Op.Add, a, b); }
+pub func LLVMBuildSub(builder: *u8, a: *u8, b: *u8, name: str) -> *u8 { return two(builder, Op.Sub, a, b); }
+pub func LLVMBuildMul(builder: *u8, a: *u8, b: *u8, name: str) -> *u8 { return two(builder, Op.Mul, a, b); }
+pub func LLVMBuildSDiv(builder: *u8, a: *u8, b: *u8, name: str) -> *u8 { return two(builder, Op.SDiv, a, b); }
+pub func LLVMBuildUDiv(builder: *u8, a: *u8, b: *u8, name: str) -> *u8 { return two(builder, Op.UDiv, a, b); }
+pub func LLVMBuildSRem(builder: *u8, a: *u8, b: *u8, name: str) -> *u8 { return two(builder, Op.SRem, a, b); }
+pub func LLVMBuildURem(builder: *u8, a: *u8, b: *u8, name: str) -> *u8 { return two(builder, Op.URem, a, b); }
+pub func LLVMBuildAnd(builder: *u8, a: *u8, b: *u8, name: str) -> *u8 { return two(builder, Op.And, a, b); }
+pub func LLVMBuildOr(builder: *u8, a: *u8, b: *u8, name: str) -> *u8 { return two(builder, Op.Or, a, b); }
+pub func LLVMBuildXor(builder: *u8, a: *u8, b: *u8, name: str) -> *u8 { return two(builder, Op.Xor, a, b); }
+pub func LLVMBuildShl(builder: *u8, a: *u8, b: *u8, name: str) -> *u8 { return two(builder, Op.Shl, a, b); }
+pub func LLVMBuildAShr(builder: *u8, a: *u8, b: *u8, name: str) -> *u8 { return two(builder, Op.AShr, a, b); }
+pub func LLVMBuildLShr(builder: *u8, a: *u8, b: *u8, name: str) -> *u8 { return two(builder, Op.LShr, a, b); }
+pub func LLVMBuildFAdd(builder: *u8, a: *u8, b: *u8, name: str) -> *u8 { return two(builder, Op.FAdd, a, b); }
+pub func LLVMBuildFSub(builder: *u8, a: *u8, b: *u8, name: str) -> *u8 { return two(builder, Op.FSub, a, b); }
+pub func LLVMBuildFMul(builder: *u8, a: *u8, b: *u8, name: str) -> *u8 { return two(builder, Op.FMul, a, b); }
+pub func LLVMBuildFDiv(builder: *u8, a: *u8, b: *u8, name: str) -> *u8 { return two(builder, Op.FDiv, a, b); }
+pub func LLVMBuildFRem(builder: *u8, a: *u8, b: *u8, name: str) -> *u8 {
+    double = id(LLVMDoubleTypeInContext(builder));
+    params = Vec.from([give(double), give(double)]);
+    ikwid {
+        ty = LLVMFunctionType(give(double), params.as_ptr(), 2, 0);
+        mut f = LLVMGetNamedFunction(builder, "fmod");
+        if is_null(f) {
+            f = LLVMAddFunction(builder, "fmod", ty);
+        }
+        args = Vec.from([LLVMBuildFPCast(builder, a, give(double), ""), LLVMBuildFPCast(builder, b, give(double), "")]);
+        return LLVMBuildFPCast(builder, LLVMBuildCall2(builder, ty, f, args.as_ptr(), 2, ""), LLVMTypeOf(a), "");
+    }
+}
+pub func LLVMBuildFNeg(builder: *u8, a: *u8, name: str) -> *u8 { return two(builder, Op.FNeg, a, give(0)); }
+pub func LLVMBuildNot(builder: *u8, a: *u8, name: str) -> *u8 { return two(builder, Op.Xor, a, LLVMConstAllOnes(LLVMTypeOf(a))); }
+pub func LLVMBuildSExt(builder: *u8, value: *u8, ty: *u8, name: str) -> *u8 { return cast(builder, Op.SExt, value, ty); }
+pub func LLVMBuildZExt(builder: *u8, value: *u8, ty: *u8, name: str) -> *u8 { return cast(builder, Op.ZExt, value, ty); }
+pub func LLVMBuildTrunc(builder: *u8, value: *u8, ty: *u8, name: str) -> *u8 { return cast(builder, Op.Trunc, value, ty); }
+pub func LLVMBuildIntCast2(builder: *u8, value: *u8, ty: *u8, is_signed: i32, name: str) -> *u8 {
+    if types[vals[id(value)].ty].bits > types[id(ty)].bits {
+        return cast(builder, Op.Trunc, value, ty);
+    }
+    if is_signed != 0 {
+        return cast(builder, Op.SExt, value, ty);
+    }
+    return cast(builder, Op.ZExt, value, ty);
+}
+pub func LLVMBuildFPExt(builder: *u8, value: *u8, ty: *u8, name: str) -> *u8 { return cast(builder, Op.FCast, value, ty); }
+pub func LLVMBuildFPCast(builder: *u8, value: *u8, ty: *u8, name: str) -> *u8 { return cast(builder, Op.FCast, value, ty); }
+pub func LLVMBuildSIToFP(builder: *u8, value: *u8, ty: *u8, name: str) -> *u8 { return cast(builder, Op.SToF, value, ty); }
+pub func LLVMBuildUIToFP(builder: *u8, value: *u8, ty: *u8, name: str) -> *u8 { return cast(builder, Op.UToF, value, ty); }
+pub func LLVMConstIntToPtr(value: *u8, ty: *u8) -> *u8 { return give(number(id(ty), vals[id(value)].bits)); }
+pub func LLVMBuildPtrToInt(builder: *u8, value: *u8, ty: *u8, name: str) -> *u8 { return cast(builder, Op.Trunc, value, ty); }
+pub func LLVMBuildIntToPtr(builder: *u8, value: *u8, ty: *u8, name: str) -> *u8 { return cast(builder, Op.ZExt, value, ty); }
+pub func LLVMBuildIsNull(builder: *u8, value: *u8, name: str) -> *u8 {
+    return LLVMBuildICmp(builder, i32(INT_EQ), value, LLVMConstNull(LLVMTypeOf(value)), "");
+}
+pub func LLVMBuildIsNotNull(builder: *u8, value: *u8, name: str) -> *u8 {
+    return LLVMBuildICmp(builder, i32(INT_NE), value, LLVMConstNull(LLVMTypeOf(value)), "");
+}
+pub func LLVMBuildBr(builder: *u8, block: *u8) -> *u8 { return put(builder, instr(Op.Br, void_type(), id(block), 0)); }
+pub func LLVMBuildCondBr(builder: *u8, cond: *u8, then_block: *u8, else_block: *u8) -> *u8 {
+    mut v = instr(Op.CondBr, void_type(), id(then_block), id(else_block));
+    v.c = id(cond);
+    return put(builder, v);
+}
+pub func LLVMBuildRet(builder: *u8, value: *u8) -> *u8 { return put(builder, instr(Op.Ret, void_type(), id(value), 0)); }
+pub func LLVMBuildRetVoid(builder: *u8) -> *u8 { return put(builder, instr(Op.Ret, void_type(), 0, 0)); }
+pub func LLVMBuildUnreachable(builder: *u8) -> *u8 { return put(builder, instr(Op.Unreachable, void_type(), 0, 0)); }
+
+// there is one target
+
+pub func LLVMInitializeX86TargetInfo() {}
+pub func LLVMInitializeX86Target() {}
+pub func LLVMInitializeX86TargetMC() {}
+pub func LLVMInitializeX86AsmPrinter() {}
+pub func LLVMInitializeX86AsmParser() {}
+pub func LLVMInitializeAArch64TargetInfo() {}
+pub func LLVMInitializeAArch64Target() {}
+pub func LLVMInitializeAArch64TargetMC() {}
+pub func LLVMInitializeAArch64AsmPrinter() {}
+pub func LLVMInitializeAArch64AsmParser() {}
+pub func LLVMInitializeRISCVTargetInfo() {}
+pub func LLVMInitializeRISCVTarget() {}
+pub func LLVMInitializeRISCVTargetMC() {}
+pub func LLVMInitializeRISCVAsmPrinter() {}
+pub func LLVMInitializeRISCVAsmParser() {}
+pub func LLVMGetDefaultTargetTriple() -> *u8 { ikwid { return "wasm32-unknown-web\0".as_ptr(); } }
+pub func LLVMGetHostCPUName() -> *u8 { ikwid { return "generic\0".as_ptr(); } }
+pub func LLVMGetHostCPUFeatures() -> *u8 { ikwid { return "\0".as_ptr(); } }
+pub func LLVMGetTargetFromTriple(triple: str, target: **u8, message: **u8) -> i32 { return 0; }
+pub func LLVMCreateTargetMachine(target: *u8, triple: str, cpu: str, features: str, level: i32, reloc: i32, model: i32) -> *u8 { return give(1); }
+pub func LLVMDisposeTargetMachine(machine: *u8) {}
+pub func LLVMSetTarget(module: *u8, triple: str) {}
+pub func LLVMCreateTargetDataLayout(machine: *u8) -> *u8 { return give(1); }
+pub func LLVMSetModuleDataLayout(module: *u8, layout: *u8) {}
+pub func LLVMDisposeTargetData(layout: *u8) {}
+// nothing yet, web/host.nili writes the module once the runtime is in it too
+pub func LLVMTargetMachineEmitToFile(machine: *u8, module: *u8, path: str, kind: i32, message: **u8) -> i32 { return 0; }
+pub func LLVMTargetMachineEmitToMemoryBuffer(machine: *u8, module: *u8, kind: i32, message: **u8, buffer: **u8) -> i32 { return 1; }
+pub func LLVMDisposeMemoryBuffer(buffer: *u8) {}
+pub func LLVMCreatePassBuilderOptions() -> *u8 { return give(1); }
+pub func LLVMDisposePassBuilderOptions(options: *u8) {}
+pub func LLVMRunPasses(module: *u8, passes: str, machine: *u8, options: *u8) -> *u8 { return give(0); }
+pub func LLVMGetErrorMessage(error: *u8) -> *u8 { return give(0); }
+pub func LLVMDisposeErrorMessage(message: *u8) {}
+pub func LLVMContextSetDiagnosticHandler(context: *u8, handler: *u8, data: *u8) {}
+pub func LLVMGetDiagInfoSeverity(info: *u8) -> i32 { return 0; }
+pub func LLVMGetDiagInfoDescription(info: *u8) -> *u8 { return give(0); }
+
+// no debug info
+
+pub DWARF_LANG_C: i32 = 1;
+pub DWARF_EMISSION_FULL: i32 = 1;
+pub MODULE_FLAG_WARNING: i32 = 1;
+pub func LLVMCreateDIBuilder(module: *u8) -> *u8 { return give(0); }
+pub func LLVMDIBuilderFinalize(builder: *u8) {}
+pub func LLVMDisposeDIBuilder(builder: *u8) {}
+pub func LLVMDIBuilderCreateFile(builder: *u8, name: str, name_len: u64, dir: str, dir_len: u64) -> *u8 { return give(0); }
+pub func LLVMDIBuilderCreateCompileUnit(builder: *u8, lang: i32, file: *u8, producer: str, producer_len: u64, optimized: i32, flags: str, flags_len: u64, runtime_version: u32, split: str, split_len: u64, kind: i32, dwo: u32, split_inlining: i32, profiling: i32, sysroot: str, sysroot_len: u64, sdk: str, sdk_len: u64) -> *u8 { return give(0); }
+pub func LLVMDIBuilderCreateSubroutineType(builder: *u8, file: *u8, params: *u8, count: u32, flags: i32) -> *u8 { return give(0); }
+pub func LLVMDIBuilderCreateFunction(builder: *u8, scope: *u8, name: str, name_len: u64, linkage: str, linkage_len: u64, file: *u8, line: u32, ty: *u8, local: i32, definition: i32, scope_line: u32, flags: i32, optimized: i32) -> *u8 { return give(0); }
+pub func LLVMSetSubprogram(function: *u8, sub: *u8) {}
+pub func LLVMDIBuilderCreateDebugLocation(context: *u8, line: u32, column: u32, scope: *u8, inlined: *u8) -> *u8 { return give(0); }
+pub func LLVMSetCurrentDebugLocation2(builder: *u8, location: *u8) {}
+pub func LLVMDebugMetadataVersion() -> u32 { return 0; }
+pub func LLVMAddModuleFlag(module: *u8, behavior: i32, key: str, key_len: u64, value: *u8) {}
+pub func LLVMValueAsMetadata(value: *u8) -> *u8 { return give(0); }
+pub func LLVMDIBuilderCreateAutoVariable(builder: *u8, scope: *u8, name: str, name_len: u64, file: *u8, line: u32, ty: *u8, preserve: i32, flags: i32, align: u32) -> *u8 { return give(0); }
+pub func LLVMDIBuilderInsertDeclareRecordAtEnd(builder: *u8, storage: *u8, variable: *u8, expr: *u8, location: *u8, block: *u8) -> *u8 { return give(0); }
+pub func LLVMDIBuilderCreateExpression(builder: *u8, ops: *u8, count: u64) -> *u8 { return give(0); }
+pub func LLVMDIBuilderCreateBasicType(builder: *u8, name: str, name_len: u64, bits: u64, encoding: u32, flags: i32) -> *u8 { return give(0); }
+pub func LLVMDIScopeGetFile(scope: *u8) -> *u8 { return give(0); }
+pub func LLVMDIBuilderCreateStructType(builder: *u8, scope: *u8, name: str, name_len: u64, file: *u8, line: u32, bits: u64, align: u32, flags: i32, derived: *u8, elements: **u8, count: u32, lang: u32, vtable: *u8, id: str, id_len: u64) -> *u8 { return give(0); }
+pub func LLVMDIBuilderCreateMemberType(builder: *u8, scope: *u8, name: str, name_len: u64, file: *u8, line: u32, bits: u64, align: u32, offset: u64, flags: i32, ty: *u8) -> *u8 { return give(0); }
+pub func LLVMDIBuilderCreatePointerType(builder: *u8, pointee: *u8, bits: u64, align: u32, space: u32, name: str, name_len: u64) -> *u8 { return give(0); }
+pub func LLVMDIBuilderCreateArrayType(builder: *u8, size: u64, align: u32, ty: *u8, subscripts: **u8, count: u32) -> *u8 { return give(0); }
+pub func LLVMDIBuilderGetOrCreateSubrange(builder: *u8, low: i64, count: i64) -> *u8 { return give(0); }
+
+// the writer. every value that is used gets a wasm local, a struct or an array gets a place in the function's frame
+// and is only written once. variables whose address goes nowhere are locals too
+
+I32 = 0x7f;
+I64 = 0x7e;
+F32 = 0x7d;
+F64 = 0x7c;
+// the stack is below the data. 8 MB for main, and as much for what std.thread runs, which starts where main is
+STACK_TOP = 16777216;
+// the number of the first function that has an address, the runtime takes small ones for something else
+FIRST_SLOT = 16;
+
+func leb(out: &mut Vec[u8], value: u64) {
+    mut left = value;
+    while left > 127 {
+        out.push(u8(left & 127) | 128);
+        left = left >> 7;
+    }
+    out.push(u8(left));
+}
+
+func sleb(out: &mut Vec[u8], value: int) {
+    mut left = value;
+    while left > 63 || left < -64 {
+        out.push(u8(left & 127) | 128);
+        left = left >> 7;
+    }
+    out.push(u8(left & 127));
+}
+
+func class_of(t: int) -> int {
+    ty = types[t].kind;
+    if ty == FLOAT {
+        return F32;
+    }
+    if ty == DOUBLE {
+        return F64;
+    }
+    if ty == POINTER || (ty == INTEGER && types[t].bits == 64) {
+        return I64;
+    }
+    return I32;
+}
+
+// a value behind casts that change nothing and steps forward
+struct Root { v: int, off: int }
+
+func root(value: int) -> Root {
+    mut v = value;
+    mut off = 0;
+    while vals[v].kind == Kind.Instr && (vals[v].op == Op.Same || vals[v].op == Op.Offset) {
+        off += int(vals[v].bits);
+        v = vals[v].a;
+    }
+    return Root { v: v, off: off };
+}
+
+enum Base { Fixed, Frame, Local, Value }
+struct Place { base: Base, v: int, off: int }
+
+struct Writer {
+    code: Vec[u8],
+    data: Vec[u8],
+    signatures: Vec[Vec[u8]],
+    signature_ids: Map[String, int],
+    // functions and globals still to go through
+    todo: Vec[int],
+    made: Vec[int],
+    imports: Vec[int],
+    slots: Vec[int],
+    // by value
+    uses: Vec[int],
+    last: Vec[int],
+    stays: Vec[bool],
+    home: Vec[int],
+    flag: Vec[int],
+    placed: Vec[bool],
+    // of the current function
+    locals: Vec[int],
+    first_local: int,
+    free: Vec[Vec[int]],
+    room: Map[int, Vec[int]],
+    frame: int,
+    framed: bool,
+    returns_place: bool,
+    current: int,
+    again: bool,
+    waiting: int,
+    now: int,
+    ops: Vec[int],
+    // by block
+    number: Vec[int],
+    merges: Vec[bool],
+    loops: Vec[bool],
+    kids: Vec[Vec[int]],
+    labels: Vec[int],
+}
+
+func is_builtin(name: str) -> bool {
+    return name.starts_with("llvm.") || name == "memcpy" || name == "memmove" || name == "memset" ||
+           name == "nili_wasm_grow" || name == "nili_wasm_heap" || name == "ceil" || name == "floor" || name == "trunc" || name == "sqrt";
+}
+
+func is_pure(op: Op) -> bool {
+    return op != Op.Store && op != Op.Call && op != Op.Copy && op != Op.Br && op != Op.CondBr && op != Op.Ret &&
+           op != Op.Unreachable;
+}
+
+impl Writer {
+    func byte(mut self, value: int) {
+        self.code.push(u8(value));
+    }
+
+    func with(mut self, op: int, value: int) {
+        self.code.push(u8(op));
+        leb(&mut self.code, u64(value));
+    }
+
+    func i32_const(mut self, value: int) {
+        self.byte(0x41);
+        sleb(&mut self.code, int(i32(value)));
+    }
+
+    func i64_const(mut self, value: int) {
+        self.byte(0x42);
+        sleb(&mut self.code, value);
+    }
+
+    func memory(mut self, op: int, off: int) {
+        self.byte(op);
+        self.byte(0);
+        leb(&mut self.code, u64(off));
+    }
+
+    // what runs is found first, functions are called by number and imports have the first ones
+
+    func reach(mut self, value: int, called: bool) {
+        v = vals[value];
+        if v.kind == Kind.Func {
+            f = v.a;
+            if !called && funcs[f].slot == 0 {
+                self.slots.push(f);
+                funcs[f].slot = FIRST_SLOT + len(self.slots) - 1;
+            }
+            if !funcs[f].used {
+                funcs[f].used = true;
+                if len(funcs[f].blocks) > 0 {
+                    self.made.push(f);
+                    self.todo.push(f);
+                } else if !is_builtin(funcs[f].name) {
+                    self.imports.push(f);
+                } else if funcs[f].name.starts_with("llvm.") && funcs[f].name.contains("mul.with.overflow") {
+                    self.reach(funcs[func_ids["nili_mul_overflows"]].value, true);
+                    self.reach(funcs[func_ids["nili_umul_overflows"]].value, true);
+                }
+            }
+        } else if (v.kind == Kind.Global || v.kind == Kind.Inside) && !globals[v.a].used {
+            globals[v.a].used = true;
+            globals[v.a].address = self.take_data(types[globals[v.a].ty].size, globals[v.a].align);
+            if globals[v.a].init != 0 {
+                self.reach(globals[v.a].init, false);
+            }
+        } else if v.kind == Kind.List {
+            for i in 0..v.count {
+                self.reach(lists[v.list + i], false);
+            }
+        }
+    }
+
+    // a function called before it was defined has the type of that call, what it really returns is in its body
+    func set_result(mut self, f: int) {
+        for b in funcs[f].blocks {
+            n = len(blocks[b].instrs);
+            if n == 0 || vals[blocks[b].instrs[n - 1]].op != Op.Ret {
+                continue;
+            }
+            value = vals[blocks[b].instrs[n - 1]].a;
+            ret = if value == 0 { void_type() } else { vals[value].ty };
+            if ret != types[funcs[f].ty].elem {
+                mut params: Vec[*u8] = Vec.new();
+                for p in types[funcs[f].ty].fields {
+                    params.push(give(p));
+                }
+                ikwid { funcs[f].ty = id(LLVMFunctionType(give(ret), params.as_ptr(), u32(len(params)), 0)); }
+            }
+            return;
+        }
+    }
+
+    func reach_all(mut self) {
+        while len(self.todo) > 0 {
+            f = self.todo.pop().unwrap();
+            self.set_result(f);
+            for b in 0..len(funcs[f].blocks) {
+                block = funcs[f].blocks[b];
+                for i in 0..len(blocks[block].instrs) {
+                    v = vals[blocks[block].instrs[i]];
+                    if v.op == Op.Call {
+                        self.reach(v.a, true);
+                    }
+                    self.collect(v);
+                    for o in self.ops.clone() {
+                        self.reach(o, false);
+                    }
+                }
+            }
+        }
+    }
+
+    func take_data(mut self, size: int, align: int) -> int {
+        at = round_up(len(self.data), max(align, 8));
+        while len(self.data) < at + size {
+            self.data.push(0);
+        }
+        return STACK_TOP + at;
+    }
+
+    func write_data(mut self, address: int, value: int) {
+        v = vals[value];
+        at = address - STACK_TOP;
+        if v.kind == Kind.List {
+            for i in 0..v.count {
+                self.write_data(address + field_offset(v.ty, i), lists[v.list + i]);
+            }
+        } else if v.kind == Kind.Bytes {
+            for i in 0..len(texts[v.a]) {
+                self.data[at + i] = texts[v.a][i];
+            }
+        } else if v.kind != Kind.Zero && v.kind != Kind.Undef {
+            mut bits = v.bits;
+            if v.kind == Kind.Global || v.kind == Kind.Inside {
+                bits += u64(globals[v.a].address);
+            } else if v.kind == Kind.Func {
+                bits = u64(funcs[v.a].slot);
+            } else if v.kind == Kind.Real && types[v.ty].kind == FLOAT {
+                bits = u64(f32_bits(bits_float(bits)));
+            }
+            for i in 0..types[v.ty].size {
+                self.data[at + i] = u8((bits >> u64(8 * i)) & 255);
+            }
+        }
+    }
+
+    // where a constant struct or array is kept
+    func constant(mut self, value: int) -> int {
+        if !self.placed[value] {
+            self.placed[value] = true;
+            self.home[value] = self.take_data(types[vals[value].ty].size, types[vals[value].ty].align);
+            self.write_data(self.home[value], value);
+        }
+        return self.home[value];
+    }
+
+    func signature(mut self, ty: int) -> int {
+        mut params: Vec[u8] = Vec.new();
+        ret = types[ty].elem;
+        mut results: Vec[u8] = Vec.new();
+        if !is_scalar(ret) {
+            params.push(u8(I32));
+        } else if types[ret].kind != VOID {
+            results.push(u8(class_of(ret)));
+        }
+        for p in types[ty].fields {
+            params.push(u8(class_of(p)));
+        }
+        mut out: Vec[u8] = Vec.from([0x60]);
+        leb(&mut out, u64(len(params)));
+        for p in params {
+            out.push(p);
+        }
+        leb(&mut out, u64(len(results)));
+        for r in results {
+            out.push(r);
+        }
+        key = f"{out}";
+        if !self.signature_ids.contains(key) {
+            self.signature_ids.insert(key.clone(), len(self.signatures));
+            self.signatures.push(out);
+        }
+        return self.signature_ids[key];
+    }
+
+    // the values an instruction reads, behind casts and steps. a call's function is not among them unless it is a value
+    func collect(mut self, v: Val) {
+        self.ops.clear();
+        match v.op {
+            Op.None | Op.Alloca | Op.Br | Op.Unreachable | Op.Same | Op.Offset => {}
+            Op.Call => {
+                if vals[root(v.a).v].kind != Kind.Func {
+                    self.ops.push(root(v.a).v);
+                }
+                for i in 0..v.count {
+                    self.ops.push(root(lists[v.list + i]).v);
+                }
+            }
+            Op.Phi => {
+                for i in 0..v.count / 2 {
+                    self.ops.push(root(lists[v.list + i * 2]).v);
+                }
+            }
+            Op.CondBr => { self.ops.push(root(v.c).v); }
+            Op.Select | Op.Copy => {
+                self.ops.push(root(v.a).v);
+                self.ops.push(root(v.b).v);
+                self.ops.push(root(v.c).v);
+            }
+            _ => {
+                if v.a != 0 {
+                    self.ops.push(root(v.a).v);
+                }
+                if v.b != 0 && v.op != Op.Extract {
+                    self.ops.push(root(v.b).v);
+                }
+            }
+        }
+    }
+
+    // locals
+
+    func take_local(mut self, class: int) -> int {
+        if len(self.free[class - F64]) > 0 {
+            return self.free[class - F64].pop().unwrap();
+        }
+        self.locals.push(class);
+        return self.first_local + len(self.locals) - 1;
+    }
+
+    func take_room(mut self, size: int) -> int {
+        kept = round_up(max(size, 1), 8);
+        if self.room.contains(kept) && len(self.room[kept]) > 0 {
+            return self.room[kept].pop().unwrap();
+        }
+        self.frame += kept;
+        return self.frame - kept;
+    }
+
+    func is_pair(&self, v: Val) -> bool {
+        return v.op == Op.Call && vals[v.a].kind == Kind.Func && funcs[vals[v.a].a].name.contains(".with.overflow");
+    }
+
+    // after the last use of a value that never left its block
+    func let_go(mut self, value: int) {
+        v = vals[value];
+        if v.kind != Kind.Instr || v.op == Op.Alloca || v.op == Op.Phi || self.stays[value] || self.last[value] != self.now ||
+           self.home[value] < 0 {
+            return;
+        }
+        if self.is_pair(v) {
+            t = types[v.ty].fields[0];
+            self.free[class_of(t) - F64].push(self.home[value]);
+            self.free[I32 - F64].push(self.flag[value]);
+        } else if is_scalar(v.ty) {
+            self.free[class_of(v.ty) - F64].push(self.home[value]);
+        } else {
+            size = round_up(max(types[v.ty].size, 1), 8);
+            if !self.room.contains(size) {
+                self.room.insert(size, Vec.new());
+            }
+            self.room[size].push(self.home[value]);
+        }
+        self.home[value] = -1;
+    }
+
+    // values on the wasm stack
+
+    func push(mut self, value: int) {
+        at = root(value);
+        v = vals[at.v];
+        if self.waiting == at.v {
+            self.waiting = 0;
+        } else if v.kind == Kind.Number {
+            if class_of(v.ty) == I64 {
+                self.i64_const(int(v.bits));
+            } else {
+                self.i32_const(int(v.bits));
+            }
+        } else if v.kind == Kind.Real {
+            float32 = types[v.ty].kind == FLOAT;
+            mut bits = v.bits;
+            if float32 {
+                self.byte(0x43);
+                bits = u64(f32_bits(bits_float(bits)));
+            } else {
+                self.byte(0x44);
+            }
+            for i in 0..types[v.ty].size {
+                self.byte(int((bits >> u64(8 * i)) & 255));
+            }
+        } else if v.kind == Kind.Global || v.kind == Kind.Inside {
+            self.i64_const(globals[v.a].address + int(v.bits));
+        } else if v.kind == Kind.Func {
+            self.i64_const(funcs[v.a].slot);
+        } else if !is_scalar(v.ty) {
+            self.address(self.whole(at.v));
+        } else if v.kind == Kind.Param {
+            self.with(0x20, v.a + int(self.returns_place));
+        } else if v.op == Op.Alloca {
+            self.address(Place { base: Base.Frame, v: 0, off: self.home[at.v] });
+            self.byte(0xad);
+        } else {
+            self.with(0x20, self.home[at.v]);
+        }
+        if at.off != 0 {
+            self.i64_const(at.off);
+            self.byte(0x7c);
+        }
+    }
+
+    func push_signed(mut self, value: int) {
+        self.push(value);
+        self.extend(types[vals[value].ty].bits);
+    }
+
+    func extend(mut self, bits: int) {
+        if bits == 8 {
+            self.byte(0xc0);
+        } else if bits == 16 {
+            self.byte(0xc1);
+        }
+    }
+
+    func mask(mut self, bits: int) {
+        if bits < 32 {
+            self.i32_const((1 << bits) - 1);
+            self.byte(0x71);
+        }
+    }
+
+    // where a struct or an array value is
+    func whole(mut self, value: int) -> Place {
+        v = vals[value];
+        if v.kind == Kind.Param {
+            return Place { base: Base.Local, v: v.a + int(self.returns_place), off: 0 };
+        }
+        if v.kind == Kind.Instr {
+            return Place { base: Base.Frame, v: 0, off: self.home[value] };
+        }
+        return Place { base: Base.Fixed, v: 0, off: self.constant(value) };
+    }
+
+    // where a pointer points
+    func target(mut self, pointer: int) -> Place {
+        at = root(pointer);
+        v = vals[at.v];
+        if v.kind == Kind.Global || v.kind == Kind.Inside {
+            return Place { base: Base.Fixed, v: 0, off: globals[v.a].address + int(v.bits) + at.off };
+        }
+        if v.kind == Kind.Instr && v.op == Op.Alloca {
+            return Place { base: Base.Frame, v: 0, off: self.home[at.v] + at.off };
+        }
+        return Place { base: Base.Value, v: at.v, off: at.off };
+    }
+
+    func push_base(mut self, at: Place) {
+        match at.base {
+            Base.Fixed => { self.i32_const(0); }
+            Base.Frame => { self.with(0x20, self.first_local); }
+            Base.Local => { self.with(0x20, at.v); }
+            Base.Value => {
+                self.push(at.v);
+                self.byte(0xa7);
+            }
+        }
+    }
+
+    func address(mut self, at: Place) {
+        if at.base == Base.Fixed {
+            self.i32_const(at.off);
+            return;
+        }
+        self.push_base(at);
+        if at.off != 0 {
+            self.i32_const(at.off);
+            self.byte(0x6a);
+        }
+    }
+
+    func load(mut self, t: int, off: int) {
+        kind = types[t].kind;
+        size = types[t].size;
+        mut op = 0x29;
+        if kind == FLOAT {
+            op = 0x2a;
+        } else if kind == DOUBLE {
+            op = 0x2b;
+        } else if size == 1 {
+            op = 0x2d;
+        } else if size == 2 {
+            op = 0x2f;
+        } else if size == 4 {
+            op = 0x28;
+        }
+        self.memory(op, off);
+    }
+
+    func store(mut self, t: int, off: int) {
+        kind = types[t].kind;
+        size = types[t].size;
+        mut op = 0x37;
+        if kind == FLOAT {
+            op = 0x38;
+        } else if kind == DOUBLE {
+            op = 0x39;
+        } else if size == 1 {
+            op = 0x3a;
+        } else if size == 2 {
+            op = 0x3b;
+        } else if size == 4 {
+            op = 0x36;
+        }
+        self.memory(op, off);
+    }
+
+    func copy(mut self, to: Place, from: Place, size: int) {
+        if size > 64 {
+            self.address(to);
+            self.address(from);
+            self.i32_const(size);
+            self.bulk_copy();
+            return;
+        }
+        mut at = 0;
+        while at < size {
+            self.push_base(to);
+            self.push_base(from);
+            if size - at >= 8 {
+                self.memory(0x29, from.off + at);
+                self.memory(0x37, to.off + at);
+                at += 8;
+            } else if size - at >= 4 {
+                self.memory(0x28, from.off + at);
+                self.memory(0x36, to.off + at);
+                at += 4;
+            } else {
+                self.memory(0x2d, from.off + at);
+                self.memory(0x3a, to.off + at);
+                at += 1;
+            }
+        }
+    }
+
+    func bulk_copy(mut self) {
+        self.byte(0xfc);
+        self.byte(10);
+        self.byte(0);
+        self.byte(0);
+    }
+
+    func bulk_fill(mut self) {
+        self.byte(0xfc);
+        self.byte(11);
+        self.byte(0);
+    }
+
+    func write_to(mut self, to: Place, value: int) {
+        v = vals[root(value).v];
+        size = types[v.ty].size;
+        if is_scalar(v.ty) {
+            self.push_base(to);
+            self.push(value);
+            self.store(v.ty, to.off);
+        } else if v.kind == Kind.Zero {
+            self.address(to);
+            self.i32_const(0);
+            self.i32_const(size);
+            self.bulk_fill();
+        } else if v.kind != Kind.Undef {
+            self.copy(to, self.whole(root(value).v), size);
+        }
+    }
+
+    // the result of value is on the stack. it stays there when the next instruction takes it first
+    func keep(mut self, value: int, next: int) {
+        if self.uses[value] <= 0 {
+            self.byte(0x1a);
+            return;
+        }
+        if self.uses[value] == 1 && !self.stays[value] && next != 0 && self.last[value] == self.now + 1 && self.starts_with(next, value) {
+            self.waiting = value;
+            return;
+        }
+        self.home[value] = self.take_local(class_of(vals[value].ty));
+        self.with(0x21, self.home[value]);
+    }
+
+    func starts_with(&self, next: int, value: int) -> bool {
+        v = vals[next];
+        match v.op {
+            Op.Icmp | Op.Fcmp | Op.Add | Op.Sub | Op.Mul | Op.SDiv | Op.UDiv | Op.SRem | Op.URem | Op.And | Op.Or | Op.Xor |
+                Op.Shl | Op.AShr | Op.LShr | Op.FAdd | Op.FSub | Op.FMul | Op.FDiv | Op.FNeg | Op.ZExt | Op.Trunc |
+                Op.FCast | Op.SToF | Op.UToF | Op.Gep => { return root(v.a).v == value; }
+            Op.Load => { return is_scalar(v.ty) && root(v.a).v == value; }
+            Op.Store => { return is_scalar(vals[v.b].ty) && root(v.a).v == value; }
+            Op.CondBr => { return root(v.c).v == value; }
+            _ => { return false; }
+        }
+    }
+
+    func emit(mut self, value: int, next: int) {
+        v = vals[value];
+        class = class_of(v.ty);
+        bits = types[v.ty].bits;
+        match v.op {
+            Op.None | Op.Alloca | Op.Same | Op.Offset | Op.Phi | Op.Br | Op.CondBr => {}
+            Op.Load => {
+                at = root(v.a);
+                if vals[at.v].op == Op.Alloca && self.flag[at.v] == 1 {
+                    self.with(0x20, self.home[at.v]);
+                    self.keep(value, next);
+                } else if is_scalar(v.ty) {
+                    from = self.target(v.a);
+                    self.push_base(from);
+                    self.load(v.ty, from.off);
+                    self.keep(value, next);
+                } else {
+                    self.home[value] = self.take_room(types[v.ty].size);
+                    self.copy(self.whole(value), self.target(v.a), types[v.ty].size);
+                }
+            }
+            Op.Store => {
+                at = root(v.a);
+                if vals[at.v].op == Op.Alloca && self.flag[at.v] == 1 {
+                    self.push(v.b);
+                    self.with(0x21, self.home[at.v]);
+                } else {
+                    self.write_to(self.target(v.a), v.b);
+                }
+            }
+            Op.Gep => {
+                self.push(v.a);
+                self.push(v.b);
+                index = types[vals[v.b].ty].bits;
+                if index < 64 {
+                    self.byte(0xad);
+                }
+                if v.bits != 1 {
+                    self.i64_const(int(v.bits));
+                    self.byte(0x7e);
+                }
+                self.byte(0x7c);
+                self.keep(value, next);
+            }
+            Op.Extract => {
+                if vals[v.a].kind == Kind.Instr && self.is_pair(vals[v.a]) {
+                    self.with(0x20, if v.b == 0 { self.home[v.a] } else { self.flag[v.a] });
+                    self.keep(value, next);
+                    return;
+                }
+                mut from = self.whole(v.a);
+                from.off += field_offset(vals[v.a].ty, v.b);
+                if is_scalar(v.ty) {
+                    self.push_base(from);
+                    self.load(v.ty, from.off);
+                    self.keep(value, next);
+                } else {
+                    self.home[value] = self.take_room(types[v.ty].size);
+                    self.copy(self.whole(value), from, types[v.ty].size);
+                }
+            }
+            Op.Insert => {
+                from = vals[v.a];
+                // the only one that reads the old struct writes into it
+                if from.kind == Kind.Instr && from.op != Op.Phi && self.uses[v.a] == 1 && !self.stays[v.a] {
+                    self.home[value] = self.home[v.a];
+                    self.home[v.a] = -1;
+                } else {
+                    self.home[value] = self.take_room(types[v.ty].size);
+                    self.write_to(self.whole(value), v.a);
+                }
+                mut to = self.whole(value);
+                to.off += field_offset(v.ty, v.c);
+                self.write_to(to, v.b);
+            }
+            Op.Select => {
+                self.push(v.a);
+                self.push(v.b);
+                self.push(v.c);
+                self.byte(0x1b);
+                if is_scalar(v.ty) {
+                    self.keep(value, next);
+                } else {
+                    at = self.take_local(I32);
+                    self.with(0x21, at);
+                    self.home[value] = self.take_room(types[v.ty].size);
+                    self.copy(self.whole(value), Place { base: Base.Local, v: at, off: 0 }, types[v.ty].size);
+                    self.free[I32 - F64].push(at);
+                }
+            }
+            Op.Icmp => {
+                t = vals[v.a].ty;
+                if v.c >= INT_SGT {
+                    self.push_signed(v.a);
+                    self.push_signed(v.b);
+                } else {
+                    self.push(v.a);
+                    self.push(v.b);
+                }
+                // eq ne ugt uge ult ule sgt sge slt sle
+                codes = [0x46, 0x47, 0x4b, 0x4f, 0x49, 0x4d, 0x4a, 0x4e, 0x48, 0x4c];
+                self.byte(codes[v.c - INT_EQ] + (if class_of(t) == I64 { 11 } else { 0 }));
+                self.keep(value, next);
+            }
+            Op.Fcmp => {
+                self.push(v.a);
+                self.push(v.b);
+                mut op = 0x5b;
+                if v.c == REAL_OGT {
+                    op = 0x5e;
+                } else if v.c == REAL_OGE {
+                    op = 0x60;
+                } else if v.c == REAL_OLT {
+                    op = 0x5d;
+                } else if v.c == REAL_OLE {
+                    op = 0x5f;
+                } else if v.c == REAL_UNE {
+                    op = 0x5c;
+                }
+                self.byte(op + (if class_of(vals[v.a].ty) == F64 { 6 } else { 0 }));
+                self.keep(value, next);
+            }
+            Op.Add | Op.Sub | Op.Mul | Op.SDiv | Op.UDiv | Op.SRem | Op.URem | Op.And | Op.Or | Op.Xor | Op.Shl | Op.AShr | Op.LShr => {
+                if v.op == Op.SDiv || v.op == Op.SRem || v.op == Op.AShr {
+                    self.push_signed(v.a);
+                    if v.op == Op.AShr {
+                        self.push(v.b);
+                    } else {
+                        self.push_signed(v.b);
+                    }
+                } else {
+                    self.push(v.a);
+                    self.push(v.b);
+                }
+                mut op = 0x6a;
+                match v.op {
+                    Op.Sub => { op = 0x6b; }
+                    Op.Mul => { op = 0x6c; }
+                    Op.SDiv => { op = 0x6d; }
+                    Op.UDiv => { op = 0x6e; }
+                    Op.SRem => { op = 0x6f; }
+                    Op.URem => { op = 0x70; }
+                    Op.And => { op = 0x71; }
+                    Op.Or => { op = 0x72; }
+                    Op.Xor => { op = 0x73; }
+                    Op.Shl => { op = 0x74; }
+                    Op.AShr => { op = 0x75; }
+                    Op.LShr => { op = 0x76; }
+                    _ => {}
+                }
+                self.byte(op + (if class == I64 { 18 } else { 0 }));
+                if class == I32 && v.op != Op.And && v.op != Op.Or && v.op != Op.Xor && v.op != Op.UDiv && v.op != Op.URem && v.op != Op.LShr {
+                    self.mask(bits);
+                }
+                self.keep(value, next);
+            }
+            Op.FAdd | Op.FSub | Op.FMul | Op.FDiv => {
+                self.push(v.a);
+                self.push(v.b);
+                mut op = 0x92;
+                if v.op == Op.FSub {
+                    op = 0x93;
+                } else if v.op == Op.FMul {
+                    op = 0x94;
+                } else if v.op == Op.FDiv {
+                    op = 0x95;
+                }
+                self.byte(op + (if class == F64 { 14 } else { 0 }));
+                self.keep(value, next);
+            }
+            Op.FRem => {}
+            Op.FNeg => {
+                self.push(v.a);
+                self.byte(if class == F64 { 0x9a } else { 0x8c });
+                self.keep(value, next);
+            }
+            Op.SExt => {
+                from = types[vals[v.a].ty].bits;
+                if from == 1 {
+                    self.i32_const(0);
+                    self.push(v.a);
+                    self.byte(0x6b);
+                } else {
+                    self.push_signed(v.a);
+                }
+                if class == I64 {
+                    self.byte(0xac);
+                } else {
+                    self.mask(bits);
+                }
+                self.keep(value, next);
+            }
+            Op.ZExt => {
+                self.push(v.a);
+                if class == I64 && class_of(vals[v.a].ty) == I32 {
+                    self.byte(0xad);
+                }
+                self.keep(value, next);
+            }
+            Op.Trunc => {
+                self.push(v.a);
+                if class_of(vals[v.a].ty) == I64 {
+                    self.byte(0xa7);
+                }
+                self.mask(bits);
+                self.keep(value, next);
+            }
+            Op.FCast => {
+                self.push(v.a);
+                self.byte(if class == F64 { 0xbb } else { 0xb6 });
+                self.keep(value, next);
+            }
+            Op.SToF | Op.UToF => {
+                signed = v.op == Op.SToF;
+                if signed {
+                    self.push_signed(v.a);
+                } else {
+                    self.push(v.a);
+                }
+                mut op = if class == F64 { 0xb7 } else { 0xb2 };
+                if class_of(vals[v.a].ty) == I64 {
+                    op += 2;
+                }
+                self.byte(op + int(!signed));
+                self.keep(value, next);
+            }
+            Op.Copy => {
+                self.address(self.target(v.a));
+                self.address(self.target(v.b));
+                self.push(v.c);
+                self.byte(0xa7);
+                self.bulk_copy();
+            }
+            Op.Call => { self.call(value, next); }
+            Op.Ret => {
+                if v.a != 0 && !is_scalar(vals[v.a].ty) {
+                    self.write_to(Place { base: Base.Local, v: 0, off: 0 }, v.a);
+                } else if v.a != 0 {
+                    self.push(v.a);
+                }
+                if self.framed {
+                    self.with(0x20, self.first_local + 1);
+                    self.with(0x24, 0);
+                }
+                self.byte(0x0f);
+            }
+            Op.Unreachable => { self.byte(0x00); }
+        }
+    }
+
+    func call(mut self, value: int, next: int) {
+        v = vals[value];
+        f = vals[root(v.a).v];
+        mut args: Vec[int] = Vec.new();
+        for i in 0..v.count {
+            args.push(lists[v.list + i]);
+        }
+        if f.kind == Kind.Func {
+            name = funcs[f.a].name.clone();
+            // these are instructions
+            exact = ["ceil", "floor", "trunc", "", "sqrt"];
+            for i in 0..len(exact) {
+                if name == exact[i] {
+                    self.push(args[0]);
+                    self.byte(0x9b + i);
+                    self.keep(value, next);
+                    return;
+                }
+            }
+            if name.starts_with("llvm.") {
+                self.intrinsic(value, next, name, &args);
+                return;
+            }
+            if name == "memcpy" || name == "memmove" || name == "memset" {
+                self.push(args[0]);
+                self.byte(0xa7);
+                self.push(args[1]);
+                if name != "memset" {
+                    self.byte(0xa7);
+                }
+                self.push(args[2]);
+                self.byte(0xa7);
+                if name == "memset" {
+                    self.bulk_fill();
+                } else {
+                    self.bulk_copy();
+                }
+                if self.uses[value] > 0 {
+                    self.push(args[0]);
+                    self.keep(value, next);
+                }
+                return;
+            }
+            if name == "nili_wasm_grow" {
+                self.push(args[0]);
+                self.byte(0xa7);
+                self.byte(0x40);
+                self.byte(0);
+                self.byte(0xac);
+                self.keep(value, next);
+                return;
+            }
+            if name == "nili_wasm_heap" {
+                self.with(0x23, 1);
+                self.keep(value, next);
+                return;
+            }
+        } else if f.kind == Kind.Asm {
+            return;
+        }
+        if !is_scalar(v.ty) {
+            self.home[value] = self.take_room(types[v.ty].size);
+            self.address(self.whole(value));
+        }
+        for a in args {
+            self.push(a);
+        }
+        if f.kind == Kind.Func {
+            self.with(0x10, funcs[f.a].index);
+        } else {
+            self.push(v.a);
+            self.byte(0xa7);
+            at = self.signature(v.b);
+            self.with(0x11, at);
+            self.byte(0);
+        }
+        if f.kind == Kind.Func && is_scalar(v.ty) {
+            // codegen may call one that returns nothing as if it did, and the other way around
+            gives = types[funcs[f.a].ty].elem;
+            if types[gives].kind == VOID && types[v.ty].kind != VOID {
+                if self.uses[value] > 0 {
+                    self.push(id(LLVMConstNull(give(v.ty))));
+                    self.keep(value, next);
+                }
+                return;
+            }
+            if types[gives].kind != VOID && types[v.ty].kind == VOID {
+                self.byte(0x1a);
+                return;
+            }
+        }
+        if is_scalar(v.ty) && types[v.ty].kind != VOID {
+            // what javascript gives back can have anything above the bits that count
+            if f.kind == Kind.Func && len(funcs[f.a].blocks) == 0 && class_of(v.ty) == I32 {
+                self.mask(types[v.ty].bits);
+            }
+            self.keep(value, next);
+        }
+    }
+
+    func intrinsic(mut self, value: int, next: int, name: str, args: &Vec[int]) {
+        v = vals[value];
+        if name.starts_with("llvm.stacksave") {
+            self.with(0x23, 0);
+            self.byte(0xad);
+            self.keep(value, next);
+            return;
+        }
+        if name.starts_with("llvm.fpto") {
+            signed = name.starts_with("llvm.fptosi");
+            bits = types[v.ty].bits;
+            self.push(args[0]);
+            self.byte(0xfc);
+            mut op = int(!signed);
+            if types[vals[args[0]].ty].kind == DOUBLE {
+                op += 2;
+            }
+            if bits == 64 {
+                op += 4;
+            }
+            self.byte(op);
+            if bits < 32 {
+                at = self.take_local(I32);
+                self.with(0x21, at);
+                if signed {
+                    // the larger of it and the lowest, then the smaller of that and the highest
+                    low = 0 - (1 << (bits - 1));
+                    self.with(0x20, at);
+                    self.i32_const(low);
+                    self.with(0x20, at);
+                    self.i32_const(low);
+                    self.byte(0x4a);
+                    self.byte(0x1b);
+                    self.with(0x21, at);
+                }
+                high = (1 << (if signed { bits - 1 } else { bits })) - 1;
+                self.with(0x20, at);
+                self.i32_const(high);
+                self.with(0x20, at);
+                self.i32_const(high);
+                self.byte(if signed { 0x48 } else { 0x49 });
+                self.byte(0x1b);
+                self.mask(bits);
+                self.free[I32 - F64].push(at);
+            }
+            self.keep(value, next);
+            return;
+        }
+        if !name.contains(".with.overflow") {
+            problem = f"{name} does not work in the browser";
+            return;
+        }
+        a = args[0];
+        b = args[1];
+        t = vals[a].ty;
+        bits = types[t].bits;
+        signed = name.starts_with("llvm.s");
+        adds = name.contains("add.");
+        subs = name.contains("sub.");
+        mut op = 0x6c;
+        if adds {
+            op = 0x6a;
+        } else if subs {
+            op = 0x6b;
+        }
+        result = self.take_local(class_of(t));
+        over = self.take_local(I32);
+        self.home[value] = result;
+        self.flag[value] = over;
+        if bits == 64 {
+            self.push(a);
+            self.push(b);
+            self.byte(op + 18);
+            self.with(0x21, result);
+            fixed = vals[b].kind == Kind.Number;
+            by = int(vals[b].bits);
+            if !signed && adds {
+                self.with(0x20, result);
+                self.push(a);
+                self.byte(0x54);
+            } else if !signed && subs {
+                self.push(a);
+                self.push(b);
+                self.byte(0x54);
+            } else if (adds || subs) && fixed {
+                // it can only go one way
+                self.with(0x20, result);
+                self.push(a);
+                self.byte(if adds == (by >= 0) { 0x53 } else { 0x55 });
+            } else if adds || subs {
+                self.push(a);
+                if adds {
+                    self.with(0x20, result);
+                } else {
+                    self.push(b);
+                }
+                self.byte(0x85);
+                if adds {
+                    self.push(b);
+                } else {
+                    self.push(a);
+                }
+                self.with(0x20, result);
+                self.byte(0x85);
+                self.byte(0x83);
+                self.i64_const(0);
+                self.byte(0x53);
+            } else if signed && fixed && by > 0 {
+                low = (0 - 9223372036854775807 - 1) / by;
+                self.push(a);
+                self.i64_const(low);
+                self.byte(0x7d);
+                self.i64_const(wrapping_sub(9223372036854775807 / by, low));
+                self.byte(0x56);
+            } else {
+                self.push(a);
+                self.push(b);
+                self.with(0x10, funcs[func_ids[if signed { "nili_mul_overflows" } else { "nili_umul_overflows" }]].index);
+            }
+            self.with(0x21, over);
+            return;
+        }
+        if bits == 32 {
+            wide = self.take_local(I64);
+            self.push(a);
+            self.byte(if signed { 0xac } else { 0xad });
+            self.push(b);
+            self.byte(if signed { 0xac } else { 0xad });
+            self.byte(op + 18);
+            self.with(0x22, wide);
+            self.byte(0xa7);
+            self.with(0x22, result);
+            self.byte(if signed { 0xac } else { 0xad });
+            self.with(0x20, wide);
+            self.byte(0x52);
+            self.with(0x21, over);
+            self.free[I64 - F64].push(wide);
+            return;
+        }
+        wide = self.take_local(I32);
+        self.push(a);
+        if signed {
+            self.extend(bits);
+        }
+        self.push(b);
+        if signed {
+            self.extend(bits);
+        }
+        self.byte(op);
+        self.with(0x22, wide);
+        self.mask(bits);
+        self.with(0x22, result);
+        if signed {
+            self.extend(bits);
+        }
+        self.with(0x20, wide);
+        self.byte(0x47);
+        self.with(0x21, over);
+        self.free[I32 - F64].push(wide);
+    }
+
+    // the order of blocks, who comes before whom, and where paths meet
+
+    func targets(&self, block: int) -> Vec[int] {
+        n = len(blocks[block].instrs);
+        v = vals[blocks[block].instrs[n - 1]];
+        if v.op == Op.Br {
+            return Vec.from([v.a]);
+        }
+        if v.op == Op.CondBr {
+            return Vec.from([v.a, v.b]);
+        }
+        return Vec.new();
+    }
+
+    func arrange(mut self, f: int) -> Vec[int] {
+        entry = funcs[f].blocks[0];
+        mut after: Vec[int] = Vec.new();
+        mut stack = Vec.from([entry]);
+        mut at = Vec.from([0]);
+        self.number[entry] = 0;
+        while len(stack) > 0 {
+            top = len(stack) - 1;
+            next = self.targets(stack[top]);
+            if at[top] < len(next) {
+                to = next[at[top]];
+                at[top] += 1;
+                if self.number[to] < 0 {
+                    self.number[to] = 0;
+                    stack.push(to);
+                    at.push(0);
+                }
+            } else {
+                after.push(stack[top]);
+                stack.pop();
+                at.pop();
+            }
+        }
+        mut order: Vec[int] = Vec.new();
+        for i in 0..len(after) {
+            b = after[len(after) - 1 - i];
+            self.number[b] = i;
+            order.push(b);
+        }
+        mut before: Vec[Vec[int]] = Vec.new();
+        for _b in order {
+            before.push(Vec.new());
+        }
+        for b in order {
+            for to in self.targets(b) {
+                before[self.number[to]].push(self.number[b]);
+            }
+        }
+        // dominators the way of cooper, harvey and kennedy
+        mut above: Vec[int] = Vec.new();
+        for _b in order {
+            above.push(-1);
+        }
+        above[0] = 0;
+        mut changed = true;
+        while changed {
+            changed = false;
+            for i in 1..len(order) {
+                mut best = -1;
+                for p in before[i] {
+                    if above[p] < 0 {
+                        continue;
+                    }
+                    if best < 0 {
+                        best = p;
+                        continue;
+                    }
+                    mut x = p;
+                    mut y = best;
+                    while x != y {
+                        while x > y {
+                            x = above[x];
+                        }
+                        while y > x {
+                            y = above[y];
+                        }
+                    }
+                    best = x;
+                }
+                if above[i] != best {
+                    above[i] = best;
+                    changed = true;
+                }
+            }
+        }
+        for i in 0..len(order) {
+            mut forward = 0;
+            for p in before[i] {
+                if p >= i {
+                    self.loops[order[i]] = true;
+                } else {
+                    forward += 1;
+                }
+            }
+            self.merges[order[i]] = forward > 1;
+        }
+        for i in 1..len(order) {
+            if self.merges[order[i]] {
+                // later ones first, they go outside
+                self.kids[order[above[i]]].insert(0, order[i]);
+            }
+        }
+        return order;
+    }
+
+    func set_phis(mut self, from: int, to: int) {
+        mut set: Vec[int] = Vec.new();
+        mut wholes: Vec[int] = Vec.new();
+        mut given: Vec[int] = Vec.new();
+        for i in 0..len(blocks[to].instrs) {
+            p = blocks[to].instrs[i];
+            v = vals[p];
+            if v.op != Op.Phi {
+                break;
+            }
+            if self.uses[p] <= 0 {
+                continue;
+            }
+            for k in 0..v.count / 2 {
+                if lists[v.list + k * 2 + 1] == from {
+                    if is_scalar(v.ty) {
+                        self.push(lists[v.list + k * 2]);
+                        set.push(p);
+                    } else {
+                        wholes.push(p);
+                        given.push(lists[v.list + k * 2]);
+                    }
+                    break;
+                }
+            }
+        }
+        for i in 0..len(wholes) {
+            v = vals[root(given[i]).v];
+            if len(wholes) > 1 && v.op == Op.Phi && v.block == to {
+                problem = String.from("two structs that change places in a loop do not work in the browser");
+            }
+            self.write_to(self.whole(wholes[i]), given[i]);
+        }
+        for i in 0..len(set) {
+            self.with(0x21, self.home[set[len(set) - 1 - i]]);
+        }
+    }
+
+    // goes to a block: a jump when it is around here already, else its code comes next and it is given back
+    func go(mut self, from: int, to: int) -> int {
+        self.set_phis(from, to);
+        back = self.number[to] <= self.number[from];
+        if !back && !self.merges[to] {
+            return to;
+        }
+        label = to * 2 + int(back);
+        mut depth = 0;
+        while self.labels[len(self.labels) - 1 - depth] != label {
+            depth += 1;
+            if depth == len(self.labels) {
+                problem = String.from("a jump into the middle of a loop does not work in the browser");
+                return -1;
+            }
+        }
+        self.with(0x0c, depth);
+        return -1;
+    }
+
+    // the code of a block and of all that only it leads to. every path in it ends in a jump
+    func tree(mut self, start: int) {
+        mut block = start;
+        while block >= 0 {
+            starts = self.loops[block];
+            if starts {
+                self.byte(0x03);
+                self.byte(0x40);
+                self.labels.push(block * 2 + 1);
+            }
+            kids = self.kids[block].clone();
+            for k in kids {
+                self.byte(0x02);
+                self.byte(0x40);
+                self.labels.push(k * 2);
+            }
+            mut next = self.body(block);
+            if starts || len(kids) > 0 {
+                if next >= 0 {
+                    self.tree(next);
+                }
+                next = -1;
+            }
+            for i in 0..len(kids) {
+                self.labels.pop();
+                self.byte(0x0b);
+                k = kids[len(kids) - 1 - i];
+                if i == len(kids) - 1 && !starts {
+                    next = k;
+                } else {
+                    self.tree(k);
+                }
+            }
+            if starts {
+                self.labels.pop();
+                self.byte(0x0b);
+            }
+            block = next;
+        }
+    }
+
+    func lives(&self, value: int) -> bool {
+        op = vals[value].op;
+        return op != Op.Same && op != Op.Offset && op != Op.Alloca && op != Op.Phi && (self.uses[value] > 0 || !is_pure(op));
+    }
+
+    // a function that ends in a call of itself starts again instead, unless it lent the call something of its frame
+    func is_again(&self, value: int, next: int) -> bool {
+        v = vals[value];
+        return v.op == Op.Call && !self.framed && !self.returns_place && vals[v.a].kind == Kind.Func && vals[v.a].a == self.current &&
+               vals[next].op == Op.Ret && (vals[next].a == value || vals[next].a == 0);
+    }
+
+    func body(mut self, block: int) -> int {
+        mut run: Vec[int] = Vec.new();
+        for i in 0..len(blocks[block].instrs) {
+            if self.lives(blocks[block].instrs[i]) {
+                run.push(blocks[block].instrs[i]);
+            }
+        }
+        for i in 0..len(run) {
+            self.now = i;
+            next = if i + 1 < len(run) { run[i + 1] } else { 0 };
+            v = vals[run[i]];
+            if next != 0 && self.is_again(run[i], next) {
+                for k in 0..v.count {
+                    self.push(lists[v.list + k]);
+                }
+                for k in 0..v.count {
+                    self.with(0x21, v.count - 1 - k);
+                }
+                self.with(0x0c, len(self.labels));
+                return -1;
+            }
+            if v.op == Op.Br {
+                return self.go(block, v.a);
+            }
+            if v.op == Op.CondBr {
+                self.push(v.c);
+                self.byte(0x04);
+                self.byte(0x40);
+                self.labels.push(-1);
+                inside = self.go(block, v.a);
+                if inside >= 0 {
+                    self.tree(inside);
+                }
+                self.labels.pop();
+                self.byte(0x0b);
+                return self.go(block, v.b);
+            }
+            self.emit(run[i], next);
+            self.collect(v);
+            for k in 0..len(self.ops) {
+                self.let_go(self.ops[k]);
+            }
+        }
+        return -1;
+    }
+
+    func function(mut self, f: int) -> Vec[u8] {
+        order = self.arrange(f);
+        for b in order {
+            for i in 0..len(blocks[b].instrs) {
+                self.collect(vals[blocks[b].instrs[i]]);
+                for k in 0..len(self.ops) {
+                    self.uses[self.ops[k]] += 1;
+                }
+            }
+        }
+        for i in 0..len(order) {
+            b = order[len(order) - 1 - i];
+            n = len(blocks[b].instrs);
+            for k in 0..n {
+                at = blocks[b].instrs[n - 1 - k];
+                if self.uses[at] == 0 && is_pure(vals[at].op) {
+                    self.collect(vals[at]);
+                    for o in 0..len(self.ops) {
+                        self.uses[self.ops[o]] -= 1;
+                    }
+                }
+            }
+        }
+
+        // flag is 1 for a variable that can be a local
+        mut variables: Vec[int] = Vec.new();
+        self.framed = false;
+        self.frame = 0;
+        for b in order {
+            for i in 0..len(blocks[b].instrs) {
+                value = blocks[b].instrs[i];
+                v = vals[value];
+                if v.op == Op.Alloca {
+                    self.flag[value] = int(is_scalar(v.a));
+                    variables.push(value);
+                }
+            }
+        }
+        for b in order {
+            mut at = 0;
+            for i in 0..len(blocks[b].instrs) {
+                value = blocks[b].instrs[i];
+                v = vals[value];
+                if v.op == Op.Phi && self.uses[value] <= 0 {
+                    continue;
+                }
+                if v.op != Op.Phi && !self.lives(value) {
+                    continue;
+                }
+                if !is_scalar(v.ty) && !self.is_pair(v) {
+                    self.framed = true;
+                }
+                self.collect(v);
+                for k in 0..len(self.ops) {
+                    o = self.ops[k];
+                    if vals[o].kind != Kind.Instr {
+                        continue;
+                    }
+                    if vals[o].op == Op.Alloca {
+                        whole = (v.op == Op.Load && v.ty == vals[o].a) ||
+                                (v.op == Op.Store && k == 0 && root(v.b).v != o && vals[v.b].ty == vals[o].a);
+                        if !whole || root(v.a).off != 0 {
+                            self.flag[o] = 0;
+                        }
+                    }
+                    if v.op == Op.Phi || vals[o].block != b {
+                        self.stays[o] = true;
+                    }
+                    self.last[o] = at;
+                }
+                if v.op != Op.Phi {
+                    at += 1;
+                }
+            }
+        }
+        for value in variables {
+            if self.flag[value] == 0 {
+                self.framed = true;
+            }
+        }
+
+        self.returns_place = !is_scalar(types[funcs[f].ty].elem);
+        self.first_local = len(funcs[f].params) + int(self.returns_place);
+        self.locals = Vec.new();
+        self.free = Vec.from([Vec.new(), Vec.new(), Vec.new(), Vec.new()]);
+        self.room = Map.new();
+        self.labels = Vec.new();
+        self.waiting = 0;
+        if self.framed {
+            self.locals.push(I32);
+            self.locals.push(I32);
+        }
+        for value in variables {
+            t = vals[value].a;
+            if self.flag[value] == 1 {
+                self.home[value] = self.take_local(class_of(t));
+            } else {
+                self.frame = round_up(self.frame, max(vals[value].b, 8));
+                self.home[value] = self.frame;
+                self.frame += types[t].size;
+            }
+        }
+        self.frame = round_up(self.frame, 8);
+        for b in order {
+            for i in 0..len(blocks[b].instrs) {
+                value = blocks[b].instrs[i];
+                if vals[value].op == Op.Phi && self.uses[value] > 0 {
+                    if is_scalar(vals[value].ty) {
+                        self.home[value] = self.take_local(class_of(vals[value].ty));
+                    } else {
+                        self.home[value] = self.take_room(types[vals[value].ty].size);
+                    }
+                }
+            }
+        }
+
+        self.current = f;
+        self.again = false;
+        for b in order {
+            n = len(blocks[b].instrs);
+            self.again = self.again || (n > 1 && self.is_again(blocks[b].instrs[n - 2], blocks[b].instrs[n - 1]));
+        }
+        self.code = Vec.new();
+        if self.again {
+            self.byte(0x03);
+            self.byte(0x40);
+        }
+        self.tree(funcs[f].blocks[0]);
+        if self.again {
+            self.byte(0x0b);
+        }
+        body = self.code.clone();
+
+        self.code = Vec.new();
+        mut runs = 0;
+        for i in 0..len(self.locals) {
+            if i == 0 || self.locals[i] != self.locals[i - 1] {
+                runs += 1;
+            }
+        }
+        leb(&mut self.code, u64(runs));
+        mut i = 0;
+        while i < len(self.locals) {
+            mut end = i;
+            while end < len(self.locals) && self.locals[end] == self.locals[i] {
+                end += 1;
+            }
+            leb(&mut self.code, u64(end - i));
+            self.byte(self.locals[i]);
+            i = end;
+        }
+        if self.framed {
+            self.with(0x23, 0);
+            self.with(0x22, self.first_local + 1);
+            self.i32_const(round_up(self.frame, 16));
+            self.byte(0x6b);
+            self.with(0x22, self.first_local);
+            self.with(0x24, 0);
+        }
+        for b in body {
+            self.code.push(b);
+        }
+        self.byte(0x00);
+        self.byte(0x0b);
+        return self.code.clone();
+    }
+}
+
+func text(out: &mut Vec[u8], s: str) {
+    leb(&mut *out, u64(len(s)));
+    for b in s.bytes() {
+        out.push(b);
+    }
+}
+
+func section(out: &mut Vec[u8], number: int, bytes: &Vec[u8]) {
+    out.push(u8(number));
+    leb(&mut *out, u64(len(bytes)));
+    for b in bytes {
+        out.push(b);
+    }
+}
+
+func filled[T](count: int, value: T) -> Vec[T] {
+    mut out: Vec[T] = Vec.new();
+    for i in 0..count {
+        out.push(value);
+    }
+    return out;
+}
+
+// the program and the runtime as a .wasm, or what it uses that a browser doesn't have
+pub func write_module() -> Result[Vec[u8], String] {
+    n = len(vals);
+    mut kids: Vec[Vec[int]] = Vec.new();
+    for b in 0..len(blocks) {
+        kids.push(Vec.new());
+    }
+    mut w = Writer {
+        code: Vec.new(), data: Vec.new(), signatures: Vec.new(), signature_ids: Map.new(), todo: Vec.new(), made: Vec.new(),
+        imports: Vec.new(), slots: Vec.new(), uses: filled(n, 0), last: filled(n, -1), stays: filled(n, false),
+        home: filled(n, -1), flag: filled(n, 0), placed: filled(n, false), locals: Vec.new(), first_local: 0,
+        free: Vec.new(), room: Map.new(), frame: 0, framed: false, returns_place: false, current: 0, again: false, waiting: 0, now: 0, ops: Vec.new(),
+        number: filled(len(blocks), -1), merges: filled(len(blocks), false),
+        loops: filled(len(blocks), false), kids: kids, labels: Vec.new(),
+    };
+    exports = Vec.from(["main", "malloc"]);
+    // what sets the runtime's own globals
+    mut start = 0;
+    for i in 0..len(globals) {
+        if globals[i].name == "llvm.global_ctors" {
+            entry = vals[lists[vals[globals[i].init].list]];
+            start = vals[lists[entry.list + 1]].a;
+            w.reach(funcs[start].value, true);
+        }
+    }
+    for name in exports {
+        w.reach(funcs[func_ids[name]].value, true);
+    }
+    w.reach_all();
+    for i in 0..len(w.imports) {
+        funcs[w.imports[i]].index = i;
+    }
+    for i in 0..len(w.made) {
+        funcs[w.made[i]].index = len(w.imports) + i;
+    }
+
+    mut code: Vec[u8] = Vec.new();
+    mut kinds: Vec[u8] = Vec.new();
+    leb(&mut code, u64(len(w.made)));
+    leb(&mut kinds, u64(len(w.made)));
+    for i in 0..len(w.made) {
+        f = w.made[i];
+        body = w.function(f);
+        leb(&mut code, u64(len(body)));
+        for b in body {
+            code.push(b);
+        }
+        leb(&mut kinds, u64(w.signature(funcs[f].ty)));
+    }
+    for i in 0..len(globals) {
+        if globals[i].used && globals[i].init != 0 {
+            w.write_data(globals[i].address, globals[i].init);
+        }
+    }
+
+    mut imports: Vec[u8] = Vec.new();
+    leb(&mut imports, u64(len(w.imports)));
+    for f in w.imports.clone() {
+        text(&mut imports, "env");
+        text(&mut imports, funcs[f].name);
+        imports.push(0);
+        leb(&mut imports, u64(w.signature(funcs[f].ty)));
+    }
+
+    heap = round_up(STACK_TOP + len(w.data), 16);
+    mut out: Vec[u8] = Vec.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
+    mut part: Vec[u8] = Vec.new();
+    leb(&mut part, u64(len(w.signatures)));
+    for s in w.signatures {
+        for b in s {
+            part.push(b);
+        }
+    }
+    section(&mut out, 1, &part);
+    section(&mut out, 2, &imports);
+    section(&mut out, 3, &kinds);
+    part = Vec.from([1, 0x70, 0]);
+    leb(&mut part, u64(FIRST_SLOT + len(w.slots)));
+    section(&mut out, 4, &part);
+    part = Vec.from([1, 0]);
+    leb(&mut part, u64(heap / 65536 + 1));
+    section(&mut out, 5, &part);
+    part = Vec.from([2, u8(I32), 1, 0x41]);
+    sleb(&mut part, STACK_TOP);
+    part.push(0x0b);
+    part.push(u8(I64));
+    part.push(0);
+    part.push(0x42);
+    sleb(&mut part, heap);
+    part.push(0x0b);
+    section(&mut out, 6, &part);
+    part = Vec.from([4]);
+    text(&mut part, "memory");
+    part.push(2);
+    part.push(0);
+    text(&mut part, "table");
+    part.push(1);
+    part.push(0);
+    for name in exports {
+        text(&mut part, name);
+        part.push(0);
+        leb(&mut part, u64(funcs[func_ids[name]].index));
+    }
+    section(&mut out, 7, &part);
+    if start != 0 {
+        part = Vec.new();
+        leb(&mut part, u64(funcs[start].index));
+        section(&mut out, 8, &part);
+    }
+    if len(w.slots) > 0 {
+        part = Vec.from([1, 0, 0x41, u8(FIRST_SLOT), 0x0b]);
+        leb(&mut part, u64(len(w.slots)));
+        for f in w.slots {
+            leb(&mut part, u64(funcs[f].index));
+        }
+        section(&mut out, 9, &part);
+    }
+    section(&mut out, 10, &code);
+
+    // the data without its long runs of zeros
+    part = Vec.new();
+    mut count = 0;
+    mut at = 0;
+    size = len(w.data);
+    while at < size {
+        while at < size && w.data[at] == 0 {
+            at += 1;
+        }
+        mut end = at;
+        mut zeros = 0;
+        while end < size && zeros < 16 {
+            zeros = if w.data[end] == 0 { zeros + 1 } else { 0 };
+            end += 1;
+        }
+        end -= zeros;
+        if end > at {
+            part.push(0);
+            part.push(0x41);
+            sleb(&mut part, STACK_TOP + at);
+            part.push(0x0b);
+            leb(&mut part, u64(end - at));
+            for i in at..end {
+                part.push(w.data[i]);
+            }
+            count += 1;
+        }
+        at = max(end, at + 1);
+    }
+    mut data: Vec[u8] = Vec.new();
+    leb(&mut data, u64(count));
+    for b in part {
+        data.push(b);
+    }
+    section(&mut out, 11, &data);
+    if problem != "" {
+        return Err(problem.clone());
+    }
+    return Ok(out);
+}

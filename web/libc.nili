@@ -1,0 +1,141 @@
+// the part of libc a program in the browser brings along. files, time and math come from web/nili.mjs.
+// a freed block goes on the list of its size, sizes are powers of two and one and a half times those
+
+extern func nili_wasm_grow(pages: int) -> int;
+extern func nili_wasm_heap() -> uint;
+
+mut next: uint = 0;
+mut end: uint = 0;
+mut lists: [uint; 80] = [0; 80];
+
+// the size a request gets, with 16 bytes for its class in front
+func size_of_class(class: int) -> uint {
+    base = uint(32) << uint(class / 2);
+    return if class % 2 == 0 { base } else { base + base / 2 };
+}
+
+func class_for(size: uint) -> int {
+    mut class = 0;
+    while size_of_class(class) < size + 16 {
+        class += 1;
+    }
+    return class;
+}
+
+ikwid func word(at: uint) -> *uint {
+    return ptr_from(at);
+}
+
+extern func malloc(size: uint) -> *u8 {
+    ikwid {
+        if size > 2147483648 {
+            return ptr_from(0);
+        }
+        class = class_for(size);
+        found = lists[class];
+        if found != 0 {
+            lists[class] = word(found).read();
+            return ptr_from(found);
+        }
+        if next == 0 {
+            next = nili_wasm_heap();
+            end = (next / 65536 + 1) * 65536;
+        }
+        room = size_of_class(class);
+        if next + room > end {
+            pages = max((next + room - end) / 65536 + 1, end / 65536 / 2);
+            mut grown = pages;
+            if nili_wasm_grow(int(pages)) < 0 {
+                grown = (next + room - end) / 65536 + 1;
+                if nili_wasm_grow(int(grown)) < 0 {
+                    return ptr_from(0);
+                }
+            }
+            end += grown * 65536;
+        }
+        at = next + 16;
+        next += room;
+        word(at - 16).write(uint(class));
+        return ptr_from(at);
+    }
+}
+
+extern func free(old: *u8) {
+    ikwid {
+        if is_null(old) {
+            return;
+        }
+        class = int(word(uint(old) - 16).read());
+        word(uint(old)).write(lists[class]);
+        lists[class] = uint(old);
+    }
+}
+
+extern func realloc(old: *u8, size: uint) -> *u8 {
+    ikwid {
+        if is_null(old) {
+            return malloc(size);
+        }
+        had = size_of_class(int(word(uint(old) - 16).read())) - 16;
+        if size <= had {
+            return old;
+        }
+        made = malloc(size);
+        if !is_null(made) {
+            memcpy(made, old, had);
+            free(old);
+        }
+        return made;
+    }
+}
+
+extern func calloc(count: uint, size: uint) -> *u8 {
+    ikwid {
+        made = malloc(count * size);
+        if !is_null(made) {
+            memset(made, 0, count * size);
+        }
+        return made;
+    }
+}
+
+extern func memcmp(a: *u8, b: *u8, size: uint) -> i32 {
+    ikwid {
+        mut i = 0;
+        while i + 8 <= int(size) {
+            x: *u64 = ptr_from(uint(a) + uint(i));
+            y: *u64 = ptr_from(uint(b) + uint(i));
+            if x.read() != y.read() {
+                break;
+            }
+            i += 8;
+        }
+        while i < int(size) {
+            x = a.offset(i).read();
+            y = b.offset(i).read();
+            if x != y {
+                return i32(x) - i32(y);
+            }
+            i += 1;
+        }
+        return 0;
+    }
+}
+
+// for the writer of web/llvm.nili, true when a * b does not fit
+extern func nili_mul_overflows(a: int, b: int) -> bool {
+    if int(i32(a)) == a && int(i32(b)) == b {
+        return false;
+    }
+    if a == 0 || b == 0 {
+        return false;
+    }
+    if a == -1 || b == -1 {
+        return a == b == false && min(a, b) == 0 - 9223372036854775807 - 1;
+    }
+    return wrapping_mul(a, b) / b != a;
+}
+
+extern func nili_umul_overflows(a: uint, b: uint) -> bool {
+    return b != 0 && (a | b) >> 32 != 0 && wrapping_mul(a, b) / b != a;
+}

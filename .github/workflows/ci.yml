@@ -22,6 +22,9 @@ jobs:
       - name: test
         run: make test LLVM_CONFIG=llvm-config-23
 
+      - name: the compiler for the browser
+        run: make web LLVM_CONFIG=llvm-config-23
+
       - name: build the release compiler
         run: |
           rm -f build/nili
