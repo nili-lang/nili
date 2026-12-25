@@ -1,0 +1,134 @@
+// a loop over split or words lends pieces of the text, unless its body changes the text
+func keep(text: str) -> Vec[String] {
+    mut out: Vec[String] = Vec.new();
+    for word in text.words() {
+        out.push(word.clone());
+    }
+    return out;
+}
+
+func longest(text: &String) -> String {
+    mut best = String.new();
+    for line in text.split("\n") {
+        for part in line.split(",") {
+            if len(part) > len(best) {
+                best = part.clone();
+            }
+        }
+    }
+    return best;
+}
+
+func eat(text: String) -> int {
+    return len(text);
+}
+
+func first(text: String) -> String {
+    for word in text.words() {
+        if len(word) > 2 {
+            n = eat(text);
+            return f"{word} {n}";
+        }
+    }
+    return String.from("none");
+}
+
+// parts look into line here
+func sum(text: str) -> int {
+    mut total = 0;
+    for line in text.split(";") {
+        parts = line.split("=");
+        if len(parts) == 2 {
+            total += parse_int(parts[1]).unwrap() + len(parts[0]);
+        }
+    }
+    return total;
+}
+
+// and have their own memory in all of these
+func gives(text: str) -> Vec[String] {
+    parts = text.split(" ");
+    return parts;
+}
+
+func outlives() -> Vec[String] {
+    mut kept: Vec[Vec[String]] = Vec.new();
+    for i in 0..3 {
+        line = f"a{i} b{i}";
+        parts = line.split(" ");
+        kept.push(parts);
+    }
+    return kept[1].clone();
+}
+
+func changes() -> String {
+    mut line = String.from("left right");
+    parts = line.split(" ");
+    line.push(" and a lot more text so that it has to move somewhere else");
+    line = String.new();
+    return f"{parts[1]} {parts[0]} {len(line)}";
+}
+
+func moves() -> String {
+    line = String.from("up down");
+    parts = line.split(" ");
+    n = eat(line);
+    return f"{parts[1]} {n}";
+}
+
+struct Pair { all: Vec[String] }
+
+func packs(line: String) -> Pair {
+    parts = line.words();
+    if len(parts) > 1 {
+        return Pair { all: parts };
+    }
+    return Pair { all: Vec.new() };
+}
+
+func grows(line: &mut String) -> Result[int, String] {
+    undo {
+        line.push(" z");
+        parts = line.split(" ");
+        print(len(parts), parts[2]);
+        return Err(parts[2].clone());
+    }
+}
+
+func undone() -> String {
+    mut line = String.from("x y");
+    match grows(&mut line) {
+        Ok(n) => { print(n); }
+        Err(e) => { print("undone at", e); }
+    }
+    parts = line.split(" ");
+    return f"{len(parts)} {parts[1]}";
+}
+
+func main() {
+    print(sum("a=1;bb=20;c;d=300"), gives("p q"), outlives(), changes(), moves());
+    print(packs(String.from("m n o")).all, undone());
+    mut text = String.from("one two  three");
+    print(keep(text));
+    print(longest(&String.from("a,bb\nccc,,dddd,e\n")));
+    print(first(String.from("a bb ccc dddd")));
+
+    // these change the text while they go over it, the words are the ones it had
+    for word in text.words() {
+        text.push(f" {word}{word}{word}{word}{word}{word}{word}");
+    }
+    print(text);
+    for word in text.words() {
+        text = String.from("short");
+        print(word);
+    }
+
+    mut count: Map[String, int] = Map.new();
+    for i, word in "b a b c b a".words() {
+        count.insert(word.clone(), i);
+    }
+    print(count["a"], count["b"], count["c"]);
+    for part in ",".split(",") {
+        print(f"[{part}]", len(part));
+    }
+}

@@ -1,0 +1,18 @@
+325 ["p", "q"] ["a1", "b1"] right left 0 down 7
+3 z
+undone at z
+["m", "n", "o"] 2 y
+["one", "two", "three"]
+dddd
+ccc 13
+one two  three oneoneoneoneoneoneone twotwotwotwotwotwotwo threethreethreethreethreethreethree
+one
+two
+three
+oneoneoneoneoneoneone
+twotwotwotwotwotwotwo
+threethreethreethreethreethreethree
+5 4 3
+[] 0
+[] 0
+exit 0

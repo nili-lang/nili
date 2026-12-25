@@ -32,6 +32,9 @@ pub struct Error {
     help: String,
 }
 
+// name = value in a block. mark is how much of touched there was then
+struct Pieces { sym: int, value: int, mark: int }
+
 pub struct Symbol {
     // a token, builtins get one made for them
     name: int,
@@ -552,6 +555,10 @@ pub struct Sema {
     func_values: Vec[int],
     // what a loop or a match around here lends to its body
     body_loans: Vec[Loan],
+    // every variable that was changed or moved, in the order it happened
+    touched: Vec[int],
+    // the variables made so far that hold the pieces of a text, see lend_pieces
+    pieces: Vec[Pieces],
     // the item of a for mut loop while its body is cloned: its name, and the place that goes where the name is
     item_name: int,
     item_place: int,
@@ -635,6 +642,8 @@ pub func new(tree: ast.Tree) -> Sema {
         reach_stack: Vec.new(),
         func_values: Vec.new(),
         body_loans: Vec.new(),
+        touched: Vec.new(),
+        pieces: Vec.new(),
         item_name: -1,
         item_place: -1,
         clone_at: -1,
@@ -1131,6 +1140,7 @@ impl Sema {
 
     // the items of a for loop are lent to its variable, changing them would pull them out from under it
     func not_looped(mut self, sym: int, name: int) -> bool {
+        self.touched.push(sym);
         if sym < 0 || self.symbols[sym].looped == 0 {
             return true;
         }
@@ -7620,6 +7630,9 @@ impl Sema {
         global = scope != 0 && self.scopes[scope].parent == 0;
         self.symbols[added].is_global = global;
         self.symbols[added].is_pub = global && is_pub;
+        if !global && !lends && !is_mut {
+            self.pieces.push(Pieces { sym: added, value: value, mark: len(self.touched) });
+        }
         if !global && !lends {
             self.symbols[added].var_stmt = s;
             self.symbols[added].var_module = self.module;
@@ -8207,9 +8220,13 @@ impl Sema {
             if lent {
                 self.body_loans.push(Loan { sym: held, place: from, loose: true });
             }
+            mark = len(self.touched);
             ok = self.check_stmt(block, loop, current);
             if lent {
                 self.body_loans.pop();
+            }
+            if ok {
+                self.lend_pieces(block, start, mark);
             }
             if held >= 0 {
                 self.symbols[held].looped -= 1;
@@ -8219,6 +8236,49 @@ impl Sema {
         // either way the for is a block of the parts now
         self.tree.stmts[s] = ast.Stmt.Block(self.add_list(&parts), len(parts));
         return ok;
+    }
+
+    // for word in text.words(): nobody but the loop sees the list, and its body changed nothing in text since mark. so
+    // the pieces can look into text, with no memory of their own. the same for split, and for parts = text.split(",")
+    // when parts never changes or moves and text stays as it is for as long as there is a parts
+    func lend_pieces(mut self, scope: int, start: int, mark: int) {
+        match self.tree.exprs[start] {
+            ast.Expr.Call(method, _, _) => {
+                match self.tree.exprs[method] {
+                    ast.Expr.Field(base, name) => {
+                        mut root = base;
+                        match self.tree.exprs[base] {
+                            ast.Expr.Deref(inner) => { root = inner; }
+                            _ => {}
+                        }
+                        if !self.is_ident(root) {
+                            return;
+                        }
+                        sym = self.lookup_ident(scope, root);
+                        if sym < 0 || self.symbols[sym].is_global || !(self.is_word(name, "split") || self.is_word(name, "words")) {
+                            return;
+                        }
+                        mut t = self.symbols[sym].ty;
+                        if self.kind(t) == type.Kind.Ref {
+                            t = self.elem(t);
+                        }
+                        if t != type.STRING && t != type.STR {
+                            return;
+                        }
+                        for i in mark..len(self.touched) {
+                            if self.touched[i] == sym {
+                                return;
+                            }
+                        }
+                        lent = self.add_tok(token.Kind.Identifier, if self.is_word(name, "split") { "for.split" } else { "for.words" },
+                                            self.tok_line(name), self.tok_column(name));
+                        self.tree.exprs[method] = ast.Expr.Field(base, lent);
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
     }
 
     func two_names(mut self, at: int) -> bool {
@@ -10043,6 +10103,7 @@ impl Sema {
 
     func check_block(mut self, scope: int, start: int, count: int, current: int) -> bool {
         block = self.new_scope(scope);
+        made = len(self.pieces);
         mut ok = true;
         for i in 0..count {
             inner = self.list(start + i);
@@ -10083,6 +10144,16 @@ impl Sema {
                         ok = false;
                     }
                 }
+            }
+        }
+        while len(self.pieces) > made {
+            last = self.pieces.pop().unwrap();
+            mut stays = ok;
+            for i in last.mark..len(self.touched) {
+                stays = stays && self.touched[i] != last.sym;
+            }
+            if stays {
+                self.lend_pieces(block, last.value, last.mark);
             }
         }
         self.had_error = !ok;
@@ -10343,6 +10414,9 @@ impl Sema {
         self.add_string_method("trim", 1, &none, type.STRING);
         self.add_string_method("split", 1, &text, pieces);
         self.add_string_method("words", 1, &none, pieces);
+        // what lend_pieces makes of them
+        self.add_string_method("for.split", 1, &text, pieces);
+        self.add_string_method("for.words", 1, &none, pieces);
         mut two: Vec[int] = Vec.new();
         two.push(type.STR);
         two.push(type.STR);

@@ -178,14 +178,45 @@ extern func nili_string_push_char(file: *u8, line: u32, column: u32, s: *Text, c
     }
 }
 
+// whether the needle starts at i
+ikwid func matches(bytes: *u8, i: int, needle: *u8, needle_count: int) -> bool {
+    return byte_at(bytes, i) == byte_at(needle, 0) && memcmp(bytes.offset(i), needle, uint(needle_count)) == 0;
+}
+
 ikwid func find(bytes: *u8, count: int, needle: *u8, needle_count: int) -> int {
-    mut first: u8 = 0;
-    if needle_count > 0 {
-        first = byte_at(needle, 0);
+    if needle_count == 0 {
+        return 0;
     }
     mut i = 0;
+    // most are near, like the next comma
+    near = min(16, count - needle_count + 1);
+    while i < near {
+        if matches(bytes, i, needle, needle_count) {
+            return i;
+        }
+        i += 1;
+    }
+    // then 32 places at once, by the first and the last byte. the loop has no way out so it becomes vector code
+    first = byte_at(needle, 0);
+    last = byte_at(needle, needle_count - 1);
+    while i + 32 + needle_count - 1 <= count {
+        starts = bytes.offset(i);
+        ends = starts.offset(needle_count - 1);
+        mut hits: u8 = 0;
+        for k in 0..32 {
+            hits = hits | (u8(byte_at(starts, k) == first) & u8(byte_at(ends, k) == last));
+        }
+        if hits != 0 {
+            for k in i..i + 32 {
+                if matches(bytes, k, needle, needle_count) {
+                    return k;
+                }
+            }
+        }
+        i += 32;
+    }
     while i + needle_count <= count {
-        if needle_count == 0 || (byte_at(bytes, i) == first && memcmp(bytes.offset(i), needle, uint(needle_count)) == 0) {
+        if matches(bytes, i, needle, needle_count) {
             return i;
         }
         i += 1;
@@ -607,31 +638,58 @@ extern func nili_string_trim(file: *u8, line: u32, column: u32, out: *Text, byte
     }
 }
 
-ikwid func push_piece(file: *u8, line: u32, column: u32, out: *Text, bytes: *u8, count: int) {
+// a lent piece is the text itself and has no room, which is how a String that owns nothing looks
+ikwid func push_piece(file: *u8, line: u32, column: u32, out: *Text, bytes: *u8, count: int, lent: bool) {
     slot: *Text = ptr_from(uint(nili_vec_push(file, line, column, out, 24)));
-    nili_string_from(file, line, column, slot, bytes, count);
+    empty(slot);
+    if count == 0 {
+        return;
+    }
+    if lent {
+        slot.ptr.write(bytes);
+        slot.len.write(count);
+        return;
+    }
+    // pieces seldom grow, so they get no room for it
+    text = malloc(uint(count));
+    if is_null(text) {
+        out_of_memory(file, line, column);
+    }
+    memcpy(text, bytes, uint(count));
+    slot.ptr.write(text);
+    slot.len.write(count);
+    slot.cap.write(count);
 }
 
 // the pieces between each sep, empty ones too, so "a,,b" gives "a", "" and "b"
+ikwid func split_text(file: *u8, line: u32, column: u32, out: *Text, bytes: *u8, count: int, sep: *u8,
+                      sep_count: int, lent: bool) {
+    if sep_count == 0 {
+        message = "split by an empty string";
+        nili_panic(file, line, column, message.as_ptr(), len(message));
+    }
+    empty(out);
+    mut start = 0;
+    while true {
+        at = find(bytes.offset(start), count - start, sep, sep_count);
+        if at < 0 {
+            break;
+        }
+        push_piece(file, line, column, out, bytes.offset(start), at, lent);
+        start += at + sep_count;
+    }
+    push_piece(file, line, column, out, bytes.offset(start), count - start, lent);
+}
+
 extern func nili_string_split(file: *u8, line: u32, column: u32, out: *Text, bytes: *u8, count: int, sep: *u8,
                               sep_count: int) {
-    ikwid {
-        if sep_count == 0 {
-            message = "split by an empty string";
-            nili_panic(file, line, column, message.as_ptr(), len(message));
-        }
-        empty(out);
-        mut start = 0;
-        while true {
-            at = find(bytes.offset(start), count - start, sep, sep_count);
-            if at < 0 {
-                break;
-            }
-            push_piece(file, line, column, out, bytes.offset(start), at);
-            start += at + sep_count;
-        }
-        push_piece(file, line, column, out, bytes.offset(start), count - start);
-    }
+    ikwid { split_text(file, line, column, out, bytes, count, sep, sep_count, false); }
+}
+
+// for a loop over the pieces, which look into bytes
+extern func nili_string_split_lent(file: *u8, line: u32, column: u32, out: *Text, bytes: *u8, count: int, sep: *u8,
+                                   sep_count: int) {
+    ikwid { split_text(file, line, column, out, bytes, count, sep, sep_count, true); }
 }
 
 extern func nili_string_replace(file: *u8, line: u32, column: u32, out: *Text, bytes: *u8, count: int, old: *u8,
@@ -727,6 +785,34 @@ ikwid func change_case(file: *u8, line: u32, column: u32, out: *Text, bytes: *u8
     reserve(file, line, column, out, count);
     mut i = 0;
     while i < count {
+        // 32 bytes at once as long as they are ascii, in loops with no way out
+        while i + 32 <= count {
+            reserve(file, line, column, out, 32);
+            from = bytes.offset(i);
+            to = out.ptr.read().offset(out.len.read());
+            mut all: u8 = 0;
+            if upper {
+                for k in 0..32 {
+                    c = byte_at(from, k);
+                    all = all | c;
+                    to.offset(k).write(if c >= 97 && c <= 122 { c & 223 } else { c });
+                }
+            } else {
+                for k in 0..32 {
+                    c = byte_at(from, k);
+                    all = all | c;
+                    to.offset(k).write(if c >= 65 && c <= 90 { c | 32 } else { c });
+                }
+            }
+            if all >= 128 {
+                break;
+            }
+            out.len.write(out.len.read() + 32);
+            i += 32;
+        }
+        if i == count {
+            break;
+        }
         decoded = decode_char(bytes.offset(i), count - i);
         if upper {
             nili_string_push_char(file, line, column, out, upper_of(decoded.c));
@@ -746,23 +832,29 @@ extern func nili_string_to_lower(file: *u8, line: u32, column: u32, out: *Text, 
 }
 
 // the runs of text between spaces, tabs and line ends, never an empty one
-extern func nili_string_words(file: *u8, line: u32, column: u32, out: *Text, bytes: *u8, count: int) {
-    ikwid {
-        empty(out);
-        mut i = 0;
-        while i < count {
-            while i < count && is_space(byte_at(bytes, i)) {
-                i += 1;
-            }
-            start = i;
-            while i < count && !is_space(byte_at(bytes, i)) {
-                i += 1;
-            }
-            if i > start {
-                push_piece(file, line, column, out, bytes.offset(start), i - start);
-            }
+ikwid func words_of(file: *u8, line: u32, column: u32, out: *Text, bytes: *u8, count: int, lent: bool) {
+    empty(out);
+    mut i = 0;
+    while i < count {
+        while i < count && is_space(byte_at(bytes, i)) {
+            i += 1;
+        }
+        start = i;
+        while i < count && !is_space(byte_at(bytes, i)) {
+            i += 1;
+        }
+        if i > start {
+            push_piece(file, line, column, out, bytes.offset(start), i - start, lent);
         }
     }
+}
+
+extern func nili_string_words(file: *u8, line: u32, column: u32, out: *Text, bytes: *u8, count: int) {
+    ikwid { words_of(file, line, column, out, bytes, count, false); }
+}
+
+extern func nili_string_words_lent(file: *u8, line: u32, column: u32, out: *Text, bytes: *u8, count: int) {
+    ikwid { words_of(file, line, column, out, bytes, count, true); }
 }
 
 // 1 and the last item in out, or 0 when the vec is empty

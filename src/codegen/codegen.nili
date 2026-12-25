@@ -1374,10 +1374,15 @@ impl Codegen {
             bu = self.builder;
             ty = self.llvm_type(t);
 
-            // an empty String has a null ptr, which free takes fine
+            // one without room of its own is empty, or a piece a for loop has of another text
             if t == type.STRING {
+                cap = llvm.LLVMBuildLoad2(bu, self.i64_type(), self.part(self.vec_type, at, 2), "");
+                owns = self.new_block("drop.text");
+                done = self.new_block("drop.done");
+                self.branch(llvm.LLVMBuildICmp(bu, i32(llvm.INT_NE), cap, self.i64_const(0), ""), owns, done);
                 bytes = llvm.LLVMBuildLoad2(bu, self.ptr_type(), at, "");
                 self.free(bytes);
+                self.jump(done, done);
                 return;
             }
 
@@ -2473,7 +2478,7 @@ impl Codegen {
             mut empty_value = llvm.LLVMConstNull(p);
             if for_insert {
                 empty_value = slot;
-                llvm.LLVMBuildStore(bu, self.i64_const(1), self.part(entry, slot, 0));
+                llvm.LLVMBuildStore(bu, mark, self.part(entry, slot, 0));
                 length_at = self.part(self.vec_type, a, 1);
                 llvm.LLVMBuildStore(bu, llvm.LLVMBuildAdd(bu, llvm.LLVMBuildLoad2(bu, t64, length_at, ""), self.i64_const(1), ""),
                                     length_at);
