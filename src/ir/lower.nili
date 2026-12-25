@@ -596,10 +596,11 @@ impl Lowerer {
     func is_place(&self, e: int) -> bool {
         match self.s.tree.exprs[e] {
             ast.Expr.Ident(t) => {
-                return true;
+                // None looks like a name but is a value
+                return !self.s.notes[e].is_variant;
             }
             ast.Expr.Field(b, n) => {
-                // Color.Red looks like a field but is a value
+                // Color.Red looks like a field but is a value too
                 return !self.s.notes[e].is_variant;
             }
             ast.Expr.Index(b, i) => {

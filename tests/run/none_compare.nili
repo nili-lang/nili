@@ -1,0 +1,9 @@
+// == with a None that is written out compares with None, not with the function's first variable
+func main() {
+    first: Option[int] = Some(1);
+    none: Option[int] = None;
+    print(none == None, first != None, first == None);
+    v: Vec[Option[int]] = Vec.from([Some(1), None]);
+    print(v[1] == None, v[0] == None);
+    if none == None { print("ok"); }
+}
