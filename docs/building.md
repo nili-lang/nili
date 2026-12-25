@@ -28,6 +28,14 @@ Changing the LLVM toolchain, LLD link flags or bootstrap compiler rebuilds the a
 There is no release for other systems, like Linux on ARM. The v0.3.0 tag is the last one with a compiler in C next
 to the Nili one, and it needs only clang and LLVM: build Nili there once, then build newer ones with it.
 
+## The compiler in the browser
+
+`make web` builds `build/web/nili.wasm`, the whole compiler as WebAssembly, and tests it with Node. It makes `.wasm`
+files instead of programs for your system, and [web/nili.mjs](../web/nili.mjs) runs both. LLVM is not part of it:
+[web/llvm.nili](../web/llvm.nili) has the same functions and writes WebAssembly without optimizing much, so programs
+run slower than a normal build. There are no processes, sockets or `asm`, files live in memory, and a thread runs to
+its end where it is started.
+
 ## Programs that use C
 
 A C compiler is only used for a program that links C libraries or objects of its own: `cc` on Linux and macOS,

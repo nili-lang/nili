@@ -122,8 +122,14 @@ endif
 	NM=$(LLVM_BIN)/llvm-nm READELF=$(LLVM_BIN)/llvm-readelf sh tests/freestanding.sh $(TARGET)
 	STRIP=$(LLVM_BIN)/llvm-strip sh tests/bootstrap.sh $(TARGET) $(NILI_LIBS)
 
+# the compiler for the browser, build/web/nili.wasm. the tests need node
+web: $(TARGET)
+	sh web/build.sh $(TARGET)
+	sh web/test.sh
+	node web/same.mjs
+
 # build/boot stays, so a build after this needs no network
 clean:
 	rm -f $(STAGE1) $(TARGET) $(RUNTIME_TEXT) $(LINK_HOST) $(WIN_RES) $(TOOLCHAIN)
 
-.PHONY: all test clean force-toolchain
+.PHONY: all test web clean force-toolchain
