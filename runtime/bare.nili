@@ -4,3 +4,5 @@ extern func nili_panic(file: *u8, line: u32, column: u32, message: *u8, length: 
 extern func nili_panic_index(file: *u8, line: u32, column: u32, index: u64, is_signed: i32, length: u64);
 extern func nili_panic_slice(file: *u8, line: u32, column: u32, start: u64, start_signed: i32, end: u64,
                              end_signed: i32, length: u64);
+
+func large_memory(_bytes: int) {}

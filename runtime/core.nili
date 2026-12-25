@@ -518,6 +518,7 @@ ikwid func vec_reserve(file: *u8, line: u32, column: u32, v: *Text, size: int, e
 
 ikwid func vec_realloc(file: *u8, line: u32, column: u32, items: *u8, bytes: int) -> *u8 {
     // Items of size zero still get a real pointer.
+    large_memory(bytes);
     grown = realloc(items, uint(max(bytes, 1)));
     if is_null(grown) {
         out_of_memory(file, line, column);
@@ -1191,6 +1192,7 @@ ikwid func map_grow(file: *u8, line: u32, column: u32, m: *Text, size: int, kind
     }
     cap = max(old_cap * 2, 8);
     bytes = uint(cap * size);
+    large_memory(int(bytes));
     entries = malloc(if kind < 0 { bytes + 8 } else { bytes });
     if is_null(entries) {
         out_of_memory(file, line, column);
