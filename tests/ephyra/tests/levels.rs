@@ -23,10 +23,11 @@ fn same_at_both_levels(nili: &Path, dir: &Path, program: &Node) {
             signature(format!("does not build: {}", why.replace(|c: char| c.is_ascii_digit(), "")));
             panic!("the program does not build: {said}");
         }
-        results.push(
-            run(&mut Command::new(&exe), &dir.join("out"))
-                .unwrap_or_else(|| panic!("the {level} program does not end")),
-        );
+        let (said, code) = run(&mut Command::new(&exe), &dir.join("out"))
+            .unwrap_or_else(|| panic!("the {level} program does not end"));
+        // threads that panic at once write over each other
+        let all = if program.to_string().contains("thread.map(") { said.find("panic at ") } else { None };
+        results.push((said[..all.unwrap_or(said.len())].to_string(), code));
     }
     let code = results[0].1;
     classify(code == Some(101), "panics");
