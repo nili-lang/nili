@@ -6,6 +6,9 @@ import sema.type;
 import ir.ir;
 import ir.number;
 
+// what sum_in finds: the statements that name things, the if and total += value
+struct Sum { names: Vec[int], cond: int, total: int, value: int }
+
 struct Binding {
     // the name token, -1 for a defer
     name: int,
@@ -4026,12 +4029,237 @@ impl Lowerer {
         self.block = exit_block;
     }
 
+    // e is only numbers read and compared, nothing in it changes anything or checks for overflow. what is left are bounds
+    // checks, and llvm drops those when it can. acc is the name it may not read, whole says e may hold items itself
+    func quiet(&self, e: int, acc: int, whole: bool) -> bool {
+        t = self.ty(e);
+        if !whole && (self.kind(t) != type.Kind.Basic || t == type.STRING || t == type.STR) {
+            return false;
+        }
+        match self.s.tree.exprs[e] {
+            ast.Expr.Literal(_) => { return true; }
+            ast.Expr.Ident(name) => { return !self.same(name, acc); }
+            ast.Expr.Deref(inner) => { return self.quiet(inner, acc, true); }
+            ast.Expr.Field(base, _) => { return self.quiet(base, acc, true); }
+            ast.Expr.Index(base, index) => {
+                mut k = self.kind(self.ty(base));
+                if k == type.Kind.Ref {
+                    k = self.kind(self.s.types.infos[self.at(self.ty(base))].elem);
+                }
+                return (k == type.Kind.Vec || k == type.Kind.Array || k == type.Kind.Slice) && self.quiet(base, acc, true) &&
+                       self.quiet(index, acc, false);
+            }
+            ast.Expr.Cast(_, from) => {
+                f = self.ty(from);
+                return t == type.INT && (f == type.INT || (type.is_integer(f) && type.bits(f) < 64)) && self.quiet(from, acc, false);
+            }
+            ast.Expr.Unary(op, operand) => {
+                return (op == token.Kind.Bang || self.s.is_int_literal(e)) && self.quiet(operand, acc, false);
+            }
+            ast.Expr.Binary(op, left, right) => {
+                if self.s.notes[e].target >= 0 || !self.quiet(left, acc, false) || !self.quiet(right, acc, false) {
+                    return false;
+                }
+                if op == token.Kind.Percent || op == token.Kind.Slash {
+                    n = self.s.known_int(right).unwrap_or(0);
+                    return n > 0 && type.is_integer(self.ty(left));
+                }
+                return op == token.Kind.AndAnd || op == token.Kind.PipePipe || op == token.Kind.EqualEqual ||
+                       op == token.Kind.BangEqual || op == token.Kind.Less || op == token.Kind.LessEqual ||
+                       op == token.Kind.Greater || op == token.Kind.GreaterEqual || op == token.Kind.Amp ||
+                       op == token.Kind.Pipe || op == token.Kind.Caret;
+            }
+            _ => { return false; }
+        }
+    }
+
+    // a body that is only total += value, maybe under an if and after names for what value reads
+    func sum_in(&self, body: int) -> Option[Sum] {
+        mut sum = Sum { names: Vec.new(), cond: -1, total: -1, value: -1 };
+        mut at = body;
+        while sum.total < 0 {
+            match self.s.tree.stmts[at] {
+                ast.Stmt.Block(start, count) => {
+                    if count == 0 || sum.cond >= 0 && count > 1 {
+                        return None;
+                    }
+                    for i in 0..count - 1 {
+                        sum.names.push(self.list(start + i));
+                    }
+                    at = self.list(start + count - 1);
+                }
+                ast.Stmt.If(cond, then_stmt, else_stmt) => {
+                    if sum.cond >= 0 || else_stmt >= 0 {
+                        return None;
+                    }
+                    sum.cond = cond;
+                    at = then_stmt;
+                }
+                ast.Stmt.Assign(op, target, value) => {
+                    if op != token.Kind.PlusEqual || !self.is_ident(target) || self.ty(target) != type.INT {
+                        return None;
+                    }
+                    sum.total = target;
+                    sum.value = value;
+                }
+                _ => { return None; }
+            }
+        }
+        total = self.find_var(sum.total);
+        if total.name < 0 || total.is_ref || total.slot.is_global {
+            return None;
+        }
+        acc = self.ident_name(sum.total);
+        for s in sum.names {
+            match self.s.tree.stmts[s] {
+                ast.Stmt.Var(_, is_mut, name, _, value, _) => {
+                    if is_mut || value < 0 || self.s.stmt_flag[s] || self.same(name, acc) || !self.quiet(value, acc, false) {
+                        return None;
+                    }
+                }
+                _ => { return None; }
+            }
+        }
+        if sum.cond >= 0 && !self.quiet(sum.cond, acc, false) || !self.quiet(sum.value, acc, false) {
+            return None;
+        }
+        return Some(sum);
+    }
+
+    // var goes from what from holds up to what to holds, with body or the wrapping sum of its values
+    func short_loop(mut self, var: int, from: ir.SlotRef, to: ir.SlotRef, body: int, sum: &Sum, total: ir.SlotRef, bits: ir.SlotRef) {
+        mark = len(self.bindings);
+        self.scope_depth += 1;
+        at = self.declare_slot(var, type.INT);
+        self.store(at, self.load(from, type.INT));
+        cond_block = self.new_block();
+        body_block = self.new_block();
+        next_block = self.new_block();
+        exit_block = self.new_block();
+        self.jmp(cond_block);
+        self.block = cond_block;
+        more = self.temp(type.BOOL);
+        self.op2(ir.Op.Lt, more, self.load(at, type.INT), self.load(to, type.INT));
+        self.br(more, body_block, exit_block);
+        self.block = body_block;
+        if body >= 0 {
+            self.lower_stmt(body);
+        } else {
+            for s in sum.names {
+                self.lower_stmt(s);
+            }
+            if sum.cond >= 0 {
+                add_block = self.new_block();
+                self.br(self.lower_condition(sum.cond), add_block, next_block);
+                self.block = add_block;
+            }
+            value = self.lower_expr(sum.value);
+            added = self.temp(type.INT);
+            self.op2(ir.Op.WrapAdd, added, self.load(total, type.INT), value);
+            self.store(total, added);
+            // from -2^52 up to 2^52 this has only the low 53 bits, and so has the or of many
+            moved = self.temp(type.INT);
+            self.op2(ir.Op.WrapAdd, moved, value, ir.int_operand(type.INT, 1 << 52));
+            all = self.temp(type.INT);
+            self.op2(ir.Op.Or, all, self.load(bits, type.INT), moved);
+            self.store(bits, all);
+        }
+        self.jmp(next_block);
+        self.block = next_block;
+        next = self.temp(type.INT);
+        self.op2(ir.Op.WrapAdd, next, self.load(at, type.INT), ir.int_operand(type.INT, 1));
+        self.store(at, next);
+        self.jmp(cond_block);
+        self.scope_depth -= 1;
+        self.truncate(mark);
+        self.block = exit_block;
+    }
+
+    // checking each += for overflow keeps llvm from using vectors. so this adds 1024 values without a check and looks at
+    // how big they were: values under 2^52 and a total under 2^62 can't have gone over on the way. when they could have,
+    // the same 1024 go through the loop as it was written, which panics right where it should
+    func lower_sum(mut self, var: int, first: ir.Operand, last: ir.Operand, body: int, sum: &Sum) {
+        i = self.hidden_slot(type.INT);
+        end = self.hidden_slot(type.INT);
+        stop = self.hidden_slot(type.INT);
+        added = self.hidden_slot(type.INT);
+        bits = self.hidden_slot(type.INT);
+        total = self.find_var(sum.total).slot;
+        self.store(i, first);
+        self.store(end, last);
+        head = self.new_block();
+        some = self.new_block();
+        full = self.new_block();
+        run = self.new_block();
+        fine = self.new_block();
+        careful = self.new_block();
+        next = self.new_block();
+        exit = self.new_block();
+        self.jmp(head);
+
+        self.block = head;
+        more = self.temp(type.BOOL);
+        self.op2(ir.Op.Lt, more, self.load(i, type.INT), self.load(end, type.INT));
+        self.br(more, some, exit);
+
+        self.block = some;
+        self.store(stop, self.load(end, type.INT));
+        self.store(added, ir.int_operand(type.INT, 0));
+        self.store(bits, ir.int_operand(type.INT, 0));
+        left = self.temp(type.INT);
+        self.op2(ir.Op.WrapSub, left, self.load(end, type.INT), self.load(i, type.INT));
+        long = self.temp(type.BOOL);
+        self.op2(ir.Op.Gt, long, self.as_uint(left), ir.int_operand(type.UINT, 1024));
+        self.br(long, full, run);
+        self.block = full;
+        near = self.temp(type.INT);
+        self.op2(ir.Op.WrapAdd, near, self.load(i, type.INT), ir.int_operand(type.INT, 1024));
+        self.store(stop, near);
+        self.jmp(run);
+
+        self.block = run;
+        self.short_loop(var, i, stop, -1, sum, added, bits);
+        small = self.temp(type.BOOL);
+        self.op2(ir.Op.Lt, small, self.as_uint(self.load(bits, type.INT)), ir.int_operand(type.UINT, 1 << 53));
+        low = self.temp(type.BOOL);
+        near_zero = self.temp(type.INT);
+        self.op2(ir.Op.WrapAdd, near_zero, self.load(total, type.INT), ir.int_operand(type.INT, 1 << 62));
+        self.op2(ir.Op.Ge, low, near_zero, ir.int_operand(type.INT, 0));
+        both = self.temp(type.BOOL);
+        self.op2(ir.Op.And, both, small, low);
+        self.br(both, fine, careful);
+
+        self.block = fine;
+        result = self.temp(type.INT);
+        self.op2(ir.Op.WrapAdd, result, self.load(total, type.INT), self.load(added, type.INT));
+        self.store(total, result);
+        self.jmp(next);
+
+        self.block = careful;
+        self.short_loop(var, i, stop, body, sum, added, bits);
+        self.jmp(next);
+
+        self.block = next;
+        self.store(i, self.load(stop, type.INT));
+        self.jmp(head);
+        self.block = exit;
+    }
+
     // the end is kept in a hidden slot because temps never cross blocks.
     // an inclusive range and one with a step stop before stepping past the end, so ..=max does not wrap
     func lower_for(mut self, s: int, var: int, start: int, end: int, step: int, inclusive: bool, body: int) {
         t = self.ty(start);
         first = self.lower_expr(start);
         last = self.lower_expr(end);
+        if t == type.INT && step < 0 && !inclusive && !(last.kind == ir.OperandKind.Int && last.bits <= 64) {
+            match self.sum_in(body) {
+                Some(sum) => {
+                    self.lower_sum(var, first, last, body, &sum);
+                    return;
+                }
+                None => {}
+            }
+        }
         end_slot = self.hidden_slot(t);
         size = self.s.step_size(step);
         down = size != step;

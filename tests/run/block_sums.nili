@@ -1,0 +1,91 @@
+// total += value loops add 1024 at a time without a check and look at the sizes after, this puts big numbers
+// and ends of blocks in all kinds of places
+
+func plain(v: &Vec[int], start: int) -> int {
+    mut total = start;
+    for x in v {
+        total += x;
+    }
+    return total;
+}
+
+// the same without the shape, one checked add at a time
+func slow(v: &Vec[int], start: int) -> int {
+    mut total = start;
+    mut i = 0;
+    while i < len(v) {
+        total = total + v[i];
+        i += 1;
+    }
+    return total;
+}
+
+struct Point { x: int, tag: u8, on: bool }
+
+func main() {
+    top = 9223372036854775807;
+    mut wrong = 0;
+    for size in [0, 1, 1023, 1024, 1025, 2048, 5000] {
+        for big in [1, 4503599627370495, 4503599627370496, 4503599627370497, top / 2, top] {
+            mut v: Vec[int] = Vec.new();
+            for i in 0..size {
+                v.push(i * 37 % 101 - 50);
+            }
+            // up and down again, so it gets near the end and never goes over
+            if size > 1000 {
+                v[size - 700] = big;
+                v[size - 699] = -big;
+                v[3] = -big;
+                v[4] = big;
+            }
+            for start in [0, -3, 4611686018427387903, 4611686018427387904, -4611686018427387904, -4611686018427387905] {
+                if big > top / 4 && start != 0 && start != -3 {
+                    continue;
+                }
+                if big == top && start != 0 {
+                    continue;
+                }
+                if big == top && size > 1000 {
+                    // the prefix sums have to stay inside, so nothing else is added
+                    for i in 0..size {
+                        if v[i] != top && v[i] != -top {
+                            v[i] = 0;
+                        }
+                    }
+                }
+                if plain(&v, start) != slow(&v, start) {
+                    wrong += 1;
+                }
+            }
+        }
+    }
+    print(wrong);
+
+    mut points: Vec[Point] = Vec.new();
+    for i in 0..3000 {
+        points.push(Point { x: i, tag: u8(i % 256), on: i % 3 == 0 });
+    }
+    mut on = 0;
+    mut tags = 0;
+    mut odd = 0;
+    mut under = 0;
+    for i in 0..len(points) {
+        if points[i].on && points[i].x > 10 {
+            on += 1;
+        }
+    }
+    for i in 5..len(points) {
+        tags += int(points[i].tag);
+    }
+    for i in 0..3000 {
+        if i % 2 == 1 {
+            odd += i;
+        }
+    }
+    numbers = [3, 9, 27];
+    for x in numbers {
+        half = x / 2;
+        under += half;
+    }
+    print(on, tags, odd, under);
+}
