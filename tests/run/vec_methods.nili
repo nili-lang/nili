@@ -47,6 +47,8 @@ func main() {
     none: Option[int] = None;
     print(some.map(func(n: int) -> String { return f"<{n}>"; }), none.map(func(n: int) -> int { return n + 1; }), some.expect("no"));
     print(half(4).map(func(n: int) -> int { return n + 1; }), half(3).map_err(func(e: String) -> int { return len(e); }));
+    texts = Vec.from(["seal", "ice", "water"]);
+    print(texts.filter(func(t: &str) -> bool { return len(*t) > 3; }), texts);
     print(half(8).expect("half"));
     print(half(5).expect("half of 5"));
 }

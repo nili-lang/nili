@@ -11,7 +11,8 @@ ada 36 3 Some(1)
 ["ADA"] ["ADA", "BO"]
 Some("<4>") None 4
 Ok(3) Err(8)
+["seal", "water"] ["seal", "ice", "water"]
 4
 exit 101
 stderr:
-panic at tests/run/vec_methods.nili:51:25: half of 5: 5 is odd
+panic at tests/run/vec_methods.nili:53:25: half of 5: 5 is odd

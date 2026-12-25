@@ -5,4 +5,5 @@ again and
 4 true
 true false
 0
+2 3 ["b"] ["a"]
 exit 0
