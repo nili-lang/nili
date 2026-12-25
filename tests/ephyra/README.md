@@ -12,7 +12,7 @@ EPHYRA_BUDGET_MS=600000 cargo test -- --nocapture
 EPHYRA_FAILURES=10 cargo test -- --nocapture     # goes on after the first failure
 ```
 
-- `tests/levels.rs`: a program built with `-O0` and with `-O2` prints the same, panics at the same place and ends with
+- `tests/levels.rs`: a program built with `-O0` and with `-O3` prints the same, panics at the same place and ends with
   the same code.
 - `tests/memory.rs`: a program the checker lets through never touches memory that is gone, frees it twice or leaks it,
   watched by AddressSanitizer. And an `undo` that fails leaves everything as it was.

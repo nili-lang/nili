@@ -1,4 +1,4 @@
-//! -O0 and -O2 have to make programs that do the same: what they print, how they end and where they panic
+//! -O0 and -O3 have to make programs that do the same: what they print, how they end and where they panic
 use ephyra::{classify, signature};
 use nili_ephyra::run::{accepted, check_all, nili, run};
 use nili_ephyra::{program, risky, Node};
@@ -10,7 +10,7 @@ fn same_at_both_levels(nili: &Path, dir: &Path, program: &Node) {
     let source = dir.join("a.nili");
     fs::write(&source, program.to_string()).unwrap();
     let mut results = vec![];
-    for level in ["-O0", "-O2"] {
+    for level in ["-O0", "-O3"] {
         let exe = dir.join(format!("a{level}.exe"));
         let mut build = Command::new(nili);
         build.arg("build").arg(&source).arg("-o").arg(&exe).arg(level).env("NO_COLOR", "1");
@@ -31,7 +31,7 @@ fn same_at_both_levels(nili: &Path, dir: &Path, program: &Node) {
     let code = results[0].1;
     classify(code == Some(101), "panics");
     assert!(matches!(code, Some(0 | 101)), "the program crashed: {:?}", results[0]);
-    assert_eq!(results[0], results[1], "-O0 and -O2 differ");
+    assert_eq!(results[0], results[1], "-O0 and -O3 differ");
 }
 
 #[test]

@@ -31,7 +31,7 @@ mut freestanding = false;
 // --target after --freestanding, empty for this machine's cpu
 mut target_arch = String.new();
 // -O0 to -O3 for build, 2 when not given
-mut opt_level = 2;
+mut opt_level = 3;
 // -g for build and run: dwarf so gdb and lldb can step through the source
 mut debug_info = false;
 // --march=native for build: code for this machine's cpu, which then will not run on an older one
