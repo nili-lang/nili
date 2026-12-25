@@ -2,9 +2,20 @@
 
 ## Installing
 
-Download the archive for your system from the [releases](https://github.com/nili-lang/nili/releases) and put
-`nili` on your `PATH`. Nothing else is needed. Only v0.3.0 and older want a C compiler too, the
-[README](../../README.md) has the details.
+On Linux and macOS:
+
+```
+curl -fsSL https://www.nili-lang.org/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```
+irm https://www.nili-lang.org/install.ps1 | iex
+```
+
+Nothing else is needed, and the same command updates Nili later. If you would rather do it by hand, get the archive
+for your system from the [releases](https://github.com/nili-lang/nili/releases) and put `nili` on your `PATH`.
 
 Check that it works:
 
