@@ -937,6 +937,7 @@ impl Parser {
         name = self.declared(self.expect(token.Kind.Identifier, "expected variable name")?, is_mut || self.check(token.Kind.Colon));
         mut type_at = -1;
         mut align_tok = -1;
+        mut section_tok = -1;
         if self.eat(token.Kind.Colon) {
             type_at = self.parse_type()?;
             // align(4096) after a variable's type, for page tables and stacks the cpu wants on a boundary
@@ -946,17 +947,32 @@ impl Parser {
                 align_tok = self.expect(token.Kind.Integer, "expected a number in align(...)")?;
                 self.expect(token.Kind.RightParen, "expected ')' after the alignment")?;
             }
+            // section(".bss.stack") then says which part of the object file it goes to
+            if self.check(token.Kind.Identifier) && self.tree.toks[self.pos].text == "section" {
+                self.advance();
+                self.expect(token.Kind.LeftParen, "expected '(' after section")?;
+                section_tok = self.expect(token.Kind.String, "expected a name in quotes in section(...)")?;
+                self.expect(token.Kind.RightParen, "expected ')' after the section")?;
+            }
         }
         if is_extern && type_at < 0 && self.check(token.Kind.Semicolon) {
             return Err(Fail { at: self.pos, message: "an extern variable defined elsewhere needs its type, like `extern mut x: u64;`" });
         }
         if is_extern && type_at >= 0 && self.eat(token.Kind.Semicolon) {
-            return Ok(self.add_stmt(ast.Stmt.Var(false, is_mut, name, type_at, -1, align_tok), start));
+            return Ok(self.placed_var(ast.Stmt.Var(false, is_mut, name, type_at, -1, align_tok), section_tok, start));
         }
         self.expect(token.Kind.Equal, "expected '=' in variable declaration")?;
         value = self.expression()?;
         self.expect(token.Kind.Semicolon, "expected ';' after variable declaration")?;
-        return Ok(self.add_stmt(ast.Stmt.Var(false, is_mut, name, type_at, value, align_tok), start));
+        return Ok(self.placed_var(ast.Stmt.Var(false, is_mut, name, type_at, value, align_tok), section_tok, start));
+    }
+
+    func placed_var(mut self, var: ast.Stmt, section_tok: int, start: int) -> int {
+        s = self.add_stmt(var, start);
+        if section_tok >= 0 {
+            self.tree.sections.insert(s, section_tok);
+        }
+        return s;
     }
 
     // a method may start with `self`, `mut self` or `&self`

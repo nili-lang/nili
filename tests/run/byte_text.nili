@@ -1,0 +1,42 @@
+mut buf: [u8; 64] = [0; 64];
+mut name: [u8; 16] = "nili";
+mut exact: [u8; 3] = "abc";
+mut esc: [u8; 8] = "\x41ş\n\0b";
+raw: [u8; 4] = r"\n";
+
+struct Tag { id: [u8; 4], n: int }
+
+func fill(to: [u8; 8]) -> int {
+    mut sum = 0;
+    for b in to { sum += int(b); }
+    return sum;
+}
+
+ikwid func text_of(p: *u8, n: int) -> str {
+    return str_from(p, n);
+}
+
+func main() {
+    for i, b in "hello".bytes() { buf[i] = b; }
+    name[0] = 78;
+    ikwid {
+        s = str_from(ptr_to(buf[0]), 5);
+        print(s, len(s), s == "hello", s.to_upper());
+        print(text_of(ptr_to(name[0]), 4));
+        buf[0] = 74;
+        print(s);
+        print(str_from(ptr_to(exact[1]), 2), str_from(ptr_to(buf[0]), 0) == "");
+    }
+    print(name, len(name), esc, raw);
+    name = "again";
+    print(name[..6]);
+    t = Tag { id: "ELF", n: 3 };
+    print(t.id, t.n, fill("ab"));
+    mut local: [u8; 5] = "x";
+    local[1] = 121;
+    print(local);
+    e: [u8; 2] = "";
+    print(e);
+    a: [[u8; 3]; 2] = ["abc", "d"];
+    print(a);
+}

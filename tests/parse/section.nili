@@ -1,0 +1,1 @@
+mut x: [u8; 8] align(16) section(".bss.x") = [0; 8]; extern mut y: u32 section(".y");

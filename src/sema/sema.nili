@@ -1798,6 +1798,30 @@ impl Sema {
         return true;
     }
 
+    func check_section(mut self, scope: int, at: int) -> bool {
+        if scope != self.module_scope(self.module) {
+            self.fail_tok(at, String.from("only a global can be put in a section"));
+            return self.help(String.from("a local lives on the stack or in a register, declare it at the top of the file"));
+        }
+        name = self.text(at);
+        if len(name) == 2 || name.contains("\\") {
+            return self.fail_tok(at, String.from("a section needs a plain name, like section(\".bss.stack\")"));
+        }
+        return true;
+    }
+
+    // a text can fill a [u8; N], zeros fill what is left of it
+    func check_bytes_literal(mut self, e: int, tok: int, expected: int) -> bool {
+        raw = self.text(tok);
+        size = len(token.decode(&raw.slice(1, len(raw) - 1)));
+        room = self.types.infos[self.at(expected)].length;
+        if size > room {
+            return self.fail_expr(e, f"this text is {size} bytes and does not fit in {self.tname(expected)}");
+        }
+        self.notes[e].ty = expected;
+        return true;
+    }
+
     func struct_packed(&self, s: int) -> bool {
         match self.tree.stmts[s] {
             ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, count, is_packed) => {
@@ -5856,6 +5880,9 @@ impl Sema {
         if s.decl < 0 && callee_name >= 0 && self.is_word(callee_name, "from_c") && !self.unchecked(callee, "from_c") {
             return false;
         }
+        if s.decl < 0 && callee_name >= 0 && self.is_word(callee_name, "str_from") && !self.unchecked(callee, "str_from") {
+            return false;
+        }
         // the bytes of a str or String in place, for code that hands text to a device
         method_name = self.field_name(callee);
         if s.decl < 0 && s.owner == type.STRING && method_name >= 0 && self.is_word(method_name, "as_ptr") &&
@@ -6925,6 +6952,8 @@ impl Sema {
                     } else {
                         self.notes[e].ty = type.FLOAT;
                     }
+                } else if k == token.Kind.String && self.kind(expected) == type.Kind.Array && self.elem(expected) == type.U8 {
+                    return self.check_bytes_literal(e, t, expected);
                 } else if k == token.Kind.String {
                     self.notes[e].ty = type.STR;
                 } else if k == token.Kind.Char {
@@ -10268,6 +10297,9 @@ impl Sema {
                 if align_tok >= 0 && !self.check_align(align_tok) {
                     return false;
                 }
+                if self.tree.sections.contains(s) && !self.check_section(scope, self.tree.sections[s]) {
+                    return false;
+                }
                 return self.check_var_decl(scope, s, is_pub, is_mut, name, type_at, value);
             }
             ast.Stmt.Import(start, count) => {
@@ -10522,6 +10554,11 @@ impl Sema {
         self.add_builtin("arg_count", false, &none, type.INT);
         self.add_builtin("arg", false, &index, type.STRING);
         self.add_builtin("from_c", false, &c_text, type.STRING);
+        // the bytes from an address on, looked at in place
+        mut c_bytes: Vec[int] = Vec.new();
+        c_bytes.push(self.types.ptr(type.U8));
+        c_bytes.push(type.INT);
+        self.add_builtin("str_from", false, &c_bytes, type.STR);
         self.add_builtin("is_null", false, &none, type.BOOL);
         self.add_builtin("ptr_from", false, &none, type.UNKNOWN);
         self.add_builtin("ptr_to", false, &none, type.UNKNOWN);

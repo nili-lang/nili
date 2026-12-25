@@ -101,6 +101,7 @@ pub extern func LLVMSetThreadLocal(global: *u8, thread_local: i32);
 pub extern func LLVMSetThreadLocalMode(global: *u8, mode: i32);
 pub extern func LLVMSetUnnamedAddress(global: *u8, kind: i32);
 pub extern func LLVMSetAlignment(value: *u8, bytes: u32);
+pub extern func LLVMSetSection(global: *u8, name: str);
 pub extern func LLVMSetVolatile(value: *u8, volatile: i32);
 pub extern func LLVMGetModuleDataLayout(module: *u8) -> *u8;
 pub extern func LLVMAppendModuleInlineAsm(module: *u8, code: *u8, length: u64);

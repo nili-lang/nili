@@ -326,6 +326,17 @@ tests/parse/return_semicolon.nili:1:21: error: expected ';' after return
  1 | func f() { return 1 }
    |                     ^
 exit 1
+== tests/parse/section.nili
+mut x: [u8; 8] align 16 section ".bss.x"
+  array repeat 8
+    literal 0
+extern mut y: u32 section ".y"
+exit 0
+== tests/parse/section_name.nili
+tests/parse/section_name.nili:1:20: error: expected a name in quotes in section(...)
+ 1 | mut x: int section(bss) = 1;
+   |                    ^
+exit 1
 == tests/parse/self_comma.nili
 tests/parse/self_comma.nili:1:22: error: expected ',' or ')' after self
  1 | impl P { func f(self x: int) {} }
