@@ -69,6 +69,87 @@ ikwid func clear_screen() {
 }
 ```
 
+`copy_from` moves many items at once, also when the two places overlap, and `slice_from` looks at what is at an address
+as a slice, so a loop or a function of yours can go over it:
+
+```nili
+WIDTH = 4;
+HEIGHT = 3;
+mut screen: [u16; WIDTH * HEIGHT] = [7; WIDTH * HEIGHT];
+
+func main() {
+    screen[..WIDTH] = [1; WIDTH];
+    ikwid {
+        top = ptr_to(screen[0]);
+        top.offset(WIDTH).copy_from(top, WIDTH);
+        for cell in slice_from(top.offset(WIDTH - 1), 3) {
+            print(cell);
+        }
+    }
+    print(screen);
+}
+```
+
+```output
+1
+1
+1
+[1, 1, 1, 1, 1, 1, 1, 1, 7, 7, 7, 7]
+```
+
+The length of an array can be a global that never changes, or a sum of those. `screen[..WIDTH] = ...` copies over a part
+of an array without any `ikwid`, because both lengths are checked.
+
+## One step for every core
+
+When two cores add to the same number at the same time, one of them can get lost. The atomic methods of a pointer change
+a number in one step:
+
+```nili
+mut lock: u32 = 0;
+mut ticks: u64 = 0;
+
+ikwid func tick() {
+    while !ptr_to(lock).atomic_cas(0, 1) { }
+    ticks += 1;
+    ptr_to(lock).atomic_store(0);
+}
+
+func main() {
+    ikwid {
+        tick();
+        print(ptr_to(ticks).atomic_add(5), ticks);
+    }
+}
+```
+
+```output
+1 6
+```
+
+`atomic_cas(0, 1)` writes a 1 only when a 0 is there and says whether it did, which is all a spin lock needs. The others
+are `atomic_load`, `atomic_swap`, `atomic_sub`, `atomic_and`, `atomic_or` and `atomic_xor`.
+
+## Bits
+
+Free pages in a bitmap, a hash or a number from the network need more than `&` and `|`. Every integer has these:
+
+```nili
+func main() {
+    free: u8 = 0b01101000;
+    print(free.count_ones(), free.trailing_zeros(), free.leading_zeros());
+    print(free.rotate_left(1));
+    port: u16 = 0x5000;
+    print(port.swap_bytes());
+}
+```
+
+```output
+3 3 1
+208
+80
+```
+
 ## Layouts the hardware wants
 
 The compiler puts the fields of a struct in the order that takes the least room. A struct that a raw pointer like
