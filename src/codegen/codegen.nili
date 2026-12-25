@@ -357,6 +357,9 @@ BOX_STEP = 16;
 BOX_CLASSES = 16;
 BOX_BATCH = 8192;
 
+// instructions of the largest function that is made more than once
+UNROLL_SIZE = 60;
+
 // tarjan's strongly connected components: functions that can reach each other are deep
 struct Walk {
     calls: Vec[Vec[int]],
@@ -3437,9 +3440,53 @@ impl Codegen {
         }
     }
 
-    func emit_func(mut self, index: int) -> bool {
+    // small functions that call themselves are made three times, each calling the next, so that the optimizer can put
+    // them into each other. it never does that with a function that calls itself
+    func unrolls(&self, index: int) -> bool {
+        if self.level < 2 || self.debug || self.freestanding || self.is_runtime || self.l.m.funcs[index].is_export {
+            return false;
+        }
+        mut size = 0;
+        mut again = false;
+        for b in 0..len(self.l.m.funcs[index].blocks) {
+            count = len(self.l.m.funcs[index].blocks[b].instrs);
+            size += count;
+            if size > UNROLL_SIZE {
+                return false;
+            }
+            for i in 0..count {
+                at = self.l.m.funcs[index].blocks[b].instrs[i];
+                again = again || (at.op == ir.Op.Call && !at.is_builtin && at.target == index);
+            }
+        }
+        // one that is handed a func has to go into its callers
+        return again && !self.takes_func(index);
+    }
+
+    func emit_unrolled(mut self, index: int) -> bool {
         ikwid {
-            self.cur = self.funcs[index];
+            first = self.funcs[index];
+            mut next = first;
+            for i in 0..2 {
+                copy = llvm.LLVMAddFunction(self.module, name_of("nili.", &self.l.m.funcs[index].name), self.func_types[index]);
+                llvm.LLVMSetLinkage(copy, i32(llvm.INTERNAL_LINKAGE));
+                self.funcs[index] = next;
+                if !self.emit_func(index, copy) {
+                    return false;
+                }
+                next = copy;
+            }
+            self.funcs[index] = next;
+            ok = self.emit_func(index, first);
+            self.funcs[index] = first;
+            return ok;
+        }
+    }
+
+    // the body of a function, into f
+    func emit_func(mut self, index: int, f: *u8) -> bool {
+        ikwid {
+            self.cur = f;
             self.slots.clear();
             self.temps.clear();
             self.unaligned.clear();
@@ -3827,8 +3874,16 @@ impl Codegen {
                 if self.debug && !self.l.m.funcs[i].is_extern {
                     self.debug_func(i);
                 }
-                if !self.l.m.funcs[i].is_extern && !self.emit_func(i) {
-                    return false;
+                if !self.l.m.funcs[i].is_extern {
+                    mut ok = true;
+                    if self.unrolls(i) {
+                        ok = self.emit_unrolled(i);
+                    } else {
+                        ok = self.emit_func(i, self.funcs[i]);
+                    }
+                    if !ok {
+                        return false;
+                    }
                 }
                 if self.debug {
                     self.di_scope = self.nothing;
