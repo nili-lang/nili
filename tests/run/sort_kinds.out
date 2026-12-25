@@ -1,0 +1,4 @@
+wrong: 0
+lost with nan: 0
+lost with a random less: 0
+exit 0
