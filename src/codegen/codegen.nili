@@ -2434,7 +2434,18 @@ impl Codegen {
             llvm.LLVMPositionBuilderAtEnd(bu, loop);
             index = llvm.LLVMBuildPhi(bu, t64, "");
             slot = self.item_at(entry, parts.ptr, index);
-            llvm.LLVMBuildCondBr(bu, self.is_used(entry, slot), check, empty);
+            // the mark of the key like mark_of in the runtime, a one word key is compared itself
+            mut mark = self.i64_const(1);
+            if is_null(word) {
+                mark = llvm.LLVMBuildOr(bu, hash, llvm.LLVMConstInt(t64, 1 << 63, 0), "");
+                maybe = self.new_block("map.used");
+                llvm.LLVMBuildCondBr(bu, self.is_used(entry, slot), maybe, empty);
+                llvm.LLVMPositionBuilderAtEnd(bu, maybe);
+                used = llvm.LLVMBuildLoad2(bu, t64, self.part(entry, slot, 0), "");
+                llvm.LLVMBuildCondBr(bu, llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), used, mark, ""), check, step);
+            } else {
+                llvm.LLVMBuildCondBr(bu, self.is_used(entry, slot), check, empty);
+            }
 
             llvm.LLVMPositionBuilderAtEnd(bu, check);
             mut equal = self.nothing;

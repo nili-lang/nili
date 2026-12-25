@@ -843,7 +843,8 @@ extern func nili_vec_copy(file: *u8, line: u32, column: u32, out: *Text, data: *
 }
 
 // Map is {entries, len, cap}. an entry is {int used, key, value} and size bytes long, the key always starts at
-// byte 8. kind 0 keys are compared as key_size bytes, kind 1 (String) and 2 (str) by their text. any other kind is
+// byte 8. used is 0 for an empty one. for keys that are not one word it is the hash with the top bit set, so other
+// keys are told apart without reading them and a map grows without hashing them again. kind 0 keys are compared as key_size bytes, kind 1 (String) and 2 (str) by their text. any other kind is
 // the address of the function for a key of more parts, see ask_key
 ikwid func word_at(at: *u8) -> int {
     word: *int = ptr_from(uint(at));
@@ -929,6 +930,18 @@ ikwid func entry_at(entries: *u8, i: u64, size: int) -> *u8 {
     return ptr_from(wrapping_add(uint(entries), wrapping_mul(i, u64(size))));
 }
 
+ikwid func mark_of(hash: u64) -> int {
+    return int(hash | (1 << 63));
+}
+
+// the hash of the key in a used entry, good for its place in the table
+ikwid func entry_hash(entry: *u8, kind: int, key_size: int) -> u64 {
+    if kind == 0 && key_size == 8 {
+        return key_hash(entry.offset(8), 8);
+    }
+    return u64(word_at(entry));
+}
+
 // the entry holding the key, or the empty one where it would go. cap is a power of two and never full
 ikwid func map_probe(m: *Text, size: int, kind: int, key_size: int, data: *u8, count: int, hash: u64) -> *u8 {
     mask = wrapping_sub(u64(m.cap.read()), 1);
@@ -945,10 +958,16 @@ ikwid func map_probe(m: *Text, size: int, kind: int, key_size: int, data: *u8, c
             i = wrapping_add(i, 1) & mask;
         }
     }
+    mark = mark_of(hash);
     while true {
         entry = entry_at(entries, i, size);
-        if word_at(entry) == 0 {
+        used = word_at(entry);
+        if used == 0 {
             return entry;
+        }
+        if used != mark {
+            i = wrapping_add(i, 1) & mask;
+            continue;
         }
         other = entry_key(entry, kind, key_size);
         if kind > 2 {
@@ -986,9 +1005,13 @@ ikwid func map_grow(file: *u8, line: u32, column: u32, m: *Text, size: int, kind
     for i in 0..old_cap {
         entry = old.offset(i * size);
         if word_at(entry) != 0 {
-            key = entry_key(entry, kind, key_size);
-            memcpy(map_probe(m, size, kind, key_size, key.bytes, key.count, hash_of(kind, key.bytes, key.count)), entry,
-                   uint(size));
+            // no key is there twice, so the first empty place is right
+            mask = wrapping_sub(u64(cap), 1);
+            mut at = entry_hash(entry, kind, key_size) & mask;
+            while word_at(entry_at(entries, at, size)) != 0 {
+                at = wrapping_add(at, 1) & mask;
+            }
+            memcpy(entry_at(entries, at, size), entry, uint(size));
         }
     }
     if !is_null(old) {
@@ -1004,11 +1027,12 @@ extern func nili_map_slot(file: *u8, line: u32, column: u32, m: *Text, size: int
         if m.len.read() >= cap - cap / 4 {
             map_grow(file, line, column, m, size, kind, key_size);
         }
-        entry = map_probe(m, size, kind, key_size, data, count, hash_of(kind, data, count));
+        hash = hash_of(kind, data, count);
+        entry = map_probe(m, size, kind, key_size, data, count, hash);
         used: *int = ptr_from(uint(entry));
         if used.read() == 0 {
             fresh.write(1);
-            used.write(1);
+            used.write(mark_of(hash));
             m.len.write(m.len.read() + 1);
         } else {
             fresh.write(0);
@@ -1045,8 +1069,7 @@ extern func nili_map_remove(m: *Text, size: int, kind: int, key_size: int, data:
         mut i = (hole + 1) & mask;
         while word_at(entry_at(entries, i, size)) != 0 {
             next = entry_at(entries, i, size);
-            key = entry_key(next, kind, key_size);
-            home = hash_of(kind, key.bytes, key.count) & mask;
+            home = entry_hash(next, kind, key_size) & mask;
             mut stays = hole < home || home <= i;
             if hole <= i {
                 stays = hole < home && home <= i;
