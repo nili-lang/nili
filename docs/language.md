@@ -180,6 +180,26 @@ A variable with a type can ask for an alignment in bytes, a power of two. Page t
 mut page_table: [u64; 512] align(4096) = [0; 512];
 ```
 
+A global can also ask for a section of the object file, after `align` if it has both:
+
+```
+mut early_stack: [u8; 16384] align(16) section(".bss.early") = [0; 16384];
+extern mut request: u64 section(".requests") = 5;
+```
+
+Without it, a global that starts as zeros is in `.bss` and takes no room in the file, and one that starts as anything
+else is in `.data`. A section named `.bss` or `.bss.something` can only hold zeros. One that only a linker script or
+a boot loader looks at has to be `extern mut`, or the optimizer drops it as unused. On macOS the name has its segment
+too, like `"__DATA,__mine"`.
+
+A `str` can't be changed, its bytes are read only. For text that can, give a `[u8; N]` a string literal. Zeros fill
+the rest, and a text with more than `N` bytes is an error. It ends with a zero byte only when there is room for one:
+
+```
+mut name: [u8; 16] = "nili";
+name[0] = 78;
+```
+
 ## Functions
 
 ```
@@ -619,6 +639,7 @@ lent on, but not kept or moved. Until the loop ends, the variable holding the it
 | `ptr_from(address)` | a raw pointer to an address, see [Raw pointers](#raw-pointers) |
 | `ptr_to(x)` | the address of a variable or a part of one, see [Raw pointers](#raw-pointers) |
 | `from_c(p)` | a nul ended C string as a `String`, needs `ikwid` |
+| `str_from(p, n)` | the `n` bytes at a `*u8` as a `str`, needs `ikwid`, see [Raw pointers](#raw-pointers) |
 | `wrapping_add(a, b)`, `wrapping_sub(a, b)`, `wrapping_mul(a, b)` | on integers, going around instead of stopping on overflow |
 | `size_of(T)`, `align_of(T)` | the size and alignment of a type in bytes, as a `uint` |
 | `owns_memory(T)` | whether a `T` owns memory, like `String` or a struct holding a `Vec`. `if owns_memory(T)` in a generic function is decided per type, so only the side that is taken has to make sense for it |
@@ -983,6 +1004,9 @@ ikwid func clear_screen() {
   `ikwid`. `uint(p.offset(1)) - uint(p)` is the size of the item.
 - `p.read()` and `p.write(value)` need `ikwid`. They are volatile, so each one happens exactly where it is
   written, the way a device register needs it.
+- `str_from(p, n)` is the `n` bytes at a `*u8` as a `str`. Nothing is copied, so it needs no heap, and the `str` changes
+  when the bytes do. The bytes have to be UTF-8, `n` can't be negative, and they have to stay where they are for as
+  long as the `str` is used. Nili checks none of it, so it needs `ikwid`. `String.from(...)` of it is a copy to keep.
 - The item can't own memory, because nothing would free it.
 - On a pointer to a struct, `p.x` is a pointer to the field, so `p.x.read()` reads it and `p.x.write(v)`
   writes it. Assigning `p.x = v` is an error, because it would hide that memory is written.
@@ -1066,7 +1090,7 @@ the compiler runs on.
 `ikwid { ... }` and `ikwid func` mark code that nili can't check:
 
 - calls to `extern` functions that have no body
-- `from_c`
+- `from_c` and `str_from`
 - `as_ptr()` on a `Vec`, a `String` or a `str`
 - `read()` and `write()` through a raw pointer
 - `asm`
