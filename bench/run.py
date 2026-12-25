@@ -23,7 +23,7 @@ def measure(exe):
     r = json.load(open(j))['results'][0]
     s = r.get('summary') or {}
     wall = s.get('time_wall_clock') or {}
-    t = wall.get('median', r['median']) * 1000
+    t = (wall['median'] if 'median' in wall else r['median']) * 1000
     mem = (s.get('memory_peak_resident') or {}).get('median')
     if mem is None and r.get('memory_usage_byte'):
         mem = statistics.median(r['memory_usage_byte'])
