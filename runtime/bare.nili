@@ -6,3 +6,8 @@ extern func nili_panic_slice(file: *u8, line: u32, column: u32, start: u64, star
                              end_signed: i32, length: u64);
 
 func large_memory(_bytes: int) {}
+
+// how many bytes of its steps malloc keeps for itself
+func malloc_head() -> int {
+    return 8;
+}

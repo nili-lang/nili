@@ -60,7 +60,14 @@ ikwid func reserve(file: *u8, line: u32, column: u32, s: *Text, extra: int) {
         return;
     }
     needed = needed_capacity(file, line, column, length, extra);
-    cap = next_capacity(current, needed, 16, max_capacity());
+    // the first room is for what comes in, after that it doubles. malloc hands out steps of 16 bytes less what it keeps
+    // for itself, and what is left of the last step is room too
+    head = malloc_head();
+    mut cap = needed;
+    if current > 0 {
+        cap = next_capacity(current, needed, 16, max_capacity());
+    }
+    cap = min(max((cap + head + 15) / 16 * 16 - head, 16 + head), max_capacity());
     grown = realloc(s.ptr.read(), uint(cap));
     if is_null(grown) {
         out_of_memory(file, line, column);
