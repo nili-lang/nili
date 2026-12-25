@@ -71,8 +71,8 @@ keep up to date.
 ## What comes along
 
 The modules under `std` come with the compiler. `std.fs` has directories and big files, `std.time` dates, `std.regex`
-patterns, `std.json` data, `std.http` a server and requests, `std.math` and `std.random` what they say. This program takes
-apart a line of a log:
+patterns, `std.json` and `std.csv` data, `std.http` a server and requests, `std.hash` sha-256, `std.math` and
+`std.random` what they say. This program takes apart a line of a log:
 
 ```nili
 import std.regex;
@@ -94,6 +94,33 @@ func main() {
 ```output
 Some("ada") Some("in")
 26 December 2026
+```
+
+`std.json` turns text into a struct and back. What it makes comes from the type it goes to:
+
+```nili
+import std.json;
+
+struct Player { name: String, points: Vec[int], team: Option[String], level: int = 1 }
+
+func load(text: str) -> Result[Player, String] {
+    return json.decode(text);
+}
+
+func main() {
+    p = load("{\"name\": \"Ada\", \"points\": [3, 4]}").unwrap();
+    print(p.name, p.points.sum(), p.team, p.level);
+    print(json.encode(&p));
+    if let Err(e) = load("{\"name\": \"Bo\", \"points\": [3, \"x\"]}") {
+        print(e);
+    }
+}
+```
+
+```output
+Ada 7 None 1
+{"name":"Ada","points":[3,4],"team":null,"level":1}
+points.1: expected a whole number, found a text
 ```
 
 `std.cli` reads the options of a program and writes its `--help`:
