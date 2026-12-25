@@ -54,7 +54,7 @@ silicon. The same command updates it, and the [install page](https://www.nili-la
 
 ## When it fails, it never happened
 
-```rust
+```go
 struct Account { owner: String, balance: int }
 
 func take(a: &mut Account, amount: int) -> Result[int, String] {
