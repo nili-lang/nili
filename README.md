@@ -1,15 +1,60 @@
-<a href="https://www.nili-lang.org"><img src="docs/logo/banner.png" alt="Nili: memory safety from a single rule. A blue seal floats in the water."></a>
+<p align="center">
+  <a href="https://www.nili-lang.org">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/logo/banner-dark.png">
+      <img src="docs/logo/banner.png" alt="Nili: memory safety from a single rule. A blue seal floats in the water.">
+    </picture>
+  </a>
+</p>
 
-# Nili
+<h1 align="center">Nili</h1>
 
-Nili is a small, statically typed language that compiles to native code. It is memory safe without a garbage
-collector and without lifetimes, because a reference only lives for the call it is passed to.
+<p align="center">
+  A small, statically typed language that compiles to fast native code.<br>
+  Memory safe, with no garbage collector and no lifetimes to write.
+</p>
 
-[Website](https://www.nili-lang.org) | [Install](https://www.nili-lang.org/install) |
-[Book](https://www.nili-lang.org/book) | [Language guide](https://www.nili-lang.org/docs) |
-[Why Nili](https://www.nili-lang.org/docs/why)
+<p align="center">
+  <a href="https://github.com/nili-lang/nili/releases/latest"><img src="https://img.shields.io/github/v/release/nili-lang/nili?style=flat-square&label=release&labelColor=12163a&color=4a63e0" alt="Latest release"></a>
+  <a href="https://github.com/nili-lang/nili/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/nili-lang/nili/ci.yml?branch=main&style=flat-square&label=tests&labelColor=12163a" alt="Tests on main"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4a63e0?style=flat-square&labelColor=12163a" alt="MIT license"></a>
+</p>
 
+<p align="center">
+  <a href="https://www.nili-lang.org"><b>Website</b></a> &nbsp;&nbsp;
+  <a href="https://www.nili-lang.org/book"><b>Book</b></a> &nbsp;&nbsp;
+  <a href="https://www.nili-lang.org/docs"><b>Language guide</b></a> &nbsp;&nbsp;
+  <a href="https://www.nili-lang.org/docs/why"><b>Why Nili</b></a>
+</p>
+
+## Install
+
+Linux and macOS:
+
+```sh
+curl -fsSL https://www.nili-lang.org/install.sh | sh
 ```
+
+Windows, in PowerShell:
+
+```powershell
+irm https://www.nili-lang.org/install.ps1 | iex
+```
+
+Then make a project and run it:
+
+```sh
+nili new hello
+cd hello
+nili run
+```
+
+Nili is one file and needs no C compiler. There are releases for Linux and Windows on x86_64 and for Macs with Apple
+silicon. The same command updates it, and the [install page](https://www.nili-lang.org/install) has the rest.
+
+## When it fails, it never happened
+
+```rust
 struct Account { owner: String, balance: int }
 
 func take(a: &mut Account, amount: int) -> Result[int, String] {
@@ -43,11 +88,8 @@ Ada already had the money when `take` failed. The error left the `undo` block, s
 
 ## What it is like
 
-**One owner, no annotations.** Every value that owns memory has one owner, and passing it on moves it. References
-are only arguments, so the checker looks at one call at a time and you never write a lifetime.
-
-**Threads that can't race.** `thread.map` spreads work over the cores. A program where two threads could touch the
-same variable doesn't compile.
+**One owner, no annotations.** Every value that owns memory has one owner, and passing it on moves it. A reference
+only lives for the call it is passed to, so the checker looks at one call at a time and you never write a lifetime.
 
 **Errors that help.** The compiler says what is wrong and, most of the time, how to fix it:
 
@@ -58,6 +100,9 @@ moved.nili:4:11: error: use of moved value 's'
    = help: it was moved away before, give it a new value first or lend it with & where it moved
 ```
 
+**Threads that can't race.** `thread.map` spreads work over the cores. A program where two threads could touch the
+same variable doesn't compile.
+
 **Crashes you can run again.** Run a program with `NILI_RECORD=crash.rec`, and if it panics,
 `nili replay crash.rec app.nili` runs it on the same arguments, input, files, environment and clock.
 
@@ -67,22 +112,30 @@ programs or unchecked code, and through which calls. `--deny network` makes that
 **Down to the hardware.** `nili build --freestanding` makes kernel objects for x86_64, aarch64 and riscv64. C and
 raw memory need an `ikwid { }` block, short for "I know what I'm doing", so every unchecked line is easy to find.
 
-## Install
+## Speed
 
-Get the archive for Linux (x86_64), macOS (Apple silicon) or Windows (x86_64) from the
-[releases](https://github.com/nili-lang/nili/releases/latest) and put `nili` on your `PATH`. It is one file and
-needs no C compiler. The [install page](https://www.nili-lang.org/install) has a command to copy.
+Nili is about as fast as Rust: ahead in some programs, behind in others.
 
-```
-nili run hello.nili               # build and run
-nili build hello.nili -o hello    # a program to keep
-nili test hello.nili              # run its test_ functions, add a name to run some
-nili fmt hello.nili               # format it
-```
+<p align="center">
+  <img src="docs/logo/speed.png" width="760" alt="Milliseconds for ten programs in Nili, Rust and C. Many small allocations: 496, 1853, 1623. Growing a list: 82, 107, 83. A hash map: 163, 195, 159. Building text: 90, 95, 231. Multiplying matrices: 29, 31, 33. Moving planets: 229, 239, 347. Calling itself: 27, 26, 14. Sorting numbers: 64, 58, 224. Adding up a list: 94, 86, 60. Finding primes: 86, 73, 75.">
+</p>
 
-`nili new hello` makes a project with a `nili.toml`. Inside it `nili run`, `nili build` and `nili test` need no file.
+Median times of the compiler on `main`, on a Ryzen 5 3600 with Linux, against `rustc -C opt-level=3` and `gcc -O2`.
+The programs are in [bench](bench), and `python3 bench/run.py` measures them on your machine.
 
-The language server is `nili lsp`, and `nili add` fetches [packages](https://github.com/nili-lang/packages) from git.
+## The tools
+
+Everything is in the one `nili` command.
+
+| Command | What it does |
+| :-- | :-- |
+| `nili new hello` | makes a project with a `nili.toml` |
+| `nili run` | builds and runs it, or a single file with `nili run hello.nili` |
+| `nili build` | makes a program to keep |
+| `nili test` | runs the `test_` functions, add a name to run some |
+| `nili fmt hello.nili` | formats a file |
+| `nili add` | fetches [packages](https://github.com/nili-lang/packages) from git |
+| `nili lsp` | is the language server for your editor |
 
 ## With coding agents
 
