@@ -1,0 +1,6 @@
+FIRST = 3;
+
+// a macro sees the name its file starts with too
+pub macro more(n) { n + FIRST }
+
+pub macro row(x) { [x; FIRST] }

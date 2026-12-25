@@ -2266,10 +2266,11 @@ impl Parser {
         }
         depth = 0;
         for i in first..end {
-            if depth == 0 && self.kind_at(i) == token.Kind.Identifier && i > first {
-                prev = self.kind_at(i - 1);
+            if depth == 0 && self.kind_at(i) == token.Kind.Identifier {
+                // nothing is in front of the first one
+                prev = if i > first { self.kind_at(i - 1) } else { token.Kind.Semicolon };
                 next = self.kind_at(i + 1);
-                word = self.kind_at(i - 1) == token.Kind.Identifier &&
+                word = prev == token.Kind.Identifier &&
                        (self.tree.toks[i - 1].text == "trait" || self.tree.toks[i - 1].text == "type");
                 if word || prev == token.Kind.KwFunc || prev == token.Kind.KwStruct || prev == token.Kind.KwEnum ||
                    prev == token.Kind.KwMut || next == token.Kind.Equal || next == token.Kind.Colon {
