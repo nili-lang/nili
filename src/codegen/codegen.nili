@@ -1621,10 +1621,11 @@ impl Codegen {
                     if is_null(self.glue_left) {
                         llvm.LLVMBuildCall2(bu, self.drop_type(), f, args.as_ptr(), 1, "");
                     } else {
-                        later = llvm.LLVMBuildLoad2(bu, self.i64_type(), self.glue_left, "");
-                        llvm.LLVMBuildStore(bu, self.i64_const(0), self.glue_left);
+                        left = self.glue_place();
+                        later = llvm.LLVMBuildLoad2(bu, self.i64_type(), left, "");
+                        llvm.LLVMBuildStore(bu, self.i64_const(0), left);
                         llvm.LLVMBuildCall2(bu, self.drop_type(), f, args.as_ptr(), 1, "");
-                        llvm.LLVMBuildStore(bu, later, self.glue_left);
+                        llvm.LLVMBuildStore(bu, later, left);
                     }
                 }
                 field_types = self.l.s.types.infos[a].field_types.clone();
@@ -2282,6 +2283,14 @@ impl Codegen {
         return false;
     }
 
+    // the Glue of this thread. windows has no thread locals here, see pools_boxes
+    func glue_place(mut self) -> *u8 {
+        if os.is_windows() {
+            return self.call_runtime("nili_glue_list", self.ptr_type(), &Vec.new());
+        }
+        return self.glue_left;
+    }
+
     // a list of a million boxes is a million calls deep. with little stack left the value is written down instead,
     // and the first call that found it so goes through what was
     func check_glue(mut self, t: int, what: int, f: *u8) {
@@ -2293,7 +2302,7 @@ impl Codegen {
             done = self.new_block("glue.done");
             limit = llvm.LLVMBuildAdd(bu, self.stack_end(), self.i64_const(GLUE_SPARE), "");
             self.branch(llvm.LLVMBuildICmp(bu, i32(llvm.INT_ULT), self.stack_now(), limit, ""), later, here);
-            mut args = three(self.glue_left, self.i64_const(what), f);
+            mut args = three(self.glue_place(), self.i64_const(what), f);
             args.push(at);
             args.push(if what == GLUE_PUT { llvm.LLVMGetParam(f, 1) } else { at });
             args.push(self.i64_const(if self.kind(t) == type.Kind.Box { 1 } else { 3 }));
