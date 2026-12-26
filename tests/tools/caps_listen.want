@@ -1,0 +1,5 @@
+caps_listen.nili reaches outside the program through
+  network      main -> http.listen, caps_listen.nili:2:24  DENIED
+and no files, programs, environment, unchecked
+1 of them denied
+exit 1

@@ -10286,10 +10286,12 @@ impl Sema {
         if os_module {
             if name == "run" || name == "shell" {
                 what = 2;
-            } else if name == "env" {
+            } else if name == "env" || name == "env_or" {
                 what = 3;
+            } else if name == "remove_file" {
+                what = 0;
             }
-        } else if http_module && (name == "get" || name == "post" || name == "request") {
+        } else if http_module && (name == "get" || name == "post" || name == "request" || name == "listen") {
             what = 1;
         } else if net_module && self.func_owner[self.func_of(decl)] == type.UNKNOWN {
             what = 1;
