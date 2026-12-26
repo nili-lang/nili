@@ -345,7 +345,8 @@ func layout(toks: &Vec[Tok]) -> String {
         if k == token.Kind.RightBrace && !l.inline_brace() && l.parens == 0 {
             cont = false;
         }
-        for n in first..breaks {
+        // the last line of a file can be a comment without a line break after it
+        for n in first..(if is_end { len(lines) } else { breaks }) {
             c = comment_in(&lines[n]);
             if len(c) == 0 {
                 l.blank = true;
@@ -371,6 +372,10 @@ func layout(toks: &Vec[Tok]) -> String {
 }
 
 pub func format(source: str) -> Result[String, String] {
+    // the mark notepad puts at the start of a file goes, it hid the comment behind it
+    if source.starts_with("\u{feff}") {
+        return format(source.slice(len("\u{feff}"), len(source)));
+    }
     toks = read(source);
     last = len(toks) - 1;
     if toks[last].kind == token.Kind.Error {
