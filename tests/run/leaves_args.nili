@@ -1,0 +1,74 @@
+// a ? in a later part of a call, an assignment or an operator drops what was made before it, once
+struct D {
+    id: int,
+}
+
+impl Drop for D {
+    func drop(mut self) {
+        print("drop", self.id);
+    }
+}
+
+impl Add for D {
+    func add(&self, o: &D) -> D {
+        return D { id: self.id + o.id };
+    }
+}
+
+impl D {
+    func plus(&self, n: int) -> int {
+        return self.id + n;
+    }
+}
+
+func num(n: int) -> Result[int, String] {
+    if n < 0 {
+        return Err(String.from("left"));
+    }
+    return Ok(n);
+}
+
+func made(n: int) -> Result[D, String] {
+    return Ok(D { id: num(n)? });
+}
+
+func eat(d: D, n: int) -> int {
+    return d.id + n;
+}
+
+func lent(f: &func(D, int) -> int, n: int) -> Result[int, String] {
+    return Ok(f(D { id: 40 }, num(n)?));
+}
+
+func go(which: int, n: int) -> Result[int, String] {
+    if which == 0 {
+        mut m: Map[int, D] = Map.new();
+        m.insert(1, D { id: 1 });
+        mut keys: Map[String, int] = Map.new();
+        keys.insert(f"a key long enough to live on the heap {n}", num(n)?);
+        print("keys", len(keys));
+    } else if which == 1 {
+        mut v: Vec[D] = Vec.from([D { id: 10 }]);
+        v[num(n)?] = D { id: 11 };
+        print("set");
+    } else if which == 2 {
+        sum = D { id: 20 } + made(n)?;
+        print("sum", sum.id);
+    } else if which == 3 {
+        print("plus", D { id: 30 }.plus(num(n)?));
+    } else if which == 4 {
+        print("func", lent(&eat, n)?);
+    } else {
+        more = 2;
+        print("closure", lent(func(d: D, k: int) -> int { return d.id + k + more; }, n)?);
+    }
+    return Ok(0);
+}
+
+func main() {
+    for which in 0..6 {
+        for n in 0..-2 step -1 {
+            print(which, n, go(which, n));
+        }
+    }
+}
