@@ -1,0 +1,5 @@
+tests/errors/not_utf8.nili:1:34: error: this file is not utf-8
+ 1 | // saved in a windows code page: ç
+   |                                  ^
+   = help: save it as utf-8 in the editor
+exit 1

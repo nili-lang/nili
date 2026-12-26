@@ -122,6 +122,10 @@ for f in bom only_comment step patterns comments_block; do
     "$nili" fmt "$tmp/$f.nili" && cmp -s "$tmp/$f.nili" tests/fmt/$f.want || { echo "FAIL fmt of $f"; failed=1; }
 done
 "$nili" fmt --check "$tmp/messy.nili" tests/fmt/messy.want || { echo "FAIL fmt is not stable"; failed=1; }
+# letters that are not utf-8 are not replaced
+cp tests/errors/not_utf8.nili "$tmp/page.nili"
+"$nili" fmt "$tmp/page.nili" 2> /dev/null && { echo "FAIL fmt took a file that is not utf-8"; failed=1; }
+cmp -s "$tmp/page.nili" tests/errors/not_utf8.nili || { echo "FAIL fmt changed a file that is not utf-8"; failed=1; }
 # -o with the name of a source keeps the source
 cp tests/fmt/bom.want "$tmp/kept.nili"
 "$nili" build "$tmp/kept.nili" -o "$tmp/kept.nili" 2> /dev/null && { echo "FAIL build wrote over its source"; failed=1; }

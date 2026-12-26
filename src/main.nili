@@ -391,6 +391,11 @@ impl Loader {
         }
         match source {
             Ok(source) => {
+                let (line, column) = lexer.not_utf8(source);
+                if line > 0 {
+                    report(path, source, line, column, "this file is not utf-8", "save it as utf-8 in the editor");
+                    return -1;
+                }
                 at = self.parser.add_file(path, source);
             }
             Err(e) => {

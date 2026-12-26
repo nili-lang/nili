@@ -372,6 +372,10 @@ func layout(toks: &Vec[Tok]) -> String {
 }
 
 pub func format(source: str) -> Result[String, String] {
+    let (line, column) = lexer.not_utf8(source);
+    if line > 0 {
+        return Err(f"the file is not utf-8 at line {line}, column {column}, so it is left as it is");
+    }
     // the mark notepad puts at the start of a file goes, it hid the comment behind it
     if source.starts_with("\u{feff}") {
         return format(source.slice(len("\u{feff}"), len(source)));
