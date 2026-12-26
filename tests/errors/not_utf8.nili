@@ -1,0 +1,2 @@
+// saved in a windows code page: ç
+func main() { print("ç"); }

@@ -30,6 +30,25 @@ pub func width(c: char) -> int {
     return 4;
 }
 
+// line and column of the first byte that is no utf-8, line 0 when there is none. a broken byte comes as U+FFFD, which is
+// three bytes long when it is really in the text
+pub func not_utf8(source: str) -> (int, int) {
+    mut at = 0;
+    mut line = 1;
+    mut start = 0;
+    for c in source.chars() {
+        if c == '\u{fffd}' && (at + 3 > len(source) || source.slice(at, at + 3) != "\u{fffd}") {
+            return (line, at - start + 1);
+        }
+        at += width(c);
+        if c == '\n' {
+            line += 1;
+            start = at;
+        }
+    }
+    return (0, 0);
+}
+
 func is_digit(c: char) -> bool {
     return c >= '0' && c <= '9';
 }
