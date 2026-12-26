@@ -1,0 +1,4 @@
+true
+exit 101
+stderr:
+panic at tests/run/deep_value.nili:0:0: stack overflow, a value holds too many others inside each other

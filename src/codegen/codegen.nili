@@ -4402,7 +4402,9 @@ impl Codegen {
             where.column = self.l.m.funcs[index].column;
             self.in_file(self.file_of(index));
             full = llvm.LLVMBuildICmp(self.builder, i32(llvm.INT_ULT), self.stack_now(), self.stack_end(), "");
-            self.emit_check(where, full, "stack overflow, this function calls itself too deep");
+            // one the compiler made, to show or compare a value
+            self.emit_check(where, full, if where.line == 0 { "stack overflow, a value holds too many others inside each other" }
+                                         else { "stack overflow, this function calls itself too deep" });
         }
     }
 
