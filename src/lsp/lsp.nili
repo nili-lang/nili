@@ -5,10 +5,10 @@
 extern func read(fd: i32, data: *u8, size: u64) -> i64;
 extern func write(fd: i32, data: *u8, size: u64) -> i64;
 
-// shortcut: windows writes \r\n for \n on stdout, which breaks the header, so the server is for linux and
-// macos until stdout is switched to binary there
+// on windows both give 32 bits, so an error there is a very big number and no -1
 ikwid func read_some(buf: &Vec[u8], at: int, want: int) -> int {
-    return int(read(0, buf.as_ptr().offset(at), u64(want)));
+    got = int(read(0, buf.as_ptr().offset(at), u64(want)));
+    return if got > want { -1 } else { got };
 }
 
 // the body of the next message, empty at the end of input
@@ -95,7 +95,7 @@ ikwid func send_text(text: &String) {
     mut done = 0;
     while done < len(bytes) {
         n = write(1, bytes.as_ptr().offset(done), u64(len(bytes) - done));
-        if n <= 0 {
+        if n <= 0 || int(n) > len(bytes) - done {
             return;
         }
         done += int(n);
@@ -395,6 +395,10 @@ pub func uri_path(uri: &String) -> String {
         }
         i += 1;
     }
+    // /c:/dir/file is c:/dir/file
+    if len(bytes) > 3 && bytes[0] == u8('/') && bytes[2] == u8(':') {
+        bytes.remove(0);
+    }
     n = len(bytes);
     return text_of(&bytes, n);
 }
@@ -537,7 +541,10 @@ pub func notify(method: str, params: &String) {
 // /a/b c to file:///a/b%20c
 pub func path_uri(path: &String) -> String {
     mut out = String.from("file://");
-    for b in path.bytes() {
+    if len(path) > 1 && path.bytes()[1] == u8(':') {
+        out.push("/");
+    }
+    for b in path.replace("\\", "/").bytes() {
         c = char(u32(b));
         keep = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '/' || c == '-' ||
                c == '.' || c == '_' || c == '~';

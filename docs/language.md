@@ -1278,13 +1278,18 @@ continuation lines line up. If a token cannot be read, or the layout would chang
 leaves the file alone. CLI, LSP and MCP formatting report the failure; the editor receives no edits.
 
 `nili lsp` speaks the language server protocol, so an editor shows the errors and warnings as you type, the type or signature
-of a name on hover, jumps to where a name is declared, completes names, fields, methods and modules, and formats the
-file. VS Code has an [extension](https://marketplace.visualstudio.com/items?itemName=nili-lang.nili) for it, search for
-`nili` there. In others, point the editor's LSP client at `nili lsp` for `*.nili` files. In Neovim:
+of a name on hover, jumps to where a name is declared, completes names, fields, methods and modules, shows the
+parameters of the call you are in, lists where a name is used, outlines the file and formats it. It works on Linux, macOS
+and Windows.
+
+It also gives a name a new one everywhere: in f strings, in `Point { x }`, in the impls of a trait and in the other files
+of the project. Before it answers it reads the program again with the new name, and if any name would mean something else
+than before, or a use is in a macro or in generic code nothing calls, it says so and changes nothing.
+
+VS Code has an [extension](https://marketplace.visualstudio.com/items?itemName=nili-lang.nili) for it, search for `nili`
+there. In others, point the editor's LSP client at `nili lsp` for `*.nili` files. In Neovim:
 
 ```
 vim.lsp.config('nili', { cmd = { 'nili', 'lsp' }, filetypes = { 'nili' }, root_markers = { '.git' } })
 vim.lsp.enable('nili')
 ```
-
-On Windows it doesn't work yet, the output there turns line ends into `\r\n`.

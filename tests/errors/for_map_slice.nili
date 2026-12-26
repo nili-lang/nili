@@ -1,0 +1,6 @@
+func f(m: &mut Map[int, [int; 3]]) {
+    for x in m[1][..nope] {
+        print(x);
+    }
+}
+func main() { }

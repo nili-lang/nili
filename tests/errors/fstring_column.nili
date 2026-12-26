@@ -1,0 +1,4 @@
+func main() {
+    dog = 1;
+    print(f"çok 😀 {nope} {dog}");
+}

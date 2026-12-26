@@ -1,0 +1,4 @@
+tests/errors/fstring_column.nili:3:24: error: undefined name 'nope'
+ 3 |     print(f"çok 😀 {nope} {dog}");
+   |                    ^
+exit 1

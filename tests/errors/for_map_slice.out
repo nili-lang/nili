@@ -1,0 +1,4 @@
+tests/errors/for_map_slice.nili:2:21: error: undefined name 'nope'
+ 2 |     for x in m[1][..nope] {
+   |                     ^
+exit 1

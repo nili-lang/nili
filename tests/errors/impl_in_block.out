@@ -1,0 +1,4 @@
+tests/errors/impl_in_block.nili:2:3: error: an impl goes at the top of a file, not in a block
+ 2 | { impl Show for F { func show(&self) -> String { return String.new(); } } }
+   |   ^
+exit 1

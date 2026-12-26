@@ -463,9 +463,18 @@ impl Parser {
         return self.add_expr(ast.Expr.Array(self.list(items), count), bracket);
     }
 
+    func push_token(mut self, t: token.Token) {
+        runs = len(self.tree.runs);
+        if runs == 0 || self.tree.runs[runs - 1] != self.file {
+            self.tree.runs.push(len(self.tree.toks));
+            self.tree.runs.push(self.file);
+        }
+        self.tree.toks.push(t);
+    }
+
     // a token made here, after the file's own tokens, read by the parser like any other
     func extra_token(mut self, kind: token.Kind, text: String, line: int, column: int) -> int {
-        self.tree.toks.push(token.Token { kind: kind, text: text, line: line, column: column });
+        self.push_token(token.Token { kind: kind, text: text, line: line, column: column });
         return len(self.tree.toks) - 1;
     }
 
@@ -633,7 +642,7 @@ impl Parser {
         }
         cs = self.tree.toks[tok].text.chars();
         for k in 0..i {
-            column += 1;
+            column += lexer.width(cs[k]);
             if cs[k] == '\n' {
                 column = 1;
             }
@@ -647,16 +656,19 @@ impl Parser {
         mut lex = lexer.new(code);
         while true {
             mut t = plain_text(lex.next());
-            t.line = line;
-            t.column = t.column + column - 1;
+            if t.line == 1 {
+                t.column += column - 1;
+            }
+            t.line += line - 1;
             if self.owner.contains(at) {
+                t.line = line;
                 t.column = column;
             }
             done = t.kind == token.Kind.Eof || t.kind == token.Kind.Error;
             if t.kind == token.Kind.Error {
                 return Err(Fail { at: at, message: "invalid token in an f string value" });
             }
-            self.tree.toks.push(t);
+            self.push_token(t);
             if self.owner.contains(at) {
                 self.settle(self.owner[at]);
             }
@@ -2187,7 +2199,7 @@ impl Parser {
         while !done {
             t = plain_text(lex.next());
             done = t.kind == token.Kind.Eof || t.kind == token.Kind.Error;
-            self.tree.toks.push(t);
+            self.push_token(t);
         }
     }
 

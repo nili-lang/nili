@@ -257,6 +257,8 @@ pub struct Tree {
     // the order the files go into the program, each after the files it imports
     order: Vec[int],
     toks: Vec[token.Token],
+    // which file they are from: the first token and the file of each run of them, see file_of
+    runs: Vec[int],
     exprs: Vec[Expr],
     // the token each expr starts at, for messages
     expr_at: Vec[int],
@@ -305,6 +307,18 @@ pub func place(file: int, line: int, column: int) -> int {
     return (file * 16777216 + line) * 65536 + min(column, 65535);
 }
 
+// the file token t was read from, -1 for one the checker made
+pub func file_of(tree: &Tree, t: int) -> int {
+    mut file = -1;
+    for i in 0..len(tree.runs) / 2 {
+        if tree.runs[2 * i] > t {
+            break;
+        }
+        file = tree.runs[2 * i + 1];
+    }
+    return file;
+}
+
 pub func new_tree() -> Tree {
     return Tree {
         files: Vec.new(),
@@ -319,6 +333,7 @@ pub func new_tree() -> Tree {
         variants: Vec.new(),
         arms: Vec.new(),
         pats: Vec.new(),
+        runs: Vec.new(),
         labels: Map.new(),
         defaults: Map.new(),
         private_fields: Map.new(),

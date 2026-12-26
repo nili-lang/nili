@@ -1,0 +1,3 @@
+func g[T](v: &mut Nope[T], x: T) { print(x); }
+func main() { mut a = Vec.from([1]); g(&mut a, 1); g(&mut a, 2); }
+func other() { mut a = Vec.from([1]); g(&mut a, 1); }
