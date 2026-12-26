@@ -791,6 +791,8 @@ func checked_mul(a: int, b: int) -> Option[int] {
     return if product / b == a { Some(product) } else { None };
 }
 
+TOO_BIG = "this type is too big";
+
 pub func int_value(text: str) -> Option[uint] {
     whole = String.from(text);
     cs = whole.chars();
@@ -1902,6 +1904,10 @@ impl Sema {
                     }
                     items.push(item);
                 }
+                if !self.name_fits(&items) {
+                    self.fail_tok(self.type_name_tok(self.list(start)), String.from(TOO_BIG));
+                    return FAIL;
+                }
                 return self.types.tuple(&items);
             }
             ast.Type.Func(start, count, result) => {
@@ -2132,9 +2138,37 @@ impl Sema {
         return -1;
     }
 
+    // a name written in a type, for an error about all of it
+    func type_name_tok(&self, t: int) -> int {
+        return match self.tree.types[t] {
+            ast.Type.Name(_, name) => name,
+            ast.Type.Generic(_, name, _, _) => name,
+            ast.Type.Array(inner, _) => self.type_name_tok(inner),
+            ast.Type.Slice(inner) => self.type_name_tok(inner),
+            ast.Type.Rest(inner) => self.type_name_tok(inner),
+            ast.Type.Ref(_, inner) => self.type_name_tok(inner),
+            ast.Type.Ptr(inner) => self.type_name_tok(inner),
+            ast.Type.Tuple(start, _) => self.type_name_tok(self.list(start)),
+            ast.Type.Func(start, count, result) => if count > 0 { self.type_name_tok(self.list(start)) } else if result >= 0 { self.type_name_tok(result) } else { 0 },
+        };
+    }
+
+    // a type that holds itself twice, again and again, would have a name longer than the memory
+    func name_fits(&self, parts: &Vec[int]) -> bool {
+        mut long = 0;
+        for t in parts {
+            long += len(self.tname(t));
+        }
+        return long < 65536;
+    }
+
     func add_instance(mut self, origin: int, args: &Vec[int], at: int) -> int {
         if len(self.instances) >= MAX_INSTANCES {
             self.fail_tok(at, String.from("too many generic copies, does a generic use itself with ever bigger types?"));
+            return -1;
+        }
+        if !self.name_fits(args) {
+            self.fail_tok(at, String.from(TOO_BIG));
             return -1;
         }
         start = len(self.pool);
@@ -2195,7 +2229,7 @@ impl Sema {
             self.module = caller;
         }
 
-        if ok && self.holds_itself(t, self.type_count + len(self.instances)) {
+        if ok && self.holds_itself(t) {
             self.fail_tok(name, f1("", self.tname(t), " contains itself"));
             return FAIL;
         }
@@ -7092,6 +7126,9 @@ impl Sema {
             }
             items.push(if known { wanted } else { self.ty(value) });
         }
+        if !self.name_fits(&items) {
+            return self.fail_expr(e, String.from(TOO_BIG));
+        }
         self.notes[e].ty = self.types.tuple(&items);
         return true;
     }
@@ -10221,6 +10258,15 @@ impl Sema {
         return t;
     }
 
+    func one_number(&self, p: int) -> Option[int] {
+        if let ast.Pat.Value(low, high, inclusive) = self.tree.pats[p] {
+            if high < 0 {
+                return self.known_int(low);
+            }
+        }
+        return None;
+    }
+
     // the arms are tried from the top. an enum or struct needs one for every value it can have, a match on numbers
     // or text goes on after it when no arm fits
     func check_match(mut self, scope: int, s: int, value: int, start: int, count: int, current: int) -> bool {
@@ -10243,6 +10289,9 @@ impl Sema {
         types.push(t);
         mut rows: Vec[Vec[int]] = Vec.new();
         mut any = false;
+        // the arms so far as long as each is one number, so many of them don't take forever
+        mut numbers: Map[int, bool] = Map.new();
+        mut only_numbers = true;
         for i in 0..count {
             arm = self.tree.arms[start + i];
             self.restore_moves(&moves);
@@ -10252,10 +10301,16 @@ impl Sema {
             }
             mut row: Vec[int] = Vec.new();
             row.push(arm.pat);
-            if self.left_over(&rows, &row, &types).is_none() && !self.fail_covered(arm.pat, t, any) {
+            number = self.one_number(arm.pat);
+            is_new = only_numbers && number.is_some() && !numbers.contains(number.unwrap_or(0));
+            if !is_new && self.left_over(&rows, &row, &types).is_none() && !self.fail_covered(arm.pat, t, any) {
                 return false;
             }
             if arm.guard < 0 {
+                match number {
+                    Some(n) => { numbers.insert(n, true); }
+                    None => { only_numbers = false; }
+                }
                 rows.push(row);
                 any = any || self.pat_case(arm.pat, t) == -1;
             }
@@ -11362,33 +11417,29 @@ impl Sema {
         self.add_builtin("asm", false, &none, type.UNKNOWN);
     }
 
-    // true when a value of t is or holds target, a struct that holds itself would be infinitely big.
-    // slices only point at their items, so they end the search. depth stops cycles that miss target
-    func holds(&self, t: int, target: int, depth: int) -> bool {
-        if t == target {
-            return true;
-        }
-        if !self.types.is_compound(t) || depth == 0 {
-            return false;
-        }
-        k = self.kind(t);
-        if k == type.Kind.Array {
-            return self.holds(self.elem(t), target, depth);
-        }
-        if k == type.Kind.Struct || k == type.Kind.Enum {
-            for i in 0..self.types.field_count(t) {
-                if self.holds(self.types.field_type(t, i), target, depth - 1) {
-                    return true;
+    // true when a value of t holds another t, a struct that does would be infinitely big.
+    // slices only point at their items, so they end the search
+    func holds_itself(&self, t: int) -> bool {
+        mut seen: Map[int, bool] = Map.new();
+        mut todo: Vec[int] = Vec.from([t]);
+        while let Some(at) = todo.pop() {
+            k = self.kind(at);
+            mut parts: Vec[int] = Vec.new();
+            if k == type.Kind.Array {
+                parts.push(self.elem(at));
+            } else if self.types.is_compound(at) && (k == type.Kind.Struct || k == type.Kind.Enum) {
+                for i in 0..self.types.field_count(at) {
+                    parts.push(self.types.field_type(at, i));
                 }
             }
-        }
-        return false;
-    }
-
-    func holds_itself(&self, t: int, depth: int) -> bool {
-        for i in 0..self.types.field_count(t) {
-            if self.holds(self.types.field_type(t, i), t, depth) {
-                return true;
+            for part in parts {
+                if part == t {
+                    return true;
+                }
+                if !seen.contains(part) {
+                    seen.insert(part, true);
+                    todo.push(part);
+                }
             }
         }
         return false;
@@ -11624,7 +11675,7 @@ impl Sema {
                 name = self.type_decl_name(s);
                 self.module = self.prog_module[i];
                 t = self.symbols[self.lookup(self.module_scope(self.prog_module[i]), name)].ty;
-                if self.holds_itself(t, struct_count) {
+                if self.holds_itself(t) {
                     mut what = "enum";
                     if self.is_struct_decl(s) {
                         what = "struct";

@@ -1,0 +1,4 @@
+tests/errors/match_twice.nili:6:9: warning: this arm never runs, the ones before it take all of it
+ 6 |         0x10 => print(3),
+   |         ^
+exit 0

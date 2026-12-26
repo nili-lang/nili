@@ -10,7 +10,10 @@ pub struct Lexer {
 }
 
 pub func new(source: str) -> Lexer {
-    return Lexer { cs: source.chars(), pos: 0, line: 1, column: 1 };
+    cs = source.chars();
+    // notepad puts a mark nobody sees at the start of a file
+    start = if len(cs) > 0 && cs[0] == '\u{feff}' { 1 } else { 0 };
+    return Lexer { cs: cs, pos: start, line: 1, column: 1 };
 }
 
 pub func width(c: char) -> int {
