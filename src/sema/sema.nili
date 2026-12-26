@@ -7559,6 +7559,10 @@ impl Sema {
     func check_expr(mut self, scope: int, e: int, expected: int) -> bool {
         before = self.tries;
         if self.notes[e].checked {
+            // what is around it hears of its ? too
+            if self.notes[e].has_try {
+                self.tries += 1;
+            }
             return true;
         }
         home = self.notes[e].home;
@@ -8630,7 +8634,9 @@ impl Sema {
             parts = self.symbols[part.sym].moved_parts;
             self.symbols[part.sym].moved_parts = parts & ~(1 << part.field);
         }
+        before = self.tries;
         placed = self.check_place(scope, target, PLACE_ASSIGN);
+        self.notes[target].has_try = self.tries > before;
         if part.sym >= 0 && op == token.Kind.Equal {
             self.symbols[part.sym].moved_parts = parts;
         }

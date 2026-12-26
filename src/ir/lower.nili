@@ -818,6 +818,14 @@ impl Lowerer {
         return args;
     }
 
+    func lower_args(mut self, e: int) -> Vec[ir.Operand] {
+        mut items: Vec[int] = Vec.new();
+        for i in 0..self.call_count(e) {
+            items.push(self.call_arg(e, i));
+        }
+        return self.lower_items(&items);
+    }
+
     // drops the value in a binding if its flag says it is still there
     func drop_binding(mut self, b: Binding, t: int) {
         flag = self.load(b.flag, type.BOOL);
@@ -1338,11 +1346,12 @@ impl Lowerer {
         } else {
             i.a = self.look_at(base, self.call_count(e) > 0 && self.s.notes[self.call_arg(e, 0)].has_try);
         }
-        if self.call_count(e) > 0 {
-            i.b = self.lower_expr(self.call_arg(e, 0));
+        args = self.lower_args(e);
+        if len(args) > 0 {
+            i.b = args[0];
         }
-        if self.call_count(e) > 1 {
-            i.c = self.lower_expr(self.call_arg(e, 1));
+        if len(args) > 1 {
+            i.c = args[1];
         }
         if self.ty(e) != type.VOID {
             i.dst = self.temp(self.ty(e));
@@ -1665,6 +1674,7 @@ impl Lowerer {
         }
         has_self = self_kind != ast.SelfKind.NoSelf || runtime_self;
         mut args: Vec[ir.Operand] = Vec.new();
+        mut kept = false;
         if has_self {
             receiver = self.field_base(callee);
             mut by_address = self_kind == ast.SelfKind.Mut;
@@ -1672,7 +1682,12 @@ impl Lowerer {
                 by_address = runtime_mut;
             }
             if !runtime_self && self_kind == ast.SelfKind.Ref {
-                args.push(self.lower_address(receiver));
+                // kept until the statement is done when an argument may leave before the call
+                for i in 0..count {
+                    kept = kept || self.s.notes[self.call_arg(e, i)].has_try;
+                }
+                kept = kept && self.is_fresh(receiver) && self.owned(self.ty(receiver));
+                args.push(if kept { self.keep_fresh(receiver) } else { self.lower_address(receiver) });
             } else if by_address {
                 args.push(self.lower_place(receiver));
             } else {
@@ -1722,7 +1737,7 @@ impl Lowerer {
         self.emit_args(instr, &args);
 
         // a receiver that is only read, through &self or by a String method, goes away after the call
-        if has_self && !runtime_mut && (runtime_self || self_kind == ast.SelfKind.Ref) {
+        if has_self && !kept && !runtime_mut && (runtime_self || self_kind == ast.SelfKind.Ref) {
             if runtime_self {
                 self.drop_fresh(self.field_base(callee), args[0]);
             } else {
@@ -2084,10 +2099,7 @@ impl Lowerer {
         words.ty = self.ptr(type.UINT);
         fn_word = self.read_word(words, 0);
         takes_env = self.read_word(words, 1);
-        mut args: Vec[ir.Operand] = Vec.new();
-        for i in 0..count {
-            args.push(self.lower_expr(self.call_arg(e, i)));
-        }
+        args = self.lower_args(e);
         plain = self.ty(callee);
         mut params: Vec[int] = Vec.new();
         for i in 0..self.s.types.field_count(plain) {
@@ -2479,10 +2491,7 @@ impl Lowerer {
         mut call = self.at_expr(ir.Op.Call, e);
         call.target = -1;
         call.a = self.lower_expr(callee);
-        mut args: Vec[ir.Operand] = Vec.new();
-        for i in 0..count {
-            args.push(self.lower_expr(self.call_arg(e, i)));
-        }
+        args = self.lower_args(e);
         if self.ty(e) != type.VOID {
             call.dst = self.temp(self.ty(e));
         }
@@ -3896,7 +3905,7 @@ impl Lowerer {
     func lower_assign(mut self, s: int, op: token.Kind, target: int, value: int) {
         is_var = self.is_ident(target) && !self.is_ref(target);
         t = self.ty(target);
-        v = self.lower_expr(value);
+        mut v = self.lower_expr(value);
         if let ast.Expr.Slice(base, start, end) = self.s.tree.exprs[target] {
             mut copy = self.at_expr(ir.Op.CopyItems, target);
             copy.a = self.lower_slice(target, base, start, end);
@@ -3906,7 +3915,14 @@ impl Lowerer {
         }
         mut ptr = ir.none();
         if !is_var {
+            mut args = Vec.from([v]);
+            mut held: Vec[Held] = Vec.new();
+            if self.s.notes[target].has_try {
+                self.hold(value, &args, 0, &mut held);
+            }
             ptr = self.lower_place(target);
+            self.give_back(&held, &mut args);
+            v = args[0];
         }
 
         if op == token.Kind.Equal && is_var {
