@@ -7002,7 +7002,7 @@ impl Sema {
         }
         // Color(n) is checked when the program runs, like char(n)
         if self.plain_enum(to) {
-            return type.is_integer(from);
+            return type.is_integer(from) && len(self.types.infos[self.at(to)].variant_sizes) > 0;
         }
         // an int to char conversion is checked when the program runs
         if to == type.CHAR {

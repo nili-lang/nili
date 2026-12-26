@@ -1,0 +1,4 @@
+tests/errors/enum_from_empty.nili:5:16: error: cannot convert int to Nothing
+ 5 |     n = Nothing(1);
+   |                ^
+exit 1
