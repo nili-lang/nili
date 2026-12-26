@@ -174,7 +174,7 @@ pub func plain(text: &String) -> Plain {
         c = all[at];
         if skip > 0 && is_blank(c) {
             skip -= 1;
-        } else if block && c == '\r' && all[at + 1] == '\n' {
+        } else if c == '\r' && all[at + 1] == '\n' {
             skip = 0;
         } else {
             skip = 0;
