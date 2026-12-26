@@ -4946,6 +4946,10 @@ impl Lowerer {
                 self.drop_at(self.part_at(&at));
             }
             self.lower_stmt(other);
+            // code after a return is in a block of its own, which nothing comes to
+            if !self.terminated() {
+                self.emit(ir.instr(ir.Op.Unreachable));
+            }
         }
         self.block = fits;
         self.take_parts(pat, t, &at, mark, false, &sides);
