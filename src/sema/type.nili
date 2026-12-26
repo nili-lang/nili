@@ -388,12 +388,30 @@ impl Types {
         if self.infos[t - FIRST_COMPOUND].drops {
             return true;
         }
+        // the structs in it are looked at once each, however often they are in there
+        mut parts: Vec[int] = Vec.new();
         if kind == Kind.Struct || kind == Kind.Enum {
-            for i in 0..self.field_count(t) {
-                if self.owned(self.field_type(t, i)) {
+            parts.push(t);
+        }
+        mut at = 0;
+        while at < len(parts) {
+            for i in 0..self.field_count(parts[at]) {
+                mut part = self.field_type(parts[at], i);
+                while self.kind(part) == Kind.Array {
+                    part = self.elem(part);
+                }
+                inner = self.kind(part);
+                if inner != Kind.Struct && inner != Kind.Enum {
+                    if self.owned(part) {
+                        return true;
+                    }
+                } else if self.infos[part - FIRST_COMPOUND].drops {
                     return true;
+                } else if !parts.contains(part) {
+                    parts.push(part);
                 }
             }
+            at += 1;
         }
         return false;
     }

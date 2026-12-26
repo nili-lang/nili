@@ -1,0 +1,4 @@
+tests/errors/too_big_type.nili:15:13: error: this type is too big
+ 15 | type T13 = (T12, T12);
+    |             ^
+exit 1
