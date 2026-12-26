@@ -67,7 +67,16 @@ pub func request(method: str, url: str, headers: &Vec[String], body: str) -> Res
 }
 
 func through_curl(method: str, url: str, headers: &Vec[String], body: str) -> Result[Response, String] {
-    mut config = String.from("url = ");
+    check_headers(headers)?;
+    if !is_token(method) {
+        return Err(f"not a method: {method}");
+    }
+    if has_control(url) {
+        return Err(String.from("a url can't have a line end or another control character in it"));
+    }
+    // curl reads files and speaks a lot more than http, and where a server sends us is its choice, not ours.
+    // globoff keeps {a,b} and [1-9] in a url as they are
+    mut config = String.from("proto = \"=http,https\"\ngloboff\nurl = ");
     config.push(quoted(url));
     config.push("\nrequest = ");
     config.push(quoted(method));
