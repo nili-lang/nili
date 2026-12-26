@@ -185,3 +185,7 @@ assert len(reverted) == 1 and '1 arguments' in reverted[0]['message'], reverted
 assert ask2(4, 'shutdown', None) is None
 send2({'jsonrpc': '2.0', 'method': 'exit'})
 assert p2.wait(timeout=10) == 0
+
+# a length that is far more than what comes is no reason to take that much memory
+long = subprocess.run([sys.argv[1], 'lsp'], input=b'Content-Length: 99999999999999999999\r\n\r\n{}', capture_output=True, timeout=10)
+assert long.returncode == 0 and long.stderr == b'', long

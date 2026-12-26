@@ -41,12 +41,14 @@ pub func read_message() -> String {
         return String.new();
     }
     mut body: Vec[u8] = Vec.new();
-    for i in 0..length + 1 {
-        body.push(0);
-    }
     mut got = 0;
     while got < length {
-        n = read_some(&body, got, length - got);
+        // room only for what can come next, the length may say more than there ever is
+        want = min(length - got, 65536);
+        while len(body) < got + want {
+            body.push(0);
+        }
+        n = read_some(&body, got, want);
         if n <= 0 {
             return String.new();
         }
@@ -114,7 +116,10 @@ func int_in(s: &String) -> int {
     mut negative = false;
     for c in s.chars() {
         if c >= '0' && c <= '9' {
-            n = n * 10 + int(u32(c) - u32('0'));
+            // no line, column or length is this long, so the rest of the digits don't matter
+            if n < 1000000000000 {
+                n = n * 10 + int(u32(c) - u32('0'));
+            }
             seen = true;
         } else if c == '-' && !seen {
             negative = true;
