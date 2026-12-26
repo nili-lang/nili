@@ -1,0 +1,2 @@
+// this once kept the parser going forever, like impl_cut
+impl Show for Pair[A: Into['

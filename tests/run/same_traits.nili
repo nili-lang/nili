@@ -13,7 +13,17 @@ impl flat.Shape for Sheet { func area(&self) -> float { return self.w; } }
 func text[T: round.Into[String]](x: &T) -> String { return x.into(); }
 func both[A: round.Shape, B: flat.Shape + flat.Named](a: &A, b: &B) -> String { return f"{a.area()} {b.area()} {b.name()}"; }
 
+struct Pair[A: round.Shape, B] { a: A, b: B }
+impl Show for Pair[A: round.Shape, B: Show] {
+    func show(&self) -> String { return f"{self.a.area()} {self.b}"; }
+}
+struct Deep[A: round.Into[int]] { a: A }
+impl Show for Deep[A: round.Into[int]] {
+    func show(&self) -> String { return f"deep {self.a.into()}"; }
+}
+
 func main() {
+    print(Pair { a: round.Circle { r: 2 }, b: 7 }, Deep { a: round.Circle { r: 9 } });
     mut a: Vec[round.Shape] = Vec.new();
     a.push(Tile { n: 4 });
     a.push(round.Circle { r: 2 });

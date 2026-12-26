@@ -1,0 +1,7 @@
+tests/errors/bound_cut.nili:2:21: error: expected ']' after type arguments
+ 2 | impl Show for Pair[A: Into['
+   |                     ^
+tests/errors/bound_cut.nili:2:28: error: invalid token
+ 2 | impl Show for Pair[A: Into['
+   |                            ^
+exit 1
