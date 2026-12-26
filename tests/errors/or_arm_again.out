@@ -1,0 +1,4 @@
+tests/errors/or_arm_again.nili:8:15: error: variant 'Red' is already matched
+ 8 |         Color.Red => { print(2); }
+   |               ^
+exit 1
