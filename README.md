@@ -24,7 +24,8 @@
   <a href="https://www.nili-lang.org"><b>Website</b></a> &nbsp;&nbsp;
   <a href="https://www.nili-lang.org/book"><b>Book</b></a> &nbsp;&nbsp;
   <a href="https://www.nili-lang.org/docs"><b>Language guide</b></a> &nbsp;&nbsp;
-  <a href="https://www.nili-lang.org/docs/why"><b>Why Nili</b></a>
+  <a href="https://www.nili-lang.org/docs/why"><b>Why Nili</b></a> &nbsp;&nbsp;
+  <a href="https://www.nili-lang.org/discord"><b>Discord</b></a>
 </p>
 
 ## Install
