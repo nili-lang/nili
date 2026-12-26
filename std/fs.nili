@@ -53,9 +53,13 @@ pub func make_dir(path: str) -> Result[bool, String] {
     if is_dir(path) {
         return Ok(false);
     }
+    mut windows = false;
+    ikwid {
+        windows = c.nili_is_windows();
+    }
     bytes = path.bytes();
     for i in 1..len(bytes) {
-        if (bytes[i] == u8('/') || bytes[i] == u8('\\')) && !exists(path.slice(0, i)) {
+        if (bytes[i] == u8('/') || (windows && bytes[i] == u8('\\'))) && !exists(path.slice(0, i)) {
             ikwid {
                 c.nili_make_dir(path.slice(0, i));
             }
