@@ -298,12 +298,13 @@ pub func mutex[T](value: T) -> Mutex[T] {
     }
 }
 
+// atomic, inside is asked without the lock
 func enter[T](at: *Held[T], h: &mut Held[T], owner: u64) {
-    h.owner = owner;
+    ikwid { ptr_to(h.owner).atomic_store(owner); }
 }
 
-func inside[T](at: *Held[T], h: &Held[T]) -> u64 {
-    return h.owner;
+func inside[T](at: *Held[T], h: &mut Held[T]) -> u64 {
+    ikwid { return ptr_to(h.owner).atomic_load(); }
 }
 
 func run_on[T](at: *Held[T], h: &mut Held[T], f: &func(&mut T)) {
