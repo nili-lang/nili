@@ -53,6 +53,7 @@ case_ info_none "$nili" info tests.nili 1:80
 case_ caps "$nili" caps caps.nili
 case_ caps_deny "$nili" caps --deny programs,unchecked caps.nili
 case_ caps_json "$nili" caps --json caps.nili
+case_ caps_listen "$nili" caps --deny network caps_listen.nili
 case_ caps_none "$nili" caps tests.nili
 case_ caps_bad "$nili" caps --deny web caps.nili
 case_ new sh -c 'cd "$1" && "$2" new demo && "$2" test demo/main.nili && "$2" new demo 2> /dev/null' x "$tmp" "$nili"

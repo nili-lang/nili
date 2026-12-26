@@ -1,0 +1,2 @@
+import std.http;
+func main() { s = http.listen("127.0.0.1", 0).unwrap(); print(s.port); }
