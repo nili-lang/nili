@@ -2,7 +2,7 @@
 # builds tests/run and examples for the browser, runs them in node and compares with the same .out files as run.sh.
 # sh web/test.sh [compiler], build/web/nili-native when it is not given
 # these need asm, processes, sockets, threads that wait, c functions, or a deeper stack than javascript has
-skip="asm asm_outputs module_asm os_run http_server hostile net async extern stack_overflow stack_overflow_async stack_overflow_thread"
+skip="asm asm_outputs module_asm os_run http_server hostile net async extern stack_overflow stack_overflow_async stack_overflow_thread deep_values deep_thread"
 nili=${1:-build/web/nili-native}
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT

@@ -107,6 +107,12 @@ struct Seq {
 }
 
 // a counting loop the drop code is in: the phi, the body block and the block after
+// what happens to the big values of a function, by temp
+struct Use { block: int, last: int, count: int }
+
+// memory for a big value, free again after the last use of the temp that has it
+struct Room { ty: int, at: *u8, block: int, last: int }
+
 struct Counting {
     index: *u8,
     body: *u8,
@@ -192,6 +198,18 @@ pub struct Codegen {
     // functions that can call themselves, see find_deep, and the thread's own lowest stack address they compare with
     deep: Vec[bool],
     stack_limit: *u8,
+    // 1 for a type that isn't big and 2 for one that is, 0 when nobody asked yet
+    bigs: Vec[int],
+    // empty for a function without big values
+    uses: Vec[Use],
+    rooms: Vec[Room],
+    // the memory of the huge ones, which every return gives back
+    huge: Vec[*u8],
+    returns: Vec[*u8],
+    // the function, block and instruction being emitted
+    in_func: int,
+    in_block: int,
+    in_instr: int,
     // what is left to drop, copy or put back when the stack is nearly full, the Glue of runtime/os.nili
     glue_left: *u8,
     hash_seed: *u8,
@@ -295,6 +313,12 @@ ikwid func unfolded_globals(ctors: *u8) -> String {
 
 // past this many items a constant [v; n] is filled by a loop, so huge tables do not blow up the module
 FILL_LIMIT = 65536;
+
+// a value of more bytes stays in memory and goes around as its address. llvm takes a whole one apart into its items,
+// which takes minutes for 50000 of them and crashes it at 65536
+BIG = 1024;
+// and one of more than this isn't on the stack, which has 8 MB
+HUGE = 262144;
 
 // what a thread has, and what is kept free at its end for the functions that do not check
 STACK_SIZE = 8388608;
@@ -464,6 +488,14 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         file_names: Map.new(),
         deep: Vec.new(),
         stack_limit: nothing,
+        bigs: Vec.new(),
+        uses: Vec.new(),
+        rooms: Vec.new(),
+        huge: Vec.new(),
+        returns: Vec.new(),
+        in_func: 0,
+        in_block: 0,
+        in_instr: 0,
         glue_left: nothing,
         hash_seed: nothing,
         funcs: Vec.new(),
@@ -2438,7 +2470,7 @@ impl Codegen {
         ikwid {
             p = self.box_memory(at.a.ty);
             self.emit_check(at, llvm.LLVMBuildIsNull(self.builder, p, ""), "out of memory");
-            llvm.LLVMBuildStore(self.builder, value, p);
+            self.put(at.a.ty, value, p);
             return p;
         }
     }
@@ -2555,8 +2587,16 @@ impl Codegen {
                 indices = one(count);
                 slot = llvm.LLVMBuildGEP2(bu, item, base, indices.as_ptr(), 1, "");
                 llvm.LLVMBuildStore(bu, llvm.LLVMBuildAdd(bu, count, llvm.LLVMConstInt(t64, 1, 0), ""), count_at);
-                llvm.LLVMBuildStore(bu, b, slot);
+                self.put(elem, b, slot);
                 return self.nothing;
+            }
+            if at.op == ir.Op.VecPop && self.big(at.dst.ty) {
+                option = self.room_for(at.dst.ty, false);
+                self.clear(at.dst.ty, option);
+                args = three(a, size, self.part(self.llvm_type(at.dst.ty), option, 1));
+                got = self.call_runtime("nili_vec_pop", t64, &args);
+                self.set_tag(at.dst.ty, option, llvm.LLVMBuildICmp(bu, i32(llvm.INT_NE), got, self.i64_const(0), ""));
+                return option;
             }
             if at.op == ir.Op.VecPop {
                 slot = self.entry_alloca(item);
@@ -2575,7 +2615,7 @@ impl Codegen {
                 args.push(size);
                 args.push(b);
                 args.push(is_signed);
-                llvm.LLVMBuildStore(bu, value, self.call_runtime("nili_vec_insert", p, &args));
+                self.put(elem, value, self.call_runtime("nili_vec_insert", p, &args));
                 return self.nothing;
             }
             if at.op == ir.Op.VecSwap {
@@ -2589,7 +2629,7 @@ impl Codegen {
                 return self.nothing;
             }
             if at.op == ir.Op.VecRemove {
-                slot = self.entry_alloca(item);
+                slot = if self.big(elem) { self.room_for(elem, false) } else { self.entry_alloca(item) };
                 mut args = three(file, line, column);
                 args.push(a);
                 args.push(size);
@@ -2597,7 +2637,7 @@ impl Codegen {
                 args.push(is_signed);
                 args.push(slot);
                 self.call_runtime("nili_vec_remove", void, &args);
-                return llvm.LLVMBuildLoad2(bu, item, slot, "");
+                return if self.big(elem) { slot } else { llvm.LLVMBuildLoad2(bu, item, slot, "") };
             }
             if at.op == ir.Op.VecReserve {
                 mut args = three(file, line, column);
@@ -2627,8 +2667,12 @@ impl Codegen {
                     data = llvm.LLVMBuildExtractValue(bu, a, 0, "");
                     length = llvm.LLVMBuildExtractValue(bu, a, 1, "");
                 } else if at.op == ir.Op.VecFrom {
-                    data = self.entry_alloca(llvm.LLVMTypeOf(a));
-                    llvm.LLVMBuildStore(bu, a, data);
+                    if self.big(at.a.ty) {
+                        data = self.place(at.a.ty, a);
+                    } else {
+                        data = self.entry_alloca(llvm.LLVMTypeOf(a));
+                        llvm.LLVMBuildStore(bu, a, data);
+                    }
                     length = llvm.LLVMConstInt(t64, u64(self.l.s.types.infos[self.at(at.a.ty)].length), 0);
                 } else {
                     parts = self.vec_parts(a);
@@ -2655,6 +2699,276 @@ impl Codegen {
         }
     }
 
+    // big values. the value of one is its address, or a constant
+
+    func big(mut self, t: int) -> bool {
+        k = self.kind(t);
+        if (k != type.Kind.Array && k != type.Kind.Struct && k != type.Kind.Enum) || self.count_niche(t) > 0 || self.niche(t) {
+            return false;
+        }
+        i = self.at(t);
+        while len(self.bigs) <= i {
+            self.bigs.push(0);
+        }
+        if self.bigs[i] == 0 {
+            self.bigs[i] = if self.bytes_of(t) > BIG { 2 } else { 1 };
+        }
+        return self.bigs[i] == 2;
+    }
+
+    func bytes_of(mut self, t: int) -> int {
+        ikwid {
+            return int(llvm.LLVMABISizeOfType(llvm.LLVMGetModuleDataLayout(self.module), self.llvm_type(t)));
+        }
+    }
+
+    // where every big temp is used
+    func find_uses(mut self, f: int) {
+        self.uses.clear();
+        self.rooms.clear();
+        self.huge.clear();
+        self.returns.clear();
+        self.in_func = f;
+        mut any = false;
+        for b in 0..len(self.l.m.funcs[f].blocks) {
+            for i in 0..len(self.l.m.funcs[f].blocks[b].instrs) {
+                at = self.l.m.funcs[f].blocks[b].instrs[i];
+                if at.dst.kind == ir.OperandKind.Temp && self.big(at.dst.ty) {
+                    if !any {
+                        any = true;
+                        for t in 0..self.l.m.funcs[f].temp_count {
+                            self.uses.push(Use { block: -1, last: -1, count: 0 });
+                        }
+                    }
+                    self.uses[at.dst.index] = Use { block: b, last: i, count: 0 };
+                }
+            }
+        }
+        if !any {
+            return;
+        }
+        for b in 0..len(self.l.m.funcs[f].blocks) {
+            for i in 0..len(self.l.m.funcs[f].blocks[b].instrs) {
+                at = self.l.m.funcs[f].blocks[b].instrs[i];
+                self.use(at.a, b, i);
+                self.use(at.b, b, i);
+                self.use(at.c, b, i);
+                for n in at.args..at.args + at.arg_count {
+                    self.use(self.l.m.args[n], b, i);
+                }
+            }
+        }
+    }
+
+    func use(mut self, o: ir.Operand, b: int, i: int) {
+        if o.kind == ir.OperandKind.Temp && self.uses[o.index].last >= 0 {
+            self.uses[o.index].count += 1;
+            // one that another block uses is never known to be done with
+            self.uses[o.index].last = if self.uses[o.index].block == b { max(i, self.uses[o.index].last) } else { 1 << 60 };
+        }
+    }
+
+    // memory of its own for the big value the instruction makes. in the place it goes to next when that is known,
+    // which nothing can read any more by then
+    func room_for(mut self, t: int, to_next: bool) -> *u8 {
+        ikwid {
+            at = self.l.m.funcs[self.in_func].blocks[self.in_block].instrs[self.in_instr];
+            mut use = Use { block: self.in_block, last: self.in_instr, count: 0 };
+            if at.dst.kind == ir.OperandKind.Temp && at.dst.ty == t {
+                use = self.uses[at.dst.index];
+            }
+            if to_next && use.count == 1 && use.block == self.in_block && use.last == self.in_instr + 1 {
+                next = self.l.m.funcs[self.in_func].blocks[self.in_block].instrs[self.in_instr + 1];
+                if next.op == ir.Op.Store {
+                    return self.slot_ptr(next.slot);
+                }
+                if next.op == ir.Op.Ret {
+                    return self.result_place();
+                }
+            }
+            for i in 0..len(self.rooms) {
+                if self.rooms[i].ty == t && self.rooms[i].last < (1 << 60) &&
+                   (self.rooms[i].block != self.in_block || self.rooms[i].last < self.in_instr) {
+                    self.rooms[i].block = use.block;
+                    self.rooms[i].last = use.last;
+                    return self.rooms[i].at;
+                }
+            }
+            made = self.big_memory(t);
+            self.rooms.push(Room { ty: t, at: made, block: use.block, last: use.last });
+            return made;
+        }
+    }
+
+    // memory for a big value that lasts as long as the call
+    func big_memory(mut self, t: int) -> *u8 {
+        if self.freestanding || self.is_runtime || self.bytes_of(t) <= HUGE {
+            return self.entry_alloca(self.llvm_type(t));
+        }
+        ikwid {
+            saved = self.builder;
+            self.builder = llvm.LLVMCreateBuilderInContext(self.context);
+            entry = llvm.LLVMGetEntryBasicBlock(self.cur);
+            first = llvm.LLVMGetFirstInstruction(entry);
+            if is_null(first) {
+                llvm.LLVMPositionBuilderAtEnd(self.builder, entry);
+            } else {
+                llvm.LLVMPositionBuilderBefore(self.builder, first);
+            }
+            self.in_file(self.file_of(self.in_func));
+            mut args = three(self.source_name, self.i32_const(self.l.m.funcs[self.in_func].line), self.i32_const(self.l.m.funcs[self.in_func].column));
+            args.push(llvm.LLVMConstNull(self.ptr_type()));
+            args.push(self.i64_const(1));
+            args.push(self.i64_const(self.bytes_of(t)));
+            made = self.call_runtime("nili_vec_grow", self.ptr_type(), &args);
+            llvm.LLVMDisposeBuilder(self.builder);
+            self.builder = saved;
+            self.huge.push(made);
+            return made;
+        }
+    }
+
+    // once the whole function is there, each of its returns gives the huge values back
+    func free_huge(mut self) {
+        ikwid {
+            saved = self.builder;
+            self.builder = llvm.LLVMCreateBuilderInContext(self.context);
+            for r in 0..len(self.returns) {
+                llvm.LLVMPositionBuilderBefore(self.builder, self.returns[r]);
+                for i in 0..len(self.huge) {
+                    self.free(self.huge[i]);
+                }
+            }
+            llvm.LLVMDisposeBuilder(self.builder);
+            self.builder = saved;
+        }
+    }
+
+    // where the caller wants a big result
+    func result_place(&self) -> *u8 {
+        ikwid {
+            return llvm.LLVMGetParam(self.cur, llvm.LLVMCountParams(self.cur) - 1);
+        }
+    }
+
+    // whether the big value that is read can be used from where it is: its one use comes before anything is written.
+    // a function copies what it gets before it does anything
+    func stays(&self, temp: int) -> bool {
+        use = self.uses[temp];
+        if use.count != 1 || use.last >= (1 << 60) {
+            return false;
+        }
+        for i in self.in_instr + 1..use.last {
+            op = self.l.m.funcs[self.in_func].blocks[self.in_block].instrs[i].op;
+            if op != ir.Op.Load && op != ir.Op.Addr && op != ir.Op.Field && op != ir.Op.Index && op != ir.Op.Read &&
+               op != ir.Op.Add && op != ir.Op.Sub && op != ir.Op.Mul {
+                return false;
+            }
+        }
+        at = self.l.m.funcs[self.in_func].blocks[self.in_block].instrs[use.last];
+        return at.op == ir.Op.Store || at.op == ir.Op.Write || at.op == ir.Op.Struct || at.op == ir.Op.Array ||
+               at.op == ir.Op.Fill || at.op == ir.Op.Ret || (at.op == ir.Op.Call && !at.is_builtin);
+    }
+
+    func is_place(&self, value: *u8) -> bool {
+        ikwid {
+            return llvm.LLVMGetTypeKind(llvm.LLVMTypeOf(value)) == llvm.POINTER_TYPE_KIND;
+        }
+    }
+
+    // the value of the instruction's t at from
+    func take(mut self, t: int, from: *u8) -> *u8 {
+        ikwid {
+            if !self.big(t) {
+                return llvm.LLVMBuildLoad2(self.builder, self.llvm_type(t), from, "");
+            }
+            to = self.room_for(t, false);
+            self.copy_value(t, to, from);
+            return to;
+        }
+    }
+
+    func put(mut self, t: int, value: *u8, to: *u8) {
+        ikwid {
+            if !self.big(t) {
+                llvm.LLVMBuildStore(self.builder, value, to);
+            } else if self.is_place(value) {
+                if value != to {
+                    self.copy_value(t, to, value);
+                }
+            } else if llvm.LLVMIsNull(value) != 0 {
+                self.clear(t, to);
+            } else {
+                self.copy_value(t, to, self.place(t, value));
+            }
+        }
+    }
+
+    func clear(mut self, t: int, to: *u8) {
+        ikwid {
+            zero = llvm.LLVMConstInt(llvm.LLVMInt8TypeInContext(self.context), 0, 0);
+            llvm.LLVMBuildMemSet(self.builder, to, zero, self.i64_const(self.bytes_of(t)), 1);
+        }
+    }
+
+    // the address of a big value, a constant gets one of its own
+    func place(mut self, t: int, value: *u8) -> *u8 {
+        ikwid {
+            if self.is_place(value) {
+                return value;
+            }
+            if llvm.LLVMIsConstant(value) == 0 {
+                to = self.big_memory(t);
+                llvm.LLVMBuildStore(self.builder, value, to);
+                return to;
+            }
+            global = llvm.LLVMAddGlobal(self.module, self.llvm_type(t), "const.big");
+            llvm.LLVMSetInitializer(global, value);
+            llvm.LLVMSetLinkage(global, i32(llvm.INTERNAL_LINKAGE));
+            // a file has no room for the zeros of one that could change
+            if llvm.LLVMIsNull(value) == 0 {
+                llvm.LLVMSetGlobalConstant(global, 1);
+            }
+            return global;
+        }
+    }
+
+    // an option in memory, which has its value already
+    func set_tag(mut self, option: int, at: *u8, has: *u8) {
+        ikwid {
+            tag = llvm.LLVMBuildZExt(self.builder, has, self.tag_type(option), "");
+            llvm.LLVMBuildStore(self.builder, tag, self.part(self.llvm_type(option), at, 0));
+        }
+    }
+
+    // the params and the result of a function type, a big one is a pointer and a big result the last param
+    func func_type(mut self, params: &mut Vec[*u8], result: int) -> *u8 {
+        ikwid {
+            if !self.big(result) {
+                return llvm.LLVMFunctionType(self.llvm_type(result), params.as_ptr(), u32(len(params)), 0);
+            }
+            params.push(self.ptr_type());
+            return llvm.LLVMFunctionType(self.void_type(), params.as_ptr(), u32(len(params)), 0);
+        }
+    }
+
+    func param_type(mut self, t: int) -> *u8 {
+        return if self.big(t) { self.ptr_type() } else { self.llvm_type(t) };
+    }
+
+    // calls f, a big result ends up in the memory it gets for it
+    func call(mut self, ty: *u8, f: *u8, args: &mut Vec[*u8], result: int) -> *u8 {
+        ikwid {
+            if !self.big(result) {
+                return llvm.LLVMBuildCall2(self.builder, ty, f, args.as_ptr(), u32(len(args)), "");
+            }
+            to = self.room_for(result, true);
+            args.push(to);
+            llvm.LLVMBuildCall2(self.builder, ty, f, args.as_ptr(), u32(len(args)), "");
+            return to;
+        }
+    }
+
     // the bytes the runtime hashes for a key: the text of a string, or the key itself in a stack slot
     func key_bytes(mut self, key: int, value: *u8) -> Parts {
         ikwid {
@@ -2662,6 +2976,9 @@ impl Codegen {
                 p = llvm.LLVMBuildExtractValue(self.builder, value, 0, "");
                 n = llvm.LLVMBuildExtractValue(self.builder, value, 1, "");
                 return Parts { ptr: p, length: n };
+            }
+            if self.big(key) {
+                return Parts { ptr: self.place(key, value), length: llvm.LLVMSizeOf(self.llvm_type(key)) };
             }
             data = self.entry_alloca(self.llvm_type(key));
             llvm.LLVMBuildStore(self.builder, value, data);
@@ -2674,21 +2991,27 @@ impl Codegen {
         ikwid {
             bu = self.builder;
             ty = self.llvm_type(option);
-            slot = self.entry_alloca(ty);
-            llvm.LLVMBuildStore(bu, self.none(option), slot);
+            big = self.big(option);
+            slot = if big { self.room_for(option, false) } else { self.entry_alloca(ty) };
+            self.put(option, self.none(option), slot);
 
             some = llvm.LLVMAppendBasicBlockInContext(self.context, self.cur, "map.some");
             done = llvm.LLVMAppendBasicBlockInContext(self.context, self.cur, "map.done");
             llvm.LLVMBuildCondBr(bu, llvm.LLVMBuildIsNull(bu, found, ""), done, some);
 
             llvm.LLVMPositionBuilderAtEnd(bu, some);
-            value_type = self.llvm_type(value);
-            inside = llvm.LLVMBuildLoad2(bu, value_type, self.part(entry, found, part), "");
-            llvm.LLVMBuildStore(bu, self.some(option, inside), slot);
+            if big {
+                self.set_tag(option, slot, llvm.LLVMConstInt(llvm.LLVMInt1TypeInContext(self.context), 1, 0));
+                self.copy_value(value, self.part(ty, slot, 1), self.part(entry, found, part));
+            } else {
+                value_type = self.llvm_type(value);
+                inside = llvm.LLVMBuildLoad2(bu, value_type, self.part(entry, found, part), "");
+                llvm.LLVMBuildStore(bu, self.some(option, inside), slot);
+            }
             llvm.LLVMBuildBr(bu, done);
 
             llvm.LLVMPositionBuilderAtEnd(bu, done);
-            return llvm.LLVMBuildLoad2(bu, ty, slot, "");
+            return if big { slot } else { llvm.LLVMBuildLoad2(bu, ty, slot, "") };
         }
     }
 
@@ -3006,13 +3329,13 @@ impl Codegen {
                 llvm.LLVMBuildCondBr(bu, is_fresh, put_key, replace);
 
                 llvm.LLVMPositionBuilderAtEnd(bu, put_key);
-                llvm.LLVMBuildStore(bu, b, self.part(entry, slot, k));
+                self.put(key, b, self.part(entry, slot, k));
                 llvm.LLVMBuildBr(bu, store);
 
                 llvm.LLVMPositionBuilderAtEnd(bu, replace);
                 if self.owned(key) {
                     spare = self.entry_alloca(self.llvm_type(key));
-                    llvm.LLVMBuildStore(bu, b, spare);
+                    self.put(key, b, spare);
                     self.call_drop(key, spare);
                 }
                 if self.owned(value_type) {
@@ -3021,7 +3344,7 @@ impl Codegen {
                 llvm.LLVMBuildBr(bu, store);
 
                 llvm.LLVMPositionBuilderAtEnd(bu, store);
-                llvm.LLVMBuildStore(bu, value, self.part(entry, slot, k + 1));
+                self.put(value_type, value, self.part(entry, slot, k + 1));
                 return self.nothing;
             }
 
@@ -3053,7 +3376,8 @@ impl Codegen {
             // the removed entry lands in a zeroed slot, so dropping its key is fine even when nothing was there
             if at.op == ir.Op.MapRemove {
                 slot = self.entry_alloca(entry);
-                llvm.LLVMBuildStore(bu, llvm.LLVMConstNull(entry), slot);
+                zero = llvm.LLVMConstInt(llvm.LLVMInt8TypeInContext(self.context), 0, 0);
+                llvm.LLVMBuildMemSet(bu, slot, zero, llvm.LLVMSizeOf(entry), 1);
                 mut args = three(a, size, kind);
                 args.push(key_size);
                 args.push(data);
@@ -3064,6 +3388,13 @@ impl Codegen {
                     self.call_drop(key, self.part(entry, slot, k));
                 }
 
+                if self.big(at.dst.ty) {
+                    option = self.room_for(at.dst.ty, false);
+                    self.clear(at.dst.ty, option);
+                    self.copy_value(value_type, self.part(self.llvm_type(at.dst.ty), option, 1), self.part(entry, slot, k + 1));
+                    self.set_tag(at.dst.ty, option, llvm.LLVMBuildICmp(bu, i32(llvm.INT_NE), got, self.i64_const(0), ""));
+                    return option;
+                }
                 inside_type = self.llvm_type(value_type);
                 inside = llvm.LLVMBuildLoad2(bu, inside_type, self.part(entry, slot, k + 1), "");
                 some = self.some(at.dst.ty, inside);
@@ -3205,6 +3536,9 @@ impl Codegen {
                 return self.shared_enum(at);
             }
             k = self.kind(at.dst.ty);
+            if self.big(at.dst.ty) {
+                return self.big_aggregate(at, k);
+            }
             mut whole = llvm.LLVMGetPoison(self.llvm_type(at.dst.ty));
             for i in 0..at.arg_count {
                 mut item = self.operand(self.l.m.args[at.args + i]);
@@ -3220,20 +3554,70 @@ impl Codegen {
         }
     }
 
+    func big_aggregate(mut self, at: ir.Instr, k: type.Kind) -> *u8 {
+        ikwid {
+            t = at.dst.ty;
+            ty = self.llvm_type(t);
+            mut items: Vec[*u8] = Vec.new();
+            mut constant = true;
+            for i in 0..at.arg_count {
+                mut item = self.operand(self.l.m.args[at.args + i]);
+                if k == type.Kind.Enum && i == 0 {
+                    item = llvm.LLVMBuildIntCast2(self.builder, item, self.tag_type(t), 0, "");
+                }
+                constant = constant && llvm.LLVMIsConstant(item) != 0 && !(self.big(self.l.m.args[at.args + i].ty) && self.is_place(item));
+                items.push(item);
+            }
+            if constant && k == type.Kind.Array {
+                return llvm.LLVMConstArray2(self.llvm_type(self.elem(t)), items.as_ptr(), u64(at.arg_count));
+            }
+            if constant {
+                mut whole = llvm.LLVMGetPoison(ty);
+                for i in 0..at.arg_count {
+                    place = if k == type.Kind.Struct { self.place_of(t, i) } else { i };
+                    whole = llvm.LLVMBuildInsertValue(self.builder, whole, items[i], u32(place), "");
+                }
+                return whole;
+            }
+            to = self.room_for(t, !self.has_big(at));
+            for i in 0..at.arg_count {
+                here = if k == type.Kind.Array {
+                    self.item_at(self.llvm_type(self.elem(t)), to, self.i64_const(i))
+                } else {
+                    self.part(ty, to, if k == type.Kind.Struct { self.place_of(t, i) } else { i })
+                };
+                self.put(self.l.m.args[at.args + i].ty, items[i], here);
+            }
+            return to;
+        }
+    }
+
+    // a big part may still lie where the whole goes
+    func has_big(mut self, at: ir.Instr) -> bool {
+        for i in at.args..at.args + at.arg_count {
+            if self.l.m.args[i].kind == ir.OperandKind.Temp && self.big(self.l.m.args[i].ty) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // written as the variant it is and read back as the whole enum. the args have a zero for every other variant's values
     func shared_enum(mut self, at: ir.Instr) -> *u8 {
         ikwid {
             t = at.dst.ty;
             whole = self.llvm_type(t);
             tag = self.l.m.args[at.args];
-            slot = self.entry_alloca(whole);
-            llvm.LLVMBuildStore(self.builder, llvm.LLVMConstNull(whole), slot);
+            big = self.big(t);
+            slot = if big { self.room_for(t, !self.has_big(at)) } else { self.entry_alloca(whole) };
+            self.put(t, llvm.LLVMConstNull(whole), slot);
             llvm.LLVMBuildStore(self.builder, self.operand(tag), slot);
             start = self.l.s.types.infos[self.at(t)].variant_starts[int(tag.bits)];
             for f in start..start + self.l.s.types.infos[self.at(t)].variant_sizes[int(tag.bits)] {
-                llvm.LLVMBuildStore(self.builder, self.operand(self.l.m.args[at.args + 1 + f]), self.enum_part(t, slot, f));
+                part = self.l.m.args[at.args + 1 + f];
+                self.put(part.ty, self.operand(part), self.enum_part(t, slot, f));
             }
-            return llvm.LLVMBuildLoad2(self.builder, whole, slot, "");
+            return if big { slot } else { llvm.LLVMBuildLoad2(self.builder, whole, slot, "") };
         }
     }
 
@@ -3247,8 +3631,10 @@ impl Codegen {
             if length == 0 || llvm.LLVMIsNull(value) != 0 {
                 return llvm.LLVMConstNull(ty);
             }
+            big = self.big(at.dst.ty);
+            fixed = llvm.LLVMIsConstant(value) != 0 && !(self.big(at.a.ty) && self.is_place(value));
             // a constant array, so a global of one needs no code to start, the loop is for values only known later
-            if llvm.LLVMIsConstant(value) != 0 && length <= FILL_LIMIT {
+            if fixed && length <= FILL_LIMIT && (!big || self.l.m.funcs[self.in_func].is_init) {
                 mut items: Vec[*u8] = Vec.new();
                 for i in 0..length {
                     items.push(value);
@@ -3256,7 +3642,7 @@ impl Codegen {
                 return llvm.LLVMConstArray2(llvm.LLVMTypeOf(value), items.as_ptr(), u64(length));
             }
 
-            buffer = self.entry_alloca(ty);
+            buffer = if big { self.room_for(at.dst.ty, !self.big(at.a.ty)) } else { self.entry_alloca(ty) };
             before = llvm.LLVMGetInsertBlock(bu);
             looping = llvm.LLVMAppendBasicBlockInContext(self.context, self.cur, "fill");
             done = llvm.LLVMAppendBasicBlockInContext(self.context, self.cur, "filled");
@@ -3265,7 +3651,7 @@ impl Codegen {
             llvm.LLVMPositionBuilderAtEnd(bu, looping);
             counter = llvm.LLVMBuildPhi(bu, t64, "");
             indices = two(llvm.LLVMConstInt(t64, 0, 0), counter);
-            llvm.LLVMBuildStore(bu, value, llvm.LLVMBuildGEP2(bu, ty, buffer, indices.as_ptr(), 2, ""));
+            self.put(at.a.ty, value, llvm.LLVMBuildGEP2(bu, ty, buffer, indices.as_ptr(), 2, ""));
             next = llvm.LLVMBuildAdd(bu, counter, llvm.LLVMConstInt(t64, 1, 0), "");
             llvm.LLVMBuildCondBr(bu,
                 llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), next, llvm.LLVMConstInt(t64, u64(length), 0), ""), done, looping);
@@ -3275,7 +3661,7 @@ impl Codegen {
             llvm.LLVMAddIncoming(counter, values.as_ptr(), froms.as_ptr(), 2);
 
             llvm.LLVMPositionBuilderAtEnd(bu, done);
-            return llvm.LLVMBuildLoad2(bu, ty, buffer, "");
+            return if big { buffer } else { llvm.LLVMBuildLoad2(bu, ty, buffer, "") };
         }
     }
 
@@ -3586,16 +3972,17 @@ impl Codegen {
             t = at.a.ty;
             mut params: Vec[*u8] = Vec.new();
             for i in 0..self.l.s.types.field_count(t) {
-                params.push(self.llvm_type(self.l.s.types.field_type(t, i)));
+                params.push(self.param_type(self.l.s.types.field_type(t, i)));
             }
-            ty = llvm.LLVMFunctionType(self.llvm_type(self.elem(t)), params.as_ptr(), u32(len(params)), 0);
+            ty = self.func_type(&mut params, self.elem(t));
             mut args: Vec[*u8] = Vec.new();
             for i in 0..at.arg_count {
-                args.push(self.operand(self.l.m.args[at.args + i]));
+                o = self.l.m.args[at.args + i];
+                args.push(if self.big(o.ty) { self.place(o.ty, self.operand(o)) } else { self.operand(o) });
             }
-            result = llvm.LLVMBuildCall2(self.builder, ty, self.operand(at.a), args.as_ptr(), u32(len(args)), "");
+            result = self.call(ty, self.operand(at.a), &mut args, self.elem(t));
             // the closure is only read, so what it holds, the function too, stays known across the call
-            if at.env_last {
+            if at.env_last && !self.big(self.elem(t)) {
                 env = u32(at.arg_count);
                 readonly = llvm.LLVMGetEnumAttributeKindForName("readonly", 8);
                 captures = llvm.LLVMGetEnumAttributeKindForName("captures", 8);
@@ -3652,11 +4039,10 @@ impl Codegen {
                     parts.push(llvm.LLVMBuildExtractValue(bu, value, 1, ""));
                     value = self.call_runtime("nili_c_text", p, &parts);
                 }
-                args.push(value);
+                args.push(if self.big(o.ty) { self.place(o.ty, value) } else { value });
             }
 
-            result = llvm.LLVMBuildCall2(bu, self.func_types[callee], self.funcs[callee], args.as_ptr(),
-                                         u32(at.arg_count), "");
+            result = self.call(self.func_types[callee], self.funcs[callee], &mut args, self.l.m.funcs[callee].return_type);
             if is_extern {
                 for i in 0..at.arg_count {
                     if self.l.m.funcs[callee].params[i] == type.STR {
@@ -3718,7 +4104,20 @@ impl Codegen {
             op = at.op;
 
             if op == ir.Op.Load {
-                result = llvm.LLVMBuildLoad2(bu, self.slot_type(f, at.slot), self.slot_ptr(at.slot), "");
+                from = self.slot_ptr(at.slot);
+                if self.big(at.dst.ty) {
+                    result = if self.stays(at.dst.index) { from } else { self.take(at.dst.ty, from) };
+                } else {
+                    result = llvm.LLVMBuildLoad2(bu, self.slot_type(f, at.slot), from, "");
+                }
+            } else if op == ir.Op.Store && self.big(at.a.ty) {
+                fixed = llvm.LLVMIsConstant(a) != 0 && !self.is_place(a);
+                // a global that starts as a constant needs no code for it
+                if fixed && at.slot.is_global && self.l.m.funcs[f].is_init {
+                    llvm.LLVMSetInitializer(self.slot_ptr(at.slot), a);
+                } else {
+                    self.put(at.a.ty, a, self.slot_ptr(at.slot));
+                }
             } else if op == ir.Op.Store {
                 llvm.LLVMBuildStore(bu, a, self.slot_ptr(at.slot));
             } else if op == ir.Op.Neg {
@@ -3745,6 +4144,11 @@ impl Codegen {
                 self.unaligned[at.dst.index] = self.is_unaligned(at.a);
             } else if op == ir.Op.Read && at.a.kind == ir.OperandKind.Temp && self.tag_of[at.a.index] >= 0 {
                 result = self.read_tag(self.tag_of[at.a.index], a, self.is_unaligned(at.a));
+            } else if (op == ir.Op.Read || op == ir.Op.PtrRead) && self.big(at.dst.ty) {
+                stays = op == ir.Op.Read && self.stays(at.dst.index);
+                result = if stays { a } else { self.take(at.dst.ty, a) };
+            } else if (op == ir.Op.Write || op == ir.Op.PtrWrite) && self.big(at.b.ty) {
+                self.put(at.b.ty, b, a);
             } else if op == ir.Op.Read {
                 result = llvm.LLVMBuildLoad2(bu, self.llvm_type(at.dst.ty), a, "");
                 if self.is_unaligned(at.a) {
@@ -3870,10 +4274,13 @@ impl Codegen {
                     lists = one(self.box_word(0, 0));
                     self.call_runtime("nili_box_leave", self.void_type(), &lists);
                 }
-                if !is_null(a) {
-                    llvm.LLVMBuildRet(bu, a);
+                if self.big(self.l.m.funcs[f].return_type) {
+                    self.put(self.l.m.funcs[f].return_type, a, self.result_place());
+                    self.returns.push(llvm.LLVMBuildRetVoid(bu));
+                } else if !is_null(a) {
+                    self.returns.push(llvm.LLVMBuildRet(bu, a));
                 } else {
-                    llvm.LLVMBuildRetVoid(bu);
+                    self.returns.push(llvm.LLVMBuildRetVoid(bu));
                 }
             } else if op == ir.Op.Jmp {
                 llvm.LLVMBuildBr(bu, self.blocks[at.then_block]);
@@ -4037,6 +4444,7 @@ impl Codegen {
     func emit_func(mut self, index: int, f: *u8) -> bool {
         ikwid {
             self.cur = f;
+            self.find_uses(index);
             self.slots.clear();
             self.temps.clear();
             self.unaligned.clear();
@@ -4058,7 +4466,12 @@ impl Codegen {
                 llvm.LLVMPositionBuilderAtEnd(self.builder, self.blocks[0]);
                 for s in 0..len(self.l.m.funcs[index].slots) {
                     t = self.l.m.funcs[index].slots[s].ty;
-                    slot = llvm.LLVMBuildAlloca(self.builder, self.llvm_type(t), "");
+                    mut slot = self.nothing;
+                    if self.big(t) && self.bytes_of(t) > HUGE && self.l.m.funcs[index].slots[s].align <= 16 {
+                        slot = self.big_memory(t);
+                    } else {
+                        slot = llvm.LLVMBuildAlloca(self.builder, self.llvm_type(t), "");
+                    }
                     self.slots.push(slot);
                     self.raise_align(slot, t, self.l.m.funcs[index].slots[s].align);
                 }
@@ -4082,12 +4495,15 @@ impl Codegen {
                 if b > 0 {
                     llvm.LLVMPositionBuilderAtEnd(self.builder, self.blocks[b]);
                 }
+                self.in_block = b;
                 for i in 0..len(self.l.m.funcs[index].blocks[b].instrs) {
+                    self.in_instr = i;
                     if !self.emit_instr(index, self.l.m.funcs[index].blocks[b].instrs[i]) {
                         return false;
                     }
                 }
             }
+            self.free_huge();
             return true;
         }
     }
@@ -4136,11 +4552,10 @@ impl Codegen {
                     if is_extern && t == type.STR {
                         params.push(self.ptr_type());
                     } else {
-                        params.push(self.llvm_type(t));
+                        params.push(self.param_type(t));
                     }
                 }
-                ret = self.llvm_type(self.l.m.funcs[i].return_type);
-                ty = llvm.LLVMFunctionType(ret, params.as_ptr(), u32(count), 0);
+                ty = self.func_type(&mut params, self.l.m.funcs[i].return_type);
                 self.func_types.push(ty);
 
                 name = self.l.m.funcs[i].name.clone();

@@ -721,6 +721,11 @@ pub func LLVMBuildMemCpy(builder: *u8, to: *u8, to_align: u32, bytes: *u8, align
     v.c = id(size);
     return put(builder, v);
 }
+// only ever zeros of a known size
+pub func LLVMBuildMemSet(builder: *u8, to: *u8, value: *u8, size: *u8, align: u32) -> *u8 {
+    zeros = LLVMArrayType2(LLVMTypeOf(value), vals[id(size)].bits);
+    return LLVMBuildStore(builder, LLVMConstNull(zeros), to);
+}
 pub func LLVMBuildMemMove(builder: *u8, to: *u8, to_align: u32, bytes: *u8, align: u32, size: *u8) -> *u8 {
     // memory.copy looks after an overlap on its own
     return LLVMBuildMemCpy(builder, to, to_align, bytes, align, size);

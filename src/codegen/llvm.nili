@@ -165,6 +165,7 @@ pub extern func LLVMBuildSelect(builder: *u8, cond: *u8, a: *u8, b: *u8, name: s
 pub extern func LLVMBuildCall2(builder: *u8, ty: *u8, function: *u8, args: **u8, count: u32, name: str) -> *u8;
 pub extern func LLVMBuildPhi(builder: *u8, ty: *u8, name: str) -> *u8;
 pub extern func LLVMBuildMemCpy(builder: *u8, to: *u8, to_align: u32, bytes: *u8, align: u32, size: *u8) -> *u8;
+pub extern func LLVMBuildMemSet(builder: *u8, to: *u8, value: *u8, size: *u8, align: u32) -> *u8;
 pub extern func LLVMBuildMemMove(builder: *u8, to: *u8, to_align: u32, bytes: *u8, align: u32, size: *u8) -> *u8;
 pub extern func LLVMSetOrdering(access: *u8, ordering: i32);
 pub extern func LLVMBuildAtomicRMW(builder: *u8, op: i32, ptr: *u8, value: *u8, ordering: i32, one_thread: i32) -> *u8;

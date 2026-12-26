@@ -1,0 +1,94 @@
+// arrays of many items, and what holds them, are copied, passed, returned and kept like any other value
+N = 70000;
+struct Big { a: [int; 70000], n: int }
+struct Named { name: String, a: [int; 200] }
+enum Shape { Empty, Line([int; 70000]), Both(int, Big), Named(Named) }
+mut g = Big { a: [1; 70000], n: 2 };
+mut plain = [7; 70000];
+
+func make(n: int) -> [int; 70000] { mut a = [n; 70000]; a[1] = 4; return a; }
+func again(n: int) -> [int; 70000] { return make(n + 1); }
+func sum(a: [int; 70000]) -> int { mut n = 0; for x in a { n += x; } return n; }
+func bump(b: Big) -> Big { mut c = b; g.n += 100; c.n += b.n; return c; }
+func from_global() -> Big { return g; }
+func seen(b: Big, by: int) -> int { return b.n + by; }
+func change() -> int { g.n = 1000; return 1; }
+func maybe(i: int) -> Option[Big] { if i > 0 { return Some(g); } return None; }
+func attempt(i: int) -> Result[Big, str] { if i > 0 { return Ok(from_global()); } return Err("no"); }
+func both(i: int) -> Result[int, str] { b = attempt(i)?; return Ok(b.n); }
+func twice(f: &func([int; 70000]) -> [int; 70000], a: [int; 70000]) -> int { b = f(f(a)); return b[0] + b[69999]; }
+func pair(a: [int; 200], b: [int; 200]) -> ([int; 200], [int; 200]) { return (b, a); }
+
+func main() {
+    print(sum(make(1)), again(5)[0], again(5)[1], plain[N - 1], g.a[N - 1], g.n);
+    mut b = g;
+    b.a[3] = 9;
+    g = bump(b);
+    print(g.a[3], g.a[4], g.n, b.n);
+    // the first argument is read before the second one changes it
+    print(seen(g, change()), g.n);
+    g = from_global();
+    b = Big { a: b.a, n: 5 };
+    b = Big { a: [b.a[3]; 70000], n: b.n + 1 };
+    print(b.a[0], b.a[69999], b.n);
+
+    mut x = [1; 200];
+    mut y = [2; 200];
+    let (p, q) = pair(x, y);
+    print(p[0], q[0]);
+    mut t = (x, y);
+    t = (t.1, t.0);
+    print(t.0[199], t.1[199]);
+    x = y;
+    y[0] = 5;
+    print(x[0], y[0]);
+
+    match maybe(1) { Some(v) => { print(v.n, v.a[69999]); } None => { print("none"); } }
+    match maybe(0) { Some(v) => { print(v.n); } None => { print("none"); } }
+    print(both(1).unwrap_or(-1), both(0).unwrap_or(-1));
+
+    mut list: Vec[Big] = Vec.new();
+    for i in 0..5 { b.n = i; list.push(b); }
+    list.push(list[0]);
+    list.insert(1, list[4]);
+    out = list.remove(0);
+    last = list.pop();
+    print(out.n, len(list), list[0].n, list[1].n);
+    match last { Some(v) => { print("last", v.n, v.a[7]); } None => {} }
+    list.clear();
+    match list.pop() { Some(v) => { print(v.n); } None => { print("empty"); } }
+
+    mut m: Map[str, Big] = Map.new();
+    m.insert("one", b);
+    b.n = 77;
+    m.insert("two", b);
+    m["one"].a[2] = -1;
+    print(m["one"].n, m["one"].a[2], m["two"].a[2]);
+    match m.get("two") { Some(v) => { print(v.n); } None => {} }
+    match m.get("no") { Some(v) => { print(v.n); } None => { print("no two"); } }
+    match m.remove("two") { Some(v) => { print(v.n, len(m)); } None => {} }
+    match m.remove("two") { Some(v) => { print(v.n); } None => { print("gone"); } }
+
+    held = box(b);
+    copy = held.clone();
+    print(copy.n, copy.a[1]);
+    shapes = [Shape.Empty, Shape.Line(make(3)), Shape.Both(4, b), Shape.Named(Named { name: String.from("abc"), a: [6; 200] })];
+    for s in shapes {
+        match s {
+            Shape.Empty => { print("empty"); }
+            Shape.Line(l) => { print(l[0], l[1]); }
+            Shape.Both(i, v) => { print(i, v.n); }
+            Shape.Named(n) => { print(n.name, n.a[5]); }
+        }
+    }
+    add = 10;
+    print(twice(func(a: [int; 70000]) -> [int; 70000] { mut c = a; c[0] += add; return c; }, make(1)));
+    mut rows: [[int; 300]; 300] = [[0; 300]; 300];
+    rows[2][5] = 8;
+    rows[1] = rows[2];
+    rows[2][5] = 1;
+    print(rows[1][5], rows[2][5], rows[299][299]);
+    v = Vec.from(make(2));
+    print(len(v), v[1], v[69999]);
+    print(if add > 5 { make(1) } else { make(2) }[0]);
+}

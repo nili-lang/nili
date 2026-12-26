@@ -22,6 +22,11 @@ mut last_line: String = String.new();
 
 struct Point { x: int, y: int }
 
+// big ones that are known before the kernel starts, nothing would run to fill them
+struct Table { rows: [int; 500], used: int }
+mut table = Table { rows: [3; 500], used: 1 };
+mut kept: Option[[int; 200]] = Some([1; 200]);
+
 extern func heap_string() -> int {
     return len(String.from("hello"));
 }
@@ -169,6 +174,11 @@ extern func kheap() {
         None => {}
     }
     log = line(log, to_string(s.contains("llo")));
+    mut other = table;
+    other.rows[len(s)] = 4;
+    table = other;
+    if let Some(k) = kept { other.used += k[199]; }
+    log = line(log, to_string(table.rows[len(s)] * 100 + table.rows[0] * 10 + other.used));
     ikwid {
         bytes = log.as_ptr();
         for i in 0..len(log) {

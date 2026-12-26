@@ -1,0 +1,9 @@
+struct Pic { px: [u32; 4000000], w: int }
+func fill(n: u32) -> Pic { return Pic { px: [n; 4000000], w: 2000 }; }
+func early(i: int) -> int { mut a = [0; 2000000]; a[i] = 5; if i > 3 { return a[i] + a[0]; } return a[1999999]; }
+func main() {
+    mut a = [0; 2000000]; for i in 0..2000000 { a[i] = i; }
+    b = a; a[7] = 0; print(b[7], a[7], b[1999999]);
+    p = fill(9); print(p.px[3999999], p.w);
+    mut t = 0; for i in 0..20 { t += early(i % 7); } print(t);
+}
