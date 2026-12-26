@@ -1396,7 +1396,7 @@ func indent_of(line: &String) -> int {
 
 // the text with a line made empty, and the block it opens. nothing when the line asked about would go too
 func without(text: &String, line: int, keep: int) -> Option[String] {
-    mut lines = text.split("\n");
+    lines = text.split("\n");
     if line < 1 || line > len(lines) {
         return None;
     }
@@ -1601,7 +1601,7 @@ func signature_help(path: &String, text: &String, line: int, units: int) -> Stri
         if item.name != call.name || !item.detail.contains("(") {
             continue;
         }
-        mut cs = item.detail.chars();
+        cs = item.detail.chars();
         mut i = item.detail.find(f"{call.name}(").unwrap_or(0);
         while cs[i] != '(' {
             i += 1;
