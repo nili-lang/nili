@@ -1589,13 +1589,14 @@ impl Parser {
         }
         mut depth = 0;
         while depth > 0 || self.kind_at(end) == token.Kind.LeftBracket {
+            // a file with a broken character ends in an error, not in an Eof
+            if end >= len(self.tree.toks) {
+                break;
+            }
             if self.kind_at(end) == token.Kind.LeftBracket {
                 depth += 1;
             } else if self.kind_at(end) == token.Kind.RightBracket {
                 depth -= 1;
-            } else if end >= len(self.tree.toks) {
-                // a file with a broken character ends in an error, not in an Eof
-                break;
             }
             end += 1;
         }
