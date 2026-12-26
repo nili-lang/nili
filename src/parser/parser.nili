@@ -1116,15 +1116,24 @@ impl Parser {
         return Ok(name);
     }
 
-    // Show or Into[String], the token of the name
+    // Show, Into[String] or shapes.Shape, the token of the name
     func trait_ref(mut self, message: str) -> Result[int, Fail] {
-        if self.check(token.Kind.Identifier) && self.next_kind() == token.Kind.LeftBracket {
-            name = self.pos;
+        module = self.pos;
+        dotted = self.check(token.Kind.Identifier) && self.next_kind() == token.Kind.Dot;
+        name = if dotted { module + 2 } else { module };
+        if self.check(token.Kind.Identifier) && self.kind_at(name + 1) == token.Kind.LeftBracket {
             args = self.parse_type()?;
             self.tree.trait_args.insert(name, args);
-            return Ok(name);
+        } else {
+            if dotted {
+                self.pos = name;
+            }
+            self.expect(token.Kind.Identifier, message)?;
         }
-        return self.expect(token.Kind.Identifier, message);
+        if dotted {
+            self.tree.trait_modules.insert(name, module);
+        }
+        return Ok(name);
     }
 
     // trait Name[T]: Other { func m(&self, x: int) -> R; }, a method can have a body for the types that give none
@@ -1573,8 +1582,11 @@ impl Parser {
         mut name = self.expect(token.Kind.Identifier, "expected type name after 'impl'")?;
         mut trait_name = -1;
         mut type_at = -1;
-        // impl Show for Point, impl Into[String] for Point
+        // impl Show for Point, impl Into[String] for Point, impl shapes.Shape for Point
         mut end = self.pos;
+        if self.kind_at(end) == token.Kind.Dot {
+            end += 2;
+        }
         mut depth = 0;
         while depth > 0 || self.kind_at(end) == token.Kind.LeftBracket {
             if self.kind_at(end) == token.Kind.LeftBracket {

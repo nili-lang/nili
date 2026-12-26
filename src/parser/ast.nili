@@ -294,6 +294,8 @@ pub struct Tree {
     bounds: Vec[int],
     // Into[String] after a : or an impl, by the token of the trait's name
     trait_args: Map[int, int],
+    // the a of a.Shape, by the token of the trait's name
+    trait_modules: Map[int, int],
     // the type an impl is for when it is not a name with new names in its [ ], like int, []str or Vec[int]
     impl_types: Map[int, int],
     // let (a, b): (int, int) = ..., the type by its pattern
@@ -348,6 +350,7 @@ pub func new_tree() -> Tree {
         trait_impls: Vec.new(),
         bounds: Vec.new(),
         trait_args: Map.new(),
+        trait_modules: Map.new(),
         impl_types: Map.new(),
         let_types: Map.new(),
         made: Map.new(),
@@ -436,6 +439,10 @@ impl Printer {
         if t.trait_args.contains(name) {
             self.type_node(t, t.trait_args[name]);
         } else {
+            if t.trait_modules.contains(name) {
+                self.tok(t, t.trait_modules[name]);
+                self.out.push(".");
+            }
             self.tok(t, name);
         }
     }

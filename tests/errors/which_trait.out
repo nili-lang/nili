@@ -1,0 +1,5 @@
+tests/errors/which_trait.nili:6:6: error: more than one of the files imported here has a trait 'Shape'
+ 6 | impl Shape for Tile { func area(&self) -> int { return self.n; } }
+   |      ^
+   = help: write round.Shape or flat.Shape
+exit 1

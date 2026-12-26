@@ -1,0 +1,8 @@
+// two of the imported files have a trait Shape
+import lib.round;
+import lib.flat;
+
+struct Tile { n: int }
+impl Shape for Tile { func area(&self) -> int { return self.n; } }
+
+func main() {}

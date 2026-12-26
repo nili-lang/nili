@@ -1,0 +1,10 @@
+// round.nili has traits of the same names
+pub trait Named { func name(&self) -> String; }
+pub trait Shape: Named { func area(&self) -> float; }
+trait Into { func into(&self) -> bool; }
+pub struct Square { w: float }
+impl Into for Square { func into(&self) -> bool { return true; } }
+impl Named for Square { func name(&self) -> String { return String.from("square"); } }
+impl Shape for Square { func area(&self) -> float { return self.w * self.w; } }
+pub func biggest(v: &Vec[Shape]) -> String { mut at = 0; for i in 0..len(v) { if v[i].area() > v[at].area() { at = i; } } return v[at].name(); }
+pub func area_of[T: Shape](x: &T) -> float { x.name(); return x.area(); }

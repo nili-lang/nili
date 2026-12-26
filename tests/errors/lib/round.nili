@@ -1,0 +1,8 @@
+// flat.nili has traits of the same names
+pub trait Shape { func area(&self) -> int; func twice(&self) -> int { return self.area() * 2; } }
+pub trait Into[T] { func into(&self) -> T; }
+pub struct Circle { r: int }
+impl Shape for Circle { func area(&self) -> int { return 3 * self.r * self.r; } }
+impl Into[int] for Circle { func into(&self) -> int { return self.r; } }
+pub func total(v: &Vec[Shape]) -> int { mut n = 0; for s in v { n += s.area(); } return n; }
+pub func double[T: Shape](x: &T) -> int { return x.twice(); }
