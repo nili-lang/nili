@@ -1,0 +1,7 @@
+tests/errors/impl_cut.nili:3:1: error: expected type parameter name
+ 3 | [['
+   | ^
+tests/errors/impl_cut.nili:3:3: error: invalid token
+ 3 | [['
+   |   ^
+exit 1
