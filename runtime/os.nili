@@ -484,6 +484,15 @@ ikwid func io_error_of(file: *u8, line: u32, column: u32, out: *Text, what: str,
     nili_string_push(file, line, column, out, reason, c_length(reason));
 }
 
+ikwid func has_nul(file: *u8, line: u32, column: u32, out: *Text, path: *u8, count: int) -> bool {
+    // the os would stop at it and take another file than the one that was asked for
+    if find_byte(path, count, 0) < 0 {
+        return false;
+    }
+    push_text(file, line, column, out, "a path cannot contain NUL");
+    return true;
+}
+
 extern func nili_read_file(file: *u8, line: u32, column: u32, out: *OptionText, path_bytes: *u8, path_count: int) {
     ikwid {
         ok: *Text = ptr_from(uint(out) + 8);
@@ -496,6 +505,13 @@ extern func nili_read_file(file: *u8, line: u32, column: u32, out: *OptionText, 
             } else {
                 out.tag.write(1);
                 nili_string_push(file, line, column, ok, input.bytes, input.count);
+            }
+            return;
+        }
+        if has_nul(file, line, column, ok, path_bytes, path_count) {
+            out.tag.write(1);
+            if recording {
+                tape_add(69, ok.ptr.read(), ok.len.read());
             }
             return;
         }
@@ -545,6 +561,10 @@ extern func nili_write_file(file: *u8, line: u32, column: u32, out: *OptionText,
         written: *int = ptr_from(uint(out) + 8);
         out.tag.write(0);
         empty(value);
+        if has_nul(file, line, column, value, path_bytes, path_count) {
+            out.tag.write(1);
+            return;
+        }
         written.write(count);
         path = nili_c_text(file, line, column, path_bytes, path_count);
         f = open_file(path, "wb\0".as_ptr());
