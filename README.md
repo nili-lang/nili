@@ -53,6 +53,9 @@ nili run
 Nili is one file and needs no C compiler. There are releases for Linux on x86_64 and ARM, Windows on x86_64 and Macs with
 Apple silicon. The same command updates it, and the [install page](https://www.nili-lang.org/install) has the rest.
 
+For VS Code there is an [extension](https://marketplace.visualstudio.com/items?itemName=nili-lang.nili) with colors, errors as
+you type and a run button. Search for `nili` in the extensions.
+
 ## When it fails, it never happened
 
 ```go
