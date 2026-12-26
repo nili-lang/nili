@@ -1,0 +1,4 @@
+tests/errors/open_bracket_end.nili:1:21: error: expected ']' after type arguments
+ 1 | impl Show for Pair[A: Into[
+   |                     ^
+exit 1

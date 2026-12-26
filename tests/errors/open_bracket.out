@@ -1,0 +1,7 @@
+tests/errors/open_bracket.nili:5:10: error: expected type parameter name
+ 5 | impl It[ for Pair {
+   |          ^
+tests/errors/open_bracket.nili:6:5: error: invalid token
+ 6 |     \
+   |     ^
+exit 1

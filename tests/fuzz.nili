@@ -19,7 +19,7 @@ func mutate(r: &mut random.Random, source: &String) -> String {
         end = min(n, at + r.below(40));
     }
     mut out: Vec[u8] = Vec.new();
-    kind = r.below(5);
+    kind = r.below(6);
     for i in 0..at {
         out.push(bytes[i]);
     }
@@ -43,6 +43,10 @@ func mutate(r: &mut random.Random, source: &String) -> String {
         }
     } else if kind == 3 {
         // the file stops early
+        end = n;
+    } else if kind == 5 {
+        // and at something that is no token
+        out.push(u8('\\'));
         end = n;
     }
     // kind 4 drops at..end
