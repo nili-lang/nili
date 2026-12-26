@@ -12,4 +12,7 @@ func main() {
         _ => { print("other"); }
     }
     print(json.write(&json.Json.List(Vec.from([json.Json.Whole(3), json.Json.Number(0.5)]))));
+    for bad in ["nultrue", "trufalse", "[nunull]", "nul", "truefalse", "\0", "1\0"] {
+        print(json.parse(bad));
+    }
 }

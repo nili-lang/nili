@@ -41,8 +41,10 @@ impl Reader {
     }
 
     func word(mut self, w: str) -> bool {
+        start = self.pos;
         for c in w {
             if self.peek() != c {
+                self.pos = start;
                 return false;
             }
             self.pos += 1;
