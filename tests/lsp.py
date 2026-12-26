@@ -34,7 +34,7 @@ send({'jsonrpc': '2.0', 'method': 'textDocument/didOpen',
       'params': {'textDocument': {'uri': uri, 'languageId': 'nili', 'version': 1, 'text': text}}})
 diags = recv()['params']['diagnostics']
 assert len(diags) == 1 and diags[0]['message'] == "undefined name 'missing'", diags
-assert diags[0]['range']['start'] == {'line': 6, 'character': 17}, diags
+assert diags[0]['range'] == {'start': {'line': 6, 'character': 17}, 'end': {'line': 6, 'character': 24}}, diags
 
 text = text.replace('missing', 'total')
 send({'jsonrpc': '2.0', 'method': 'textDocument/didChange',
@@ -185,6 +185,66 @@ assert len(reverted) == 1 and '1 arguments' in reverted[0]['message'], reverted
 assert ask2(4, 'shutdown', None) is None
 send2({'jsonrpc': '2.0', 'method': 'exit'})
 assert p2.wait(timeout=10) == 0
+
+# completion. | is the cursor, the rest of the line is as unfinished as it is while someone types
+p3 = subprocess.Popen([nili, 'lsp'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+program = '''import std.fs;
+struct Item { name: String, price: float }
+struct Stack[T] { items: Vec[T] }
+enum Shape { Round(int), Flat }
+impl Item {
+    func new(name: str) -> Item { return Item { name: String.from(name), price: 1.0 }; }
+    func total(&self, n: int) -> float { return self.price * float(n); }
+}
+impl Stack[T] { func top(&self) -> int { return len(self.items); } }
+func each[T](x: T, item: Item) { %s }
+func work(first: Item, list: Vec[Item], s: str, stack: Stack[int], maybe: Option[int]) {
+    mut item = first;
+    each(1, Item.new("a"));
+    %s
+}
+func main() { print("hi"); }
+'''
+
+def complete(line, generic='print(1);'):
+    text = program % (generic, line) if 'import' not in line else line + '\nfunc main() {}\n'
+    at = text.index('|')
+    before = text[:at]
+    uri = 'file:///nowhere/complete.nili'
+    body = {'jsonrpc': '2.0', 'method': 'textDocument/didOpen', 'params': {'textDocument': {'uri': uri, 'text': before + text[at + 1:]}}}
+    where = {'line': before.count('\n'), 'character': len(before.split('\n')[-1].encode('utf-16-le')) // 2}
+    for obj in (body, {'jsonrpc': '2.0', 'id': 1, 'method': 'textDocument/completion', 'params': {'textDocument': {'uri': uri}, 'position': where}}):
+        b = json.dumps(obj).encode()
+        p3.stdin.write(b'Content-Length: %d\r\n\r\n' % len(b) + b)
+    p3.stdin.flush()
+    while True:
+        n = 0
+        while (line := p3.stdout.readline()) not in (b'\r\n', b''):
+            n = int(line.split(b':')[1])
+        got = json.loads(p3.stdout.read(n))
+        if got.get('id') == 1:
+            return {i['label']: i for i in got['result']}
+
+item = {'name', 'price', 'total'}
+for line in ['item.|', 'item.to|', 'print(item.|', 'x = item.|', 'if item.| {', 'if item.|', 'list[0].|', 'item.| = 2.0;', 'print("çok 😀", item.|)',
+             'undo { item.| }', 'list.map(func(q: Item) -> int { return q.| });', 'print(f"{item.|}");', 'nope.x(); y: int = "a"; item.|',
+             'if item.price > 1.0 {\n    } else if item.|', 'item\n        .|']:
+    assert set(complete(line)) == item, (line, complete(line))
+assert set(complete('print(1);', 'item.|')) == item
+got = complete('item.|')
+assert got['name']['detail'] == 'String' and got['total']['detail'] == 'func Item.total(&self, n: int) -> float', got
+for line, want, never in [('list.|', 'push map', 'print'), ('s.|', 'split trim', 'push for.split'), ('stack.|', 'items top', 'push'),
+                          ('maybe.|', 'unwrap is_some', 'map_err'), ('Shape.|', 'Round Flat', 'print'), ('Item.|', 'new', 'total'),
+                          ('fs.|', 'exists File', 'print'), ('ite|', 'item list print Item Shape fs while', 'top total'),
+                          ('y: |', 'Item Shape String int', 'print list'), ('x = Item { na|', 'name price', 'total'),
+                          ('x = Item { name: item.name.clone(), p| };', 'price', 'name'), ('import std.|', 'json fs', 'print'),
+                          ('import |', 'std', 'print')]:
+    got = complete(line)
+    assert all(w in got for w in want.split()) and not any(w in got for w in never.split()), (line, list(got))
+for line in ['"item.|";', '// item.|', 'x = 3.|', 'x = f"item.|";', 'nothing.|']:
+    assert complete(line) == {}, (line, complete(line))
+p3.stdin.close()
+assert p3.wait(timeout=10) == 0
 
 # a length that is far more than what comes is no reason to take that much memory
 long = subprocess.run([sys.argv[1], 'lsp'], input=b'Content-Length: 99999999999999999999\r\n\r\n{}', capture_output=True, timeout=10)

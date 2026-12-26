@@ -46,6 +46,11 @@ struct Diag {
     help: String,
 }
 mut collecting = false;
+// the line completion asks about. a declaration that can't be read is left out then, the rest still says what there is.
+// unless it is the one with that line
+mut asking = 0;
+// whether all of the asking file could be read
+mut read_whole = true;
 mut collected: Vec[Diag] = Vec.new();
 mut warned: Vec[Diag] = Vec.new();
 mut overlay_path = String.new();
@@ -295,6 +300,29 @@ impl Loader {
         return path;
     }
 
+    // whether the declaration on the asking line could not be read
+    func question_lost(&self, file: int) -> bool {
+        mut from = 0;
+        mut to = 1 << 40;
+        for i in self.parser.spans[2 * file]..self.parser.spans[2 * file + 1] {
+            line = self.parser.tree.toks[i].line;
+            if self.parser.tree.toks[i].column == 1 && self.parser.tree.toks[i].kind != token.Kind.RightBrace {
+                if line <= asking {
+                    from = line;
+                } else {
+                    to = min(to, line);
+                }
+            }
+        }
+        for f in self.parser.fails {
+            line = self.parser.tree.toks[f.at].line;
+            if line >= from && line <= to {
+                return true;
+            }
+        }
+        return false;
+    }
+
     func load_import(mut self, path: str, start: int, count: int) -> int {
         file = self.import_path(&String.from(path), start, count);
         for k in 0..len(self.pkgs) {
@@ -379,7 +407,7 @@ impl Loader {
         match self.parser.parse(at) {
             Ok(count) => {}
             Err(f) => {
-                for i in 0..len(self.parser.fails) {
+                for i in 0..if asking > 0 { 0 } else { len(self.parser.fails) } {
                     t = self.parser.fails[i].at;
                     line = self.parser.tree.toks[t].line;
                     column = self.parser.tree.toks[t].column;
@@ -390,7 +418,10 @@ impl Loader {
                     }
                     report(path, self.parser.tree.files[at].source, line, column, message, "");
                 }
-                return -1;
+                read_whole = read_whole && path != overlay_path;
+                if asking == 0 || (path == overlay_path && self.question_lost(at)) {
+                    return -1;
+                }
             }
         }
 
@@ -1100,6 +1131,7 @@ func analyze(path: &String, text: &String) -> Result[sema.Sema, int] {
     match load(path, false) {
         Ok(tree) => {
             mut s = sema.new(tree);
+            s.asking = asking;
             if !s.check() {
                 for i in 0..len(s.errors) {
                     m = s.errors[i].module;
@@ -1129,9 +1161,11 @@ func diagnostic(items: &mut String, d: &Diag, severity: int, path: &String, text
     mut message = d.message.clone();
     mut line = 0;
     mut column = 0;
+    mut end = 0;
     if d.path == path {
         line = max(d.line - 1, 0);
         column = lsp.editor_column(text, d.line, d.column);
+        end = max(end, column + lsp.word_width(text, d.line, d.column));
     } else {
         message = String.from("in ");
         message.push(d.path.clone());
@@ -1148,7 +1182,7 @@ func diagnostic(items: &mut String, d: &Diag, severity: int, path: &String, text
         items.push(",");
     }
     items.push("{\"range\":");
-    items.push(lsp.range(line, column, column + 1));
+    items.push(lsp.range(line, column, max(end, column + 1)));
     items.push(",\"severity\":");
     items.push(to_string(severity));
     items.push(",\"source\":\"nili\",\"message\":");
@@ -1206,6 +1240,166 @@ func file_of_tok(s: &sema.Sema, t: int) -> int {
     return f;
 }
 
+// std.option is only there for the methods of Option and Result
+STD_MODULES = ["base64", "c", "cli", "csv", "fs", "hash", "http", "json", "math", "net", "os", "random", "regex", "set", "text",
+               "thread", "time", "vec"];
+
+KEYWORDS = "func mut return if else while for in match struct enum impl trait import pub extern defer break continue true false undo let const self ikwid int uint float bool char str";
+
+func offer_json(items: &mut String, kind: int, name: str, detail: &String) {
+    if len(items) > 1 {
+        items.push(",");
+    }
+    items.push(f"{{\"label\":{lsp.quote(&String.from(name))},\"kind\":{kind}");
+    if len(detail) > 0 {
+        items.push(f",\"detail\":{lsp.quote(detail)}");
+    }
+    items.push("}");
+}
+
+// what could be written at an editor position, a CompletionItem list. the name being written there is replaced by
+// sema.ASKED and the line is ended in a few ways until the checker gets to it
+func complete(path: &String, text: &String, line: int, units: int) -> String {
+    cs = text.chars();
+    column = lsp.byte_column(text, line + 1, units);
+    mut at = 0;
+    mut l = 0;
+    while l < line && at < len(cs) {
+        if cs[at] == '\n' {
+            l += 1;
+        }
+        at += 1;
+    }
+    line_start = at;
+    mut bytes = 1;
+    while bytes < column && at < len(cs) {
+        bytes += lsp.utf8_width(cs[at]);
+        at += 1;
+    }
+    mut start = at;
+    while start > line_start && lsp.is_word(cs[start - 1]) {
+        start -= 1;
+    }
+    mut end = at;
+    while end < len(cs) && lsp.is_word(cs[end]) {
+        end += 1;
+    }
+    mut line_end = end;
+    while line_end < len(cs) && cs[line_end] != '\n' {
+        line_end += 1;
+    }
+    mut before = String.new();
+    for i in 0..start {
+        before.push_char(cs[i]);
+    }
+    mut rest = String.new();
+    for i in end..line_end {
+        rest.push_char(cs[i]);
+    }
+    mut after = String.new();
+    for i in line_end..len(cs) {
+        after.push_char(cs[i]);
+    }
+
+    // the tokens up to here say whether this is code at all, and what is still open on this line
+    after_dot = start > 0 && cs[start - 1] == '.';
+    mut lex = lexer.new(f"{before}{sema.ASKED}");
+    mut open = String.new();
+    mut words: Vec[String] = Vec.new();
+    while true {
+        t = lex.next();
+        if t.kind == token.Kind.Error {
+            // in a text that isn't closed yet, only the { } of an f string has names
+            if t.text.starts_with("f\"") {
+                words = Vec.new();
+                break;
+            }
+            return String.from("[]");
+        }
+        if t.kind == token.Kind.Eof {
+            break;
+        }
+        if t.line == line + 1 {
+            if t.kind == token.Kind.LeftParen {
+                open = f"){open}";
+            } else if t.kind == token.Kind.LeftBracket {
+                open = f"]{open}";
+            } else if (t.kind == token.Kind.RightParen || t.kind == token.Kind.RightBracket) && len(open) > 0 {
+                open = open.slice(1, len(open));
+            }
+            words.push(t.text.clone());
+        }
+    }
+    in_text = len(words) == 0;
+    if !in_text && words[len(words) - 1] != sema.ASKED {
+        return String.from("[]");
+    }
+    // 3. is on its way to 3.5
+    if after_dot && len(words) > 2 {
+        c = words[len(words) - 3].bytes()[0];
+        if c >= 48 && c <= 57 {
+            return String.from("[]");
+        }
+    }
+
+    mut items = String.from("[");
+    if !in_text && words[0] == "import" {
+        if after_dot && len(words) == 4 && words[1] == "std" {
+            for m in STD_MODULES {
+                offer_json(&mut items, 9, m, &String.new());
+            }
+        } else if len(words) == 2 {
+            offer_json(&mut items, 9, "std", &String.new());
+        }
+        items.push("]");
+        return items;
+    }
+
+    name = String.from(sema.ASKED);
+    asking = line + 1;
+    mut tails = Vec.from([rest.clone(), f"{rest};", f";{rest}", f"{rest} }}"]);
+    if !in_text {
+        for close in [";", " {}", " => {}", " = 0;", " }", " else { return; };"] {
+            tails.push(f"{open}{close}");
+        }
+        if !after_dot {
+            // the name of a field in Point { ... }
+            for close in [rest.clone(), f"{rest};", String.from(" };")] {
+                tails.push(f": 0{close}");
+            }
+        }
+    }
+    for tail in tails {
+        read_whole = true;
+        if let Ok(s) = analyze(path, &f"{before}{name}{tail}{after}") {
+            for i in 0..len(s.offers) {
+                kind = match s.offers[i].kind {
+                    sema.Offer.Var => 6,
+                    sema.Offer.Func => 3,
+                    sema.Offer.Method => 2,
+                    sema.Offer.Field => 5,
+                    sema.Offer.Type => 22,
+                    sema.Offer.Variant => 20,
+                    sema.Offer.Module => 9,
+                };
+                offer_json(&mut items, kind, s.offers[i].name, &s.offers[i].detail);
+            }
+            // when all of it was read another ending says nothing new
+            if len(items) > 1 || read_whole {
+                break;
+            }
+        }
+    }
+    asking = 0;
+    if !after_dot && !in_text {
+        for word in KEYWORDS.split(" ") {
+            offer_json(&mut items, 14, word, &String.new());
+        }
+    }
+    items.push("]");
+    return items;
+}
+
 func serve() -> int {
     mut uris: Vec[String] = Vec.new();
     mut texts: Vec[String] = Vec.new();
@@ -1231,7 +1425,7 @@ func serve() -> int {
 
         if method == "initialize" {
             mut caps = String.from("{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":true},");
-            caps.push("\"hoverProvider\":true,\"definitionProvider\":true,\"documentFormattingProvider\":true},");
+            caps.push("\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"hoverProvider\":true,\"definitionProvider\":true,\"documentFormattingProvider\":true},");
             caps.push("\"serverInfo\":{\"name\":\"nili\",\"version\":\"");
             caps.push(VERSION);
             caps.push("\"}}");
@@ -1323,6 +1517,12 @@ func serve() -> int {
                 }
             }
             lsp.reply(&id, &edits);
+        } else if method == "textDocument/completion" && at >= 0 {
+            position = lsp.field(&params, "position");
+            line_raw = lsp.field(&position, "line");
+            unit_raw = lsp.field(&position, "character");
+            list = complete(&path, &texts[at], lsp.as_int(&line_raw), lsp.as_int(&unit_raw));
+            lsp.reply(&id, &list);
         } else if (method == "textDocument/hover" || method == "textDocument/definition") && at >= 0 {
             position = lsp.field(&params, "position");
             line_raw = lsp.field(&position, "line");
@@ -1798,7 +1998,7 @@ func std_docs(name: &String) -> Report {
         wanted = String.new();
     }
     mut list = String.from("the std modules, nili docs <name> shows what one has:\n");
-    for m in ["c", "cli", "fs", "http", "json", "math", "net", "os", "random", "regex", "set", "text", "thread", "time", "vec"] {
+    for m in STD_MODULES {
         source = runtime_text.std_source(m);
         if wanted == m {
             mut text = String.from("import std.");

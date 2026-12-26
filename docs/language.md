@@ -1278,9 +1278,9 @@ continuation lines line up. If a token cannot be read, or the layout would chang
 leaves the file alone. CLI, LSP and MCP formatting report the failure; the editor receives no edits.
 
 `nili lsp` speaks the language server protocol, so an editor shows the errors and warnings as you type, the type or signature
-of a name on hover, jumps to where a name is declared, and formats the file. VS Code has an
-[extension](https://marketplace.visualstudio.com/items?itemName=nili-lang.nili) for it, search for `nili` there. In others,
-point the editor's LSP client at `nili lsp` for `*.nili` files. In Neovim:
+of a name on hover, jumps to where a name is declared, completes names, fields, methods and modules, and formats the
+file. VS Code has an [extension](https://marketplace.visualstudio.com/items?itemName=nili-lang.nili) for it, search for
+`nili` there. In others, point the editor's LSP client at `nili lsp` for `*.nili` files. In Neovim:
 
 ```
 vim.lsp.config('nili', { cmd = { 'nili', 'lsp' }, filetypes = { 'nili' }, root_markers = { '.git' } })

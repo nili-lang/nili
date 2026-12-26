@@ -482,8 +482,31 @@ pub struct CapPath {
 // shortcut: more single items than this in one undo and the whole thing is copied, raise it if that ever costs
 MAX_KEPT_ITEMS = 8;
 
+// nili lsp puts this name where the cursor is and asks what could be there
+pub ASKED = "nili_asks_what_goes_here";
+
+pub enum Offer {
+    Var,
+    Func,
+    Method,
+    Field,
+    Type,
+    Variant,
+    Module,
+}
+
+// something that could be written at ASKED, detail is its type or signature
+pub struct Item {
+    kind: Offer,
+    name: String,
+    detail: String,
+}
+
 pub struct Sema {
     tree: ast.Tree,
+    // the line of the main file ASKED is on, 0 when nothing is asked, and what could be there once it was reached
+    asking: int,
+    offers: Vec[Item],
     types: type.Types,
     errors: Vec[Error],
     // unused variables, needless mut and unreachable code, they never stop a build
@@ -610,6 +633,8 @@ struct Depths {
 pub func new(tree: ast.Tree) -> Sema {
     mut s = Sema {
         tree: tree,
+        asking: 0,
+        offers: Vec.new(),
         types: type.new_types(),
         errors: Vec.new(),
         warnings: Vec.new(),
@@ -1382,6 +1407,9 @@ impl Sema {
     // module.name from outside the module only sees what it made pub
     func lookup_in(mut self, module: int, name: int) -> int {
         target = self.find_import(module);
+        if target >= 0 && self.asked(name) {
+            self.offer_module(target);
+        }
         if target < 0 {
             self.fail_tok(module, f1("unknown module '", self.text(module), "', import it first"));
             return -1;
@@ -1507,6 +1535,9 @@ impl Sema {
             return parse_int(self.tree.toks[name].text.slice(5, len(self.tree.toks[name].text))).unwrap();
         }
 
+        if self.asked(name) {
+            self.offer_scope(scope, true);
+        }
         mut found = -1;
         if k == token.Kind.Identifier {
             found = self.lookup(scope, name);
@@ -4152,6 +4183,9 @@ impl Sema {
         v = self.find_variant(t, name);
         if v >= 0 {
             return v;
+        }
+        if self.asked(name) {
+            self.offer_static(t, -1);
         }
         self.fail_tok(name, f2("no variant '", self.text(name), "' in ", self.tname(t), ""));
         return -1;
@@ -7256,6 +7290,13 @@ impl Sema {
             value = self.list(start + 2 * i + 1);
             index = self.find_field(t, field);
             if index < 0 {
+                if self.asked(field) {
+                    mut given: Vec[String] = Vec.new();
+                    for k in 0..count {
+                        given.push(self.text(self.list(start + 2 * k)));
+                    }
+                    self.offer_fields(t, &given);
+                }
                 self.fail_tok(field, f2("no field '", self.text(field), "' in ", self.tname(t), ""));
                 return self.suggest_field(t, field);
             }
@@ -7542,6 +7583,9 @@ impl Sema {
         self.qualify(inner);
         if self.field_parts(inner) >= 0 {
             self.qualify(self.field_parts(inner));
+        }
+        if self.asking > 0 {
+            self.offer(scope, inner);
         }
 
         match self.tree.exprs[e] {
@@ -8523,6 +8567,9 @@ impl Sema {
     }
 
     func check_assign(mut self, scope: int, s: int, op: token.Kind, target: int, value: int) -> bool {
+        if self.asking > 0 {
+            self.offer(scope, target);
+        }
         if let ast.Expr.Slice(base, start, end) = self.tree.exprs[target] {
             return self.check_copy(scope, s, op, target, value);
         }
@@ -12279,6 +12326,269 @@ impl Sema {
         return out;
     }
 
+    func is_code(&self, s: int) -> bool {
+        return match self.tree.stmts[s] {
+            ast.Stmt.Func(f) => true,
+            ast.Stmt.Impl(name, tp, tp_count, start, count) => true,
+            _ => false,
+        };
+    }
+
+    // which of prog ASKED is in. -1 when all have to be checked: a generic one only is where something uses it
+    func asked_decl(&self) -> int {
+        mut found = -1;
+        mut best = 0;
+        for i in 0..len(self.prog) {
+            // the compiler adds some of its own at the end, with the line they come from
+            line = self.tok_line(self.tree.stmt_at[self.prog[i]]);
+            if self.prog_module[i] == 0 && line <= self.asking && line >= best {
+                found = i;
+                best = line;
+            }
+        }
+        if found < 0 {
+            return -1;
+        }
+        match self.tree.stmts[self.prog[found]] {
+            ast.Stmt.Func(f) => {
+                return if self.tree.funcs[f].type_param_count > 0 { -1 } else { found };
+            }
+            ast.Stmt.Impl(name, tp, tp_count, start, count) => {
+                mut generic = tp_count > 0;
+                for m in 0..count {
+                    generic = generic || self.tree.funcs[self.func_of(self.list(start + m))].type_param_count > 0;
+                }
+                return if generic { -1 } else { found };
+            }
+            _ => {}
+        }
+        return -1;
+    }
+
+    func asked(&self, name: int) -> bool {
+        return self.asking > 0 && len(self.offers) == 0 && self.tree.toks[name].text == ASKED;
+    }
+
+    func add_offer(mut self, kind: Offer, name: String, detail: String) {
+        for i in 0..len(self.offers) {
+            if self.offers[i].name == name {
+                return;
+            }
+        }
+        self.offers.push(Item { kind: kind, name: name, detail: detail });
+    }
+
+    func offer_words(mut self, words: str) {
+        for word in words.split(" ") {
+            self.add_offer(Offer.Method, word.clone(), String.new());
+        }
+    }
+
+    // what could be written in place of ASKED, when e is it or a field of something called that
+    func offer(mut self, scope: int, e: int) {
+        match self.tree.exprs[e] {
+            ast.Expr.Ident(name) => {
+                // module.ASKED is found by lookup_in
+                if self.asked(name) && self.notes[e].module_tok < 0 {
+                    self.offer_scope(scope, false);
+                }
+            }
+            ast.Expr.Field(base, name) => {
+                if !self.asked(name) {
+                    return;
+                }
+                if self.is_ident(base) {
+                    sym = self.lookup_ident(scope, base);
+                    if sym >= 0 && self.symbols[sym].is_type {
+                        self.offer_static(self.symbols[sym].ty, self.symbols[sym].generic);
+                        return;
+                    }
+                    if sym < 0 && self.text(self.ident_tok(base)) == "Vec" {
+                        self.offer_words("new from");
+                        return;
+                    }
+                    if sym < 0 && self.text(self.ident_tok(base)) == "Map" {
+                        self.offer_words("new");
+                        return;
+                    }
+                }
+                if self.check_expr(scope, base, type.UNKNOWN) {
+                    self.offer_members(self.ty(base));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    func offer_symbol(mut self, id: int) {
+        name = self.text(self.symbols[id].name);
+        // for.split and the like are names of the compiler's own
+        if name.contains(".") || name == ASKED {
+            return;
+        }
+        if self.symbols[id].is_type {
+            self.add_offer(Offer.Type, name, String.new());
+        } else if self.symbols[id].ty != type.FUNC {
+            self.add_offer(Offer.Var, name, self.tname(self.symbols[id].ty));
+        } else if self.symbols[id].decl >= 0 {
+            self.add_offer(Offer.Func, name, self.signature(self.symbols[id].decl));
+        } else {
+            self.add_offer(Offer.Func, name, String.new());
+        }
+    }
+
+    // every name that can be used in scope, the closest first. where a type goes only types and modules
+    func offer_scope(mut self, scope: int, only_types: bool) {
+        mut s = scope;
+        while s >= 0 {
+            for i in 0..len(self.scopes[s].syms) {
+                id = self.scopes[s].syms[i];
+                if self.symbols[id].owner == type.UNKNOWN && (!only_types || self.symbols[id].is_type) {
+                    self.offer_symbol(id);
+                }
+            }
+            s = self.scopes[s].parent;
+        }
+        for i in 0..len(self.prog) {
+            if self.prog_module[i] == self.module {
+                if let ast.Stmt.Import(start, count) = self.tree.stmts[self.prog[i]] {
+                    self.add_offer(Offer.Module, self.text(self.list(start + count)), String.new());
+                }
+            }
+        }
+    }
+
+    func offer_module(mut self, module: int) {
+        s = self.module_scope(module);
+        for i in 0..len(self.scopes[s].syms) {
+            id = self.scopes[s].syms[i];
+            if self.symbols[id].owner == type.UNKNOWN && self.symbols[id].is_pub {
+                self.offer_symbol(id);
+            }
+        }
+    }
+
+    // the methods declared for t, those without self when it is the type's own name that is written
+    func offer_methods(mut self, t: int, origin: int, is_static: bool) {
+        for i in 0..len(self.scopes[0].syms) {
+            id = self.scopes[0].syms[i];
+            is_text = t == type.STR && self.symbols[id].owner == type.STRING && !self.symbols[id].self_mutable;
+            if (self.symbols[id].owner == t || is_text) && self.symbols[id].has_self != is_static {
+                name = self.text(self.symbols[id].name);
+                if !name.contains(".") {
+                    decl = self.symbols[id].decl;
+                    self.add_offer(Offer.Method, name, if decl >= 0 { self.signature(decl) } else { self.own_signature(id) });
+                }
+            }
+        }
+        for i in 0..len(self.impls) {
+            if origin != -1 && self.impls[i].origin == origin {
+                if let ast.Stmt.Impl(n, tp, tp_count, start, count) = self.tree.stmts[self.impls[i].impl_stmt] {
+                    self.offer_decls(start, count, is_static);
+                }
+            }
+        }
+    }
+
+    func offer_decls(mut self, start: int, count: int, is_static: bool) {
+        for m in 0..count {
+            f = self.func_of(self.list(start + m));
+            if (self.tree.funcs[f].self_kind == ast.SelfKind.NoSelf) == is_static {
+                self.add_offer(Offer.Method, self.text(self.tree.funcs[f].name), self.signature(self.list(start + m)));
+            }
+        }
+    }
+
+    // like signature, for a method of String that comes with the language
+    func own_signature(&self, id: int) -> String {
+        mut params = String.new();
+        for i in 0..self.symbols[id].param_count {
+            if i > 0 {
+                params.push(", ");
+            }
+            params.push(self.tname(self.pool[self.symbols[id].params + i]));
+        }
+        mut out = f"func String.{self.text(self.symbols[id].name)}({params})";
+        if self.symbols[id].return_type != type.VOID {
+            out.push(f" -> {self.tname(self.symbols[id].return_type)}");
+        }
+        return out;
+    }
+
+    // Shape.ASKED: the variants and the methods without self. generic is the declaration when it has type parameters
+    func offer_static(mut self, t: int, generic: int) {
+        if generic >= 0 {
+            if let ast.Stmt.Enum(is_pub, n, tp, tp_count, start, count) = self.tree.stmts[generic] {
+                for i in 0..count {
+                    self.add_offer(Offer.Variant, self.text(self.tree.variants[start + i].name), String.new());
+                }
+            }
+            self.offer_methods(type.UNKNOWN, generic, true);
+            return;
+        }
+        if self.kind(t) == type.Kind.Enum && !self.is_trait_value(t) {
+            for i in 0..len(self.types.infos[self.at(t)].variant_names) {
+                name = self.types.infos[self.at(t)].variant_names[i].clone();
+                self.add_offer(Offer.Variant, name, String.new());
+            }
+        }
+        self.offer_methods(t, -1, true);
+    }
+
+    // the fields of t, without those a Point { ... } has already
+    func offer_fields(mut self, t: int, given: &Vec[String]) {
+        for i in 0..len(self.types.infos[self.at(t)].field_names) {
+            if !self.hidden_field(t, i) && !given.contains(self.types.infos[self.at(t)].field_names[i]) {
+                name = self.types.infos[self.at(t)].field_names[i].clone();
+                self.add_offer(Offer.Field, name, self.tname(self.types.field_type(t, i)));
+            }
+        }
+    }
+
+    // x.ASKED with an x of type of: its fields and its methods
+    func offer_members(mut self, of: int) {
+        mut t = of;
+        while self.kind(t) == type.Kind.Box || self.kind(t) == type.Kind.Ref {
+            t = self.elem(t);
+        }
+        k = self.kind(t);
+        origin = self.impl_origin(t);
+        mut fields = t;
+        if k == type.Kind.Ptr {
+            self.offer_words("read write offset copy_from");
+            fields = self.elem(t);
+        }
+        if self.kind(fields) == type.Kind.Struct {
+            self.offer_fields(fields, &Vec.new());
+        }
+        if origin == VEC_ORIGIN {
+            self.offer_words(VEC_METHODS);
+            self.offer_words(VEC_HELPERS);
+        } else if origin == MAP_ORIGIN {
+            self.offer_words(MAP_METHODS);
+        } else if origin == OPTION_ORIGIN {
+            self.offer_words(OPTION_METHODS);
+            self.offer_words(OPTION_HELPERS);
+        } else if origin == RESULT_ORIGIN {
+            self.offer_words(RESULT_METHODS);
+            self.offer_words(RESULT_HELPERS);
+        }
+        if k == type.Kind.Enum && self.is_trait_value(t) {
+            for i in 0..len(self.prog) {
+                s = self.prog[i];
+                if self.trait_values.contains(s) && self.symbols[self.trait_values[s]].ty == t {
+                    if let ast.Stmt.Trait(is_pub, n, tp, tp_count, start, count) = self.tree.stmts[s] {
+                        self.offer_decls(start, count, false);
+                    }
+                }
+            }
+        }
+        self.offer_methods(t, origin, false);
+        if type.is_integer(t) {
+            self.offer_words(BIT_METHODS);
+        }
+    }
+
     // the token the name at token t was declared at, -1 when it is not known
     func definition_tok(&self, t: int) -> int {
         e = self.expr_named(t);
@@ -13121,7 +13431,15 @@ impl Sema {
         mut ok = self.declare_structs() && self.declare_funcs() && self.check_traits();
 
         mut all_ok = ok;
+        asked = self.asked_decl();
         for i in 0..len(self.prog) {
+            if self.asking > 0 && ok {
+                // nobody asked about the bodies of the others, and errors do not matter
+                self.had_error = false;
+                if len(self.offers) > 0 || (asked >= 0 && i != asked && self.is_code(self.prog[i])) {
+                    continue;
+                }
+            }
             if ok {
                 s = self.prog[i];
                 self.module = self.prog_module[i];
@@ -13173,6 +13491,7 @@ impl Sema {
                     ok = true;
                     self.had_error = false;
                 }
+                ok = ok || self.asking > 0;
             }
         }
         ok = ok && all_ok;
@@ -13181,6 +13500,18 @@ impl Sema {
         // checking one copy can make more, so the count is read again every round
         mut i = 0;
         mut dropped = 0;
+        if self.asking > 0 {
+            while i < len(self.instances) && len(self.offers) == 0 {
+                self.had_error = false;
+                if !self.instances[i].checked {
+                    self.instances[i].checked = true;
+                    self.module = self.instances[i].module;
+                    self.check_func_body(self.instances[i].scope, self.instances[i].decl, self.instances[i].sym);
+                }
+                i += 1;
+            }
+            return false;
+        }
         while ok && (i < len(self.instances) || dropped < len(self.types.infos)) {
             if i == len(self.instances) {
                 t = type.FIRST_COMPOUND + dropped;
