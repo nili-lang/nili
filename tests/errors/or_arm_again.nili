@@ -1,0 +1,11 @@
+// an arm after a | arm says which variant is taken already
+enum Color { Red, Green, Blue }
+
+func main() {
+    c = Color.Green;
+    match c {
+        Color.Red | Color.Green => { print(1); }
+        Color.Red => { print(2); }
+        Color.Blue => { print(3); }
+    }
+}

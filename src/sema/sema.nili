@@ -134,7 +134,11 @@ func symbol(name: int, ty: int) -> Symbol {
 struct Scope {
     parent: int,
     syms: Vec[int],
+    // name_key to symbol, only once there are more than FEW_NAMES
+    names: Map[String, int],
 }
+
+FEW_NAMES = 16;
 
 // a generic declaration copied for one set of types
 pub struct Instance {
@@ -580,6 +584,8 @@ pub struct Sema {
     // the top statements in program order and their files
     prog: Vec[int],
     prog_module: Vec[int],
+    // which of them are imports
+    imports: Vec[int],
     // the file of every top statement and method, -1 for the rest
     stmt_module: Vec[int],
     // the type a method belongs to, per func
@@ -709,6 +715,7 @@ pub func new(tree: ast.Tree) -> Sema {
         type_count: 0,
         prog: Vec.new(),
         prog_module: Vec.new(),
+        imports: Vec.new(),
         stmt_module: Vec.new(),
         func_owner: Vec.new(),
         func_sym: Vec.new(),
@@ -897,6 +904,9 @@ impl Sema {
             for i in 0..len(self.tree.top) {
                 if self.tree.top_file[i] == self.tree.order[n] {
                     s = self.tree.top[i];
+                    if let ast.Stmt.Import(start, count) = self.tree.stmts[s] {
+                        self.imports.push(len(self.prog));
+                    }
                     self.prog.push(s);
                     self.prog_module.push(self.tree.order[n]);
                     self.stmt_module[s] = self.tree.order[n];
@@ -1361,7 +1371,7 @@ impl Sema {
     // ---- scopes
 
     func new_scope(mut self, parent: int) -> int {
-        self.scopes.push(Scope { parent: parent, syms: Vec.new() });
+        self.scopes.push(Scope { parent: parent, syms: Vec.new(), names: Map.new() });
         return len(self.scopes) - 1;
     }
 
@@ -1369,7 +1379,38 @@ impl Sema {
         return m + 1;
     }
 
+    func enter_scope(mut self, scope: int, id: int) {
+        self.scopes[scope].syms.push(id);
+        count = len(self.scopes[scope].syms);
+        if count == FEW_NAMES + 1 {
+            for i in 0..count {
+                self.index_name(scope, self.scopes[scope].syms[i]);
+            }
+        } else if count > FEW_NAMES {
+            self.index_name(scope, id);
+        }
+    }
+
+    // the first one with a name stays
+    func index_name(mut self, scope: int, id: int) {
+        owner = self.symbols[id].owner;
+        key = self.name_key(owner, self.symbols[id].name);
+        if let Some(there) = self.scopes[scope].names.get(key) {
+            if self.symbols[there].owner == owner {
+                return;
+            }
+        }
+        self.scopes[scope].names.insert(key, id);
+    }
+
+    func name_key(&self, owner: int, name: int) -> String {
+        return if owner == type.UNKNOWN { self.tree.toks[name].text.clone() } else { f"{owner}.{self.tree.toks[name].text}" };
+    }
+
     func scope_find(&self, scope: int, name: int) -> int {
+        if len(self.scopes[scope].syms) > FEW_NAMES {
+            return self.find_name(scope, type.UNKNOWN, name);
+        }
         for i in 0..len(self.scopes[scope].syms) {
             id = self.scopes[scope].syms[i];
             if self.symbols[id].owner == type.UNKNOWN && self.same(self.symbols[id].name, name) {
@@ -1380,8 +1421,25 @@ impl Sema {
         return -1;
     }
 
+    func find_name(&self, scope: int, owner: int, name: int) -> int {
+        found = if owner == type.UNKNOWN {
+            self.scopes[scope].names.get(self.tree.toks[name].text)
+        } else {
+            self.scopes[scope].names.get(self.name_key(owner, name))
+        };
+        id = found.unwrap_or(-1);
+        if id < 0 || self.symbols[id].owner != owner {
+            return -1;
+        }
+        means(name, self.symbols[id].name);
+        return id;
+    }
+
     // methods live in the outermost scope next to the builtins
     func find_method(&self, owner: int, name: int) -> int {
+        if len(self.scopes[0].syms) > FEW_NAMES {
+            return self.find_name(0, owner, name);
+        }
         for i in 0..len(self.scopes[0].syms) {
             id = self.scopes[0].syms[i];
             if self.symbols[id].owner == owner && self.same(self.symbols[id].name, name) {
@@ -1407,7 +1465,7 @@ impl Sema {
     func scope_push(mut self, scope: int, sym: Symbol) -> int {
         self.symbols.push(sym);
         id = len(self.symbols) - 1;
-        self.scopes[scope].syms.push(id);
+        self.enter_scope(scope, id);
         return id;
     }
 
@@ -1429,7 +1487,7 @@ impl Sema {
         if self.tree.toks[name].text.starts_with("file.") {
             return parse_int(self.tree.toks[name].text.slice(5, len(self.tree.toks[name].text))).unwrap_or(-1);
         }
-        for i in 0..len(self.prog) {
+        for i in self.imports {
             if self.prog_module[i] == self.module {
                 match self.tree.stmts[self.prog[i]] {
                     ast.Stmt.Import(start, count) => {
@@ -4912,7 +4970,7 @@ impl Sema {
         means(name, self.tree.funcs[self.func_of(decl)].name);
         if self.tree.funcs[self.func_of(decl)].type_param_count > 0 {
             sym = self.template_method(decl, owner);
-            self.scopes[0].syms.push(sym);
+            self.enter_scope(0, sym);
             return sym;
         }
         args = self.type_args(owner);
@@ -10122,12 +10180,15 @@ impl Sema {
             }
         }
         if from >= 0 {
+            mut cases: Vec[int] = Vec.new();
+            for row in all {
+                cases.push(self.pat_case(row[len(row) - 1], t));
+            }
             for c in from..=to {
                 mut opened: Vec[Vec[int]] = Vec.new();
-                for row in all {
-                    k = self.pat_case(row[len(row) - 1], t);
-                    if k == -1 || k == c {
-                        opened.push(self.open_row(row, t, c));
+                for i in 0..len(all) {
+                    if cases[i] == -1 || cases[i] == c {
+                        opened.push(self.open_row(&all[i], t, c));
                     }
                 }
                 mut inner = rest.clone();
@@ -10319,13 +10380,53 @@ impl Sema {
         return t;
     }
 
-    func one_number(&self, p: int) -> Option[int] {
-        if let ast.Pat.Value(low, high, inclusive) = self.tree.pats[p] {
-            if high < 0 {
-                return self.known_int(low);
+    // adds a key for each value or variant p is, false when it is something harder than that
+    func arm_keys(&self, p: int, t: int, keys: &mut Vec[String]) -> bool {
+        match self.tree.pats[p] {
+            ast.Pat.Or(start, count) => {
+                for i in 0..count {
+                    if !self.arm_keys(self.list(start + i), t, &mut *keys) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            ast.Pat.Value(low, high, inclusive) => {
+                if high >= 0 {
+                    return false;
+                }
+                if let Some(n) = self.known_int(low) {
+                    keys.push(to_string(n));
+                    return true;
+                }
+                if let ast.Expr.Literal(tok) = self.tree.exprs[low] {
+                    // an escape can write the same text in another way
+                    if self.tree.toks[tok].kind == token.Kind.String && !self.tree.toks[tok].text.contains("\\") {
+                        keys.push(self.text(tok));
+                        return true;
+                    }
+                }
+                return false;
+            }
+            _ => {}
+        }
+        v = if self.kind(t) == type.Kind.Enum { self.pat_variant(p, t) } else { -1 };
+        if v < 0 {
+            return false;
+        }
+        if let ast.Pat.Variant(module, enum_name, variant, start, count) = self.tree.pats[p] {
+            for i in 0..count {
+                part = self.list(start + i);
+                if let ast.Pat.Or(first, sides) = self.tree.pats[part] {
+                    return false;
+                }
+                if self.pat_case(part, self.part_type(t, v, i)) != -1 {
+                    return false;
+                }
             }
         }
-        return None;
+        keys.push(to_string(v));
+        return true;
     }
 
     // the arms are tried from the top. an enum or struct needs one for every value it can have, a match on numbers
@@ -10351,9 +10452,9 @@ impl Sema {
         types.push(t);
         mut rows: Vec[Vec[int]] = Vec.new();
         mut any = false;
-        // the arms so far as long as each is one number, so many of them don't take forever
-        mut numbers: Map[int, bool] = Map.new();
-        mut only_numbers = true;
+        // the arms so far as long as each is values or whole variants, so many of them don't take forever
+        mut seen: Map[String, bool] = Map.new();
+        mut simple = true;
         for i in 0..count {
             arm = self.tree.arms[start + i];
             self.restore_moves(&moves);
@@ -10366,18 +10467,26 @@ impl Sema {
             }
             mut row: Vec[int] = Vec.new();
             row.push(arm.pat);
-            number = self.one_number(arm.pat);
-            is_new = only_numbers && number.is_some() && !numbers.contains(number.unwrap_or(0));
+            mut keys: Vec[String] = Vec.new();
+            mut takes_all = self.pat_case(arm.pat, t) == -1;
+            if let ast.Pat.Or(start, count) = self.tree.pats[arm.pat] {
+                takes_all = false;
+            }
+            is_simple = simple && !takes_all && self.arm_keys(arm.pat, t, &mut keys);
+            mut is_new = simple && (is_simple || takes_all && (self.case_count(t) < 0 || len(seen) < self.case_count(t)));
+            for key in keys {
+                is_new = is_new && !seen.contains(key);
+            }
             if !is_new && self.left_over(&rows, &row, &types).is_none() && !self.fail_covered(arm.pat, t, any) {
                 return false;
             }
             if arm.guard < 0 {
-                match number {
-                    Some(n) => { numbers.insert(n, true); }
-                    None => { only_numbers = false; }
+                simple = is_simple;
+                for key in keys {
+                    seen.insert(key.clone(), true);
                 }
                 rows.push(row);
-                any = any || self.pat_case(arm.pat, t) == -1;
+                any = any || takes_all;
             }
             owned = self.pat_binds(arm.pat, t, true);
             if by_ref && owned && is_ref && self.types.infos[self.at(vt)].mutable {
@@ -10401,7 +10510,11 @@ impl Sema {
 
         mut every: Vec[int] = Vec.new();
         every.push(-1);
-        if let Some(found) = self.left_over(&rows, &every, &types) {
+        mut left: Option[Vec[String]] = None;
+        if !any && !(simple && len(seen) == self.case_count(t)) {
+            left = self.left_over(&rows, &every, &types);
+        }
+        if let Some(found) = left {
             if self.case_count(t) >= 0 && t != type.BOOL {
                 if found[0] == "_" {
                     self.fail_stmt(s, String.from("some values fit no arm of this match"));
@@ -11396,6 +11509,7 @@ impl Sema {
         self.symbols[id].owner = type.STRING;
         self.symbols[id].has_self = has_self > 0;
         self.symbols[id].self_mutable = has_self == 2;
+        self.index_name(0, id);
     }
 
     // String and its methods live in the runtime, they only borrow the strings they are given
@@ -11522,6 +11636,7 @@ impl Sema {
         }
         mut names: Vec[String] = Vec.new();
         mut types: Vec[int] = Vec.new();
+        mut seen: Map[String, bool] = Map.new();
         for i in 0..count {
             name = self.list(start + 2 * i);
             ft = self.resolve_type(scope, self.list(start + 2 * i + 1));
@@ -11532,11 +11647,10 @@ impl Sema {
                 return self.fail_tok(name, f1("a packed struct holds numbers, bool, char, pointers, arrays of them and packed structs, not ",
                                               self.tname(ft), ""));
             }
-            for j in 0..i {
-                if self.same(self.list(start + 2 * j), name) {
-                    return self.fail_tok(name, f1("field '", self.text(name), "' is already declared"));
-                }
+            if seen.contains(self.text(name)) {
+                return self.fail_tok(name, f1("field '", self.text(name), "' is already declared"));
             }
+            seen.insert(self.text(name), true);
             names.push(self.text(name));
             types.push(ft);
         }
@@ -11562,6 +11676,7 @@ impl Sema {
         mut names: Vec[String] = Vec.new();
         mut sizes: Vec[int] = Vec.new();
         mut types: Vec[int] = Vec.new();
+        mut seen: Map[String, bool] = Map.new();
         for i in 0..count {
             v = start + i;
             name = self.tree.variants[v].name;
@@ -11573,11 +11688,10 @@ impl Sema {
                 }
                 types.push(vt);
             }
-            for j in 0..i {
-                if self.same(self.tree.variants[start + j].name, name) {
-                    return self.fail_tok(name, f1("variant '", self.text(name), "' is already declared"));
-                }
+            if seen.contains(self.text(name)) {
+                return self.fail_tok(name, f1("variant '", self.text(name), "' is already declared"));
             }
+            seen.insert(self.text(name), true);
             names.push(self.text(name));
         }
         self.types.set_variants(t, names, sizes, types);
@@ -12139,7 +12253,7 @@ impl Sema {
         if self.scope_find(scope, name) >= 0 {
             return self.fail_tok(name, f1("'", self.text(name), "' is already declared"));
         }
-        self.scopes[scope].syms.push(id);
+        self.enter_scope(scope, id);
         return true;
     }
 
@@ -12363,7 +12477,7 @@ impl Sema {
                     return false;
                 }
                 made = self.template_method(method, owner_type);
-                self.scopes[0].syms.push(made);
+                self.enter_scope(0, made);
                 continue;
             }
             sym = self.declare_signature(globals, method);
@@ -12371,7 +12485,7 @@ impl Sema {
                 return false;
             }
             // methods never clash with plain names, find_method already ruled out a second one
-            self.scopes[0].syms.push(sym);
+            self.enter_scope(0, sym);
         }
         return true;
     }
