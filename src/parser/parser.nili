@@ -1549,6 +1549,9 @@ impl Parser {
             return self.kind_at(at) == token.Kind.LeftBrace;
         }
         while self.kind_at(at) != token.Kind.LeftBrace {
+            if at >= len(self.tree.toks) {
+                return false;
+            }
             kind = self.kind_at(at + 1);
             before = self.kind_at(at);
             if before == token.Kind.LeftBracket && at != self.pos + 1 {
@@ -1565,7 +1568,8 @@ impl Parser {
             }
             if before == token.Kind.Identifier && kind == token.Kind.LeftBracket {
                 mut k = at;
-                while self.kind_at(k) == token.Kind.Identifier || self.kind_at(k) == token.Kind.Plus {
+                while self.kind_at(k) == token.Kind.Identifier || self.kind_at(k) == token.Kind.Plus ||
+                      self.kind_at(k) == token.Kind.Dot {
                     k -= 1;
                 }
                 if self.kind_at(k) != token.Kind.Colon {
