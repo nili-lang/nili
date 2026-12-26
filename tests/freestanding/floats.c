@@ -27,15 +27,14 @@ static int64_t c_format(char *buffer, double value) {
     return length;
 }
 
-// the whole text has to be the number. arm sees a number that rounds up to the smallest normal float as too small,
-// x86 does not, nili goes with x86
+// the whole text has to be the number, and not too big for a float. a tiny one is the nearest there is
 static int64_t c_parse(const char *text, double *out) {
     if (*text == '\0' || *text == ' ' || *text == '\t' || *text == '\n')
         return 0;
     char *end;
     errno = 0;
     *out = strtod(text, &end);
-    return *end == '\0' && (errno == 0 || fabs(*out) == DBL_MIN);
+    return *end == '\0' && (errno == 0 || !isinf(*out));
 }
 
 static uint64_t state = 88172645463325252u;
