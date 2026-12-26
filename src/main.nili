@@ -997,6 +997,10 @@ func check(path: str, mode: str, out_path: str) -> int {
 }
 
 func check_entry(path: str, mode: str, out_path: str, entry: str) -> int {
+    if mode == "b" && (out_path.ends_with(".nili") || out_path == path) {
+        put(2, f"error: -o {out_path} would write the program over a source file\n");
+        return 1;
+    }
     match checked_program(path, mode == "b") {
         Ok(s) => {
             if mode == "c" {
@@ -2915,6 +2919,10 @@ func write_skill(dir: &String) -> bool {
 
 // nili new name: a directory with a program, a guide for coding agents, the mcp server and a hook for claude code
 func new_project(name: &String) -> int {
+    if name.starts_with("-") {
+        put(2, f"nili new: no such option {name}\n");
+        return 1;
+    }
     if platform.exists(name) || len(name) == 0 {
         put(2, f"nili: {name} is already there\n");
         return 1;
