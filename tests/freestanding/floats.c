@@ -17,7 +17,7 @@ static int64_t c_format(char *buffer, double value) {
     if (isnan(value))
         return sprintf(buffer, "nan");
     int length = 0;
-    for (int digits = 15; digits <= 17; digits++) {
+    for (int digits = fabs(value) < 2.2250738585072014e-308 ? 1 : 15; digits <= 17; digits++) {
         length = snprintf(buffer, 32, "%.*g", digits, value);
         if (strtod(buffer, NULL) == value)
             break;
