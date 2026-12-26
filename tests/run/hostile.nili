@@ -1,0 +1,52 @@
+// what somebody outside can send: pages that lead to a file, headers with a line end, text that is no utf-8
+import std.http;
+import std.os;
+import std.regex;
+import std.thread;
+
+func answer(server: http.Server) {
+    for req in server {
+        if req.path == "/file" {
+            req.reply(302, &Vec.from([String.from("Location: file:///etc/hosts")]), "");
+        } else {
+            more = req.header("x-more").unwrap_or(String.from("none"));
+            req.text(more);
+        }
+    }
+}
+
+func show(what: str, got: Result[http.Response, String]) {
+    match got {
+        Ok(r) => { print(what, r.status, r.body); }
+        Err(e) => { print(what, "refused"); }
+    }
+}
+
+func main() {
+    server = http.listen("127.0.0.1", 0).unwrap();
+    at = server.port;
+    thread.start(server, answer);
+    none: Vec[String] = Vec.new();
+    show("moved to a file:", http.get(f"http://127.0.0.1:{at}/file", &none));
+    show("a file:", http.get("file:///etc/hosts", &none));
+    // a user in the url sends it through curl, as https does
+    curl = f"http://a:b@127.0.0.1:{at}/";
+    show("curl:", http.get(curl, &none));
+    show("line end in a header:", http.get(curl, &Vec.from([String.from("X-A: 1\r\nX-More: 2")])));
+    show("a file as headers:", http.get(curl, &Vec.from([String.from("@/etc/hosts")])));
+    show("line end in a method:", http.request("GET / HTTP/1.1\r\nX-More: 2\r\nA:", curl, &none, ""));
+
+    print(read_file("examples/hello.nili\0.png").is_err(), write_file("\0", "x").is_err());
+
+    // \x80 alone and half of a char
+    broken = String.from("aé\u{fffd}").bytes();
+    mut text = String.new();
+    ikwid {
+        text.push(str_from(broken.as_ptr().offset(2), 3));
+        text.push("b1");
+        text.push(str_from(broken.as_ptr().offset(3), 2));
+    }
+    digits = regex.new("[a-z](\\d)").unwrap();
+    m = digits.find(text).unwrap();
+    print(len(text), m.start, m.end, m.text, len(digits.replace(text, "")));
+}

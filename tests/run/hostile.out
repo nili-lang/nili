@@ -1,0 +1,9 @@
+moved to a file: refused
+a file: refused
+curl: 200 none
+line end in a header: refused
+a file as headers: refused
+line end in a method: refused
+true true
+7 3 5 b1 5
+exit 0
