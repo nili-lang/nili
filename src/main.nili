@@ -752,6 +752,38 @@ func build_runtime(path: &String) -> bool {
     return ok;
 }
 
+// a cached object ends in the hash of what is before it, which linkers do not read. a power cut or a full disk can
+// leave part of a file behind, and lld ends the whole compiler on one of those
+func seal(object: str) -> String {
+    h = text_hash(object, 14695981039346656037);
+    return f"{platform.hex8(h >> 32)}{platform.hex8(h)}";
+}
+
+func seal_into(object_path: &String, path: &String) -> bool {
+    mut bytes = read_file(object_path.clone()).unwrap_or(String.new());
+    end = seal(bytes);
+    bytes.push(end);
+    return write_file(path.clone(), bytes).is_ok();
+}
+
+// true when path is there and whole, what is not whole is deleted
+func is_whole(path: &String) -> bool {
+    if !platform.exists(path) {
+        return false;
+    }
+    bytes = read_file(path.clone()).unwrap_or(String.new());
+    end = len(bytes) - 16;
+    if end > 0 {
+        ikwid {
+            if seal(str_from(bytes.as_ptr(), end)) == str_from(bytes.as_ptr().offset(end), 16) {
+                return true;
+            }
+        }
+    }
+    platform.delete(path);
+    return false;
+}
+
 // the runtime compiled once per runtime text and compiler, kept in the user's cache so a build only links it.
 // empty when there is no cache, then the build compiles the runtime itself
 func cached_runtime() -> String {
@@ -765,7 +797,7 @@ func cached_runtime() -> String {
     path.push(platform.hex8(h >> 32));
     path.push(platform.hex8(h));
     path.push(".o");
-    if platform.exists(&path) {
+    if is_whole(&path) {
         return path;
     }
 
@@ -777,7 +809,7 @@ func cached_runtime() -> String {
     if partial == "" {
         return String.new();
     }
-    if !build_runtime(&partial) || !platform.move_file(&partial, &path) {
+    if !build_runtime(&partial) || !seal_into(&partial, &partial) || !platform.move_file(&partial, &path) {
         platform.delete(&partial);
         return String.new();
     }
@@ -863,17 +895,7 @@ func store_program_object(path: &String, object_path: &String) {
     if partial == "" {
         return;
     }
-    mut stored = false;
-    match read_file(object_path.clone()) {
-        Ok(bytes) => {
-            match write_file(partial.clone(), bytes) {
-                Ok(n) => { stored = true; }
-                Err(e) => {}
-            }
-        }
-        Err(e) => {}
-    }
-    if !stored || !platform.move_file(&partial, path) {
+    if !seal_into(object_path, &partial) || !platform.move_file(&partial, path) {
         platform.delete(&partial);
         return;
     }
@@ -905,7 +927,7 @@ func build(g: &mut codegen.Codegen, out_path: str) -> int {
     cache_path = if keep { String.new() } else { program_object_path(g) };
     mut from_cache = false;
     mut object_path = String.from(out_path);
-    if len(cache_path) > 0 && platform.exists(&cache_path) {
+    if len(cache_path) > 0 && is_whole(&cache_path) {
         object_path = cache_path.clone();
         from_cache = true;
     } else if keep {
