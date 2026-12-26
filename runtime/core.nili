@@ -2300,7 +2300,8 @@ extern func nili_format_float(buffer: *u8, value: float) -> int {
                 }
                 length = write_g(buffer, negative, &ds, short.precision);
             } else {
-                for precision in 15..18 {
+                // the smallest floats hold fewer digits, 5e-324 only one
+                for precision in (if biased == 0 { 1 } else { 15 })..18 {
                     ds = decimal_digits(m, e2, precision);
                     length = write_g(buffer, negative, &ds, precision);
                     parsed = parse_float_text(buffer, length);
