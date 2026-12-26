@@ -1,0 +1,12 @@
+struct Key { n: int }
+
+impl Drop for Key {
+    func drop(mut self) { print("drop", self.n); }
+}
+
+func main() {
+    mut m: Map[Key, int] = Map.new();
+    m.insert(Key { n: 1 }, 1);
+    c = m.clone();
+    print(len(c));
+}

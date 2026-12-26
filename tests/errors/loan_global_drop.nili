@@ -1,0 +1,15 @@
+// a drop in the body of a loop runs without a call, it may not change the global either
+mut NAMES = Vec.from([String.from("a")]);
+
+struct Reset { n: int }
+
+impl Drop for Reset {
+    func drop(mut self) { NAMES = Vec.new(); }
+}
+
+func main() {
+    for name in NAMES {
+        { r = Reset { n: 1 }; }
+        print(name);
+    }
+}

@@ -1,0 +1,5 @@
+tests/errors/drop_map_key.nili:10:11: error: cannot copy Map[Key, int]
+ 10 |     c = m.clone();
+    |           ^
+    = help: Key has a Drop, which runs once for each value
+exit 1
