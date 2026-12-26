@@ -1125,18 +1125,24 @@ func is_link_input(arg: &String) -> bool {
 // nili fmt [--check] files: rewrites each file formatted, or with --check only says which ones are not
 func format_files(count: int) -> int {
     mut check = false;
-    mut first = 2;
-    if count > 2 && arg(2) == "--check" {
-        check = true;
-        first = 3;
+    mut files: Vec[String] = Vec.new();
+    // all of them are read before a file is touched, --check may come last
+    for i in 2..count {
+        if arg(i) == "--check" {
+            check = true;
+        } else if arg(i).starts_with("-") {
+            put(2, f"nili fmt: no such option {arg(i)}\n");
+            return 2;
+        } else {
+            files.push(String.from(arg(i)));
+        }
     }
-    if first >= count {
+    if len(files) == 0 {
         put(2, "nili fmt: expected at least one file\n");
         return 2;
     }
     mut status = 0;
-    for i in first..count {
-        path = arg(i);
+    for path in files {
         match read_file(path) {
             Ok(source) => {
                 match fmt.format(source) {
