@@ -1,0 +1,8 @@
+// a program from before the builtin keeps its own
+func print_inline(x: int) -> int {
+    return x + 1;
+}
+
+func main() {
+    print(print_inline(1));
+}

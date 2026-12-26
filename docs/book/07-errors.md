@@ -297,7 +297,8 @@ FAIL test_double
 
 ## Input and arguments
 
-`read_line()` gives the next line of input as `Some(line)`, and `None` when the input ends. `arg_count()` and
+`read_line()` gives the next line of input as `Some(line)`, and `None` when the input ends. To ask on the
+same line, write the question with `print_inline("name: ")`, which adds no new line. `arg_count()` and
 `arg(i)` give the command line, where `arg(0)` is the program itself. A small `cat`:
 
 ```nili

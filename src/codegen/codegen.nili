@@ -3250,7 +3250,7 @@ impl Codegen {
         }
     }
 
-    // print writes its arguments separated by spaces and ends the line.
+    // print writes its arguments separated by spaces and ends the line, print_inline leaves it open.
     // a freestanding build has the runtime core and nothing that needs an os
     func needs_os(mut self, at: ir.Instr, what: str) -> bool {
         self.place_error(at);
@@ -3261,8 +3261,9 @@ impl Codegen {
 
     func emit_print(mut self, at: ir.Instr) -> bool {
         ikwid {
+            is_inline = at.builtin == ir.Builtin.PrintInline;
             if self.freestanding {
-                return self.needs_os(at, "print");
+                return self.needs_os(at, if is_inline { "print_inline" } else { "print" });
             }
             bu = self.builder;
             start: Vec[*u8] = Vec.new();
@@ -3311,7 +3312,7 @@ impl Codegen {
                 }
             }
             none: Vec[*u8] = Vec.new();
-            self.call_print("nili_print_end", none);
+            self.call_print(if is_inline { "nili_print_flush" } else { "nili_print_end" }, none);
             return true;
         }
     }
