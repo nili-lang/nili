@@ -393,6 +393,10 @@ extern func nili_set_args(count: i32, values: *uint) {
         } else {
             record_path = getenv("NILI_RECORD\0".as_ptr());
             recording = !is_null(record_path) && byte_at(record_path, 0) != 0;
+            // a replay goes the same way only when maps have the order they had
+            if !recording {
+                nili_hash_seed = random_word();
+            }
         }
         tape_args();
         // the thread pool's lock, made here so any thread can ask for the pool first without racing to make it

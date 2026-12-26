@@ -16,6 +16,7 @@ extern func remove(path: *u8) -> i32;
 extern func fopen(path: *u8, mode: *u8) -> *u8;
 extern func __errno_location() -> *i32;
 extern func clock_gettime(clock: i32, out: *Time) -> i32;
+extern func getrandom(out: *u64, size: uint, flags: u32) -> int;
 extern mut stdout: *u8;
 extern mut stderr: *u8;
 
@@ -47,6 +48,13 @@ ikwid func open_file(path: *u8, mode: *u8) -> *u8 {
 
 ikwid func platform_args(given: Args) -> Args {
     return given;
+}
+
+// GRND_NONBLOCK, early in a boot there may be none yet and then it stays 0
+ikwid func random_word() -> u64 {
+    mut word: u64 = 0;
+    getrandom(ptr_to(word), 8, 1);
+    return word;
 }
 
 // milliseconds since 1970

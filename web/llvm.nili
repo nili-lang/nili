@@ -426,13 +426,27 @@ pub func LLVMGetUndef(ty: *u8) -> *u8 { return LLVMGetPoison(ty); }
 pub func LLVMSizeOf(ty: *u8) -> *u8 { return give(number(id(LLVMInt64TypeInContext(ty)), u64(types[id(ty)].size))); }
 pub func LLVMAlignOf(ty: *u8) -> *u8 { return give(number(id(LLVMInt64TypeInContext(ty)), u64(types[id(ty)].align))); }
 pub func LLVMAddGlobal(module: *u8, ty: *u8, name: str) -> *u8 {
+    // the program and the runtime each add the ones they share, a linker would make them one
+    if name.starts_with("nili_") {
+        there = LLVMGetNamedGlobal(module, name);
+        if id(there) != 0 {
+            return there;
+        }
+    }
     mut v = blank(Kind.Global, id(LLVMPointerTypeInContext(module, 0)));
     v.a = len(globals);
     value = new_val(v);
     globals.push(Global { name: String.from(name), ty: id(ty), init: 0, align: types[id(ty)].align, value: value, address: 0, used: false });
     return give(value);
 }
-pub func LLVMGetNamedGlobal(module: *u8, name: str) -> *u8 { return give(0); }
+pub func LLVMGetNamedGlobal(module: *u8, name: str) -> *u8 {
+    for g in globals {
+        if g.name == name {
+            return give(g.value);
+        }
+    }
+    return give(0);
+}
 pub func LLVMGetInitializer(global: *u8) -> *u8 { return give(0); }
 pub func LLVMGetOperand(value: *u8, index: u32) -> *u8 { return give(0); }
 pub func LLVMGetNumOperands(value: *u8) -> i32 { return 0; }

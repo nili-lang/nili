@@ -1115,9 +1115,13 @@ func mix(value: u64) -> u64 {
     return x ^ (x >> 33);
 }
 
+// another number in each run, so nobody outside can send keys that all land in one place and make a map slow.
+// 0 in a freestanding program, which has nowhere to get one from
+pub extern mut nili_hash_seed: u64 = 0;
+
 // eight bytes at a time, so an int key is one round
 ikwid func hash_bytes(data: *u8, count: int) -> u64 {
-    mut hash = 0x9e3779b97f4a7c15 ^ u64(count);
+    mut hash = 0x9e3779b97f4a7c15 ^ nili_hash_seed ^ u64(count);
     mut i = 0;
     while i + 8 <= count {
         hash = mix(hash ^ u64(word_at(data.offset(i))));
@@ -1139,7 +1143,7 @@ ikwid func hash_bytes(data: *u8, count: int) -> u64 {
 // hash_bytes, with the one round of an 8 byte key small enough to go into its callers
 ikwid func key_hash(data: *u8, count: int) -> u64 {
     if count == 8 {
-        return mix(0x9e3779b97f4a7c15 ^ 8 ^ u64(word_at(data)));
+        return mix(0x9e3779b97f4a7c15 ^ 8 ^ nili_hash_seed ^ u64(word_at(data)));
     }
     return hash_bytes(data, count);
 }
