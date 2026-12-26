@@ -10,6 +10,7 @@ import codegen.runtime_text;
 import link.host;
 import fmt.fmt;
 import lsp.lsp;
+import std.fs;
 import std.json;
 import std.vec;
 import platform;
@@ -51,11 +52,15 @@ mut collecting = false;
 mut asking = 0;
 // whether all of the asking file could be read
 mut read_whole = true;
+// the line of an import that could not be found while asking
+mut lost_import = 0;
 mut collected: Vec[Diag] = Vec.new();
 mut warned: Vec[Diag] = Vec.new();
 mut overlay_path = String.new();
 mut overlay_text = String.new();
 mut overlay_paths: Vec[String] = Vec.new();
+// the same files as the editor calls them
+mut overlay_uris: Vec[String] = Vec.new();
 mut overlay_texts: Vec[String] = Vec.new();
 
 func find_overlay(path: str) -> int {
@@ -399,6 +404,9 @@ impl Loader {
         for early in self.parser.early_imports(at) {
             target = self.load_import(path, early.start, early.count);
             if target < 0 {
+                if path == overlay_path {
+                    lost_import = self.parser.tree.toks[self.parser.tree.lists[early.start]].line;
+                }
                 return -1;
             }
             self.parser.add_alias(at, early.name, target);
@@ -441,6 +449,9 @@ impl Loader {
             if let ast.Stmt.Import(start, count) = imports[i] {
                 found = self.load_import(path, start, count);
                 if found < 0 {
+                    if path == overlay_path {
+                        lost_import = self.parser.tree.toks[self.parser.tree.lists[start]].line;
+                    }
                     return -1;
                 }
                 self.parser.add_alias(at, self.parser.tree.lists[start + count], found);
@@ -547,6 +558,31 @@ func build_project(path: &String, given: &String) -> int {
 }
 
 // the tree of the file and of everything it imports, or why there is none
+// an editor can have any file of a program open, also one in a folder below the main one. without a nili.toml its
+// imports say which folder they start from: the closest one that has the first of them
+func import_root(path: str, dir: &String) -> String {
+    source = if overlay_path == path { overlay_text.clone() } else { text_now(&String.from(path)).unwrap_or(String.new()) };
+    for line in source.split("\n") {
+        words = line.replace(";", " ").words();
+        if len(words) < 2 || words[0] != "import" || words[1].starts_with("std.") {
+            continue;
+        }
+        file = words[1].replace(".", "/");
+        mut at = dir.clone();
+        for i in 0..8 {
+            if platform.exists(&f"{at}/{file}.nili") {
+                return at;
+            }
+            if !at.contains("/") {
+                break;
+            }
+            at = dir_of(at);
+        }
+        break;
+    }
+    return dir.clone();
+}
+
 func load(path: str, builds: bool) -> Result[ast.Tree, int] {
     mut root = dir_of(path);
     mut listed = root.clone();
@@ -554,6 +590,10 @@ func load(path: str, builds: bool) -> Result[ast.Tree, int] {
     // a nili.pkg next to the file is of an older project, that one only looks there
     if platform.exists(&f"{root}/nili.toml") || !platform.exists(&f"{root}/nili.pkg") {
         found = project.find(root);
+        if found == "" && collecting {
+            root = import_root(path, &root);
+            listed = root.clone();
+        }
         if found != "" {
             match project.read(&found) {
                 Ok(p) => {
@@ -1214,30 +1254,30 @@ func token_at(s: &sema.Sema, text: &String, line: int, units: int) -> int {
     return token_at_byte(s, line + 1, lsp.byte_column(text, line + 1, units));
 }
 
-// the token of the first file at line l and byte column c, both from 1. -1 when there is none
-func token_at_byte(s: &sema.Sema, l: int, c: int) -> int {
-    for t in 0..len(s.tree.toks) {
-        k = s.tree.toks[t].kind;
-        if k == token.Kind.Eof || k == token.Kind.Error {
-            return -1;
-        }
-        if s.tree.toks[t].line == l && s.tree.toks[t].column <= c && c < s.tree.toks[t].column + len(s.tree.toks[t].text) {
-            return t;
-        }
+// whether token t is written where it says it is. what a macro makes has the place of its call
+func is_written(s: &sema.Sema, t: int, lines: &Vec[String]) -> bool {
+    line = s.tree.toks[t].line;
+    if line < 1 || line > len(lines) {
+        return false;
     }
-    return -1;
+    from = s.tree.toks[t].column - 1;
+    to = from + len(s.tree.toks[t].text);
+    return to <= len(lines[line - 1]) && lines[line - 1].slice(from, to) == s.tree.toks[t].text;
 }
 
-// the file a token was read from: each file's tokens end with its own Eof
-func file_of_tok(s: &sema.Sema, t: int) -> int {
-    mut f = 0;
-    for i in 0..t {
-        k = s.tree.toks[i].kind;
-        if k == token.Kind.Eof || k == token.Kind.Error {
-            f += 1;
+// the token of the first file at line l and byte column c, both from 1. -1 when there is none
+func token_at_byte(s: &sema.Sema, l: int, c: int) -> int {
+    mut found = -1;
+    for t in 0..s.tree.runs[len(s.tree.runs) - 2] {
+        if s.tree.toks[t].line == l && s.tree.toks[t].column <= c && c < s.tree.toks[t].column + len(s.tree.toks[t].text) &&
+           ast.file_of(&s.tree, t) == 0 {
+            // an f string has the names in it as tokens of their own, after those of the file
+            if found < 0 || (s.tree.toks[found].kind == token.Kind.FString && s.tree.toks[t].kind == token.Kind.Identifier) {
+                found = t;
+            }
         }
     }
-    return f;
+    return found;
 }
 
 // std.option is only there for the methods of Option and Result
@@ -1246,20 +1286,22 @@ STD_MODULES = ["base64", "c", "cli", "csv", "fs", "hash", "http", "json", "math"
 
 KEYWORDS = "func mut return if else while for in match struct enum impl trait import pub extern defer break continue true false undo let const self ikwid int uint float bool char str";
 
-func offer_json(items: &mut String, kind: int, name: str, detail: &String) {
-    if len(items) > 1 {
-        items.push(",");
-    }
-    items.push(f"{{\"label\":{lsp.quote(&String.from(name))},\"kind\":{kind}");
-    if len(detail) > 0 {
-        items.push(f",\"detail\":{lsp.quote(detail)}");
-    }
-    items.push("}");
+// the text around an editor position, with the word there cut out
+struct Place {
+    before: String,
+    // what follows on the line, and the lines after it
+    rest: String,
+    after: String,
+    // closes the ( and [ still open on the line
+    open: String,
+    words: Vec[String],
+    after_dot: bool,
+    in_text: bool,
+    // false in a comment, in text and in a number
+    is_code: bool,
 }
 
-// what could be written at an editor position, a CompletionItem list. the name being written there is replaced by
-// sema.ASKED and the line is ended in a few ways until the checker gets to it
-func complete(path: &String, text: &String, line: int, units: int) -> String {
+func place_at(text: &String, line: int, units: int) -> Place {
     cs = text.chars();
     column = lsp.byte_column(text, line + 1, units);
     mut at = 0;
@@ -1288,110 +1330,209 @@ func complete(path: &String, text: &String, line: int, units: int) -> String {
     while line_end < len(cs) && cs[line_end] != '\n' {
         line_end += 1;
     }
-    mut before = String.new();
+    mut out = Place { before: String.new(), rest: String.new(), after: String.new(), open: String.new(), words: Vec.new(),
+                      after_dot: start > 0 && cs[start - 1] == '.', in_text: false, is_code: false };
     for i in 0..start {
-        before.push_char(cs[i]);
+        out.before.push_char(cs[i]);
     }
-    mut rest = String.new();
     for i in end..line_end {
-        rest.push_char(cs[i]);
+        out.rest.push_char(cs[i]);
     }
-    mut after = String.new();
     for i in line_end..len(cs) {
-        after.push_char(cs[i]);
+        out.after.push_char(cs[i]);
     }
 
-    // the tokens up to here say whether this is code at all, and what is still open on this line
-    after_dot = start > 0 && cs[start - 1] == '.';
-    mut lex = lexer.new(f"{before}{sema.ASKED}");
-    mut open = String.new();
-    mut words: Vec[String] = Vec.new();
+    mut lex = lexer.new(f"{out.before}{sema.ASKED}");
     while true {
         t = lex.next();
         if t.kind == token.Kind.Error {
             // in a text that isn't closed yet, only the { } of an f string has names
             if t.text.starts_with("f\"") {
-                words = Vec.new();
+                out.words = Vec.new();
                 break;
             }
-            return String.from("[]");
+            return out;
         }
         if t.kind == token.Kind.Eof {
             break;
         }
         if t.line == line + 1 {
             if t.kind == token.Kind.LeftParen {
-                open = f"){open}";
+                out.open = f"){out.open}";
             } else if t.kind == token.Kind.LeftBracket {
-                open = f"]{open}";
-            } else if (t.kind == token.Kind.RightParen || t.kind == token.Kind.RightBracket) && len(open) > 0 {
-                open = open.slice(1, len(open));
+                out.open = f"]{out.open}";
+            } else if (t.kind == token.Kind.RightParen || t.kind == token.Kind.RightBracket) && len(out.open) > 0 {
+                out.open = out.open.slice(1, len(out.open));
             }
-            words.push(t.text.clone());
+            out.words.push(t.text.clone());
         }
     }
-    in_text = len(words) == 0;
-    if !in_text && words[len(words) - 1] != sema.ASKED {
-        return String.from("[]");
+    count = len(out.words);
+    out.in_text = count == 0;
+    if !out.in_text && out.words[count - 1] != sema.ASKED {
+        return out;
     }
     // 3. is on its way to 3.5
-    if after_dot && len(words) > 2 {
-        c = words[len(words) - 3].bytes()[0];
+    if out.after_dot && count > 2 {
+        c = out.words[count - 3].bytes()[0];
         if c >= 48 && c <= 57 {
-            return String.from("[]");
+            return out;
         }
     }
+    out.is_code = true;
+    return out;
+}
 
+func indent_of(line: &String) -> int {
+    mut n = 0;
+    for c in line.chars() {
+        if c != ' ' {
+            break;
+        }
+        n += 1;
+    }
+    return n;
+}
+
+// the text with a line made empty, and the block it opens. nothing when the line asked about would go too
+func without(text: &String, line: int, keep: int) -> Option[String] {
+    mut lines = text.split("\n");
+    if line < 1 || line > len(lines) {
+        return None;
+    }
+    mut last = line;
+    if lines[line - 1].trim().ends_with("{") {
+        depth = indent_of(&lines[line - 1]);
+        for i in line..len(lines) {
+            if indent_of(&lines[i]) == depth && lines[i].trim().starts_with("}") {
+                last = i + 1;
+                break;
+            }
+        }
+    }
+    if (keep >= line && keep <= last) || lines[line - 1].trim() == "" {
+        return None;
+    }
+    mut out = String.new();
+    for i in 0..len(lines) {
+        if i > 0 {
+            out.push("\n");
+        }
+        if i + 1 < line || i + 1 > last {
+            out.push(lines[i]);
+        }
+    }
+    return Some(out);
+}
+
+// what the checker could find at an editor position. the name being written there is replaced by sema.ASKED and the
+// line is ended in a few ways until the checker gets to it
+func offers_at(path: &String, given: &String, line: int, units: int) -> Vec[sema.Item] {
+    mut out: Vec[sema.Item] = Vec.new();
+    mut text = given.clone();
+    name = String.from(sema.ASKED);
+    // an import that is not there or a type that is wrong would stop it before the line, so those go
+    for tries in 0..8 {
+        p = place_at(&text, line, units);
+        if !p.is_code {
+            return out;
+        }
+        rest = p.rest;
+        mut tails = Vec.from([rest.clone(), f"{rest};", f";{rest}", f"{rest} }}"]);
+        if p.in_text {
+            tails.push(String.from("}\";"));
+            tails.push(String.from("}\");"));
+        } else {
+            for close in [";", " {}", " => {}", " = 0;", " }", " else { return; };"] {
+                tails.push(f"{p.open}{close}");
+            }
+            if !p.after_dot {
+                // the name of a field in Point { ... }
+                for close in [rest.clone(), f"{rest};", String.from(" };")] {
+                    tails.push(f": 0{close}");
+                }
+            }
+        }
+        mut bad = 0;
+        asking = line + 1;
+        for tail in tails {
+            read_whole = true;
+            lost_import = 0;
+            if let Ok(s) = analyze(path, &f"{p.before}{name}{tail}{p.after}") {
+                for i in 0..len(s.offers) {
+                    out.push(sema.Item { kind: s.offers[i].kind, name: s.offers[i].name.clone(), detail: s.offers[i].detail.clone() });
+                }
+                if len(out) == 0 && !s.declared && len(s.errors) > 0 && s.errors[0].module == 0 {
+                    bad = s.errors[0].line;
+                }
+                // when all of it was read another ending says nothing new
+                if len(out) > 0 || bad > 0 || read_whole {
+                    break;
+                }
+            }
+            if lost_import > 0 {
+                bad = lost_import;
+                break;
+            }
+        }
+        asking = 0;
+        if bad == 0 {
+            return out;
+        }
+        match without(&text, bad, line + 1) {
+            Some(less) => {
+                text = less;
+            }
+            None => {
+                return out;
+            }
+        }
+    }
+    return out;
+}
+
+func offer_json(items: &mut String, kind: int, name: str, detail: &String) {
+    if len(items) > 1 {
+        items.push(",");
+    }
+    items.push(f"{{\"label\":{lsp.quote(&String.from(name))},\"kind\":{kind}");
+    if len(detail) > 0 {
+        items.push(f",\"detail\":{lsp.quote(detail)}");
+    }
+    items.push("}");
+}
+
+// what could be written at an editor position, a CompletionItem list
+func complete(path: &String, text: &String, line: int, units: int) -> String {
+    p = place_at(text, line, units);
+    if !p.is_code {
+        return String.from("[]");
+    }
     mut items = String.from("[");
-    if !in_text && words[0] == "import" {
-        if after_dot && len(words) == 4 && words[1] == "std" {
+    if !p.in_text && p.words[0] == "import" {
+        if p.after_dot && len(p.words) == 4 && p.words[1] == "std" {
             for m in STD_MODULES {
                 offer_json(&mut items, 9, m, &String.new());
             }
-        } else if len(words) == 2 {
+        } else if len(p.words) == 2 {
             offer_json(&mut items, 9, "std", &String.new());
         }
         items.push("]");
         return items;
     }
-
-    name = String.from(sema.ASKED);
-    asking = line + 1;
-    mut tails = Vec.from([rest.clone(), f"{rest};", f";{rest}", f"{rest} }}"]);
-    if !in_text {
-        for close in [";", " {}", " => {}", " = 0;", " }", " else { return; };"] {
-            tails.push(f"{open}{close}");
-        }
-        if !after_dot {
-            // the name of a field in Point { ... }
-            for close in [rest.clone(), f"{rest};", String.from(" };")] {
-                tails.push(f": 0{close}");
-            }
-        }
+    for item in offers_at(path, text, line, units) {
+        kind = match item.kind {
+            sema.Offer.Var => 6,
+            sema.Offer.Func => 3,
+            sema.Offer.Method => 2,
+            sema.Offer.Field => 5,
+            sema.Offer.Type => 22,
+            sema.Offer.Variant => 20,
+            sema.Offer.Module => 9,
+        };
+        offer_json(&mut items, kind, item.name, &item.detail);
     }
-    for tail in tails {
-        read_whole = true;
-        if let Ok(s) = analyze(path, &f"{before}{name}{tail}{after}") {
-            for i in 0..len(s.offers) {
-                kind = match s.offers[i].kind {
-                    sema.Offer.Var => 6,
-                    sema.Offer.Func => 3,
-                    sema.Offer.Method => 2,
-                    sema.Offer.Field => 5,
-                    sema.Offer.Type => 22,
-                    sema.Offer.Variant => 20,
-                    sema.Offer.Module => 9,
-                };
-                offer_json(&mut items, kind, s.offers[i].name, &s.offers[i].detail);
-            }
-            // when all of it was read another ending says nothing new
-            if len(items) > 1 || read_whole {
-                break;
-            }
-        }
-    }
-    asking = 0;
-    if !after_dot && !in_text {
+    if !p.after_dot && !p.in_text {
         for word in KEYWORDS.split(" ") {
             offer_json(&mut items, 14, word, &String.new());
         }
@@ -1400,9 +1541,584 @@ func complete(path: &String, text: &String, line: int, units: int) -> String {
     return items;
 }
 
+// a bracket still open before the cursor
+struct Bracket {
+    is_call: bool,
+    // the end of the name in front of the (, line from 0 and column in bytes from 1
+    line: int,
+    column: int,
+    name: String,
+    commas: int,
+}
+
+// the call the cursor is in: its signature and which argument it is at, a SignatureHelp or null
+func signature_help(path: &String, text: &String, line: int, units: int) -> String {
+    nothing = String.from("null");
+    lines = text.split("\n");
+    if line >= len(lines) {
+        return nothing;
+    }
+    mut before = String.new();
+    for i in 0..line {
+        before.push(lines[i]);
+        before.push("\n");
+    }
+    before.push(lines[line].slice(0, min(lsp.byte_column(text, line + 1, units) - 1, len(lines[line]))));
+    mut lex = lexer.new(before);
+    mut open: Vec[Bracket] = Vec.new();
+    mut last = lex.next();
+    mut is_name = last.kind == token.Kind.Identifier;
+    while last.kind != token.Kind.Eof {
+        if last.kind == token.Kind.Error {
+            return nothing;
+        }
+        t = lex.next();
+        if t.column == 1 && t.kind != token.Kind.RightBrace && t.kind != token.Kind.Eof {
+            open = Vec.new();
+        }
+        if t.kind == token.Kind.LeftParen || t.kind == token.Kind.LeftBracket || t.kind == token.Kind.LeftBrace {
+            open.push(Bracket { is_call: is_name && t.kind == token.Kind.LeftParen, line: last.line - 1,
+                                column: last.column + len(last.text), name: last.text.clone(), commas: 0 });
+        } else if t.kind == token.Kind.RightParen || t.kind == token.Kind.RightBracket || t.kind == token.Kind.RightBrace {
+            _ = open.pop();
+        } else if t.kind == token.Kind.Comma && len(open) > 0 {
+            open[len(open) - 1].commas += 1;
+        } else if t.kind == token.Kind.Semicolon {
+            // an earlier line that was not finished
+            while len(open) > 0 && open[len(open) - 1].name != "" && open[len(open) - 1].is_call {
+                _ = open.pop();
+            }
+        }
+        // func f( declares it
+        is_name = t.kind == token.Kind.Identifier && last.kind != token.Kind.KwFunc;
+        last = t;
+    }
+    if len(open) == 0 || !open[len(open) - 1].is_call {
+        return nothing;
+    }
+    call = open.pop().unwrap();
+    for item in offers_at(path, text, call.line, lsp.editor_column(text, call.line + 1, call.column)) {
+        if item.name != call.name || !item.detail.contains("(") {
+            continue;
+        }
+        mut cs = item.detail.chars();
+        mut i = item.detail.find(f"{call.name}(").unwrap_or(0);
+        while cs[i] != '(' {
+            i += 1;
+        }
+        mut params = String.new();
+        mut one = String.new();
+        mut depth = 0;
+        for k in i..len(cs) {
+            c = cs[k];
+            closes = c == ')' || c == ']';
+            if closes {
+                depth -= 1;
+            }
+            if (c == ',' && depth == 1) || depth == 0 {
+                label = one.trim();
+                if label != "" && label != "self" && label != "&self" && label != "mut self" {
+                    if len(params) > 0 {
+                        params.push(",");
+                    }
+                    params.push(f"{{\"label\":{lsp.quote(&label)}}}");
+                }
+                one = String.new();
+                if closes {
+                    break;
+                }
+            } else if depth > 0 {
+                one.push_char(c);
+            }
+            if c == '(' || c == '[' {
+                depth += 1;
+            }
+        }
+        return f"{{\"signatures\":[{{\"label\":{lsp.quote(&item.detail)},\"parameters\":[{params}]}}],\"activeSignature\":0,\"activeParameter\":{call.commas}}}";
+    }
+    return nothing;
+}
+
+// one line of the outline an editor shows, a DocumentSymbol. it goes from token first to token last
+func symbol_json(s: &sema.Sema, text: &String, kind: int, label: &String, name: int, first: int, last: int, inside: &String) -> String {
+    from = s.tree.toks[first].line;
+    to = s.tree.toks[last].line;
+    line = s.tree.toks[name].line;
+    column = lsp.editor_column(text, line, s.tree.toks[name].column);
+    end = lsp.editor_column(text, to, s.tree.toks[last].column + len(s.tree.toks[last].text));
+    return f"{{\"name\":{lsp.quote(label)},\"kind\":{kind},\"range\":{{\"start\":{{\"line\":{from - 1},\"character\":0}},\"end\":{{\"line\":{to - 1},\"character\":{end}}}}},\"selectionRange\":{lsp.range(line - 1, column, column + len(s.tree.toks[name].text))},\"children\":[{inside}]}}";
+}
+
+func add_symbol(out: &mut String, one: String) {
+    if len(out) > 0 {
+        out.push(",");
+    }
+    out.push(one);
+}
+
+func symbols(path: &String, text: &String) -> String {
+    let Ok(s) = analyze(path, text) else { return String.from("[]"); };
+    mut count = 0;
+    while s.tree.toks[count].kind != token.Kind.Eof {
+        count += 1;
+    }
+    mut tops: Vec[int] = Vec.new();
+    for i in 0..len(s.tree.top) {
+        if s.tree.top_file[i] == 0 && s.tree.stmt_at[s.tree.top[i]] < count {
+            tops.push(s.tree.top[i]);
+        }
+    }
+    mut out = String.new();
+    for i in 0..len(tops) {
+        stmt = tops[i];
+        first = s.tree.stmt_at[stmt];
+        mut last = count - 1;
+        if i + 1 < len(tops) {
+            last = s.tree.stmt_at[tops[i + 1]] - 1;
+        }
+        while last > first && s.tree.toks[last].kind != token.Kind.RightBrace && s.tree.toks[last].kind != token.Kind.Semicolon {
+            last -= 1;
+        }
+        mut inside = String.new();
+        match s.tree.stmts[stmt] {
+            ast.Stmt.Func(f) => {
+                name = s.tree.funcs[f].name;
+                add_symbol(&mut out, symbol_json(&s, text, 12, &s.tree.toks[name].text, name, first, last, &inside));
+            }
+            ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, n, is_packed) => {
+                for k in 0..n {
+                    t = s.tree.lists[fields + 2 * k];
+                    add_symbol(&mut inside, symbol_json(&s, text, 8, &s.tree.toks[t].text, t, t, t, &String.new()));
+                }
+                add_symbol(&mut out, symbol_json(&s, text, 23, &s.tree.toks[name].text, name, first, last, &inside));
+            }
+            ast.Stmt.Enum(is_pub, name, tp, tp_count, start, n) => {
+                for k in 0..n {
+                    t = s.tree.variants[start + k].name;
+                    add_symbol(&mut inside, symbol_json(&s, text, 22, &s.tree.toks[t].text, t, t, t, &String.new()));
+                }
+                add_symbol(&mut out, symbol_json(&s, text, 10, &s.tree.toks[name].text, name, first, last, &inside));
+            }
+            ast.Stmt.Trait(is_pub, name, tp, tp_count, start, n) => {
+                method_symbols(&s, text, start, n, last, &mut inside);
+                add_symbol(&mut out, symbol_json(&s, text, 11, &s.tree.toks[name].text, name, first, last, &inside));
+            }
+            ast.Stmt.Impl(name, tp, tp_count, start, n) => {
+                if name >= count {
+                    continue;
+                }
+                method_symbols(&s, text, start, n, last, &mut inside);
+                mut label = f"impl {s.tree.toks[name].text}";
+                for k in 0..len(s.tree.trait_impls) / 2 {
+                    if s.tree.trait_impls[2 * k] == stmt {
+                        label = f"impl {s.tree.toks[s.tree.trait_impls[2 * k + 1]].text} for {s.tree.toks[name].text}";
+                    }
+                }
+                add_symbol(&mut out, symbol_json(&s, text, 5, &label, name, first, last, &inside));
+            }
+            ast.Stmt.Var(is_pub, is_mut, name, type_at, value, align_tok) => {
+                kind = if is_mut { 13 } else { 14 };
+                add_symbol(&mut out, symbol_json(&s, text, kind, &s.tree.toks[name].text, name, first, last, &inside));
+            }
+            ast.Stmt.Alias(is_pub, name, type_at) => {
+                add_symbol(&mut out, symbol_json(&s, text, 23, &s.tree.toks[name].text, name, first, last, &inside));
+            }
+            _ => {}
+        }
+    }
+    return f"[{out}]";
+}
+
+func method_symbols(s: &sema.Sema, text: &String, start: int, count: int, end: int, out: &mut String) {
+    for k in 0..count {
+        stmt = s.tree.lists[start + k];
+        let ast.Stmt.Func(f) = s.tree.stmts[stmt] else { continue; };
+        name = s.tree.funcs[f].name;
+        if name > end {
+            continue;
+        }
+        mut last = end - 1;
+        if k + 1 < count {
+            last = s.tree.stmt_at[s.tree.lists[start + k + 1]] - 1;
+        }
+        while last > name && s.tree.toks[last].kind != token.Kind.RightBrace && s.tree.toks[last].kind != token.Kind.Semicolon {
+            last -= 1;
+        }
+        add_symbol(out, symbol_json(s, text, 6, &s.tree.toks[name].text, name, s.tree.stmt_at[stmt], max(last, name), &String.new()));
+    }
+}
+
+// one place a name is written, line and column from 1 and in bytes
+struct Spot {
+    path: String,
+    line: int,
+    column: int,
+    // the x of Point { x }: 1 when it is the field that is used, 2 when it is the variable
+    short: int,
+}
+
+struct Uses {
+    name: String,
+    declared: Spot,
+    spots: Vec[Spot],
+    // the files the program was read from, one after the other, and what names_of found in each
+    roots: Vec[String],
+    tables: Vec[Vec[int]],
+    // the tokens of its short spots, a new name puts two more in front of each
+    shorts: Vec[Vec[int]],
+}
+
+// what a file says now, in the editor or on disk
+func text_now(path: &String) -> Result[String, String] {
+    at = find_overlay(path);
+    if at >= 0 {
+        return Ok(overlay_texts[at].clone());
+    }
+    return read_file(path);
+}
+
+// the .nili files in a folder that have the name somewhere in them.
+// shortcut: 12 folders deep and 20000 files, a project with more misses some
+func files_with(dir: &String, name: &String, depth: int, seen: &mut int, out: &mut Vec[String]) {
+    let Ok(names) = fs.list(dir) else { return; };
+    mut dirs: Vec[String] = Vec.new();
+    for file in names {
+        *seen = *seen + 1;
+        if *seen > 20000 {
+            return;
+        }
+        path = f"{dir}/{file}";
+        if file.ends_with(".nili") {
+            if let Ok(text) = text_now(&path) {
+                if text.contains(name) {
+                    out.push(path);
+                }
+            }
+        } else if depth < 12 && !file.starts_with(".") && file != "build" && file != "node_modules" && fs.is_dir(path) {
+            dirs.push(path);
+        }
+    }
+    // the main file is above what it imports, and once it is read the others need no look of their own
+    for path in dirs {
+        files_with(path, name, depth + 1, seen, out);
+    }
+}
+
+func first_error(s: &sema.Sema) -> String {
+    return f"{s.tree.files[s.errors[0].module].path}:{s.errors[0].line} has an error: {s.errors[0].message}";
+}
+
+func same_spot(a: &Spot, path: &String, line: int, column: int) -> bool {
+    return a.line == line && a.column == column && a.path == path;
+}
+
+func is_ours(path: &String) -> bool {
+    return !is_std(path) && path != RUNTIME_PATH;
+}
+
+// everywhere the name at an editor position is used, in this file and in those of the folders. strict is for changing
+// them all: then anything that is not certain is an error
+func uses_of(path: &String, text: &String, line: int, units: int, folders: &Vec[String], whole: bool, strict: bool) -> Result[Uses, String] {
+    mut out = Uses { name: String.new(), declared: Spot { path: String.new(), line: 0, column: 0, short: 0 }, spots: Vec.new(),
+                     roots: Vec.new(), tables: Vec.new(), shorts: Vec.new() };
+    mut files: Vec[String] = Vec.new();
+    files.push(path.clone());
+    // the files that were part of a program already, they need no look of their own
+    mut covered: Vec[String] = Vec.new();
+    mut local = false;
+    mut from = 0;
+    mut to = 1 << 40;
+    mut next = 0;
+    while next < len(files) {
+        root = files[next].clone();
+        next += 1;
+        if covered.contains(root) {
+            continue;
+        }
+        first = next == 1;
+        source = if first { text.clone() } else { text_now(&root)? };
+        sema.track(true);
+        read = analyze(&root, &source);
+        mut table: Vec[int] = Vec.new();
+        mut fields: Map[int, int] = Map.new();
+        mut shorts: Vec[int] = Vec.new();
+        if let Ok(s) = &read {
+            table = s.name_table();
+            fields = s.short_fields();
+        }
+        sema.track(false);
+        let Ok(s) = read else {
+            if first {
+                return Err(String.from("this file has an error, fix that first"));
+            }
+            if strict && !local {
+                return Err(f"{root} uses the word too and has an error, fix that first");
+            }
+            continue;
+        };
+        if first {
+            t = token_at(&s, text, line, units);
+            if t < 0 || s.tree.toks[t].kind != token.Kind.Identifier {
+                return Err(String.from("there is no name here"));
+            }
+            d = table[t];
+            if d == -1 {
+                return Err(String.from("nothing is known about this name"));
+            }
+            if d < 0 || !is_ours(&s.tree.files[ast.file_of(&s.tree, d)].path) {
+                return Err(String.from("this name comes with the language"));
+            }
+            out.name = s.tree.toks[t].text.clone();
+            if s.tree.toks[d].text != out.name {
+                return Err(String.from("a macro makes this name"));
+            }
+            if strict && s.is_outside_name(d) {
+                return Err(String.from("c or assembly knows it by this name"));
+            }
+            out.declared = Spot { path: s.tree.files[ast.file_of(&s.tree, d)].path.clone(), line: s.tree.toks[d].line,
+                                  column: s.tree.toks[d].column, short: 0 };
+            local = s.is_local_name(d);
+            if local {
+                // it can't be used outside the declaration it is in
+                for i in 0..len(s.tree.top) {
+                    at = s.tree.toks[s.tree.stmt_at[s.tree.top[i]]].line;
+                    if s.tree.top_file[i] == 0 && at <= out.declared.line {
+                        from = max(from, at);
+                    } else if s.tree.top_file[i] == 0 {
+                        to = min(to, at);
+                    }
+                }
+            } else if whole {
+                mut seen = 0;
+                for dir in folders {
+                    files_with(dir, &out.name, 0, &mut seen, &mut files);
+                }
+                for p in overlay_paths {
+                    if !files.contains(p) {
+                        files.push(p.clone());
+                    }
+                }
+            }
+        }
+
+        // the declaration again, as this program has it
+        mut d = -1;
+        mut has_file = false;
+        for f in 0..len(s.tree.files) {
+            has_file = has_file || s.tree.files[f].path == out.declared.path;
+        }
+        if len(s.errors) == 0 {
+            for f in 0..len(s.tree.files) {
+                covered.push(s.tree.files[f].path.clone());
+            }
+        }
+        if !has_file {
+            continue;
+        }
+        mut lines: Vec[Vec[String]] = Vec.new();
+        for f in 0..len(s.tree.files) {
+            lines.push(s.tree.files[f].source.split("\n"));
+        }
+        for t in 0..len(table) {
+            if table[t] == t && s.tree.toks[t].line == out.declared.line && s.tree.toks[t].column == out.declared.column &&
+               s.tree.toks[t].text == out.name && s.tree.files[ast.file_of(&s.tree, t)].path == out.declared.path {
+                d = t;
+            }
+        }
+        if d < 0 {
+            continue;
+        }
+        if strict && len(s.errors) > 0 {
+            return Err(f"{first_error(&s)}, fix that first");
+        }
+        mut known: Map[int, bool] = Map.new();
+        for t in 0..len(table) {
+            if table[t] != -1 {
+                known.insert(ast.place(ast.file_of(&s.tree, t), s.tree.toks[t].line, s.tree.toks[t].column), true);
+            }
+        }
+        for t in 0..len(table) {
+            if s.tree.toks[t].kind != token.Kind.Identifier || s.tree.toks[t].text != out.name {
+                continue;
+            }
+            f = ast.file_of(&s.tree, t);
+            l = s.tree.toks[t].line;
+            c = s.tree.toks[t].column;
+            file = s.tree.files[f].path.clone();
+            if !is_ours(&file) || !is_written(&s, t, &lines[f]) {
+                if (table[t] == d || fields.get(t).unwrap_or(-1) == d) && strict {
+                    return Err(f"a macro at {file}:{l} uses it");
+                }
+                continue;
+            }
+            is_field = fields.get(t).unwrap_or(-1) == d;
+            if table[t] == d || is_field {
+                if fields.contains(t) {
+                    shorts.push(t);
+                }
+                mut twice = false;
+                for spot in out.spots {
+                    twice = twice || same_spot(spot, &file, l, c);
+                }
+                if !twice {
+                    out.spots.push(Spot { path: file, line: l, column: c, short: if is_field { 1 } else if fields.contains(t) { 2 } else { 0 } });
+                }
+            } else if strict && table[t] == -1 && !known.contains(ast.place(f, l, c)) &&
+                      (!local || (f == 0 && l >= from && l < to)) {
+                return Err(f"can't tell what {out.name} is at {file}:{l}, it is in a macro or in generic code nothing uses");
+            }
+        }
+        out.roots.push(root);
+        out.tables.push(table);
+        shorts.sort();
+        out.shorts.push(shorts);
+    }
+    return Ok(out);
+}
+
+// where a token is once each short one before it, and it itself, has two more in front
+func moved_to(t: int, shorts: &Vec[int]) -> int {
+    mut by = 0;
+    for s in shorts {
+        if s > t {
+            break;
+        }
+        by += 2;
+    }
+    return t + by;
+}
+
+// how an editor calls a file, the way it said it when it has it open
+func uri_of(path: &String) -> String {
+    for i in 0..len(overlay_paths) {
+        if overlay_paths[i] == path {
+            return overlay_uris[i].clone();
+        }
+    }
+    return lsp.path_uri(path);
+}
+
+func spot_range(spot: &Spot, text: &String, name: &String) -> String {
+    column = lsp.editor_column(text, spot.line, spot.column);
+    return lsp.range(spot.line - 1, column, column + len(name));
+}
+
+// a WorkspaceEdit that gives the name at an editor position another one everywhere. the program is read again with it
+// first: each name has to mean what it meant before
+func rename(path: &String, text: &String, line: int, units: int, folders: &Vec[String], to: &String) -> Result[String, String] {
+    mut lex = lexer.new(to.clone());
+    word = lex.next();
+    if word.kind != token.Kind.Identifier || word.text != to || lex.next().kind != token.Kind.Eof {
+        return Err(f"'{to}' can't be a name");
+    }
+    uses = uses_of(path, text, line, units, folders, true, true)?;
+    if uses.name == to {
+        return Ok(String.from("{\"changes\":{}}"));
+    }
+    mut files: Vec[String] = Vec.new();
+    for spot in uses.spots {
+        if !files.contains(spot.path) {
+            files.push(spot.path.clone());
+        }
+    }
+    mut changes = String.new();
+    mut texts: Vec[String] = Vec.new();
+    for file in files {
+        mut inside = len(folders) == 0 || file == path;
+        for dir in folders {
+            inside = inside || file.starts_with(f"{dir}/");
+        }
+        if !inside {
+            return Err(f"{file} uses it and is not part of this project");
+        }
+        old = if file == path { text.clone() } else { text_now(file)? };
+        mut lines = old.split("\n");
+        mut edits = String.new();
+        // from the end, so the columns before stay right
+        mut spots: Vec[int] = Vec.new();
+        for i in 0..len(uses.spots) {
+            if uses.spots[i].path == file {
+                spots.push((uses.spots[i].line * 65536 + uses.spots[i].column) * 4 + uses.spots[i].short);
+            }
+        }
+        spots.sort();
+        for i in 0..len(spots) {
+            at = spots[len(spots) - 1 - i];
+            l = at / 4 / 65536;
+            c = at / 4 % 65536;
+            put = if at % 4 == 1 { f"{to}: {uses.name}" } else if at % 4 == 2 { f"{uses.name}: {to}" } else { to.clone() };
+            if len(edits) > 0 {
+                edits.push(",");
+            }
+            edits.push(f"{{\"range\":{spot_range(&Spot { path: String.new(), line: l, column: c, short: 0 }, &old, &uses.name)},\"newText\":{lsp.quote(&put)}}}");
+            was = lines[l - 1].clone();
+            lines[l - 1] = f"{was.slice(0, c - 1)}{put}{was.slice(c - 1 + len(uses.name), len(was))}";
+        }
+        mut new = String.new();
+        for i in 0..len(lines) {
+            if i > 0 {
+                new.push("\n");
+            }
+            new.push(lines[i]);
+        }
+        if len(changes) > 0 {
+            changes.push(",");
+        }
+        changes.push(f"{lsp.quote(&uri_of(file))}:[{edits}]");
+        texts.push(new);
+    }
+
+    // the changed files in front of what the editor has
+    open = len(files);
+    for i in 0..open {
+        overlay_paths.insert(i, files[i].clone());
+        overlay_uris.insert(i, String.new());
+        overlay_texts.insert(i, texts[i].clone());
+    }
+    mut problem = String.new();
+    for i in 0..len(uses.roots) {
+        root = uses.roots[i].clone();
+        if let Ok(source) = text_now(&root) {
+            sema.track(true);
+            read = analyze(&root, &source);
+            if let Ok(s) = &read {
+                table = s.name_table();
+                if len(s.errors) > 0 {
+                    problem = f"that name does not work, {first_error(s)}";
+                } else if len(table) != len(uses.tables[i]) + 2 * len(uses.shorts[i]) {
+                    problem = f"'{to}' would change what the program is";
+                } else {
+                    for old in 0..len(uses.tables[i]) {
+                        t = moved_to(old, &uses.shorts[i]);
+                        if table[t] != moved_to(uses.tables[i][old], &uses.shorts[i]) && problem == "" {
+                            problem = f"'{to}' already means something else at line {s.tree.toks[t].line} of {s.tree.files[ast.file_of(&s.tree, t)].path}";
+                        }
+                    }
+                }
+            } else {
+                problem = f"'{to}' would break {root}";
+            }
+            sema.track(false);
+        }
+        if problem != "" {
+            break;
+        }
+    }
+    for i in 0..open {
+        overlay_paths.remove(0);
+        overlay_uris.remove(0);
+        overlay_texts.remove(0);
+    }
+    if problem != "" {
+        return Err(problem);
+    }
+    return Ok(f"{{\"changes\":{{{changes}}}}}");
+}
+
 func serve() -> int {
     mut uris: Vec[String] = Vec.new();
     mut texts: Vec[String] = Vec.new();
+    mut folders: Vec[String] = Vec.new();
     while true {
         body = lsp.read_message();
         if len(body) == 0 {
@@ -1424,8 +2140,17 @@ func serve() -> int {
         }
 
         if method == "initialize" {
+            folders_raw = lsp.field(&params, "workspaceFolders");
+            for folder in lsp.items(&folders_raw) {
+                folder_raw = lsp.field(folder, "uri");
+                folders.push(lsp.uri_path(&lsp.as_string(&folder_raw)));
+            }
+            root_raw = lsp.field(&params, "rootUri");
+            if len(folders) == 0 && root_raw != "" && root_raw != "null" {
+                folders.push(lsp.uri_path(&lsp.as_string(&root_raw)));
+            }
             mut caps = String.from("{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":true},");
-            caps.push("\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"hoverProvider\":true,\"definitionProvider\":true,\"documentFormattingProvider\":true},");
+            caps.push("\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},\"referencesProvider\":true,\"documentHighlightProvider\":true,\"renameProvider\":{\"prepareProvider\":true},\"documentSymbolProvider\":true,\"hoverProvider\":true,\"definitionProvider\":true,\"documentFormattingProvider\":true},");
             caps.push("\"serverInfo\":{\"name\":\"nili\",\"version\":\"");
             caps.push(VERSION);
             caps.push("\"}}");
@@ -1435,6 +2160,7 @@ func serve() -> int {
             lsp.reply(&id, &null);
         } else if method == "exit" {
             overlay_paths = Vec.new();
+            overlay_uris = Vec.new();
             overlay_texts = Vec.new();
             return 0;
         } else if method == "textDocument/didOpen" || method == "textDocument/didChange" {
@@ -1451,6 +2177,7 @@ func serve() -> int {
                 uris.push(uri.clone());
                 texts.push(text.clone());
                 overlay_paths.push(path.clone());
+                overlay_uris.push(uri.clone());
                 overlay_texts.push(text.clone());
             } else {
                 texts[at] = text.clone();
@@ -1459,6 +2186,7 @@ func serve() -> int {
                     overlay_texts[ov] = text.clone();
                 } else {
                     overlay_paths.push(path.clone());
+                    overlay_uris.push(uri.clone());
                     overlay_texts.push(text.clone());
                 }
             }
@@ -1483,6 +2211,7 @@ func serve() -> int {
             ov = find_overlay(&path);
             if ov >= 0 {
                 overlay_paths.remove(ov);
+                overlay_uris.remove(ov);
                 overlay_texts.remove(ov);
             }
             mut params = String.from("{\"uri\":");
@@ -1523,6 +2252,66 @@ func serve() -> int {
             unit_raw = lsp.field(&position, "character");
             list = complete(&path, &texts[at], lsp.as_int(&line_raw), lsp.as_int(&unit_raw));
             lsp.reply(&id, &list);
+        } else if method == "textDocument/documentSymbol" && at >= 0 {
+            list = symbols(&path, &texts[at]);
+            lsp.reply(&id, &list);
+        } else if (method == "textDocument/signatureHelp" || method == "textDocument/references" ||
+                   method == "textDocument/documentHighlight" || method == "textDocument/prepareRename" ||
+                   method == "textDocument/rename") && at >= 0 {
+            position = lsp.field(&params, "position");
+            line_raw = lsp.field(&position, "line");
+            unit_raw = lsp.field(&position, "character");
+            line = lsp.as_int(&line_raw);
+            units = lsp.as_int(&unit_raw);
+            if method == "textDocument/signatureHelp" {
+                help = signature_help(&path, &texts[at], line, units);
+                lsp.reply(&id, &help);
+                continue;
+            }
+            if method == "textDocument/rename" {
+                name_raw = lsp.field(&params, "newName");
+                match rename(&path, &texts[at], line, units, &folders, &lsp.as_string(&name_raw)) {
+                    Ok(edit) => {
+                        lsp.reply(&id, &edit);
+                    }
+                    Err(e) => {
+                        lsp.reply_error(&id, -32803, e);
+                    }
+                }
+                continue;
+            }
+            everywhere = method == "textDocument/references";
+            strict = method == "textDocument/prepareRename";
+            match uses_of(&path, &texts[at], line, units, &folders, everywhere, strict) {
+                Ok(uses) => {
+                    mut out = String.new();
+                    context = lsp.field(&params, "context");
+                    with_declaration = lsp.field(&context, "includeDeclaration");
+                    for spot in uses.spots {
+                        if everywhere && (with_declaration != "false" || !same_spot(spot, &uses.declared.path, uses.declared.line, uses.declared.column)) {
+                            if let Ok(source) = text_now(&spot.path) {
+                                add_symbol(&mut out, f"{{\"uri\":{lsp.quote(&uri_of(&spot.path))},\"range\":{spot_range(spot, &source, &uses.name)}}}");
+                            }
+                        } else if !everywhere && spot.path == path {
+                            range = spot_range(spot, &texts[at], &uses.name);
+                            column = lsp.editor_column(&texts[at], spot.line, spot.column);
+                            if !strict {
+                                add_symbol(&mut out, f"{{\"range\":{range}}}");
+                            } else if spot.line == line + 1 && column <= units && units <= column + len(uses.name) {
+                                out = range;
+                            }
+                        }
+                    }
+                    lsp.reply(&id, &if strict { out } else { f"[{out}]" });
+                }
+                Err(e) => {
+                    if strict {
+                        lsp.reply_error(&id, -32803, e);
+                    } else {
+                        lsp.reply(&id, &String.from("[]"));
+                    }
+                }
+            }
         } else if (method == "textDocument/hover" || method == "textDocument/definition") && at >= 0 {
             position = lsp.field(&params, "position");
             line_raw = lsp.field(&position, "line");
@@ -1545,7 +2334,7 @@ func serve() -> int {
                         d = s.definition_tok(t);
                         mut f = -1;
                         if d >= 0 {
-                            f = file_of_tok(&s, d);
+                            f = ast.file_of(&s.tree, d);
                         }
                         if f >= 0 && f < len(s.tree.files) && !is_std(s.tree.files[f].path) && s.tree.files[f].path != RUNTIME_PATH {
                             mut target = uri.clone();
@@ -2046,7 +2835,7 @@ func info(path: &String, line: int, column: int) -> Report {
                     out.push("\n");
                     d = s.definition_tok(t);
                     if d >= 0 {
-                        f = file_of_tok(&s, d);
+                        f = ast.file_of(&s.tree, d);
                         if f >= 0 && f < len(s.tree.files) && s.tree.files[f].path != RUNTIME_PATH {
                             out.push(f"declared at {s.tree.files[f].path}:{s.tree.toks[d].line}:{s.tree.toks[d].column}\n");
                         }

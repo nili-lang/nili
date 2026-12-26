@@ -1,0 +1,3 @@
+struct F { n: int }
+{ impl Show for F { func show(&self) -> String { return String.new(); } } }
+func main() { }

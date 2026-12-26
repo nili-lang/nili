@@ -1,10 +1,10 @@
 # drives nili lsp like an editor would: open a file with an error, fix it, hover, jump, format, shut down
-import json, os, subprocess, sys, tempfile, urllib.parse
+import json, os, pathlib, subprocess, sys, tempfile
 
 nili = sys.argv[1]
 d = tempfile.TemporaryDirectory()
 path = os.path.join(d.name, 'çalışma.nili')
-uri = 'file://' + urllib.parse.quote(path)
+uri = pathlib.Path(path).as_uri()
 text = 'func twice(n: int) -> int {\n    return n*2 ;\n}\n\nfunc main() {\n    total = twice(2);\n    print(total, missing);\n}\n'
 p = subprocess.Popen([nili, 'lsp'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
@@ -100,8 +100,8 @@ assert p.wait(timeout=10) == 0
 ws = tempfile.TemporaryDirectory()
 util_path = os.path.join(ws.name, 'util.nili')
 app_path = os.path.join(ws.name, 'app.nili')
-util_uri = 'file://' + urllib.parse.quote(util_path)
-app_uri = 'file://' + urllib.parse.quote(app_path)
+util_uri = pathlib.Path(util_path).as_uri()
+app_uri = pathlib.Path(app_path).as_uri()
 util_disk = 'pub func helper(x: int) -> int { return x + 1; }\n'
 app_text = 'import util;\nfunc main() {\n    s = "😀";\n    print(s, util.helper(1));\n}\n'
 with open(util_path, 'w', encoding='utf-8') as f:

@@ -507,6 +507,8 @@ pub struct Sema {
     // the line of the main file ASKED is on, 0 when nothing is asked, and what could be there once it was reached
     asking: int,
     offers: Vec[Item],
+    // false when it already ended at a type or a signature, the bodies were not looked at then
+    declared: bool,
     types: type.Types,
     errors: Vec[Error],
     // unused variables, needless mut and unreachable code, they never stop a build
@@ -630,11 +632,40 @@ struct Depths {
     lent_globals: int,
 }
 
+// what each name in the program means, the token it is declared at by its own token. only for an editor, nobody
+// else asks
+mut tracking = false;
+mut meanings: Map[int, int] = Map.new();
+// the same for names of fields. in Point { x } the x is a field and a variable
+mut field_meanings: Map[int, int] = Map.new();
+// where the enums are declared that were asked for
+mut enum_decls: Map[int, int] = Map.new();
+
+pub func track(on: bool) {
+    tracking = on;
+    meanings = Map.new();
+    field_meanings = Map.new();
+    enum_decls = Map.new();
+}
+
+func means(name: int, declared: int) {
+    if tracking {
+        meanings.insert(name, declared);
+    }
+}
+
+func means_field(name: int, declared: int) {
+    if tracking {
+        field_meanings.insert(name, declared);
+    }
+}
+
 pub func new(tree: ast.Tree) -> Sema {
     mut s = Sema {
         tree: tree,
         asking: 0,
         offers: Vec.new(),
+        declared: false,
         types: type.new_types(),
         errors: Vec.new(),
         warnings: Vec.new(),
@@ -699,6 +730,8 @@ pub func new(tree: ast.Tree) -> Sema {
         poisoned: Vec.new(),
         thread_jobs: Vec.new(),
     };
+    s.tree.runs.push(len(s.tree.toks));
+    s.tree.runs.push(-1);
     s.setup();
     return s;
 }
@@ -1335,6 +1368,7 @@ impl Sema {
         for i in 0..len(self.scopes[scope].syms) {
             id = self.scopes[scope].syms[i];
             if self.symbols[id].owner == type.UNKNOWN && self.same(self.symbols[id].name, name) {
+                means(name, self.symbols[id].name);
                 return id;
             }
         }
@@ -1346,6 +1380,7 @@ impl Sema {
         for i in 0..len(self.scopes[0].syms) {
             id = self.scopes[0].syms[i];
             if self.symbols[id].owner == owner && self.same(self.symbols[id].name, name) {
+                means(name, self.symbols[id].name);
                 return id;
             }
         }
@@ -1394,6 +1429,7 @@ impl Sema {
                 match self.tree.stmts[self.prog[i]] {
                     ast.Stmt.Import(start, count) => {
                         if self.same(self.list(start + count), name) {
+                            means(name, self.list(start + count));
                             return self.import_target(self.prog[i]);
                         }
                     }
@@ -2174,7 +2210,8 @@ impl Sema {
     func instance_func(mut self, origin: int, args: &Vec[int], owner: int, params: int) -> int {
         found = self.find_instance(origin, args);
         if found >= 0 {
-            return found;
+            // one whose types are wrong said so the first time
+            return if self.instances[found].sym < 0 { -1 } else { found };
         }
 
         f = self.func_of(origin);
@@ -4136,6 +4173,9 @@ impl Sema {
         a = self.at(t);
         for i in 0..len(self.types.infos[a].variant_names) {
             if self.types.infos[a].variant_names[i] == self.tree.toks[name].text {
+                if tracking {
+                    means(name, self.variant_tok(t, name));
+                }
                 return i;
             }
         }
@@ -4170,6 +4210,7 @@ impl Sema {
             ast.Stmt.Enum(is_pub, n, tp, tp_count, start, count) => {
                 for i in 0..count {
                     if self.same(self.tree.variants[start + i].name, name) {
+                        means(name, self.tree.variants[start + i].name);
                         return start + i;
                     }
                 }
@@ -4831,6 +4872,7 @@ impl Sema {
             return self.default_method(owner, name);
         }
         decl = self.impl_method(i, name);
+        means(name, self.tree.funcs[self.func_of(decl)].name);
         if self.tree.funcs[self.func_of(decl)].type_param_count > 0 {
             sym = self.template_method(decl, owner);
             self.scopes[0].syms.push(sym);
@@ -6989,6 +7031,9 @@ impl Sema {
         a = self.at(t);
         for i in 0..len(self.types.infos[a].field_names) {
             if self.types.infos[a].field_names[i] == self.tree.toks[name].text {
+                if i < len(self.types.infos[a].field_toks) {
+                    means_field(name, self.types.infos[a].field_toks[i]);
+                }
                 return i;
             }
         }
@@ -7015,6 +7060,7 @@ impl Sema {
             mut pattern = -1;
             for f in 0..field_count {
                 if self.same(self.list(fields + 2 * f), field) {
+                    means_field(field, self.list(fields + 2 * f));
                     pattern = self.list(fields + 2 * f + 1);
                 }
             }
@@ -7197,6 +7243,7 @@ impl Sema {
                 value = inner;
                 for k in 0..n {
                     if self.same(self.list(params + 2 * k), name) {
+                        means(name, self.list(params + 2 * k));
                         at = k;
                     }
                 }
@@ -8994,7 +9041,7 @@ impl Sema {
         }
         mut held = -1;
         // a slice into a Vec looks at memory that goes when the Vec grows
-        if lends || (from != start && (self.kind(self.ty(from)) == type.Kind.Vec || self.in_heap(from))) {
+        if ok && (lends || (from != start && (self.kind(self.ty(from)) == type.Kind.Vec || self.in_heap(from)))) {
             mut root = self.place_root(items);
             if from != start {
                 root = self.place_root(from);
@@ -12365,6 +12412,173 @@ impl Sema {
         return -1;
     }
 
+    // where the variant called name of the enum t is declared, -1 for one of the language
+    func variant_tok(&self, t: int, name: int) -> int {
+        mut decl = self.types.infos[self.at(t)].origin;
+        if enum_decls.contains(t) {
+            decl = enum_decls[t];
+        } else if decl < 0 {
+            mut called = -1;
+            for k in 0..len(self.symbols) {
+                if self.symbols[k].is_type && self.symbols[k].ty == t {
+                    called = self.symbols[k].name;
+                    break;
+                }
+            }
+            for s in self.prog {
+                if let ast.Stmt.Enum(is_pub, n, tp, tp_count, start, count) = self.tree.stmts[s] {
+                    if n == called {
+                        decl = s;
+                    }
+                }
+            }
+            enum_decls.insert(t, decl);
+        }
+        v = if decl < 0 { -1 } else { self.template_variant(decl, name) };
+        return if v < 0 { -1 } else { self.tree.variants[v].name };
+    }
+
+    // after a check with track on: for each token of the program the one that declares what it names. -1 when that is
+    // not known or it is no name, -2 for a name of the language
+    func name_table(&self) -> Vec[int] {
+        count = self.tree.runs[len(self.tree.runs) - 2];
+        mut out: Vec[int] = Vec.new();
+        for i in 0..count {
+            out.push(-1);
+        }
+        for t in field_meanings.keys() {
+            if t < count {
+                out[t] = field_meanings[t];
+            }
+        }
+        for t in meanings.keys() {
+            if t < count {
+                out[t] = if meanings[t] < count { meanings[t] } else { -2 };
+            }
+        }
+        for i in 0..len(self.symbols) {
+            if self.symbols[i].name < count {
+                out[self.symbols[i].name] = self.symbols[i].name;
+            }
+        }
+        // what nothing uses, and what is in a generic function nothing calls
+        mut declared: Vec[int] = Vec.new();
+        for i in 0..len(self.tree.funcs) {
+            declared.push(self.tree.funcs[i].name);
+            for k in 0..self.tree.funcs[i].param_count {
+                declared.push(self.list(self.tree.funcs[i].params + 2 * k));
+            }
+            for k in 0..self.tree.funcs[i].type_param_count {
+                declared.push(self.list(self.tree.funcs[i].type_params + k));
+            }
+        }
+        for i in 0..len(self.tree.variants) {
+            declared.push(self.tree.variants[i].name);
+        }
+        for i in 0..len(self.prog) {
+            match self.tree.stmts[self.prog[i]] {
+                ast.Stmt.Struct(is_pub, name, tp, tp_count, fields, n, is_packed) => {
+                    declared.push(name);
+                    for k in 0..n {
+                        declared.push(self.list(fields + 2 * k));
+                    }
+                }
+                ast.Stmt.Trait(is_pub, name, tp, tp_count, start, n) => {
+                    declared.push(name);
+                }
+                ast.Stmt.Import(start, n) => {
+                    declared.push(self.list(start + n));
+                }
+                _ => {}
+            }
+        }
+        for t in declared {
+            if t < count {
+                out[t] = t;
+            }
+        }
+        // a method of an impl is the one its trait asks for
+        for k in 0..len(self.tree.trait_impls) / 2 {
+            s = self.find_trait(self.tree.trait_impls[2 * k + 1]);
+            if s < 0 {
+                continue;
+            }
+            if let ast.Stmt.Impl(n, tp, tp_count, start, m) = self.tree.stmts[self.tree.trait_impls[2 * k]] {
+                if let ast.Stmt.Trait(is_pub, name, tp2, tp_count2, start2, m2) = self.tree.stmts[s] {
+                    for i in 0..m {
+                        own = self.tree.funcs[self.func_of(self.list(start + i))].name;
+                        asked = self.impl_method_named(start2, m2, self.text(own));
+                        if asked >= 0 && own < count {
+                            out[own] = self.tree.funcs[self.func_of(asked)].name;
+                        }
+                    }
+                }
+            }
+        }
+        for t in 0..count {
+            while out[t] >= 0 && out[t] < count && out[out[t]] >= 0 && out[out[t]] != out[t] {
+                out[t] = out[out[t]];
+            }
+        }
+        return out;
+    }
+
+    // the names that are a field and a variable in one, like x in Point { x }, and where the field is declared.
+    // name_table has the variable
+    func short_fields(&self) -> Map[int, int] {
+        mut out: Map[int, int] = Map.new();
+        for e in self.tree.exprs {
+            if let ast.Expr.Struct(module, name, start, count) = e {
+                for i in 0..count {
+                    field = self.list(start + 2 * i);
+                    if self.ident_tok(self.list(start + 2 * i + 1)) == field && field_meanings.contains(field) {
+                        out.insert(field, field_meanings[field]);
+                    }
+                }
+            }
+        }
+        for p in self.tree.pats {
+            if let ast.Pat.Struct(module, name, start, count, rest) = p {
+                for i in 0..count {
+                    field = self.list(start + 2 * i);
+                    if let ast.Pat.Name(own) = self.tree.pats[self.list(start + 2 * i + 1)] {
+                        if own == field && field_meanings.contains(field) {
+                            out.insert(field, field_meanings[field]);
+                        }
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    // whether only the function around it can use what is declared at token t
+    func is_local_name(&self, t: int) -> bool {
+        for i in 0..len(self.symbols) {
+            if self.symbols[i].name == t {
+                return !self.symbols[i].is_global && !self.symbols[i].is_type && self.symbols[i].ty != type.FUNC;
+            }
+        }
+        return false;
+    }
+
+    // c or assembly knows it by this name
+    func is_outside_name(&self, t: int) -> bool {
+        for i in 0..len(self.tree.funcs) {
+            if self.tree.funcs[i].name == t && self.tree.funcs[i].is_extern {
+                return true;
+            }
+        }
+        for s in self.tree.extern_vars {
+            if let ast.Stmt.Var(is_pub, is_mut, name, type_at, value, align_tok) = self.tree.stmts[s] {
+                if name == t {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     func asked(&self, name: int) -> bool {
         return self.asking > 0 && len(self.offers) == 0 && self.tree.toks[name].text == ASKED;
     }
@@ -12473,7 +12687,7 @@ impl Sema {
         for i in 0..len(self.scopes[0].syms) {
             id = self.scopes[0].syms[i];
             is_text = t == type.STR && self.symbols[id].owner == type.STRING && !self.symbols[id].self_mutable;
-            if (self.symbols[id].owner == t || is_text) && self.symbols[id].has_self != is_static {
+            if ((t != type.UNKNOWN && self.symbols[id].owner == t) || is_text) && self.symbols[id].has_self != is_static {
                 name = self.text(self.symbols[id].name);
                 if !name.contains(".") {
                     decl = self.symbols[id].decl;
@@ -12484,6 +12698,19 @@ impl Sema {
         for i in 0..len(self.impls) {
             if origin != -1 && self.impls[i].origin == origin {
                 if let ast.Stmt.Impl(n, tp, tp_count, start, count) = self.tree.stmts[self.impls[i].impl_stmt] {
+                    self.offer_decls(start, count, is_static);
+                }
+            }
+        }
+        // what a trait has a body for, and the impl does not write again
+        for k in 0..len(self.trait_owners) {
+            owner = self.trait_owners[k];
+            if owner < 0 || !((t != type.UNKNOWN && self.symbols[owner].ty == t) || (origin != -1 && self.symbols[owner].generic == origin)) {
+                continue;
+            }
+            s = self.find_trait(self.tree.trait_impls[2 * k + 1]);
+            if s >= 0 {
+                if let ast.Stmt.Trait(is_pub, n, tp, tp_count, start, count) = self.tree.stmts[s] {
                     self.offer_decls(start, count, is_static);
                 }
             }
@@ -12699,6 +12926,7 @@ impl Sema {
             match self.tree.stmts[s] {
                 ast.Stmt.Trait(is_pub, n, tp, tp_count, start, count) => {
                     if self.same(n, name) {
+                        means(name, n);
                         return s;
                     }
                 }
@@ -12906,6 +13134,7 @@ impl Sema {
             if m < 0 || self.impl_of(t, self.text(trait_name)) != k {
                 continue;
             }
+            means(name, self.tree.funcs[self.func_of(m)].name);
             mut args = self.impl_types(k, t);
             args.insert(0, t);
             instance = self.instance_func(m, &args, t, self.with_self(s));
@@ -13111,6 +13340,10 @@ impl Sema {
         for k in 0..len(self.tree.trait_impls) / 2 {
             s = self.tree.trait_impls[2 * k];
             self.module = self.stmt_module[s];
+            if self.module < 0 {
+                self.module = self.tok_module(self.tree.stmt_at[s]);
+                return self.fail_stmt(s, String.from("an impl goes at the top of a file, not in a block"));
+            }
             if !self.check_trait_name(self.tree.trait_impls[2 * k + 1]) {
                 return false;
             }
@@ -13430,6 +13663,7 @@ impl Sema {
         self.add_builtin("to_string", false, &none, type.STRING);
         mut ok = self.declare_structs() && self.declare_funcs() && self.check_traits();
 
+        self.declared = ok;
         mut all_ok = ok;
         asked = self.asked_decl();
         for i in 0..len(self.prog) {
@@ -13503,7 +13737,7 @@ impl Sema {
         if self.asking > 0 {
             while i < len(self.instances) && len(self.offers) == 0 {
                 self.had_error = false;
-                if !self.instances[i].checked {
+                if !self.instances[i].checked && self.instances[i].sym >= 0 {
                     self.instances[i].checked = true;
                     self.module = self.instances[i].module;
                     self.check_func_body(self.instances[i].scope, self.instances[i].decl, self.instances[i].sym);

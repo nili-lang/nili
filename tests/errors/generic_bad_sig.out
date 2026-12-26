@@ -1,0 +1,4 @@
+tests/errors/generic_bad_sig.nili:1:19: error: unknown generic type 'Nope'
+ 1 | func g[T](v: &mut Nope[T], x: T) { print(x); }
+   |                   ^
+exit 1

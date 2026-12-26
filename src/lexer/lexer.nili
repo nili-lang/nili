@@ -13,7 +13,7 @@ pub func new(source: str) -> Lexer {
     return Lexer { cs: source.chars(), pos: 0, line: 1, column: 1 };
 }
 
-func width(c: char) -> int {
+pub func width(c: char) -> int {
     n = u32(c);
     if n < 0x80 {
         return 1;
