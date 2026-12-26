@@ -14,6 +14,17 @@ func main() {
     }
 }
 EOF
+# a cached object cut short by a power cut is built again
+echo 'func main() { print("whole"); }' > "$tmp/whole.nili"
+for size in 0 700; do
+    XDG_CACHE_HOME="$tmp/cache" "$nili" build "$tmp/whole.nili" -o "$tmp/whole"
+    for f in "$tmp"/cache/nili/*.o; do
+        head -c $size "$f" > "$tmp/part" && cp "$tmp/part" "$f"
+    done
+    XDG_CACHE_HOME="$tmp/cache" "$nili" build "$tmp/whole.nili" -o "$tmp/whole"
+    [ "$("$tmp/whole")" = whole ]
+done
+
 mkdir "$tmp/no-cc"
 status=0
 PATH="$tmp/no-cc" "$nili" build "$tmp/unresolved.nili" -o "$tmp/unresolved" \
