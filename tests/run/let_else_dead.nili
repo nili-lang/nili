@@ -1,0 +1,21 @@
+// code after the return in the else of a let
+func half(n: int) -> int {
+    let Some(x) = (if n % 2 == 0 { Some(n / 2) } else { None }) else {
+        return -1;
+        print("never");
+    };
+    return x;
+}
+
+func stop(n: int) -> int {
+    let Some(x) = (if n > 0 { Some(n) } else { None }) else {
+        if n == 0 { return 0; } else { panic("below zero"); }
+        text = String.from("never");
+        print(text);
+    };
+    return x;
+}
+
+func main() {
+    print(half(8), half(3), stop(5), stop(0));
+}
