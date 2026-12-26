@@ -1641,6 +1641,8 @@ impl Lowerer {
             instr.is_builtin = true;
             if self.named(name, "panic") {
                 instr.builtin = ir.Builtin.Panic;
+            } else if self.named(name, "print_inline") {
+                instr.builtin = ir.Builtin.PrintInline;
             }
             io = io_function(self.s.tree.toks[name].text);
             if io != "" {

@@ -226,7 +226,7 @@ func main() {
 
 ## Builtins
 
-`print(...)`, `panic(s)`, `assert(cond)` or `assert(cond, "why")`, `len(x)`, `box(x)`, `abs min max`, `to_string(x)`, `parse_int(s)`, `parse_int(s, 16)`, `parse_float(s)`,
+`print(...)`, `print_inline(...)` (no newline, shows right away), `panic(s)`, `assert(cond)` or `assert(cond, "why")`, `len(x)`, `box(x)`, `abs min max`, `to_string(x)`, `parse_int(s)`, `parse_int(s, 16)`, `parse_float(s)`,
 `read_line() -> Option[String]` (stdin without the newline, None at the end), `read_file(path) ->
 Result[String, String]`, `write_file(path, text) -> Result[int, String]`, `arg_count()`, `arg(i)` (`arg(0)` is
 the program), `wrapping_add wrapping_sub wrapping_mul`.

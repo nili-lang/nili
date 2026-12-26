@@ -81,6 +81,7 @@ pub struct SlotRef {
 
 pub enum Builtin {
     Print,
+    PrintInline,
     Panic,
     // a function from the runtime, named by runtime
     Runtime,
@@ -467,6 +468,8 @@ impl Printer {
                     self.out.push(i.runtime);
                 } else if i.builtin == Builtin.Panic {
                     self.out.push("panic");
+                } else if i.builtin == Builtin.PrintInline {
+                    self.out.push("print_inline");
                 } else {
                     self.out.push("print");
                 }

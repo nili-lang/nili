@@ -11893,8 +11893,8 @@ impl Sema {
         if overrides && self.is_word(name, "panic") {
             self.panic_overridden = true;
         }
-        // assert came late, a program with its own keeps it
-        if !overrides && is_builtin && !self.is_word(name, "assert") {
+        // these came late, a program with its own keeps it
+        if !overrides && is_builtin && !self.is_word(name, "assert") && !self.is_word(name, "print_inline") {
             return self.fail_tok(name, f1("'", self.text(name), "' is a builtin, use ikwid func to override"));
         }
         if self.tree.funcs[f].is_extern && self.is_template(s) {
@@ -13056,6 +13056,7 @@ impl Sema {
         mut text: Vec[int] = Vec.new();
         text.push(type.STR);
         self.add_builtin("print", true, &none, type.VOID);
+        self.add_builtin("print_inline", true, &none, type.VOID);
         self.add_builtin("panic", false, &text, type.VOID);
         self.add_builtin("assert", false, &none, type.VOID);
         self.add_builtin("len", false, &none, type.INT);

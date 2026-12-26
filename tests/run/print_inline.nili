@@ -1,0 +1,15 @@
+struct P { x: int, name: String }
+
+func main() {
+    print_inline("name: ");
+    name = read_line().unwrap();
+    print("hi", name);
+    for i in 0..3 {
+        print_inline(i, "");
+    }
+    print();
+    print_inline(P { x: 1, name: String.from("a") }, Vec.from([1.5]), 'c', true);
+    print_inline();
+    print_inline("\n");
+    print_inline("the end");
+}

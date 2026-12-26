@@ -179,11 +179,23 @@ extern func nili_print_start() {
 extern func nili_print_end() {
     ikwid {
         nili_print_text("\n".as_ptr(), 1);
-        fwrite(ptr_to(printed[0]), 1, uint(printed_count), standard_output());
-        printed_count = 0;
-        if threads_started {
-            unlock_print();
-        }
+        end_print();
+    }
+}
+
+// for print_inline: no new line, so the text has to be pushed out to be seen
+extern func nili_print_flush() {
+    ikwid {
+        end_print();
+        fflush(standard_output());
+    }
+}
+
+ikwid func end_print() {
+    fwrite(ptr_to(printed[0]), 1, uint(printed_count), standard_output());
+    printed_count = 0;
+    if threads_started {
+        unlock_print();
     }
 }
 

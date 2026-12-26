@@ -641,6 +641,7 @@ lent on, but not kept or moved. Until the loop ends, the variable holding the it
 | | |
 |---|---|
 | `print(a, b, ...)` | prints its values separated by spaces, then a newline, structs and lists too |
+| `print_inline(a, b, ...)` | the same without the newline, and it shows right away, for a question or progress |
 | `panic(message)` | stops the program, see below |
 | `assert(cond)` | panics when `cond` is false, `assert(cond, message)` says why, see below |
 | `len(x)` | of an array, slice, `Vec`, `Map`, `str` or `String` |
