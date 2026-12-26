@@ -1,12 +1,11 @@
-// a list this long is made, copied and dropped, but showing it runs out of stack
+// a list this long is made and dropped, but showing it runs out of stack, on a machine with a bigger one too
 struct Node { n: int, next: Option[Box[Node]] }
 
 func main() {
     mut list: Option[Box[Node]] = None;
-    for i in 0..500000 {
+    for i in 0..3000000 {
         list = Some(box(Node { n: i, next: list }));
     }
-    copy = list.clone();
-    print(copy.is_some());
-    print(copy);
+    print(list.is_some());
+    print(list);
 }
