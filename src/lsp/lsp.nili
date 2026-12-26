@@ -418,7 +418,7 @@ func line_chars(source: &String, line: int) -> Vec[char] {
     return out;
 }
 
-func utf8_width(c: char) -> int {
+pub func utf8_width(c: char) -> int {
     n = u32(c);
     if n < 0x80 {
         return 1;
@@ -452,6 +452,26 @@ pub func editor_column(source: &String, line: int, column: int) -> int {
         units += utf16_width(c);
     }
     return units;
+}
+
+pub func is_word(c: char) -> bool {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+// how far the word at a column goes, 0 when there is none
+pub func word_width(source: &String, line: int, column: int) -> int {
+    mut bytes = 1;
+    mut width = 0;
+    for c in line_chars(source, line) {
+        if bytes >= column {
+            if !is_word(c) {
+                break;
+            }
+            width += 1;
+        }
+        bytes += utf8_width(c);
+    }
+    return width;
 }
 
 // and back
