@@ -4730,7 +4730,7 @@ impl Lowerer {
         part = self.unboxed(at, p, whole);
         v = self.s.pat_variant(p, t);
         if v >= 0 && self.s.case_count(t) > 1 {
-            mut tag = self.same_part(&part);
+            tag = self.same_part(&part);
             mut read = ir.instr(ir.Op.Read);
             address = self.temp(self.ptr(type.INT));
             self.op2(ir.Op.Field, address, self.part_at(&tag), ir.int_operand(type.INT, 0));
