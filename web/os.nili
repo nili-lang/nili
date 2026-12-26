@@ -65,6 +65,10 @@ ikwid func platform_args(given: Args) -> Args {
     return given;
 }
 
+ikwid func random_word() -> u64 {
+    return wrapping_mul(u64(nili_web_now()), 0x9e3779b97f4a7c15);
+}
+
 func clock_ms() -> int {
     ikwid { return nili_web_now(); }
 }

@@ -192,6 +192,7 @@ pub struct Codegen {
     // functions that can call themselves, see find_deep, and the thread's own lowest stack address they compare with
     deep: Vec[bool],
     stack_limit: *u8,
+    hash_seed: *u8,
     funcs: Vec[*u8],
     func_types: Vec[*u8],
     globals: Vec[*u8],
@@ -459,6 +460,7 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         file_names: Map.new(),
         deep: Vec.new(),
         stack_limit: nothing,
+        hash_seed: nothing,
         funcs: Vec.new(),
         func_types: Vec.new(),
         globals: Vec.new(),
@@ -2618,6 +2620,20 @@ impl Codegen {
         }
     }
 
+    // the start of a hash, see nili_hash_seed in core.nili
+    func hash_start(mut self, value: *u8) -> *u8 {
+        ikwid {
+            // the runtime is in this module in a freestanding program and in the browser
+            if is_null(self.hash_seed) {
+                self.hash_seed = llvm.LLVMGetNamedGlobal(self.module, "nili_hash_seed");
+            }
+            if is_null(self.hash_seed) {
+                self.hash_seed = llvm.LLVMAddGlobal(self.module, self.i64_type(), "nili_hash_seed");
+            }
+            return llvm.LLVMBuildXor(self.builder, value, llvm.LLVMBuildLoad2(self.builder, self.i64_type(), self.hash_seed, ""), "");
+        }
+    }
+
     // key_hash and hash_bytes from the runtime, done here so the probe below needs no call.
     // the two must agree bit for bit: entries one side makes are found by the other
     func map_hash(mut self, data: *u8, count: *u8) -> *u8 {
@@ -2627,7 +2643,7 @@ impl Codegen {
             i8 = llvm.LLVMInt8TypeInContext(self.context);
             zero = self.i64_const(0);
             eight = self.i64_const(8);
-            start = llvm.LLVMBuildXor(bu, llvm.LLVMConstInt(t64, 0x9e3779b97f4a7c15, 0), count, "");
+            start = self.hash_start(llvm.LLVMBuildXor(bu, llvm.LLVMConstInt(t64, 0x9e3779b97f4a7c15, 0), count, ""));
             before = llvm.LLVMGetInsertBlock(bu);
             head = self.new_block("map.hash");
             chunk = self.new_block("map.hash.chunk");
@@ -2711,7 +2727,7 @@ impl Codegen {
                 hash = self.map_hash(data, length);
             } else {
                 // 0x9e3779b97f4a7c15 ^ 8, the one mix of an 8 byte key in key_hash
-                hash = self.map_mix(llvm.LLVMBuildXor(bu, word, llvm.LLVMConstInt(t64, 0x9e3779b97f4a7c1d, 0), ""));
+                hash = self.map_mix(self.hash_start(llvm.LLVMBuildXor(bu, word, llvm.LLVMConstInt(t64, 0x9e3779b97f4a7c1d, 0), "")));
             }
             mask = llvm.LLVMBuildSub(bu, cap, self.i64_const(1), "");
             start = llvm.LLVMBuildAnd(bu, hash, mask, "");

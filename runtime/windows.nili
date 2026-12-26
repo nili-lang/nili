@@ -25,6 +25,7 @@ extern func SetConsoleCP(page: u32) -> i32;
 extern func GetCommandLineW() -> *u16;
 extern func CommandLineToArgvW(line: *u16, count: *i32) -> *uint;
 extern func LocalFree(memory: *uint) -> *u8;
+extern func rand_s(out: *u32) -> i32;
 extern func GetSystemTimeAsFileTime(out: *u64);
 extern func MultiByteToWideChar(page: u32, flags: u32, text: *u8, size: i32, out: *u16, room: i32) -> i32;
 extern func WideCharToMultiByte(page: u32, flags: u32, wide: *u16, size: i32, out: *u8, room: i32, missing: *u8,
@@ -43,6 +44,14 @@ ikwid func chunk_memory(size: uint) -> *u8 {
 
 ikwid func chunk_back(chunk: *u8) {
     free(chunk);
+}
+
+ikwid func random_word() -> u64 {
+    mut low: u32 = 0;
+    mut high: u32 = 0;
+    rand_s(ptr_to(low));
+    rand_s(ptr_to(high));
+    return (u64(high) << 32) | u64(low);
 }
 
 // how many bytes of its steps malloc keeps for itself
