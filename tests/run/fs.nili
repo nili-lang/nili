@@ -34,6 +34,12 @@ func work(dir: str) -> Result[int, String] {
     print(fs.remove_dir(f"{dir}/a").is_err(), fs.list(f"{dir}/nope").is_err(), fs.open(f"{dir}/nope").is_err());
     os.remove_file(f"{dir}/a/şey.txt")?;
     os.remove_file(name)?;
+    // a file of that name goes, a directory stays
+    ikwid { print(os.remove_file(f"{dir}/a/b").is_err(), fs.is_dir(f"{dir}/a/b")); }
+    if !os.is_windows() {
+        fs.make_dir(f"{dir}/a/x\\y")?;
+        fs.remove_dir(f"{dir}/a/x\\y")?;
+    }
     fs.remove_dir(f"{dir}/a/b")?;
     fs.remove_dir(f"{dir}/a")?;
     fs.remove_dir(dir)?;
