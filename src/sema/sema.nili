@@ -398,6 +398,9 @@ struct Loan {
     loose: bool,
 }
 
+// the decl of a LentGlobal that stands for every drop method, they are only known at the end
+DROPS = -2;
+
 // a global that is lent while a function runs, which may not change it. decl is -1 for any func value. when it is lent
 // with &mut the function may not lend it itself either, what it was given could change it meanwhile
 struct LentGlobal {
@@ -5486,10 +5489,29 @@ impl Sema {
         return l.loose && self.root_sym(scope, place) == l.sym && self.overlap(l.place, place);
     }
 
+    // whether a value with a Drop can go away because of e: it makes one, moves one or changes what holds one
+    func can_drop(&self, e: int) -> bool {
+        mut t = self.ty(e);
+        if self.notes[e].changes_self {
+            t = self.ty(self.field_parts(self.call_callee(e)));
+            if self.kind(t) == type.Kind.Ref {
+                t = self.elem(t);
+            }
+        } else if self.is_place_expr(e) && !self.notes[e].is_move && !self.notes[e].is_variant {
+            return false;
+        }
+        mut seen: Vec[int] = Vec.new();
+        return self.dropped_in(t, &mut seen) != type.UNKNOWN;
+    }
+
     // a function called by e while l is lent, checked when it is known what every function changes
     func runs(mut self, l: Loan, e: int, mutable: bool) {
         if !self.symbols[l.sym].is_global {
             return;
+        }
+        // a drop runs without a call
+        if self.can_drop(e) {
+            self.lent_globals.push(LentGlobal { sym: l.sym, place: l.place, mutable: mutable, decl: DROPS, at: e, module: self.module });
         }
         mut decl = self.notes[e].target;
         helper = self.notes[e].helper;
@@ -5634,6 +5656,12 @@ impl Sema {
         }
     }
 
+    func drops_in_body(mut self, e: int) {
+        if len(self.body_loans) > 0 && self.can_drop(e) {
+            self.runs_in_body(DROPS, e);
+        }
+    }
+
     func mark_indirect(mut self, at: int) {
         for i in 0..len(self.reach_stack) {
             self.reaches[self.reach_stack[i]].indirect = true;
@@ -5651,6 +5679,10 @@ impl Sema {
             }
             if l.decl >= 0 {
                 self.reach_next(l.decl, by_decl, &mut seen, &mut queue);
+            } else if l.decl == DROPS {
+                for t in self.drop_methods.keys() {
+                    self.reach_next(self.drop_methods[t], by_decl, &mut seen, &mut queue);
+                }
             } else {
                 for k in 0..len(self.func_values) {
                     self.reach_next(self.func_values[k], by_decl, &mut seen, &mut queue);
@@ -7462,6 +7494,9 @@ impl Sema {
         if self.tries > before {
             self.notes[e].has_try = true;
         }
+        if ok {
+            self.drops_in_body(e);
+        }
         return ok;
     }
 
@@ -7710,6 +7745,11 @@ impl Sema {
         return self.help(f1("", gone, " moved out, give each a new value to use the whole again"));
     }
 
+    func moves(mut self, value: int) {
+        self.notes[value].is_move = true;
+        self.drops_in_body(value);
+    }
+
     // a variable holding an owned value can only be used again after it is assigned again
     func take(mut self, scope: int, value: int) -> bool {
         // a str parameter that goes anywhere is kept by the function
@@ -7733,7 +7773,7 @@ impl Sema {
                 if self.notes[value].is_variant {
                     return true;
                 }
-                self.notes[value].is_move = true;
+                self.moves(value);
                 return self.move_variable(scope, value);
             }
             // these make a fresh value that nobody else owns
@@ -7783,7 +7823,7 @@ impl Sema {
                     return self.help(String.from("take the parts with let Name { a, b } = value, or put an Option in the field"));
                 }
                 if root != value && self.is_ident(root) && !self.notes[root].is_variant {
-                    self.notes[value].is_move = true;
+                    self.moves(value);
                     // only the field right under the variable is marked, what is under it goes with it
                     mut top = value;
                     while self.field_parts(top) != root {
@@ -12317,6 +12357,12 @@ impl Sema {
                 }
             }
             return type.UNKNOWN;
+        }
+        if k == type.Kind.Map {
+            found = self.dropped_in(self.types.infos[a].key, seen);
+            if found != type.UNKNOWN {
+                return found;
+            }
         }
         if k == type.Kind.Array || k == type.Kind.Vec || k == type.Kind.Map || k == type.Kind.Box {
             return self.dropped_in(self.elem(t), seen);

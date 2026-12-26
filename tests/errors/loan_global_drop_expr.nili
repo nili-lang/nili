@@ -1,0 +1,18 @@
+// a later part of an expression can drop something while an earlier one still looks into the global
+mut NAMES = Vec.from([String.from("a")]);
+
+struct Reset { n: int }
+
+impl Drop for Reset {
+    func drop(mut self) { NAMES = Vec.new(); }
+}
+
+func main() {
+    same = NAMES[0] == if true {
+        r = Reset { n: 1 };
+        to_string(r.n)
+    } else {
+        String.new()
+    };
+    print(same);
+}

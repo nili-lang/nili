@@ -1,0 +1,5 @@
+tests/errors/loan_global_drop_expr.nili:12:13: error: this changes global 'NAMES' while a part of it is lent
+ 12 |         r = Reset { n: 1 };
+    |             ^
+    = help: copy what is needed out of 'NAMES' first, or pass it along and change it only through that
+exit 1

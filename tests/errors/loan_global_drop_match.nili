@@ -1,0 +1,19 @@
+// the same for the arm of a match, here with a value that was made before it
+mut NAMES = Vec.from([Some(String.from("a"))]);
+
+struct Reset { n: int }
+
+impl Drop for Reset {
+    func drop(mut self) { NAMES = Vec.new(); }
+}
+
+func main() {
+    mut last = Some(Reset { n: 1 });
+    match &NAMES[0] {
+        Some(name) => {
+            last = None;
+            print(name);
+        }
+        None => {}
+    }
+}
