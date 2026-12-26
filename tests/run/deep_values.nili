@@ -1,0 +1,41 @@
+// values that hold themselves half a million times are dropped, copied and put back without a call per value
+struct Node { v: int, next: Option[Box[Node]] }
+struct Nest { v: int, next: Option[Box[Nest]] }
+mut sum = 0;
+func chain(n: int) -> Option[Box[Node]] {
+    mut a: Option[Box[Node]] = None;
+    for i in 0..n { a = Some(box(Node { v: i, next: a })); }
+    return a;
+}
+func first(a: &Option[Box[Node]]) -> int { match a { Some(x) => { return x.v; } None => { return -1; } } }
+impl Drop for Nest { func drop(mut self) {
+        if self.v % 100000 == 0 { a = chain(200000); b = a.clone(); sum += first(&b) + 1; }
+    } }
+struct Holder { list: Box[Node], n: int }
+impl Holder {
+    func change(mut self) { self.n += 1; self.list.v = 77; self.list.next = None; }
+    func touch(mut self) { self.n += 1; self.list.v = 77; }
+    func go(mut self, cut: bool) -> Result[int, str] {
+        undo {
+            if cut { self.change(); } else { self.touch(); }
+            print("in", self.n, self.list.v, first(&self.list.next));
+            return Err("no");
+        }
+        return Ok(1);
+    }
+}
+struct Tree { kids: Vec[Tree], v: int }
+
+func main() {
+    mut h = Holder { list: box(Node { v: 5, next: chain(500000) }), n: 1 };
+    print(h.go(true).is_ok(), h.n, h.list.v, first(&h.list.next));
+    print(h.go(false).is_ok(), h.n, h.list.v, first(&h.list.next));
+    mut a: Option[Box[Nest]] = None;
+    for i in 0..500000 { a = Some(box(Nest { v: i, next: a })); }
+    a = None;
+    print(sum);
+    mut t = Tree { kids: Vec.new(), v: 0 };
+    for i in 0..300000 { mut k: Vec[Tree] = Vec.new(); k.push(t); t = Tree { kids: k, v: i }; }
+    u = t.clone();
+    print(t.v, u.v);
+}

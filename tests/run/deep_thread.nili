@@ -1,0 +1,12 @@
+import std.thread;
+struct Node { v: int, next: Option[Box[Node]] }
+func chain(n: int) -> Option[Box[Node]] {
+    mut a: Option[Box[Node]] = None;
+    for i in 0..n { a = Some(box(Node { v: i, next: a })); }
+    return a;
+}
+func first(a: &Option[Box[Node]]) -> int { match a { Some(x) => { return x.v; } None => { return -1; } } }
+func main() {
+    t = thread.spawn(400000, func(n: int) -> int { mine = chain(n); other = mine.clone(); return first(&other); });
+    print(thread.wait(t));
+}

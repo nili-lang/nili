@@ -192,6 +192,8 @@ pub struct Codegen {
     // functions that can call themselves, see find_deep, and the thread's own lowest stack address they compare with
     deep: Vec[bool],
     stack_limit: *u8,
+    // what is left to drop, copy or put back when the stack is nearly full, the Glue of runtime/os.nili
+    glue_left: *u8,
     hash_seed: *u8,
     funcs: Vec[*u8],
     func_types: Vec[*u8],
@@ -297,6 +299,8 @@ FILL_LIMIT = 65536;
 // what a thread has, and what is kept free at its end for the functions that do not check
 STACK_SIZE = 8388608;
 STACK_SPARE = 262144;
+// more of it for dropping, which calls the drops of the program
+GLUE_SPARE = 1048576;
 
 // the sizes of boxes that are pooled, and the bytes a thread keeps of one before it shares them. runtime/os.nili
 // has the same numbers
@@ -460,6 +464,7 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         file_names: Map.new(),
         deep: Vec.new(),
         stack_limit: nothing,
+        glue_left: nothing,
         hash_seed: nothing,
         funcs: Vec.new(),
         func_types: Vec.new(),
@@ -1580,7 +1585,15 @@ impl Codegen {
                 if self.l.s.types.infos[a].drops {
                     f = self.funcs[self.l.ids[self.l.s.drop_methods[t]]];
                     args = one(at);
-                    llvm.LLVMBuildCall2(bu, self.drop_type(), f, args.as_ptr(), 1, "");
+                    // what that code drops or copies has to be done when it goes on
+                    if is_null(self.glue_left) {
+                        llvm.LLVMBuildCall2(bu, self.drop_type(), f, args.as_ptr(), 1, "");
+                    } else {
+                        later = llvm.LLVMBuildLoad2(bu, self.i64_type(), self.glue_left, "");
+                        llvm.LLVMBuildStore(bu, self.i64_const(0), self.glue_left);
+                        llvm.LLVMBuildCall2(bu, self.drop_type(), f, args.as_ptr(), 1, "");
+                        llvm.LLVMBuildStore(bu, later, self.glue_left);
+                    }
                 }
                 field_types = self.l.s.types.infos[a].field_types.clone();
                 for i in 0..len(field_types) {
@@ -2180,6 +2193,9 @@ impl Codegen {
 
             llvm.LLVMPositionBuilderAtEnd(self.builder, llvm.LLVMAppendBasicBlockInContext(self.context, f, ""));
             first = llvm.LLVMGetParam(f, 0);
+            if !is_null(self.glue_left) && self.holds_itself(t) {
+                self.check_glue(t, what, f);
+            }
             if what == GLUE_DROP {
                 self.emit_drop_body(t, first);
             } else if what == GLUE_COPY {
@@ -2193,6 +2209,69 @@ impl Codegen {
             self.builder = saved_builder;
             self.cur = saved_func;
             return f;
+        }
+    }
+
+    // whether a t can be inside of another t, through what it owns
+    func holds_itself(&self, t: int) -> bool {
+        k = self.kind(t);
+        if !self.owned(t) || (k != type.Kind.Box && k != type.Kind.Vec && k != type.Kind.Map) {
+            return false;
+        }
+        mut seen: Map[int, bool] = Map.new();
+        mut left: Vec[int] = Vec.new();
+        left.push(t);
+        while len(left) > 0 {
+            next = left[len(left) - 1];
+            left.remove(len(left) - 1);
+            i = self.at(next);
+            if i < 0 || !self.owned(next) {
+                continue;
+            }
+            kind = self.kind(next);
+            mut parts = self.l.s.types.infos[i].field_types.clone();
+            if kind != type.Kind.Struct && kind != type.Kind.Enum {
+                parts.clear();
+                parts.push(self.elem(next));
+            }
+            if kind == type.Kind.Map {
+                parts.push(self.l.s.types.infos[i].key);
+            }
+            for p in parts {
+                if p == t {
+                    return true;
+                }
+                if !seen.contains(p) {
+                    seen.insert(p, true);
+                    left.push(p);
+                }
+            }
+        }
+        return false;
+    }
+
+    // a list of a million boxes is a million calls deep. with little stack left the value is written down instead,
+    // and the first call that found it so goes through what was
+    func check_glue(mut self, t: int, what: int, f: *u8) {
+        ikwid {
+            bu = self.builder;
+            at = llvm.LLVMGetParam(f, 0);
+            later = self.new_block("glue.later");
+            here = self.new_block("glue.here");
+            done = self.new_block("glue.done");
+            limit = llvm.LLVMBuildAdd(bu, self.stack_end(), self.i64_const(GLUE_SPARE), "");
+            self.branch(llvm.LLVMBuildICmp(bu, i32(llvm.INT_ULT), self.stack_now(), limit, ""), later, here);
+            mut args = three(self.glue_left, self.i64_const(what), f);
+            args.push(at);
+            args.push(if what == GLUE_PUT { llvm.LLVMGetParam(f, 1) } else { at });
+            args.push(self.i64_const(if self.kind(t) == type.Kind.Box { 1 } else { 3 }));
+            args.push(if what == GLUE_COPY { llvm.LLVMGetParam(f, 1) } else { self.i32_const(0) });
+            args.push(if what == GLUE_COPY { llvm.LLVMGetParam(f, 2) } else { self.i32_const(0) });
+            now = self.call_runtime("nili_glue_later", self.i64_type(), &args);
+            llvm.LLVMBuildCondBr(bu, llvm.LLVMBuildICmp(bu, i32(llvm.INT_NE), now, self.i64_const(0), ""), here, done);
+            llvm.LLVMPositionBuilderAtEnd(bu, done);
+            llvm.LLVMBuildRetVoid(bu);
+            llvm.LLVMPositionBuilderAtEnd(bu, here);
         }
     }
 
@@ -2210,16 +2289,24 @@ impl Codegen {
         }
     }
 
+    // all zero at the start of every thread
+    func thread_global(mut self, ty: *u8, name: str) -> *u8 {
+        ikwid {
+            global = llvm.LLVMAddGlobal(self.module, ty, name);
+            llvm.LLVMSetInitializer(global, llvm.LLVMConstNull(ty));
+            llvm.LLVMSetLinkage(global, i32(llvm.INTERNAL_LINKAGE));
+            llvm.LLVMSetThreadLocal(global, 1);
+            llvm.LLVMSetThreadLocalMode(global, llvm.LOCAL_EXEC_TLS_MODEL);
+            return global;
+        }
+    }
+
     // list, count and spare of a class, the BoxList of runtime/os.nili
     func box_word(mut self, class: int, word: int) -> *u8 {
         ikwid {
             if is_null(self.box_lists) {
                 ty = llvm.LLVMArrayType2(self.i64_type(), u64(BOX_CLASSES * 3));
-                self.box_lists = llvm.LLVMAddGlobal(self.module, ty, "nili.box_lists");
-                llvm.LLVMSetInitializer(self.box_lists, llvm.LLVMConstNull(ty));
-                llvm.LLVMSetLinkage(self.box_lists, i32(llvm.INTERNAL_LINKAGE));
-                llvm.LLVMSetThreadLocal(self.box_lists, 1);
-                llvm.LLVMSetThreadLocalMode(self.box_lists, llvm.LOCAL_EXEC_TLS_MODEL);
+                self.box_lists = self.thread_global(ty, "nili.box_lists");
             }
             at = one(self.i64_const(class * 3 + word));
             return llvm.LLVMBuildGEP2(self.builder, self.i64_type(), self.box_lists, at.as_ptr(), 1, "");
@@ -3805,9 +3892,7 @@ impl Codegen {
 
     // which functions can end up calling themselves. those check how much stack is left, so a recursion without an
     // end is a panic with a place and not a crash. a func value may be any function with as many params and the same
-    // result that is used as one.
-    // shortcut: dropping a value that holds itself through boxes is not checked, a list of a million boxes still
-    // crashes there. it has no place in the source to show
+    // result that is used as one
     func find_deep(mut self) {
         count = len(self.l.m.funcs);
         mut calls: Vec[Vec[int]] = Vec.new();
@@ -3855,14 +3940,19 @@ impl Codegen {
             any = any || w.deep[i];
             self.deep.push(w.deep[i]);
         }
+        for i in 0..len(self.l.s.types.infos) {
+            if is_null(self.glue_left) && self.holds_itself(type.FIRST_COMPOUND + i) {
+                any = true;
+                ikwid {
+                    ty = llvm.LLVMArrayType2(self.i64_type(), 5);
+                    self.glue_left = self.thread_global(ty, "nili.glue_left");
+                }
+            }
+        }
         // windows keeps the end of the stack where every thread finds it
         if any && !os.is_windows() {
             ikwid {
-                self.stack_limit = llvm.LLVMAddGlobal(self.module, self.i64_type(), "nili.stack_limit");
-                llvm.LLVMSetInitializer(self.stack_limit, self.i64_const(0));
-                llvm.LLVMSetLinkage(self.stack_limit, i32(llvm.INTERNAL_LINKAGE));
-                llvm.LLVMSetThreadLocal(self.stack_limit, 1);
-                llvm.LLVMSetThreadLocalMode(self.stack_limit, llvm.LOCAL_EXEC_TLS_MODEL);
+                self.stack_limit = self.thread_global(self.i64_type(), "nili.stack_limit");
             }
         }
     }
@@ -3875,23 +3965,27 @@ impl Codegen {
         }
     }
 
-    func check_stack(mut self, index: int) {
+    // the lowest address a function that checks may be at
+    func stack_end(mut self) -> *u8 {
         ikwid {
             bu = self.builder;
             t64 = self.i64_type();
-            mut limit = self.nothing;
-            if is_null(self.stack_limit) {
-                // DeallocationStack of the TEB, which gs points at
-                at = llvm.LLVMConstIntToPtr(self.i64_const(0x1478), llvm.LLVMPointerTypeInContext(self.context, 256));
-                limit = llvm.LLVMBuildAdd(bu, llvm.LLVMBuildLoad2(bu, t64, at, ""), self.i64_const(STACK_SPARE), "");
-            } else {
-                limit = llvm.LLVMBuildLoad2(bu, t64, self.stack_limit, "");
+            if !is_null(self.stack_limit) {
+                return llvm.LLVMBuildLoad2(bu, t64, self.stack_limit, "");
             }
+            // DeallocationStack of the TEB, which gs points at
+            at = llvm.LLVMConstIntToPtr(self.i64_const(0x1478), llvm.LLVMPointerTypeInContext(self.context, 256));
+            return llvm.LLVMBuildAdd(bu, llvm.LLVMBuildLoad2(bu, t64, at, ""), self.i64_const(STACK_SPARE), "");
+        }
+    }
+
+    func check_stack(mut self, index: int) {
+        ikwid {
             mut where = ir.instr(ir.Op.Ret);
             where.line = self.l.m.funcs[index].line;
             where.column = self.l.m.funcs[index].column;
             self.in_file(self.file_of(index));
-            full = llvm.LLVMBuildICmp(bu, i32(llvm.INT_ULT), self.stack_now(), limit, "");
+            full = llvm.LLVMBuildICmp(self.builder, i32(llvm.INT_ULT), self.stack_now(), self.stack_end(), "");
             self.emit_check(where, full, "stack overflow, this function calls itself too deep");
         }
     }
