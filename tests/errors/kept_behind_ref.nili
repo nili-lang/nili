@@ -1,0 +1,17 @@
+// a str kept through a & parameter, a name in a match or a method would outlive the String it was lent from
+mut last: str = "";
+
+trait Stay { func stay(&self); }
+impl Stay for str { func stay(&self) { last = *self; } }
+
+func keep(s: &str) { last = *s; }
+func by_ref(s: str) { keep(&s); }
+func by_match(s: str) { match &s { "a" => {} q => { last = q; } } }
+func by_method(s: str) { s.stay(); }
+
+func main() {
+    s = String.from("on the heap");
+    by_ref(s);
+    by_match(s);
+    by_method(s);
+}

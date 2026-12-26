@@ -519,6 +519,8 @@ pub struct Sema {
     drop_methods: Map[int, int],
     // how many ? and jumps were checked, check_expr marks the expressions a new one is in
     tries: int,
+    // what a name for the whole of a matched str is another name of, see kept in Symbol
+    matched_text: int,
     // the if and match values around here
     gives: Vec[Given],
     // the field check_ident is reached for, when it is the base of one: a moved part is only a problem for itself
@@ -672,6 +674,7 @@ pub func new(tree: ast.Tree) -> Sema {
         show_methods: Map.new(),
         drop_methods: Map.new(),
         tries: 0,
+        matched_text: -1,
         part_name: -1,
         via_part: false,
         had_error: false,
@@ -5145,8 +5148,11 @@ impl Sema {
         if self.had_error {
             return FAIL;
         }
-        if !is_static && !self.auto_deref(base) {
-            return FAIL;
+        // a for loop over boxes lends each one, so there can be a box behind a reference
+        while !is_static && (self.kind(self.ty(base)) == type.Kind.Ref || self.kind(self.ty(base)) == type.Kind.Box) {
+            if !self.auto_deref(base) {
+                return FAIL;
+            }
         }
 
         // Stack.new() on a generic Stack takes its types from where the result goes
@@ -5277,6 +5283,13 @@ impl Sema {
         }
         if !is_static && !self_mutable && !reads && !self.take(scope, base) {
             return FAIL;
+        }
+        // shortcut: a & method on str counts as keeping it, follow its self like a parameter when that is in the way
+        if own >= 0 && owner == type.STR {
+            text = self.text_param(scope, base);
+            if text >= 0 {
+                self.kept[text] = true;
+            }
         }
         self.notes[callee].ty = type.FUNC;
         return method;
@@ -5955,7 +5968,9 @@ impl Sema {
                 }
                 continue;
             }
-            if !self.expect_checked(scope, args[i], want) {
+            before = self.is_kept(scope, args[i]);
+            if !self.expect_checked(scope, args[i], want) ||
+               !self.lend_ref(scope, args[i], want, self.tree.funcs[self.func_of(self.symbols[sym].decl)].params + 2 * i, before) {
                 return false;
             }
         }
@@ -6001,16 +6016,49 @@ impl Sema {
         return true;
     }
 
+    // the slot in kept of the str or &str parameter e is, or looks at. -1 for anything else
+    func text_param(mut self, scope: int, e: int) -> int {
+        if !self.is_text_ref(self.ty(e)) && self.ty(e) != type.STR {
+            return -1;
+        }
+        mut at = e;
+        while true {
+            match self.tree.exprs[at] {
+                ast.Expr.Ref(m, operand) => { at = operand; }
+                ast.Expr.Deref(operand) => { at = operand; }
+                _ => { break; }
+            }
+        }
+        if !self.is_ident(at) || self.notes[at].is_variant {
+            return -1;
+        }
+        sym = self.lookup_ident(scope, at);
+        return if sym >= 0 { self.symbols[sym].kept } else { -1 };
+    }
+
+    func is_text_ref(&self, t: int) -> bool {
+        return self.kind(t) == type.Kind.Ref && self.elem(t) == type.STR;
+    }
+
+    // take marked the str behind a & argument as kept, but it is the function called that decides
+    func lend_ref(mut self, scope: int, arg: int, want: int, param: int, before: bool) -> bool {
+        by = self.text_param(scope, arg);
+        if by < 0 || !self.is_text_ref(want) {
+            return true;
+        }
+        self.kept[by] = before;
+        return self.lend(scope, arg, param);
+    }
+
+    func is_kept(mut self, scope: int, arg: int) -> bool {
+        by = self.text_param(scope, arg);
+        return by >= 0 && self.kept[by];
+    }
+
     // a String or a str parameter handed to a user function's str, settled once every body is checked
     func lend(mut self, scope: int, arg: int, param: int) -> bool {
-        mut by = -1;
-        if self.is_ident(arg) && self.ty(arg) == type.STR && !self.notes[arg].is_variant {
-            found = self.lookup_ident(scope, arg);
-            if found < 0 || self.symbols[found].kept < 0 {
-                return true;
-            }
-            by = self.symbols[found].kept;
-        } else if self.ty(arg) != type.STRING {
+        by = self.text_param(scope, arg);
+        if by < 0 && self.ty(arg) != type.STRING {
             return true;
         }
         at = self.tree.expr_at[arg];
@@ -6805,8 +6853,17 @@ impl Sema {
                 if !self.check_text(scope, arg, expected_arg) {
                     return false;
                 }
-            } else if !self.check_value(scope, arg, expected_arg) {
-                return false;
+            } else {
+                // not typed before it is checked, so whether it was kept already is asked by name
+                before = if self.is_text_ref(expected_arg) { self.kept.clone() } else { Vec.new() };
+                if !self.check_value(scope, arg, expected_arg) {
+                    return false;
+                }
+                text = self.text_param(scope, arg);
+                if s.decl >= 0 && text >= 0 && len(before) > 0 &&
+                   !self.lend_ref(scope, arg, expected_arg, self.tree.funcs[self.func_of(s.decl)].params + 2 * i, before[text]) {
+                    return false;
+                }
             }
             if s.decl >= 0 && expected_arg == type.STR {
                 f = self.func_of(s.decl);
@@ -7885,11 +7942,9 @@ impl Sema {
     // a variable holding an owned value can only be used again after it is assigned again
     func take(mut self, scope: int, value: int) -> bool {
         // a str parameter that goes anywhere is kept by the function
-        if self.is_ident(value) && self.ty(value) == type.STR && !self.notes[value].is_variant {
-            sym = self.lookup_ident(scope, value);
-            if sym >= 0 && self.symbols[sym].kept >= 0 {
-                self.kept[self.symbols[sym].kept] = true;
-            }
+        text = self.text_param(scope, value);
+        if text >= 0 {
+            self.kept[text] = true;
         }
         // handing on a &mut parameter lets the call change what it points to
         if self.is_ident(value) && self.kind(self.ty(value)) == type.Kind.Ref &&
@@ -8797,7 +8852,7 @@ impl Sema {
             if !self.check_default(self.list(slot), p.ty) {
                 return false;
             }
-            if p.ty == type.STR {
+            if p.ty == type.STR || self.is_text_ref(p.ty) {
                 p.kept = slot;
             }
             if self.scope_add_symbol(params, p) < 0 {
@@ -9721,6 +9776,7 @@ impl Sema {
                 }
                 mut sym = symbol(name, bound);
                 sym.is_param = true;
+                sym.kept = self.matched_text;
                 return self.scope_add_symbol(scope, sym) >= 0;
             }
             ast.Pat.Value(low, high, inclusive) => {
@@ -10193,7 +10249,11 @@ impl Sema {
             if t == FAIL {
                 return false;
             }
+            if self.matched_text >= 0 {
+                self.kept[self.matched_text] = true;
+            }
         }
+        self.matched_text = -1;
         by_ref = self.stmt_flag[s];
         if other >= 0 {
             moves = self.save_moves(scope);
@@ -10252,7 +10312,8 @@ impl Sema {
             return FAIL;
         }
         self.stmt_flag[s] = by_ref;
-        if !by_ref && (!self.take(scope, value) || !self.not_kept_ref(value)) {
+        self.matched_text = self.text_param(scope, value);
+        if !by_ref && self.matched_text < 0 && (!self.take(scope, value) || !self.not_kept_ref(value)) {
             return FAIL;
         }
         return t;
@@ -10274,6 +10335,7 @@ impl Sema {
         if t == FAIL {
             return false;
         }
+        text = self.matched_text;
         vt = self.ty(value);
         is_ref = self.kind(vt) == type.Kind.Ref;
         by_ref = self.stmt_flag[s];
@@ -10296,7 +10358,10 @@ impl Sema {
             arm = self.tree.arms[start + i];
             self.restore_moves(&moves);
             arm_scope = self.new_scope(scope);
-            if !self.check_pat(arm_scope, arm.pat, t, by_ref, false) {
+            self.matched_text = text;
+            fits = self.check_pat(arm_scope, arm.pat, t, by_ref, false);
+            self.matched_text = -1;
+            if !fits {
                 return false;
             }
             mut row: Vec[int] = Vec.new();
