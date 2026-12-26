@@ -621,10 +621,16 @@ impl Regex {
         cs = text.chars();
         // where each character starts in bytes
         mut starts: Vec[int] = Vec.new();
+        bytes = text.bytes();
         mut at = 0;
         for c in cs {
             starts.push(at);
             n = int(c);
+            // a byte that is no utf-8 comes as this char too, and is only one byte long
+            if c == '\u{fffd}' && (bytes[at] != 0xef || at + 2 >= len(bytes) || bytes[at + 1] != 0xbf || bytes[at + 2] != 0xbd) {
+                at += 1;
+                continue;
+            }
             at += 1 + int(n >= 0x80) + int(n >= 0x800) + int(n >= 0x10000);
         }
         starts.push(at);
