@@ -1,0 +1,11 @@
+// a file from windows, a line break in a text is one byte there too
+func main() {
+    print(len("a
+b"), len("""
+        g
+        h
+        """), len(f"""
+        e{1}
+        f
+        """));
+}

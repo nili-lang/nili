@@ -376,6 +376,9 @@ pub func format(source: str) -> Result[String, String] {
     if source.starts_with("\u{feff}") {
         return format(source.slice(len("\u{feff}"), len(source)));
     }
+    if source.contains("\r\n") {
+        return format(source.replace("\r\n", "\n"));
+    }
     toks = read(source);
     last = len(toks) - 1;
     if toks[last].kind == token.Kind.Error {

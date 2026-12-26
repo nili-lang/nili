@@ -3,3 +3,4 @@
 tests/run/io.in -text
 # github doesn't know nili, so it called this repo rust for its fuzzer. better no language than a wrong one
 * -linguist-detectable
+tests/run/crlf.nili -text

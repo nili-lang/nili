@@ -93,10 +93,12 @@ pub func new() -> Parser {
                     tops: Map.new(), uses: Vec.new(), owner: Map.new(), made: 0, keep: -1, in_lambda: false, alone: false };
 }
 
-// r"..." and """...""" become "...", so nothing after the parser has to know them
+// r"..." and """...""" become "...", so nothing after the parser has to know them. a line break in a text is \n in a
+// file from windows too
 func plain_text(t: token.Token) -> token.Token {
     mut out = t;
-    if out.kind == token.Kind.String && (out.text.slice(0, 1) == "r" || (len(out.text) > 5 && out.text.slice(0, 3) == "\"\"\"")) {
+    if out.kind == token.Kind.String && (out.text.slice(0, 1) == "r" || out.text.contains("\r\n") ||
+                                         (len(out.text) > 5 && out.text.slice(0, 3) == "\"\"\"")) {
         out.text = lexer.plain(&out.text).text();
     }
     return out;
