@@ -3,4 +3,11 @@ Some(9223372036854775807) Some(-9223372036854775808) Some(1) Some(1000) None
 Some(-7.0) Some(2.5) None
 whole 12
 [3,0.5]
+Err("not a json value at 1:1")
+Err("not a json value at 1:1")
+Err("not a json value at 1:2")
+Err("not a json value at 1:1")
+Err("more text after the value at 1:5")
+Err("the end where a value should be at 1:1")
+Err("more text after the value at 1:2")
 exit 0
