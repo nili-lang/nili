@@ -380,6 +380,9 @@ impl Into[String] for Rect {
 func convert[T: Into[U], U](x: &T) -> U { return x.into(); }
 ```
 
+A trait of another file goes by its name alone. When two imported files have one of the same name, say which:
+`impl shapes.Shape for Rect`, `[T: shapes.Shape]`.
+
 A type has one impl of a trait, so `Rect` can't have an `Into[int]` as well. Like a generic function, a body in a trait
 is checked for each type that uses it.
 

@@ -586,6 +586,8 @@ pub struct Sema {
     prog_module: Vec[int],
     // which of them are imports
     imports: Vec[int],
+    // the trait a name means, only for names more than one file declares and shapes.Shape without one
+    trait_of: Map[int, int],
     // the file of every top statement and method, -1 for the rest
     stmt_module: Vec[int],
     // the type a method belongs to, per func
@@ -716,6 +718,7 @@ pub func new(tree: ast.Tree) -> Sema {
         prog: Vec.new(),
         prog_module: Vec.new(),
         imports: Vec.new(),
+        trait_of: Map.new(),
         stmt_module: Vec.new(),
         func_owner: Vec.new(),
         func_sym: Vec.new(),
@@ -936,6 +939,7 @@ impl Sema {
                 _ => {}
             }
         }
+        self.settle_traits();
     }
 
     func import_target(&self, s: int) -> int {
@@ -11913,15 +11917,24 @@ impl Sema {
         return false;
     }
 
-    func written_as_type(&self, name: int) -> bool {
+    func written_as_type(mut self, name: int) -> bool {
         for t in self.tree.types {
             if let ast.Type.Name(module, n) = t {
-                if self.same(n, name) {
+                if self.same(n, name) && (!self.trait_of.contains(name) || self.names_type_of(module, n, self.module)) {
                     return true;
                 }
             }
         }
         return false;
+    }
+
+    // whether the type module.name, or name alone when that is -1, is one declared in file
+    func names_type_of(mut self, module: int, name: int, file: int) -> bool {
+        here = self.module;
+        self.module = self.tok_module(name);
+        at = if module < 0 { self.module } else { self.find_import(module) };
+        self.module = here;
+        return at == file;
     }
 
     func fill_trait_values(mut self) -> bool {
@@ -11939,7 +11952,7 @@ impl Sema {
             mut fields: Vec[String] = Vec.new();
             // shortcut: a generic impl like Shape for Pair[A, B] is left out, write one for Pair[int, str] to keep that
             for k in 0..len(self.tree.trait_impls) / 2 {
-                if !self.same(self.tree.trait_impls[2 * k + 1], trait_name) {
+                if self.trait_word(self.tree.trait_impls[2 * k + 1]) != self.trait_word(trait_name) {
                     continue;
                 }
                 owner = self.impl_owner(self.tree.trait_impls[2 * k]);
@@ -13155,8 +13168,102 @@ impl Sema {
         return self.help(f1("", self.tname(found), " has a Drop, which runs once for each value"));
     }
 
-    // shortcut: a trait is found by its name in any file, mod.Trait is not read, upgrade when two files clash
+    // a trait is found by its name in any file. when two files have one of that name it is the one of the file name is
+    // in, or else of a file imported there
+    func settle_traits(mut self) {
+        mut files: Map[String, int] = Map.new();
+        mut twice: Map[String, bool] = Map.new();
+        mut names: Vec[int] = Vec.new();
+        for i in 0..len(self.prog) {
+            if let ast.Stmt.Trait(is_pub, n, tp, tp_count, start, count) = self.tree.stmts[self.prog[i]] {
+                if files.contains(self.text(n)) && files[self.text(n)] != self.prog_module[i] {
+                    twice.insert(self.text(n), true);
+                }
+                files.insert(self.text(n), self.prog_module[i]);
+                names.push(n);
+            }
+        }
+        if len(twice) == 0 && len(self.tree.trait_modules) == 0 {
+            return;
+        }
+        for k in 0..len(self.tree.bounds) / 2 {
+            names.push(self.tree.bounds[2 * k + 1]);
+        }
+        for k in 0..len(self.tree.trait_impls) / 2 {
+            names.push(self.tree.trait_impls[2 * k + 1]);
+        }
+        for name in names {
+            if twice.contains(self.text(name)) || self.tree.trait_modules.contains(name) {
+                near = self.trait_near(name);
+                if near < 0 || twice.contains(self.text(name)) {
+                    self.trait_of.insert(name, near);
+                }
+            }
+        }
+        self.module = 0;
+    }
+
+    // the trait name means where it stands, -1 for none and -2 when it could be two
+    func trait_near(mut self, name: int) -> int {
+        self.module = self.tok_module(name);
+        mut from: Vec[int] = Vec.new();
+        if self.tree.trait_modules.contains(name) {
+            from.push(self.find_import(self.tree.trait_modules[name]));
+        } else {
+            own = self.trait_in(self.module, name);
+            if own >= 0 {
+                return own;
+            }
+            for i in self.imports {
+                if self.prog_module[i] == self.module {
+                    from.push(self.import_target(self.prog[i]));
+                }
+            }
+        }
+        mut found = -1;
+        for module in from {
+            s = self.trait_in(module, name);
+            if s < 0 || s == found {
+                continue;
+            }
+            if let ast.Stmt.Trait(is_pub, n, tp, tp_count, start, count) = self.tree.stmts[s] {
+                if is_pub {
+                    found = if found == -1 { s } else { -2 };
+                }
+            }
+        }
+        return found;
+    }
+
+    func trait_in(&self, module: int, name: int) -> int {
+        for i in 0..len(self.prog) {
+            if self.prog_module[i] == module {
+                if let ast.Stmt.Trait(is_pub, n, tp, tp_count, start, count) = self.tree.stmts[self.prog[i]] {
+                    if self.same(n, name) {
+                        return self.prog[i];
+                    }
+                }
+            }
+        }
+        return -1;
+    }
+
+    // what tells the trait from every other, its name unless two files have one of that name
+    func trait_word(&self, name: int) -> String {
+        if self.trait_of.contains(name) {
+            return f"{self.text(name)}#{self.trait_of[name]}";
+        }
+        return self.text(name);
+    }
+
     func find_trait(&self, name: int) -> int {
+        if self.trait_of.contains(name) {
+            near = self.trait_of[name];
+            if near >= 0 {
+                means(name, self.type_name_of(near));
+            }
+            return near;
+        }
         for i in 0..len(self.prog) {
             s = self.prog[i];
             match self.tree.stmts[s] {
@@ -13177,7 +13284,7 @@ impl Sema {
         mut found = -1;
         for k in 0..len(self.trait_owners) {
             owner = self.trait_owners[k];
-            if self.tree.toks[self.tree.trait_impls[2 * k + 1]].text != word {
+            if self.trait_word(self.tree.trait_impls[2 * k + 1]) != word {
                 continue;
             }
             generic = self.symbols[owner].generic;
@@ -13290,7 +13397,7 @@ impl Sema {
 
     func keeps_bound(mut self, t: int, k: int, origin: int, params: int, count: int, found: &Vec[int]) -> bool {
         name = self.tree.bounds[2 * k + 1];
-        word = self.text(name);
+        word = self.trait_word(name);
         wanted = self.trait_types(name, origin, params, count, found);
         if len(wanted) == 0 {
             return self.implements(t, word);
@@ -13341,7 +13448,7 @@ impl Sema {
                    !self.tree.trait_args.contains(name) {
                     continue;
                 }
-                at = self.impl_of(found[i], self.text(name));
+                at = self.impl_of(found[i], self.trait_word(name));
                 if at < 0 {
                     continue;
                 }
@@ -13367,7 +13474,7 @@ impl Sema {
             trait_name = self.tree.trait_impls[2 * k + 1];
             s = self.find_trait(trait_name);
             m = self.trait_body(s, name);
-            if m < 0 || self.impl_of(t, self.text(trait_name)) != k {
+            if m < 0 || self.impl_of(t, self.trait_word(trait_name)) != k {
                 continue;
             }
             means(name, self.tree.funcs[self.func_of(m)].name);
@@ -13527,7 +13634,19 @@ impl Sema {
 
     func check_trait_name(mut self, name: int) -> bool {
         s = self.find_trait(name);
-        if s < 0 && !self.builtin_trait(name) {
+        if s == -2 {
+            self.fail_tok(name, f1("more than one of the files imported here has a trait '", self.text(name), "'"));
+            mut ways: Vec[String] = Vec.new();
+            for i in self.imports {
+                if self.prog_module[i] == self.module && self.trait_in(self.import_target(self.prog[i]), name) >= 0 {
+                    if let ast.Stmt.Import(start, count) = self.tree.stmts[self.prog[i]] {
+                        ways.push(f"{self.text(self.list(start + count))}.{self.text(name)}");
+                    }
+                }
+            }
+            return self.help(f"write {ways.join(" or ")}");
+        }
+        if s < 0 && (!self.builtin_trait(name) || self.tree.trait_modules.contains(name)) {
             return self.fail_tok(name, f1("unknown trait '", self.text(name), "'"));
         }
         mut wanted = 0;
@@ -13631,7 +13750,8 @@ impl Sema {
                 ok = self.keeps_bound(self.symbols[owner].ty, i, trait_stmt, self.with_self(trait_stmt), len(types), types);
             } else {
                 for j in 0..len(self.trait_owners) {
-                    ok = ok || (self.trait_owners[j] == owner && self.same(self.tree.trait_impls[2 * j + 1], parent));
+                    ok = ok || (self.trait_owners[j] == owner &&
+                                 self.trait_word(self.tree.trait_impls[2 * j + 1]) == self.trait_word(parent));
                 }
             }
             if !ok {

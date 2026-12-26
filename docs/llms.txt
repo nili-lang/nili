@@ -192,6 +192,7 @@ func main() {
 - Traits can be for built in types: `impl Double for int`, `impl Size for Vec[T]`. In them `self` is a reference, `*self * 2`.
 - A trait method can have a body for types that write none. `trait B: A` needs an `A` too. `trait Into[T]` with
   `impl Into[String] for X`, and bounds on structs and impls: `struct Sorted[T: Ord]`, `impl Show for Pair[A: Show, B]`.
+  Two imported files with a trait `Shape` each: `impl shapes.Shape for X`, `[T: shapes.Shape]`.
 - `print(a, b)` prints values with spaces between them, structs, enums, `Option`, arrays, `Vec` and `Map`
   too: `Point { x: 1, y: 2 }`, `Some(3)`, `[1, 2]`. `impl Show` changes how a type looks. `==` compares
   structs, enums with values, arrays and `Vec`s part by part.
