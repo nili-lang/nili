@@ -122,6 +122,9 @@ for f in bom only_comment step patterns comments_block; do
     "$nili" fmt "$tmp/$f.nili" && cmp -s "$tmp/$f.nili" tests/fmt/$f.want || { echo "FAIL fmt of $f"; failed=1; }
 done
 "$nili" fmt --check "$tmp/messy.nili" tests/fmt/messy.want || { echo "FAIL fmt is not stable"; failed=1; }
+cp tests/fmt/messy.nili "$tmp/last.nili"
+"$nili" fmt "$tmp/last.nili" --check 2> /dev/null && { echo "FAIL fmt --check at the end"; failed=1; }
+cmp -s "$tmp/last.nili" tests/fmt/messy.nili || { echo "FAIL fmt --check at the end changed the file"; failed=1; }
 
 # nili lsp answers an editor
 if command -v python3 > /dev/null; then
