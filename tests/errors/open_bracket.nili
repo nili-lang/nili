@@ -1,0 +1,7 @@
+struct Pair[A] {
+    a: A,
+}
+
+impl It[ for Pair {
+    \
+}
