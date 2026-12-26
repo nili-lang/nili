@@ -1,0 +1,6 @@
+// no number is a variant of an enum without any
+enum Nothing {}
+
+func main() {
+    n = Nothing(1);
+}
