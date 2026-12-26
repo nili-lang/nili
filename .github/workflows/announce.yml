@@ -1,0 +1,22 @@
+name: announce
+
+# ci makes the release with a list of commits, the real notes come a little later. they are what this waits for, and only
+# for the first time, so fixing a typo in them tells nobody again
+on:
+  release:
+    types: [edited]
+
+permissions:
+  contents: read
+
+jobs:
+  discord:
+    if: contains(github.event.release.body, '## Installing') && github.event.changes.body && !contains(github.event.changes.body.from, '## Installing')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 .github/announce.py
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          NOTES: ${{ github.event.release.body }}
+          DISCORD_NEWS: ${{ secrets.DISCORD_NEWS }}
