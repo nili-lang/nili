@@ -4000,7 +4000,7 @@ impl Sema {
         return self.equatable_in(t, &mut seen);
     }
 
-    // seen holds the types on the way down, a type that holds itself through a box or a Vec is fine
+    // seen holds the types looked at already, a type that holds itself through a box or a Vec is fine
     func equatable_in(&self, t: int, seen: &mut Vec[int]) -> bool {
         if t == type.VOID || t == type.FUNC || t == type.UNKNOWN {
             return false;
@@ -4021,7 +4021,6 @@ impl Sema {
             for i in 0..self.types.field_count(t) {
                 ok = ok && self.equatable_in(self.types.field_type(t, i), seen);
             }
-            seen.pop();
             return ok;
         }
         return false;
@@ -13566,7 +13565,6 @@ impl Sema {
         } else {
             ok = false;
         }
-        seen.pop();
         return ok;
     }
 

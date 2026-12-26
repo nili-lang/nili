@@ -1,0 +1,38 @@
+// types that hold each other in many ways are shown and compared, 2 ^ 30 ways from S0 to S30 here
+struct S0 { a: Option[Box[S1]], b: Vec[S1] }
+struct S1 { a: Option[Box[S2]], b: Vec[S2] }
+struct S2 { a: Option[Box[S3]], b: Vec[S3] }
+struct S3 { a: Option[Box[S4]], b: Vec[S4] }
+struct S4 { a: Option[Box[S5]], b: Vec[S5] }
+struct S5 { a: Option[Box[S6]], b: Vec[S6] }
+struct S6 { a: Option[Box[S7]], b: Vec[S7] }
+struct S7 { a: Option[Box[S8]], b: Vec[S8] }
+struct S8 { a: Option[Box[S9]], b: Vec[S9] }
+struct S9 { a: Option[Box[S10]], b: Vec[S10] }
+struct S10 { a: Option[Box[S11]], b: Vec[S11] }
+struct S11 { a: Option[Box[S12]], b: Vec[S12] }
+struct S12 { a: Option[Box[S13]], b: Vec[S13] }
+struct S13 { a: Option[Box[S14]], b: Vec[S14] }
+struct S14 { a: Option[Box[S15]], b: Vec[S15] }
+struct S15 { a: Option[Box[S16]], b: Vec[S16] }
+struct S16 { a: Option[Box[S17]], b: Vec[S17] }
+struct S17 { a: Option[Box[S18]], b: Vec[S18] }
+struct S18 { a: Option[Box[S19]], b: Vec[S19] }
+struct S19 { a: Option[Box[S20]], b: Vec[S20] }
+struct S20 { a: Option[Box[S21]], b: Vec[S21] }
+struct S21 { a: Option[Box[S22]], b: Vec[S22] }
+struct S22 { a: Option[Box[S23]], b: Vec[S23] }
+struct S23 { a: Option[Box[S24]], b: Vec[S24] }
+struct S24 { a: Option[Box[S25]], b: Vec[S25] }
+struct S25 { a: Option[Box[S26]], b: Vec[S26] }
+struct S26 { a: Option[Box[S27]], b: Vec[S27] }
+struct S27 { a: Option[Box[S28]], b: Vec[S28] }
+struct S28 { a: Option[Box[S29]], b: Vec[S29] }
+struct S29 { a: Option[Box[S30]], b: Vec[S30] }
+struct S30 { n: int }
+
+func main() {
+    x = S29 { a: Some(box(S30 { n: 1 })), b: Vec.new() };
+    y = S0 { a: None, b: Vec.new() };
+    print(x, y, x == x, y == y);
+}
