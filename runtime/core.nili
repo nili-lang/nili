@@ -1765,8 +1765,7 @@ impl Big {
     }
 }
 
-// ok when the text was a float, erange when strtod would set errno: on overflow to infinity,
-// and on a result below the smallest normal float that is not exact
+// ok when the text was a float, erange when it is too big for one
 struct Parsed { ok: bool, erange: bool, value: float }
 
 func signed(value: float, negative: bool) -> float {
@@ -1818,7 +1817,6 @@ func round_ratio(num_in: Big, den_in: Big, e2: int, negative: bool) -> Parsed {
         bit -= 1;
     }
 
-    inexact = !num.is_zero();
     mut twice = num;
     twice.shl(1);
     c = compare(&twice, &den);
@@ -1842,7 +1840,7 @@ func round_ratio(num_in: Big, den_in: Big, e2: int, negative: bool) -> Parsed {
     for i in exponent..0 {
         value = value * 0.5;
     }
-    return Parsed { ok: true, erange: q < 4503599627370496 && inexact, value: signed(value, negative) };
+    return Parsed { ok: true, erange: false, value: signed(value, negative) };
 }
 
 func lower_byte(c: u8) -> u8 {
@@ -2084,7 +2082,7 @@ ikwid func parse_float_text(bytes: *u8, count: int) -> Parsed {
         kept += 1;
         scale -= 1;
     }
-    tiny = Parsed { ok: true, erange: true, value: signed(0.0, negative) };
+    tiny = Parsed { ok: true, erange: false, value: signed(0.0, negative) };
     if n.is_zero() {
         return Parsed { ok: true, erange: false, value: signed(0.0, negative) };
     }
