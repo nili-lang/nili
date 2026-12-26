@@ -16,6 +16,10 @@ extern func AssignProcessToJobObject(job: *u8, process: *u8) -> i32;
 extern func GetCurrentProcess() -> *u8;
 extern func _wremove(path: *u16) -> i32;
 
+extern func FlsAlloc(at_end: *u8) -> u32;
+extern func FlsGetValue(index: u32) -> *u8;
+extern func FlsSetValue(index: u32, value: *u8) -> i32;
+
 extern func _wfopen(path: *u16, mode: *u16) -> *u8;
 extern func _errno() -> *i32;
 extern func __acrt_iob_func(which: u32) -> *u8;
@@ -44,6 +48,28 @@ ikwid func chunk_memory(size: uint) -> *u8 {
 
 ikwid func chunk_back(chunk: *u8) {
     free(chunk);
+}
+
+// one more than the index of what each thread has for nili_glue_later in os.nili
+mut glue_slot = 0;
+
+extern func nili_glue_list() -> *u8 {
+    ikwid {
+        if glue_slot == 0 {
+            lock(box_lock);
+            if glue_slot == 0 {
+                glue_slot = int(FlsAlloc(ptr_from(uint(free)))) + 1;
+            }
+            unlock(box_lock);
+        }
+        index = u32(glue_slot - 1);
+        mut list = FlsGetValue(index);
+        if is_null(list) {
+            list = calloc(1, size_of(Glue));
+            FlsSetValue(index, list);
+        }
+        return list;
+    }
 }
 
 ikwid func random_word() -> u64 {
