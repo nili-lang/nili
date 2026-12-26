@@ -1,0 +1,25 @@
+// a String can be lent to a str that is only looked at, also behind a & or in a match
+trait Speak { func speak(&self, s: str); }
+struct Dog { n: int }
+struct Cat { n: int }
+impl Speak for Dog { func speak(&self, s: str) { print("dog", s, self.n); } }
+impl Speak for Cat { func speak(&self, s: str) { print("cat", len(s), self.n); } }
+
+func size(s: &str) -> int { return len(*s); }
+func twice(s: str) -> int { return size(&s) + size(&s); }
+func kind(s: str) -> int {
+    match s {
+        "add" | "sub" => { return 1; }
+        q if len(q) > 5 => { return len(q); }
+        _ => { return 0; }
+    }
+}
+func shown(s: str) -> String { return match s { "" => String.from("nothing"), q => f"<{q}>" }; }
+
+func main() {
+    word = String.from("multiply");
+    print(twice(word), kind(word), kind(String.from("add")), kind("mul"), shown(word), shown(""));
+    // each box is lent to the loop
+    all: Vec[Box[Speak]] = Vec.from([box(Dog { n: 1 }), box(Cat { n: 2 })]);
+    for a in all { a.speak(word); }
+}

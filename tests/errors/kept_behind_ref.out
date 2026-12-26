@@ -1,0 +1,13 @@
+tests/errors/kept_behind_ref.nili:14:12: error: 's' is kept by the function, pass a str or make it take String
+ 14 |     by_ref(s);
+    |            ^
+    = help: the function keeps the str after it returns, a lent String would be freed under it
+tests/errors/kept_behind_ref.nili:15:14: error: 's' is kept by the function, pass a str or make it take String
+ 15 |     by_match(s);
+    |              ^
+    = help: the function keeps the str after it returns, a lent String would be freed under it
+tests/errors/kept_behind_ref.nili:16:15: error: 's' is kept by the function, pass a str or make it take String
+ 16 |     by_method(s);
+    |               ^
+    = help: the function keeps the str after it returns, a lent String would be freed under it
+exit 1
