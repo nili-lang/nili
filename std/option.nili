@@ -23,3 +23,68 @@ pub func result_map_err[T, E, F](x: Result[T, E], f: &func(E) -> F) -> Result[T,
         Err(e) => { return Err(f(e)); }
     }
 }
+
+// what f makes of what is inside, None stays None
+pub func option_and_then[T, U](x: Option[T], f: &func(T) -> Option[U]) -> Option[U] {
+    match x {
+        Some(v) => { return f(v); }
+        None => { return None; }
+    }
+}
+
+// x, or other when x is None
+pub func option_or[T](x: Option[T], other: Option[T]) -> Option[T] {
+    return if x.is_some() { x } else { other };
+}
+
+// what is inside, f() only runs for None
+pub func option_unwrap_or_else[T](x: Option[T], f: &func() -> T) -> T {
+    match x {
+        Some(v) => { return v; }
+        None => { return f(); }
+    }
+}
+
+// takes what is inside out of the variable and leaves None there
+pub func option_take[T](x: &mut Option[T]) -> Option[T] {
+    ikwid {
+        at = ptr_to(*x);
+        was = at.read();
+        at.write(None);
+        return was;
+    }
+}
+
+pub func result_and_then[T, E, U](x: Result[T, E], f: &func(T) -> Result[U, E]) -> Result[U, E] {
+    match x {
+        Ok(v) => { return f(v); }
+        Err(e) => { return Err(e); }
+    }
+}
+
+// x, or other when x is an Err
+pub func result_or[T, E](x: Result[T, E], other: Result[T, E]) -> Result[T, E] {
+    return if x.is_ok() { x } else { other };
+}
+
+pub func result_unwrap_or_else[T, E](x: Result[T, E], f: &func(E) -> T) -> T {
+    match x {
+        Ok(v) => { return v; }
+        Err(e) => { return f(e); }
+    }
+}
+
+// what an Ok holds, None for an Err
+pub func result_ok[T, E](x: Result[T, E]) -> Option[T] {
+    match x {
+        Ok(v) => { return Some(v); }
+        Err(_) => { return None; }
+    }
+}
+
+pub func result_err[T, E](x: Result[T, E]) -> Option[E] {
+    match x {
+        Ok(_) => { return None; }
+        Err(e) => { return Some(e); }
+    }
+}

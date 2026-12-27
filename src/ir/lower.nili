@@ -1394,6 +1394,19 @@ impl Lowerer {
         if op == ir.Op.VecContains {
             self.drop_fresh(self.call_arg(e, 0), i.b);
         }
+        // get gives a copy of what the map keeps
+        mut out = i.dst;
+        if op == ir.Op.MapGet && self.owned(self.ty(e)) {
+            t = self.ty(e);
+            here = self.hidden_slot(t);
+            self.store(here, i.dst);
+            slot = self.hidden_slot(t);
+            mut copy = self.at_expr(ir.Op.Copy, e);
+            copy.b = self.emit_addr(here, t);
+            copy.a = self.emit_addr(slot, t);
+            self.emit(copy);
+            out = self.load(slot, t);
+        }
         if !changes {
             self.let_go(base, i.a, self.call_count(e) > 0 && self.s.notes[self.call_arg(e, 0)].has_try);
         }
@@ -1490,10 +1503,23 @@ impl Lowerer {
         if op != ir.Op.MapInsert && self.call_count(e) > 0 {
             self.drop_fresh(self.call_arg(e, 0), i.b);
         }
+        // get gives a copy of what the map keeps
+        mut out = i.dst;
+        if op == ir.Op.MapGet && self.owned(self.ty(e)) {
+            t = self.ty(e);
+            here = self.hidden_slot(t);
+            self.store(here, i.dst);
+            slot = self.hidden_slot(t);
+            mut copy = self.at_expr(ir.Op.Copy, e);
+            copy.b = self.emit_addr(here, t);
+            copy.a = self.emit_addr(slot, t);
+            self.emit(copy);
+            out = self.load(slot, t);
+        }
         if !changes {
             self.let_go(base, i.a, self.call_count(e) > 0 && self.s.notes[self.call_arg(e, 0)].has_try);
         }
-        return i.dst;
+        return out;
     }
 
     func lower_call(mut self, e: int) -> ir.Operand {
@@ -1950,9 +1976,11 @@ impl Lowerer {
             mut has_spec = false;
             nothing = String.new();
             mut spec = ast.parse_spec(&nothing);
+            mut sizes = [-1, -1];
             match self.s.tree.exprs[part] {
-                ast.Expr.Spec(inner, spec_tok) => {
+                ast.Expr.Spec(inner, spec_tok, width, precision) => {
                     part = inner;
+                    sizes = [width, precision];
                     has_spec = true;
                     spec = ast.parse_spec(&self.s.tree.toks[spec_tok].text);
                 }
@@ -1960,8 +1988,17 @@ impl Lowerer {
             }
             t = self.ty(part);
             value = self.lower_expr(part);
+            mut width = ir.int_operand(type.INT, uint(spec.width));
+            mut precision = ir.int_operand(type.INT, uint(max(spec.precision, 0)));
+            if sizes[0] >= 0 {
+                width = self.lower_expr(sizes[0]);
+            }
+            if sizes[1] >= 0 {
+                precision = self.lower_expr(sizes[1]);
+            }
+            pads = spec.width > 0 || sizes[0] >= 0 || spec.plus || spec.prefix;
             // a plain integer is written straight onto the String
-            if type.is_integer(t) && (!has_spec || (spec.radix == 10 && spec.precision < 0 && spec.width == 0)) {
+            if type.is_integer(t) && (!has_spec || (spec.radix == 10 && spec.precision < 0 && !pads)) {
                 self.push_number(e, self.emit_addr(out, type.STRING), value);
                 continue;
             }
@@ -1987,7 +2024,7 @@ impl Lowerer {
                     args.push(ir.int_operand(type.INT, uint(spec.radix)));
                     args.push(ir.int_operand(type.INT, uint(int(spec.upper))));
                 } else {
-                    args.push(ir.int_operand(type.INT, uint(spec.precision)));
+                    args.push(precision);
                 }
                 text = self.runtime(e, name, &args, type.STRING);
             } else if t != type.STR && t != type.STRING {
@@ -2006,15 +2043,16 @@ impl Lowerer {
             mut args: Vec[ir.Operand] = Vec.new();
             args.push(self.emit_addr(out, type.STRING));
             args.push(text);
-            if has_spec && spec.width > 0 {
+            if has_spec && pads {
                 // numbers line up on the right unless the spec says otherwise, text on the left
                 mut align = spec.align;
                 if align == 0 && sema.is_numeric(t) {
                     align = 2;
                 }
-                args.push(ir.int_operand(type.INT, uint(spec.width)));
+                args.push(width);
                 args.push(ir.int_operand(type.INT, uint(align)));
-                args.push(ir.int_operand(type.INT, uint(int(spec.zero))));
+                flags = int(spec.zero) + 2 * int(spec.plus) + if spec.prefix { 4 * spec.radix } else { 0 };
+                args.push(ir.int_operand(type.INT, uint(flags)));
                 self.runtime(e, "nili_string_push_padded", &args, type.VOID);
             } else {
                 self.runtime(e, "nili_string_push", &args, type.VOID);
@@ -2225,34 +2263,6 @@ impl Lowerer {
         return self.emit_addr(slot, self.ty(e));
     }
 
-    // the condition of an assert the way it is written, on one line
-    func assert_text(&self, callee: int) -> String {
-        mut text = String.new();
-        mut at = self.ident_name(callee) + 2;
-        mut depth = 0;
-        mut line = 0;
-        mut end = 0;
-        while at < len(self.s.tree.toks) {
-            kind = self.s.tree.toks[at].kind;
-            if depth == 0 && (kind == token.Kind.RightParen || kind == token.Kind.Comma) {
-                break;
-            }
-            if kind == token.Kind.LeftParen || kind == token.Kind.LeftBracket || kind == token.Kind.LeftBrace {
-                depth += 1;
-            } else if kind == token.Kind.RightParen || kind == token.Kind.RightBracket || kind == token.Kind.RightBrace {
-                depth -= 1;
-            }
-            if text != "" && (self.s.tree.toks[at].line != line || self.s.tree.toks[at].column > end) {
-                text.push(" ");
-            }
-            text.push(self.s.tree.toks[at].text);
-            line = self.s.tree.toks[at].line;
-            end = self.s.tree.toks[at].column + len(self.s.tree.toks[at].text);
-            at += 1;
-        }
-        return text;
-    }
-
     // panics when the condition is false. the message is only made then
     func lower_assert(mut self, e: int, callee: int, count: int) -> ir.Operand {
         cond = self.call_arg(e, 0);
@@ -2285,7 +2295,7 @@ impl Lowerer {
         self.store(slot, ir.zero(type.STRING));
         out = self.emit_addr(slot, type.STRING);
         self.push_text(e, out, "assert failed: ");
-        self.push_text(e, out, self.assert_text(callee));
+        self.push_text(e, out, self.s.call_text(callee));
         if count == 2 {
             self.push_text(e, out, "\n  ");
             mut args: Vec[ir.Operand] = Vec.new();
@@ -3710,7 +3720,7 @@ impl Lowerer {
             ast.Expr.Named(name, value) => {
                 return self.lower_expr(value);
             }
-            ast.Expr.Spec(value, spec) => {
+            ast.Expr.Spec(value, spec, width, precision) => {
                 return self.lower_expr(value);
             }
             ast.Expr.Show(value) => {

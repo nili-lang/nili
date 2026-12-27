@@ -634,6 +634,7 @@ func load(path: str, builds: bool) -> Result[ast.Tree, int] {
         pkg_dirs.push(pkg.dir(&pkgs[i]));
     }
     mut loader = Loader { root: root, parser: parser.new(), states: Vec.new(), pkgs: pkgs, pkg_dirs: pkg_dirs };
+    loader.parser.tree.pkg_dirs = loader.pkg_dirs.clone();
     // a main file that happens to be called std/x.nili is still the one on disk
     mut main_path = String.from(path);
     if is_std(path) {

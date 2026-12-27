@@ -247,7 +247,10 @@ impl Parser {
             ast.Expr.Unary(op, child) => { return self.child_depth(child); }
             ast.Expr.Cast(t, child) => { return self.child_depth(child); }
             ast.Expr.Repeat(child, count) => { return max(self.child_depth(child), self.child_depth(count)); }
-            ast.Expr.Field(child, t) | ast.Expr.Spec(child, t) => { return self.child_depth(child); }
+            ast.Expr.Field(child, t) => { return self.child_depth(child); }
+            ast.Expr.Spec(child, t, width, precision) => {
+                return max(self.child_depth(child), max(self.child_depth(width), self.child_depth(precision)));
+            }
             ast.Expr.Named(t, child) => { return self.child_depth(child); }
             ast.Expr.Deref(child) | ast.Expr.Show(child) => { return self.child_depth(child); }
             ast.Expr.Ref(mut_ref, child) => { return self.child_depth(child); }
@@ -593,15 +596,38 @@ impl Parser {
                 mut value = self.format_value(&code, at, self.line_in(at, from[i + 1]), self.column_in(at, from[i + 1]))?;
                 if colon >= 0 {
                     mut spec_text = String.new();
-                    for k in colon + 1..j {
-                        spec_text.push_char(cs[k]);
+                    // {x:{width}.{precision}}, each a * in the text
+                    mut sizes = [-1, -1];
+                    k = colon + 1;
+                    while k < j {
+                        if cs[k] == '*' {
+                            spec_text.push("?");
+                        }
+                        if cs[k] != '{' {
+                            spec_text.push_char(cs[k]);
+                            k += 1;
+                            continue;
+                        }
+                        mut close = k + 1;
+                        mut size = String.new();
+                        while close < j && cs[close] != '}' {
+                            size.push_char(cs[close]);
+                            close += 1;
+                        }
+                        which = int(spec_text.contains("."));
+                        if sizes[which] >= 0 {
+                            spec_text.push("?");
+                        }
+                        sizes[which] = self.format_value(&size, at, self.line_in(at, from[k + 1]), self.column_in(at, from[k + 1]))?;
+                        spec_text.push("*");
+                        k = close + 1;
                     }
                     if !ast.parse_spec(&spec_text).ok {
-                        return Err(Fail { at: at, message: "a format after : is [<>^][0][width][.precision][x X b o], like {x:.2} or {n:>5}" });
+                        return Err(Fail { at: at, message: "a format after : is [<>^][+][#][0][width][.precision][x X b o], like {x:.2}, {n:>5} or {n:{width}}" });
                     }
                     spec = self.extra_token(token.Kind.String, spec_text, self.line_in(at, from[colon + 1]),
                                             self.column_in(at, from[colon + 1]));
-                    value = self.add_expr(ast.Expr.Spec(value, spec), spec)?;
+                    value = self.add_expr(ast.Expr.Spec(value, spec, sizes[0], sizes[1]), spec)?;
                 }
                 parts.push(value);
                 i = j + 1;
@@ -740,6 +766,10 @@ impl Parser {
         if kind == token.Kind.TypeInt || kind == token.Kind.TypeUint || kind == token.Kind.TypeFloat ||
            kind == token.Kind.TypeChar || kind == token.Kind.TypeBool || kind == token.Kind.TypeStr {
             self.advance();
+            // int.MAX
+            if self.check(token.Kind.Dot) {
+                return self.add_expr(ast.Expr.Ident(at), at);
+            }
             self.expect(token.Kind.LeftParen, "expected '(' after type name in expression")?;
             value = self.expression()?;
             self.expect(token.Kind.RightParen, "expected ')' after conversion")?;

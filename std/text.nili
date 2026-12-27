@@ -1,4 +1,5 @@
-// helpers for text
+// helpers for text. those that take a text or a &mut String first are methods too, s.trim_start() needs no import
+import std.c;
 
 // the parts with sep between each two
 pub func join(parts: &Vec[String], sep: str) -> String {
@@ -157,4 +158,133 @@ pub func lines(text: str) -> Vec[String] {
         }
     }
     return out;
+}
+
+func is_blank(b: u8) -> bool {
+    return b == 32 || b == 9 || b == 10 || b == 13;
+}
+
+// text without the spaces, tabs and line ends it starts with
+pub func trim_start(text: str) -> String {
+    mut i = 0;
+    ikwid {
+        while i < len(text) && is_blank(text.as_ptr().offset(i).read()) {
+            i += 1;
+        }
+    }
+    return text.slice(i, len(text));
+}
+
+pub func trim_end(text: str) -> String {
+    mut i = len(text);
+    ikwid {
+        while i > 0 && is_blank(text.as_ptr().offset(i - 1).read()) {
+            i -= 1;
+        }
+    }
+    return text.slice(0, i);
+}
+
+// what comes after start, None when text does not start with it
+pub func strip_prefix(text: str, start: str) -> Option[String] {
+    return if text.starts_with(start) { Some(text.slice(len(start), len(text))) } else { None };
+}
+
+pub func strip_suffix(text: str, end: str) -> Option[String] {
+    return if text.ends_with(end) { Some(text.slice(0, len(text) - len(end))) } else { None };
+}
+
+// what is before and after the first sep, None without one
+pub func split_once(text: str, sep: str) -> Option[(String, String)] {
+    return match text.find(sep) {
+        Some(at) => Some((text.slice(0, at), text.slice(at + len(sep), len(text)))),
+        None => None,
+    };
+}
+
+// the byte the last part starts at
+pub func find_last(text: str, part: str) -> Option[int] {
+    mut at = len(text) - len(part);
+    if len(part) == 0 {
+        return Some(at);
+    }
+    ikwid {
+        first = part.as_ptr().read();
+        while at >= 0 {
+            here = text.as_ptr().offset(at);
+            if here.read() == first && str_from(here, len(part)) == part {
+                return Some(at);
+            }
+            at -= 1;
+        }
+    }
+    return None;
+}
+
+// stops when at is outside of s or in the middle of a char
+func check_place(s: &String, at: int, what: str) {
+    if at < 0 || at > len(s) {
+        panic(f"{what} at {at} in a text of {len(s)} bytes");
+    }
+    ikwid {
+        if at < len(s) && s.as_ptr().offset(at).read() & 0xC0 == 0x80 {
+            panic(f"{what} at {at}, which is in the middle of a char");
+        }
+    }
+}
+
+ikwid func cut(s: &mut String, at: int) {
+    c.nili_string_cut(ptr_to(*s), at);
+}
+
+pub func clear(s: &mut String) {
+    ikwid { cut(s, 0); }
+}
+
+// keeps the first n bytes
+pub func truncate(s: &mut String, n: int) {
+    if n < len(s) {
+        check_place(&*s, n, "truncate");
+        ikwid { cut(s, n); }
+    }
+}
+
+// takes the last char off
+pub func pop(s: &mut String) -> Option[char] {
+    if len(s) == 0 {
+        return None;
+    }
+    mut at = len(s) - 1;
+    ikwid {
+        while s.as_ptr().offset(at).read() & 0xC0 == 0x80 {
+            at -= 1;
+        }
+    }
+    last = s.slice(at, len(s)).chars()[0];
+    ikwid { cut(s, at); }
+    return Some(last);
+}
+
+// puts text before the byte at, find gives such places
+pub func insert(s: &mut String, at: int, text: str) {
+    check_place(&*s, at, "insert");
+    rest = s.slice(at, len(s));
+    ikwid { cut(s, at); }
+    s.push(text);
+    s.push(rest);
+}
+
+// takes the char that starts at the byte at out
+pub func remove(s: &mut String, at: int) -> char {
+    check_place(&*s, at, "remove");
+    if at == len(s) {
+        panic(f"remove at {at} in a text of {at} bytes");
+    }
+    rest = s.slice(at, len(s));
+    for c in rest.chars() {
+        ikwid { cut(s, at); }
+        s.push(rest.slice(len(to_string(c)), len(rest)));
+        return c;
+    }
+    return '\0';
 }
