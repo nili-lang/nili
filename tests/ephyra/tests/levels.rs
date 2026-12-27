@@ -6,12 +6,12 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-fn said_by(exe: &Path, dir: &Path, program: &Node) -> (String, Option<i32>) {
-    let (said, code) = run(&mut Command::new(exe), &dir.join("out"))
-        .unwrap_or_else(|| panic!("{} does not end", exe.display()));
+/// None when it does not end
+fn said_by(exe: &Path, dir: &Path, program: &Node) -> Option<(String, Option<i32>)> {
+    let (said, code) = run(&mut Command::new(exe), &dir.join("out"))?;
     // threads that panic at once write over each other
     let all = if program.to_string().contains("thread.map(") { said.find("panic at ") } else { None };
-    (said[..all.unwrap_or(said.len())].to_string(), code)
+    Some((said[..all.unwrap_or(said.len())].to_string(), code))
 }
 
 fn same_at_both_levels(nili: &Path, dir: &Path, program: &Node) {
@@ -33,7 +33,12 @@ fn same_at_both_levels(nili: &Path, dir: &Path, program: &Node) {
         }
         results.push(said_by(&exe, dir, program));
     }
-    let code = results[0].1;
+    // a loop can double what the loops around it go over
+    classify(results[0].is_none(), "does not end");
+    if results == [None, None] {
+        return;
+    }
+    let code = results[0].as_ref().expect("-O0 does not end, -O3 does").1;
     classify(code == Some(101), "panics");
     assert!(matches!(code, Some(0 | 101)), "the program crashed: {:?}", results[0]);
     // a Map has another order each time it runs, so then one of the runs of each has to be the same
