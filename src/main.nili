@@ -1193,7 +1193,7 @@ func format_files(count: int) -> int {
 }
 
 // the release names this, ci checks it against the tag
-VERSION = "0.7.8";
+VERSION = "0.7.9";
 
 // ---- nili lsp
 
