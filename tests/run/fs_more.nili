@@ -22,6 +22,8 @@ func work(dir: str) -> Result[int, String] {
     f.close()?;
     mut out = fs.create(f"{dir}/a/three")?;
     out.write("hello world")?;
+    // it is only for writing, and what was written stays
+    print(out.read(5).is_err(), out.read_line().is_err());
     print(out.position()?, out.size()?, out.seek(6)?);
     out.write("W")?;
     out.seek(13)?;
