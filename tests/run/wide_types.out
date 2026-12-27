@@ -1,2 +1,4 @@
 S29 { a: Some(S30 { n: 1 }), b: [] } S0 { a: None, b: [] } true true
+true 0
+true 1
 exit 0
