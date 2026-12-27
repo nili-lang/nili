@@ -23,12 +23,56 @@ func system_library() -> String {
     return text;
 }
 
-// false when it cannot, loud says why
+// xcode's tools have the list of every system library and framework, in the sdk cc uses too. empty without them
+func sdk() -> String {
+    for dir in ["/var/db/xcode_select_link/SDKs", "/var/db/xcode_select_link/Platforms/MacOSX.platform/Developer/SDKs",
+                "/Library/Developer/CommandLineTools/SDKs",
+                "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs"] {
+        path = f"{dir}/MacOSX.sdk";
+        if platform.exists(&f"{path}/SDKSettings.json") {
+            return path;
+        }
+    }
+    return String.new();
+}
+
+// frameworks behave like the version a program was linked for
+func sdk_version(sdk: &String) -> String {
+    text = read_file(f"{sdk}/SDKSettings.json").unwrap_or(String.new());
+    mark = "\"Version\":\"";
+    if let Some(at) = text.find(mark) {
+        rest = text.slice(at + len(mark), len(text));
+        if let Some(end) = rest.find("\"") {
+            return rest.slice(0, end);
+        }
+    }
+    return String.from("11.0.0");
+}
+
+// false when it cannot, loud says why. inputs are the -L, -l, -Wl, .a, .o and .dylib of the program
 pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out: &String, triple: &String, loud: bool, debug: bool) -> bool {
-    // cc knows better where the libraries of a program are
-    if len(inputs) > 0 {
+    if len(inputs) == 0 && link_with("", objects, runtime, inputs, out, triple, loud) {
+        return true;
+    }
+    for flag in inputs {
+        if flag == "-static" {
+            return false;
+        }
+    }
+    // these tell cc something
+    for name in ["SDKROOT", "DEVELOPER_DIR", "LIBRARY_PATH"] {
+        if os.env(name).is_some() {
+            return false;
+        }
+    }
+    found = sdk();
+    if found == "" && len(inputs) == 0 {
         return false;
     }
+    return link_with(found, objects, runtime, inputs, out, triple, loud);
+}
+
+func link_with(sdk: str, objects: &Vec[String], runtime: &String, inputs: &Vec[String], out: &String, triple: &String, loud: bool) -> bool {
     mut arch = "arm64";
     if lld.starts_with(triple, "x86_64") {
         arch = "x86_64";
@@ -51,14 +95,31 @@ pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out
     args.push(String.from("-platform_version"));
     args.push(String.from("macos"));
     args.push(String.from("11.0.0"));
-    args.push(String.from("11.0.0"));
+    args.push(if sdk == "" { String.from("11.0.0") } else { sdk_version(&String.from(sdk)) });
     args.push(String.from("-o"));
     args.push(out.clone());
     for object in objects {
         args.push(object.clone());
     }
     args.push(runtime.clone());
-    args.push(library.clone());
+    for flag in inputs {
+        // lld takes what apple's linker takes
+        if flag.starts_with("-Wl,") {
+            for part in flag.slice(4, len(flag)).split(",") {
+                args.push(part.clone());
+            }
+        } else {
+            args.push(flag.clone());
+        }
+    }
+    if sdk == "" {
+        args.push(library.clone());
+    } else {
+        args.push(String.from("-syslibroot"));
+        args.push(String.from(sdk));
+        args.push(String.from("-L/usr/local/lib"));
+        args.push(String.from("-lSystem"));
+    }
     texts = lld.c_texts(&args);
     mut ok = false;
     ikwid {
