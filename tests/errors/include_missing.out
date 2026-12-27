@@ -1,0 +1,10 @@
+tests/errors/include_missing.nili:3:23: error: cannot open tests/errors/no_such_file.txt: No such file or directory
+ 3 |     print(include_str("no_such_file.txt"));
+   |                       ^
+tests/errors/include_missing.nili:4:22: error: include_str takes the path of a file in quotes, it is read while the program is built
+ 4 |     print(include_str(name));
+   |                      ^
+tests/errors/include_missing.nili:5:22: error: include_str takes the path of a file in quotes, it is read while the program is built
+ 5 |     print(include_str());
+   |                      ^
+exit 1

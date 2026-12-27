@@ -1,2 +1,2 @@
-struct C { n: int } impl C { func bump(mut self) { self.n += 1; } func get(self) -> int { return self.n; } }
-func f() -> int { mut c = C { n: 1 }; c.bump(); return c.get(); }
+struct C { n: int } impl C { func bump(mut self) { self.n += 1; } func value(self) -> int { return self.n; } }
+func f() -> int { mut c = C { n: 1 }; c.bump(); return c.value(); }

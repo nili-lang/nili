@@ -1,0 +1,7 @@
+// a sign, a prefix and sizes that are worked out in a format
+func main() {
+    n = 255; w = 8; x = 3.14159; p = 2;
+    print(f"[{n:+}][{-n:+}][{n:#x}][{n:#X}][{n:#b}][{n:#o}][{n:#010x}][{-n:#x}][{-n:#08x}][{n:+#x}][{n:<#8x}][{n:^+9}]");
+    print(f"[{n:{w}}][{n:0{w}}][{"ab":{w}}][{"ab":>{w}}][{x:{w}.{p}}][{x:.{p + 1}}][{x:+.2}][{-x:+08.2}][{x:+08.2}][{float.NAN:+}][{float.INFINITY:+}][{n:{len("abc") * 2}}]");
+    print(f"[{"-a":5}][{"ş":^3}][{"+x":>4}][{n:{0 - 4}}][{x:.{0 - 1}}][{0:+}][{u8(7):+3}][{i8(-128):#x}][{'c':{3}}]");
+}

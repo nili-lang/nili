@@ -274,7 +274,7 @@ bb0:
   write %1, %3
   ret
 
-func C.get(C) -> int
+func C.value(C) -> int
   slot self: C
 bb0:
   store self, arg0
@@ -291,7 +291,7 @@ bb0:
   %1: *C = addr c
   call @C.bump(%1)
   %2: C = load c
-  %3: int = call @C.get(%2)
+  %3: int = call @C.value(%2)
   ret %3
 exit 0
 == tests/ir/negative_literals.nili

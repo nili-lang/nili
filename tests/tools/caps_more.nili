@@ -1,0 +1,16 @@
+// the parts of std that reach outside, each behind a function of its own
+import std.fs;
+import std.net;
+import std.os;
+
+func programs() { ikwid { os.start("true", &Vec.new()).is_ok(); } }
+func words() { ikwid { os.set_env("A", "b").is_ok(); } }
+func network() { net.udp("127.0.0.1", 0).is_ok(); }
+func files() { fs.copy("a", "b").is_ok(); }
+
+func main() {
+    programs();
+    words();
+    network();
+    files();
+}

@@ -1,0 +1,4 @@
+tests/errors/format_two_signs.nili:3:11: error: a format after : is [<>^][+][#][0][width][.precision][x X b o], like {x:.2}, {n:>5} or {n:{width}}
+ 3 |     print(f"{n:+-}");
+   |           ^
+exit 1

@@ -1,0 +1,6 @@
+func main() {
+    name = "x";
+    print(include_str("no_such_file.txt"));
+    print(include_str(name));
+    print(include_str());
+}

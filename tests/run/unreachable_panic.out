@@ -1,0 +1,4 @@
+one
+exit 101
+stderr:
+panic at tests/run/unreachable_panic.nili:3:5: this place was not to be reached: n was 2

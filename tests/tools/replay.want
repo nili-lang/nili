@@ -5,6 +5,12 @@ exit 101
 panic at app.nili:12:9: too much
 the replay printed the same
 6 someone kept for the replay
+10 true true
+012 3 2 0 012XY56789
+Some("HELLO") 4
+packet 127.0.0.1 true
+Ok(1)
+the replay printed the same
 error: bad.rec is not a recording of a nili program
 exit 1
 error: the program asked for its input number 1 in another way than when it was recorded, or the recording ended there

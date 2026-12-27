@@ -1,0 +1,9 @@
+func pick(n: int) -> str {
+    if n == 1 { return "one"; }
+    unreachable(f"n was {n}");
+}
+
+func main() {
+    print(pick(1));
+    print(pick(2));
+}

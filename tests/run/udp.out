@@ -1,0 +1,6 @@
+héllo 127.0.0.1 true true
+back
+true true
+Err("cannot send to no.such.host.invalid:1: no address for this host") Err("no such port: 70000") true
+Ok(1)
+exit 0

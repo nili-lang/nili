@@ -1,0 +1,6 @@
+func later(n: int) -> int { if n > 3 { return 1; } todo("the small ones"); }
+
+func main() {
+    print(later(4));
+    print(later(1));
+}

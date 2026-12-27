@@ -1,0 +1,5 @@
+func main() {
+    print(int.MAXIMUM);
+    print(int.INFINITY);
+    print(str.MAX);
+}

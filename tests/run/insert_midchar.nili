@@ -1,0 +1,6 @@
+func main() {
+    mut s = String.from("aş");
+    s.insert(1, "b");
+    print(s);
+    s.insert(3, "x");
+}

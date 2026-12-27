@@ -1,0 +1,4 @@
+4611686018427387904
+exit 101
+stderr:
+panic at std/basic.nili:82:13: integer overflow

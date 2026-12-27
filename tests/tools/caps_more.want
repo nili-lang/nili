@@ -1,0 +1,7 @@
+caps_more.nili reaches outside the program through
+  unchecked    main -> programs -> ikwid, caps_more.nili:6:19
+  programs     main -> programs -> os.start, caps_more.nili:6:30
+  environment  main -> words -> os.set_env, caps_more.nili:7:27
+  network      main -> network -> net.udp, caps_more.nili:8:22
+  files        main -> files -> fs.copy, caps_more.nili:9:19
+exit 0

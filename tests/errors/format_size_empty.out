@@ -1,0 +1,4 @@
+tests/errors/format_size_empty.nili:3:11: error: an f string has an empty {}, write {{ for a brace
+ 3 |     print(f"{n:{}}");
+   |           ^
+exit 1

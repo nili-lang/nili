@@ -1,0 +1,12 @@
+10 true 10 0123456789
+true 0123456789 true true
+012 3 10
+67 8 0 012abc6789
+D true
+11 11 6
+true 012abc6789END true
+Some("END") None
+true false true false true
+true true false
+Ok(1)
+exit 0

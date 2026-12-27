@@ -1,0 +1,7 @@
+func main() {
+    n = 1;
+    s = "a";
+    print(f"{s:+}");
+    print(f"{n:#}");
+    print(f"{n:{s}}");
+}

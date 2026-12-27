@@ -1,0 +1,22 @@
+tests/errors/helper_types.nili:3:7: error: no method 'push_str' in String
+ 3 |     s.push_str("a");
+   |       ^
+   = help: did you mean 'push'?
+tests/errors/helper_types.nili:4:15: error: no method 'is_digit' in str
+ 4 |     print("a".is_digit());
+   |               ^
+tests/errors/helper_types.nili:5:15: error: no method 'checked_add' in float
+ 5 |     print(1.5.checked_add(1.0));
+   |               ^
+tests/errors/helper_types.nili:7:13: error: no method 'abs' in int
+ 7 |     print(n.abs());
+   |             ^
+   = help: abs is not a method, write abs(...)
+tests/errors/helper_types.nili:8:14: error: dbg takes 1 value, got 0
+ 8 |     print(dbg());
+   |              ^
+tests/errors/helper_types.nili:10:7: error: no method 'clear' in str
+ 10 |     t.clear();
+    |       ^
+    = help: a str never changes, make a String of it with String.from(...) first
+exit 1

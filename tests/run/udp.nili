@@ -1,0 +1,20 @@
+import std.net;
+
+func work() -> Result[int, String] {
+    a = net.udp("127.0.0.1", 0)?;
+    b = net.udp("127.0.0.1", 0)?;
+    b.send("héllo", "127.0.0.1", a.port)?;
+    b.send("", "127.0.0.1", a.port)?;
+    first = a.receive()?;
+    print(first.text, first.host, first.port == b.port, a.receive()?.text == "");
+    a.send("back", first.host, first.port)?;
+    print(b.receive()?.text);
+    a.timeout(30);
+    print(a.receive().is_err(), net.udp("127.0.0.1", a.port).is_err());
+    print(a.send("x", "no.such.host.invalid", 1), a.send("x", "127.0.0.1", 70000), net.udp("", 1).is_err());
+    return Ok(1);
+}
+
+func main() {
+    print(work());
+}
