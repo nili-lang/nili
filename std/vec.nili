@@ -477,3 +477,188 @@ pub func sum[T](v: &Vec[T], start: T) -> T {
     }
     return total;
 }
+
+// a copy of item i as a T, clone alone would make a String of a str
+func copy_at[T](v: &Vec[T], i: int) -> T {
+    if owns_memory(T) {
+        return v[i].clone();
+    } else {
+        return v[i];
+    }
+}
+
+func copy_of[T](x: &T) -> T {
+    if owns_memory(T) {
+        return x.clone();
+    } else {
+        return *x;
+    }
+}
+
+func copy_part[T](v: &Vec[T], from: int, to: int) -> Vec[T] {
+    mut out: Vec[T] = Vec.new();
+    out.reserve(max(to - from, 0));
+    for i in from..to {
+        out.push(copy_at(v, i));
+    }
+    return out;
+}
+
+// a copy of item i, None when there is no such item
+pub func get[T](v: &Vec[T], i: int) -> Option[T] {
+    return if i >= 0 && i < len(v) { Some(copy_at(v, i)) } else { None };
+}
+
+// v.max() and v.min(), copies of the largest and the smallest item. max_at has where it is
+pub func largest[T: Ord](v: &Vec[T]) -> Option[T] {
+    return match max_at(v) { Some(i) => Some(copy_at(v, i)), None => None };
+}
+
+pub func smallest[T: Ord](v: &Vec[T]) -> Option[T] {
+    return match min_at(v) { Some(i) => Some(copy_at(v, i)), None => None };
+}
+
+// drops what comes after the first n items
+pub func truncate[T](v: &mut Vec[T], n: int) {
+    if n < 0 {
+        panic(f"truncate to {n} items");
+    }
+    while len(v) > n {
+        v.pop();
+    }
+}
+
+// of equal items next to each other only the first stays, so a sorted Vec has each one once
+pub func dedup[T: Eq](v: &mut Vec[T]) {
+    if len(v) == 0 {
+        return;
+    }
+    mut kept = 1;
+    for i in 1..len(v) {
+        if v[i] != v[kept - 1] {
+            v.swap(kept, i);
+            kept += 1;
+        }
+    }
+    truncate(v, kept);
+}
+
+// every item becomes a copy of x
+pub func fill[T](v: &mut Vec[T], x: T) {
+    for i in 0..len(v) {
+        v[i] = copy_of(&x);
+    }
+}
+
+// n items: the ones too many go, for the ones missing come copies of x
+pub func resize[T](v: &mut Vec[T], n: int, x: T) {
+    truncate(v, n);
+    v.reserve(n - len(v));
+    while len(v) < n {
+        v.push(copy_of(&x));
+    }
+}
+
+// (first of v, first of w), (second of v, second of w) and so on, as long as both have one
+pub func zip[T, U](v: &Vec[T], w: &Vec[U]) -> Vec[(T, U)] {
+    mut out: Vec[(T, U)] = Vec.new();
+    for i in 0..min(len(v), len(w)) {
+        out.push((copy_at(v, i), copy_at(w, i)));
+    }
+    return out;
+}
+
+// n items at a time, the last part has what is left
+pub func chunks[T](v: &Vec[T], n: int) -> Vec[Vec[T]] {
+    if n < 1 {
+        panic(f"chunks of {n} items");
+    }
+    mut out: Vec[Vec[T]] = Vec.new();
+    for i in 0..len(v) step n {
+        out.push(copy_part(v, i, i + min(n, len(v) - i)));
+    }
+    return out;
+}
+
+// every n items that are next to each other: 1 2 3 has 1 2 and 2 3
+pub func windows[T](v: &Vec[T], n: int) -> Vec[Vec[T]] {
+    if n < 1 {
+        panic(f"windows of {n} items");
+    }
+    mut out: Vec[Vec[T]] = Vec.new();
+    for i in 0..len(v) - min(n, len(v) + 1) + 1 {
+        out.push(copy_part(v, i, i + n));
+    }
+    return out;
+}
+
+// a new Vec with the first n items
+pub func take[T](v: &Vec[T], n: int) -> Vec[T] {
+    return copy_part(v, 0, min(n, len(v)));
+}
+
+// a new Vec without the first n items
+pub func skip[T](v: &Vec[T], n: int) -> Vec[T] {
+    return copy_part(v, max(n, 0), len(v));
+}
+
+// all that f makes of the items in one Vec
+pub func flat_map[T, U](v: &Vec[T], f: &func(&T) -> Vec[U]) -> Vec[U] {
+    mut out: Vec[U] = Vec.new();
+    for i in 0..len(v) {
+        extend(&mut out, f(&v[i]));
+    }
+    return out;
+}
+
+// what is in the Somes f gives, a None is left out
+pub func filter_map[T, U](v: &Vec[T], f: &func(&T) -> Option[U]) -> Vec[U] {
+    mut out: Vec[U] = Vec.new();
+    for i in 0..len(v) {
+        if let Some(x) = f(&v[i]) {
+            out.push(x);
+        }
+    }
+    return out;
+}
+
+// the items with the same key together, in the order they had
+pub func group_by[T, K](v: &Vec[T], key: &func(&T) -> K) -> Map[K, Vec[T]] {
+    mut out: Map[K, Vec[T]] = Map.new();
+    for i in 0..len(v) {
+        k = key(&v[i]);
+        if out.contains(&k) {
+            out[k].push(copy_at(v, i));
+        } else {
+            out.insert(k, copy_part(v, i, i + 1));
+        }
+    }
+    return out;
+}
+
+// smallest key first, equal ones keep their order. key runs once for each item
+pub func sort_by_key[T, K: Ord](v: &mut Vec[T], key: &func(&T) -> K) {
+    mut keys: Vec[K] = Vec.new();
+    mut order: Vec[int] = Vec.new();
+    for i in 0..len(v) {
+        keys.push(key(&v[i]));
+        order.push(i);
+    }
+    sort_copies(&mut order, func(a: &int, b: &int) -> bool { return keys[*a] < keys[*b]; });
+    put_in_order(v, &mut order);
+}
+
+// where x is in a sorted Vec, or Err with where it would go
+pub func binary_search[T: Ord](v: &Vec[T], x: &T) -> Result[int, int] {
+    mut low = 0;
+    mut high = len(v);
+    while low < high {
+        mid = low + (high - low) / 2;
+        if v[mid] < x {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    return if low < len(v) && !(v[low] > x) { Ok(low) } else { Err(low) };
+}

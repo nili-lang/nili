@@ -1,4 +1,5 @@
 // checks the program and works out the type of every expression
+import lexer.lexer;
 import lexer.token;
 import parser.ast;
 import sema.type;
@@ -163,35 +164,71 @@ ATOMIC_METHODS = "atomic_load atomic_store atomic_swap atomic_add atomic_sub ato
 MAX_FIXED = 1000;
 VEC_METHODS = "push pop insert remove clear contains clone as_ptr swap reserve";
 MAP_METHODS = "insert get contains remove keys clear";
+MAP_HELPERS = "values get_or";
 // a name that is looked up in the module of module_index, whatever is imported
 STD_NAME = -2;
 OPTION_METHODS = "is_some is_none unwrap unwrap_or ok_or expect";
 RESULT_METHODS = "is_ok is_err unwrap unwrap_or expect";
 // the ones that are functions in std, v.map(f) is map(&v, f) of std.vec. those that change v are in CHANGING
-VEC_HELPERS = "last map filter retain find any all count fold sort sort_by reverse index_of max_at min_at extend join contains sum";
-CHANGING = "retain sort sort_by reverse extend";
-OPTION_HELPERS = "map";
-RESULT_HELPERS = "map map_err";
+VEC_HELPERS = "last first get map filter filter_map flat_map retain find any all count fold sort sort_by sort_by_key reverse index_of binary_search max min max_at min_at extend join contains sum take skip zip chunks windows group_by dedup truncate resize fill";
+CHANGING = "retain sort sort_by sort_by_key reverse extend dedup truncate resize fill";
+OPTION_HELPERS = "map and_then or unwrap_or_else take";
+RESULT_HELPERS = "map map_err and_then or unwrap_or_else ok err";
+TEXT_HELPERS = "trim_start trim_end strip_prefix strip_suffix split_once find_last lines repeat pad_left pad_right";
+// these need a String
+TEXT_CHANGING = "clear pop insert remove truncate";
+LETTER_HELPERS = "is_letter is_alnum";
+CHAR_HELPERS = "is_digit is_space is_upper is_lower to_upper to_lower to_digit";
+NUMBER_HELPERS = "clamp sign";
+INTEGER_HELPERS = "pow checked_add checked_sub checked_mul saturating_add saturating_sub saturating_mul";
+// functions that are no builtins, so a program can use the names for something else
+STD_CALLS = "args eprint eprint_inline todo unreachable dbg include_str";
+
+func add_needs(needs: &mut Map[String, String], words: str, file: str) {
+    for word in words.split(" ") {
+        old = if needs.contains(word) { needs[word].clone() } else { String.new() };
+        needs.insert(word.clone(), if old == "" { String.from(file) } else { f"{old} {file}" });
+    }
+}
 
 // the std files the methods in tree need
 pub func std_methods(tree: &ast.Tree) -> Vec[String] {
     mut out: Vec[String] = Vec.new();
-    mut names: Map[String, bool] = Map.new();
-    for word in f"{VEC_HELPERS} {RESULT_HELPERS}".split(" ") {
-        names.insert(word.clone(), true);
+    // a name can be a method of several types, and which one it is shows only later
+    mut needs: Map[String, String] = Map.new();
+    add_needs(&mut needs, VEC_HELPERS, "vec");
+    add_needs(&mut needs, "join", "text");
+    add_needs(&mut needs, f"{OPTION_HELPERS} {RESULT_HELPERS}", "option");
+    add_needs(&mut needs, f"{TEXT_HELPERS} {TEXT_CHANGING}", "text");
+    add_needs(&mut needs, f"{CHAR_HELPERS} {NUMBER_HELPERS} {INTEGER_HELPERS} {MAP_HELPERS}", "basic");
+    // it is written as get and unwrap_or
+    add_needs(&mut needs, "get_or", "option");
+    add_needs(&mut needs, LETTER_HELPERS, "letters");
+    mut calls: Map[String, str] = Map.new();
+    for word in STD_CALLS.split(" ") {
+        calls.insert(word.clone(), "option basic");
     }
     for i in 1..len(tree.toks) {
-        if tree.toks[i].kind == token.Kind.Identifier && (tree.toks[i - 1].text == "async" || tree.toks[i - 1].text == "await") {
-            out.push(String.from("std/thread.nili"));
-            break;
+        mut files = String.new();
+        before = tree.toks[i - 1].kind;
+        if tree.toks[i].kind == token.Kind.Identifier {
+            if tree.toks[i - 1].text == "async" || tree.toks[i - 1].text == "await" {
+                files = String.from("thread");
+            } else if before == token.Kind.Dot && needs.contains(&tree.toks[i].text) {
+                files = needs[tree.toks[i].text].clone();
+            } else if before == token.Kind.Dot && tree.toks[i].text == "from" && tree.toks[i - 2].text == "Map" {
+                files = String.from("option basic");
+            }
+        } else if tree.toks[i].kind == token.Kind.LeftParen && calls.contains(&tree.toks[i - 1].text) {
+            files = String.from(calls[tree.toks[i - 1].text]);
         }
-    }
-    for i in 1..len(tree.toks) {
-        if tree.toks[i - 1].kind == token.Kind.Dot && names.contains(&tree.toks[i].text) {
-            out.push(String.from("std/vec.nili"));
-            out.push(String.from("std/option.nili"));
-            out.push(String.from("std/text.nili"));
-            return out;
+        if files != "" {
+            for name in files.split(" ") {
+                path = f"std/{name}.nili";
+                if !out.contains(path) {
+                    out.push(path);
+                }
+            }
         }
     }
     return out;
@@ -548,6 +585,8 @@ pub struct Sema {
     ikwid_depth: int,
     // an ikwid panic may return, then code after a panic call is not dead
     panic_overridden: bool,
+    // the expression of the statement being checked
+    dbg_alone: int,
 
     symbols: Vec[Symbol],
     // scope 0 holds the builtins and every method, the globals of file m are in scope m + 1
@@ -695,6 +734,7 @@ pub func new(tree: ast.Tree) -> Sema {
         defer_depth: 0,
         ikwid_depth: 0,
         panic_overridden: false,
+        dbg_alone: -1,
         symbols: Vec.new(),
         scopes: Vec.new(),
         notes: Vec.new(),
@@ -1178,7 +1218,7 @@ impl Sema {
             return String.from("len");
         }
         words = String.from(names).split(" ");
-        aliases = "append:push add:push push_back:push push_str:push put:insert set:insert has:contains includes:contains delete:remove erase:remove strip:trim".split(" ");
+        aliases = "append:push add:push push_back:push push_str:push put:insert set:insert has:contains includes:contains delete:remove erase:remove strip:trim lstrip:trim_start rstrip:trim_end trim_left:trim_start trim_right:trim_end rfind:find_last partition:split_once is_alphabetic:is_letter is_alpha:is_letter is_alphanumeric:is_alnum is_numeric:is_digit is_whitespace:is_space is_uppercase:is_upper is_lowercase:is_lower to_uppercase:to_upper to_lowercase:to_lower signum:sign position:find reduce:fold drop:skip unique:dedup get_or_default:get_or or_else:unwrap_or_else".split(" ");
         for i in 0..len(aliases) {
             pair = aliases[i].split(":");
             if pair[0] == asked && words.contains(&pair[1]) {
@@ -1217,6 +1257,8 @@ impl Sema {
                 names.push(self.tree.toks[self.symbols[i].name].text);
             }
         }
+        names.push(" ");
+        names.push(self.plain_helpers(owner));
         return self.suggest_word(name, names.trim());
     }
 
@@ -2715,8 +2757,9 @@ impl Sema {
             ast.Expr.Choice(s) => {
                 copy = ast.Expr.Choice(self.clone_stmt(s));
             }
-            ast.Expr.Spec(value, spec) => {
-                copy = ast.Expr.Spec(self.clone_expr(value), spec);
+            ast.Expr.Spec(value, spec, width, precision) => {
+                copy = ast.Expr.Spec(self.clone_expr(value), spec, if width < 0 { -1 } else { self.clone_expr(width) },
+                                     if precision < 0 { -1 } else { self.clone_expr(precision) });
             }
             ast.Expr.Show(value) => {
                 copy = ast.Expr.Show(self.clone_expr(value));
@@ -3458,10 +3501,12 @@ impl Sema {
         for i in 0..count {
             mut part = self.list(start + i);
             mut spec_tok = -1;
+            mut sizes = [-1, -1];
             match self.tree.exprs[part] {
-                ast.Expr.Spec(value, spec) => {
+                ast.Expr.Spec(value, spec, width, precision) => {
                     spec_tok = spec;
                     part = value;
+                    sizes = [width, precision];
                 }
                 _ => {}
             }
@@ -3485,6 +3530,17 @@ impl Sema {
                 }
                 if spec.radix != 10 && !type.is_integer(t) {
                     return self.fail_tok(spec_tok, f1("x, X, b and o are for integers, not ", self.tname(t), ""));
+                }
+                if spec.plus && !is_numeric(t) {
+                    return self.fail_tok(spec_tok, f1("+ is for numbers, not ", self.tname(t), ""));
+                }
+                if spec.prefix && spec.radix == 10 {
+                    return self.fail_tok(spec_tok, String.from("# puts 0x, 0b or 0o in front, so it needs x, X, b or o at the end"));
+                }
+                for size in sizes {
+                    if size >= 0 && !self.check_value(scope, size, type.INT) {
+                        return false;
+                    }
                 }
                 if spec.zero && !is_numeric(t) {
                     return self.fail_tok(spec_tok, f1("0 padding is for numbers, not ", self.tname(t), ""));
@@ -4803,7 +4859,7 @@ impl Sema {
         wanted = self.method_args(name, &names, &counts);
         if wanted < 0 {
             self.fail_tok(name, f2("no method '", self.text(name), "' in ", self.tname(map), ""));
-            return self.suggest_word(name, MAP_METHODS);
+            return self.suggest_word(name, f"{MAP_METHODS} {MAP_HELPERS}");
         }
         if len(args) != wanted {
             return self.fail_expr(call, f2("expected ", to_string(wanted), " arguments, got ", to_string(len(args)), ""));
@@ -4819,10 +4875,9 @@ impl Sema {
         if self.is_word(name, "insert") {
             ok = self.check_value(scope, args[0], key) && self.check_vec_item(scope, args[1], value);
         } else if self.is_word(name, "get") {
-            // shortcut: get copies the value out, an owned one would need a reference to come back
-            if self.types.owned(value) {
-                return self.fail_tok(name, f2("cannot get a ", self.tname(value), " out of ", self.tname(map),
-                                              ", use map[key] or remove"));
+            // the value is copied out, map[key] looks at it in place
+            if self.types.owned(value) && !self.can_copy(name, value) {
+                return self.help(String.from("look at it with map[key], or take it out with remove"));
             }
             ok = self.check_map_key(scope, args[0], key);
             self.notes[call].ty = self.types.option(value);
@@ -5106,25 +5161,63 @@ impl Sema {
             if called == "join" {
                 file = "std/text.nili";
             }
+            if called == "max" || called == "min" {
+                called = String.from(if called == "max" { "largest" } else { "smallest" });
+            }
         } else if origin == OPTION_ORIGIN || origin == RESULT_ORIGIN {
             file = "std/option.nili";
             words = if origin == OPTION_ORIGIN { OPTION_HELPERS } else { RESULT_HELPERS };
             called = if origin == OPTION_ORIGIN { f"option_{called}" } else { f"result_{called}" };
+        } else if origin == MAP_ORIGIN {
+            file = "std/basic.nili";
+            words = MAP_HELPERS;
+            called = f"map_{called}";
+        } else {
+            plain = self.plain_helpers(t);
+            if plain == "" || !self.is_one_of(name, &plain) {
+                return None;
+            }
+            if t == type.STR || t == type.STRING {
+                file = "std/text.nili";
+            } else if t == type.CHAR {
+                file = if self.is_one_of(name, LETTER_HELPERS) { "std/letters.nili" } else { "std/basic.nili" };
+                called = f"char_{called}";
+            } else {
+                file = "std/basic.nili";
+                called = f"num_{called}";
+            }
         }
-        if !self.is_one_of(name, words) {
+        if words != "" && !self.is_one_of(name, words) {
             return None;
         }
         at = self.tree.expr_at[call];
         line = self.tok_line(name);
         column = self.tok_column(name);
         args = self.call_args(call);
-        if called == "last" {
+        // m.get_or(k, x) is m.get(k).unwrap_or(x)
+        if called == "map_get_or" {
+            if len(args) != 2 {
+                return Some(self.fail_expr(call, f1("expected 2 arguments, got ", to_string(len(args)), "")));
+            }
+            get = self.add_expr(ast.Expr.Field(base, self.add_tok(token.Kind.Identifier, "get", line, column)), at);
+            or = self.add_tok(token.Kind.Identifier, "unwrap_or", line, column);
+            callee = self.add_expr(ast.Expr.Field(self.made_call(get, args[0]), or), at);
+            self.tree.exprs[call] = ast.Expr.Call(callee, self.add_list(&Vec.from([args[1]])), 1);
+            self.notes[call] = note();
+            return Some(self.check_expr_at(scope, call, expected));
+        }
+        if called == "last" || called == "first" {
             if len(args) != 0 {
                 return Some(self.fail_expr(call, f1("expected 0 arguments, got ", to_string(len(args)), "")));
             }
             if self.place_root(base) < 0 {
-                self.fail_expr(base, String.from("last() looks into a Vec that stays, this one is gone after the call"));
-                return Some(self.help(String.from("put it in a variable first, or take the item out with pop()")));
+                self.fail_expr(base, f"{called}() looks into a Vec that stays, this one is gone after the call");
+                return Some(self.help(f"put it in a variable first, or take the item out with {if called == "last" { "pop()" } else { "remove(0)" }}"));
+            }
+            if called == "first" {
+                self.tree.exprs[call] = ast.Expr.Index(base, self.made_number("0", line, column));
+                self.notes[call] = note();
+                return Some(self.check_expr_at(scope, call, expected));
             }
             if !self.reads_twice(base) {
                 return Some(false);
@@ -5147,13 +5240,15 @@ impl Sema {
         if module < 0 {
             return None;
         }
-        changes = origin == VEC_ORIGIN && self.is_one_of(name, CHANGING);
+        changes = (origin == VEC_ORIGIN && self.is_one_of(name, CHANGING)) || (origin == OPTION_ORIGIN && called == "option_take") ||
+                  (t == type.STRING && self.is_one_of(name, TEXT_CHANGING));
+        lent = changes || origin == VEC_ORIGIN || origin == MAP_ORIGIN;
         if changes && (!self.place(scope, base, PLACE_METHOD) || !self.changed(scope, base, false)) {
             return Some(false);
         }
         self.notes[base].checked = true;
         mut given: Vec[int] = Vec.new();
-        given.push(if origin == VEC_ORIGIN { self.add_expr(ast.Expr.Ref(changes, base), self.tree.expr_at[base]) } else { base });
+        given.push(if lent { self.add_expr(ast.Expr.Ref(changes, base), self.tree.expr_at[base]) } else { base });
         if called == "sum" && len(args) == 0 {
             // the zero to start from
             zero = self.made_number(if type.is_float(self.elem(t)) { "0.0" } else { "0" }, line, column);
@@ -5175,6 +5270,23 @@ impl Sema {
         self.tree.expr_at[call] = at;
         self.notes[call] = note();
         return Some(self.check_expr_at(scope, call, expected));
+    }
+
+    // the methods in std that numbers, chars and text have
+    func plain_helpers(&self, t: int) -> String {
+        if t == type.STRING {
+            return f"{TEXT_HELPERS} {TEXT_CHANGING}";
+        }
+        if t == type.STR {
+            return String.from(TEXT_HELPERS);
+        }
+        if t == type.CHAR {
+            return f"{CHAR_HELPERS} {LETTER_HELPERS}";
+        }
+        if type.is_integer(t) {
+            return f"{NUMBER_HELPERS} {INTEGER_HELPERS}";
+        }
+        return if type.is_float(t) { String.from(NUMBER_HELPERS) } else { String.new() };
     }
 
     func is_one_of(&self, name: int, words: str) -> bool {
@@ -5300,14 +5412,22 @@ impl Sema {
         }
         if method < 0 {
             self.fail_tok(name, f2("no method '", self.text(name), "' in ", self.tname(owner), ""));
-            if type.is_integer(owner) && self.closest_word(name, BIT_METHODS) != "" {
-                self.suggest_word(name, BIT_METHODS);
+            mut plain = self.plain_helpers(owner);
+            if type.is_integer(owner) {
+                plain.push(f" {BIT_METHODS}");
+            }
+            if plain != "" && !is_text && owner != type.STRING {
+                if self.is_one_of(name, "abs min max") {
+                    self.help(f"{self.text(name)} is not a method, write {self.text(name)}(...)");
+                } else {
+                    self.suggest_word(name, &plain);
+                }
             } else if self.is_trait_value(owner) && self.trait_has(owner, name) {
                 self.help(String.from("the trait has it, but one with Self in its types or without self needs to know the type, take a [T: ...] there"));
-            } else if is_text {
-                self.suggest_method(type.STRING, name);
+            } else if is_text && self.is_one_of(name, f"push push_char {TEXT_CHANGING}") {
+                self.help(String.from("a str never changes, make a String of it with String.from(...) first"));
             } else {
-                self.suggest_method(owner, name);
+                self.suggest_method(if is_text { type.STRING } else { owner }, name);
             }
             return FAIL;
         }
@@ -5795,8 +5915,14 @@ impl Sema {
             ast.Expr.Choice(s) => {
                 return self.stmt_changes_loan(scope, l, s);
             }
-            ast.Expr.Spec(value, spec) => {
+            ast.Expr.Spec(value, spec, width, precision) => {
                 parts.push(value);
+                if width >= 0 {
+                    parts.push(width);
+                }
+                if precision >= 0 {
+                    parts.push(precision);
+                }
             }
             ast.Expr.Show(value) => {
                 parts.push(value);
@@ -6398,6 +6524,22 @@ func json_key(field: &String) -> String {
     return if field.ends_with("_") { field.slice(0, len(field) - 1) } else { field.clone() };
 }
 
+// the type a name stands for, int and the other words of the language too
+func type_word(t: &token.Token) -> int {
+    return match t.kind {
+        token.Kind.TypeInt => type.INT,
+        token.Kind.TypeUint => type.UINT,
+        token.Kind.TypeFloat => type.FLOAT,
+        token.Kind.TypeChar | token.Kind.TypeBool | token.Kind.TypeStr => type.UNKNOWN,
+        _ => type.from_word(t.text),
+    };
+}
+
+// text as a string literal
+func quoted(text: str) -> String {
+    return f"\"{text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\0", "\\0")}\"";
+}
+
 impl Sema {
     // a written type for t
     func made_type(mut self, t: int, line: int, column: int) -> int {
@@ -6406,11 +6548,155 @@ impl Sema {
 
     // e becomes a call of a function in std.thread
     func thread_call(mut self, scope: int, e: int, name: str, given: &Vec[int], expected: int) -> bool {
+        return self.std_call(scope, e, "std/thread.nili", name, given, expected);
+    }
+
+    func made_text(mut self, text: str, at: int) -> int {
+        return self.add_expr(ast.Expr.Literal(self.add_tok(token.Kind.String, quoted(text), self.tok_line(at), self.tok_column(at))), at);
+    }
+
+    // args(), eprint(...), todo() and the others that no program has to import
+    func check_std_call(mut self, scope: int, e: int, callee: int, name: int, args: &Vec[int], expected: int) -> bool {
+        at = self.tree.expr_at[e];
+        word = self.text(name);
+        if word == "args" {
+            return self.std_call(scope, e, "std/basic.nili", "args", args, expected);
+        }
+        if word == "include_str" {
+            return self.include_text(e, args);
+        }
+        if word == "eprint" || word == "eprint_inline" {
+            mut parts: Vec[int] = Vec.new();
+            for i, arg in args {
+                if i > 0 {
+                    parts.push(self.made_text(" ", at));
+                }
+                parts.push(arg);
+            }
+            if word == "eprint" {
+                parts.push(self.made_text("\n", at));
+            }
+            text = self.add_expr(ast.Expr.Format(self.add_list(&parts), len(parts)), at);
+            return self.std_call(scope, e, "std/basic.nili", "eprint", &Vec.from([text]), expected);
+        }
+        if word == "dbg" {
+            if len(args) != 1 {
+                return self.fail_expr(e, f1("dbg takes 1 value, got ", to_string(len(args)), ""));
+            }
+            place = self.made_text(f"[{self.tree.files[self.module].path}:{self.tok_line(name)}] {self.call_text(callee)} = ", at);
+            // alone in a statement, or with a &, it only looks at the value
+            if self.dbg_alone == e || self.is_ref(args[0]) {
+                text = self.add_expr(ast.Expr.Format(self.add_list(&Vec.from([place, args[0], self.made_text("\n", at)])), 3), at);
+                return self.std_call(scope, e, "std/basic.nili", "eprint", &Vec.from([text]), expected);
+            }
+            return self.std_call(scope, e, "std/basic.nili", "dbg", &Vec.from([args[0], place]), expected);
+        }
+        // todo("why") and unreachable("why") are panics
+        if len(args) > 1 {
+            return self.fail_expr(e, f2("", word, " takes a text at most, got ", to_string(len(args)), " values"));
+        }
+        what = if word == "todo" { "not written yet" } else { "this place was not to be reached" };
+        mut text = self.made_text(f"{what}{if len(args) == 0 { "" } else { ": " }}", at);
+        if len(args) == 1 {
+            text = self.add_expr(ast.Expr.Format(self.add_list(&Vec.from([text, args[0]])), 2), at);
+        }
+        self.tree.exprs[e] = ast.Expr.Call(self.made_ident("panic", self.tok_line(name), self.tok_column(name)), self.add_list(&Vec.from([text])), 1);
+        self.notes[e] = note();
+        return self.check_expr_at(scope, e, expected);
+    }
+
+    // the condition of an assert the way it is written, on one line
+    func call_text(&self, callee: int) -> String {
+        mut text = String.new();
+        mut at = self.ident_tok(callee) + 2;
+        mut depth = 0;
+        mut line = 0;
+        mut end = 0;
+        while at < len(self.tree.toks) {
+            kind = self.tree.toks[at].kind;
+            if depth == 0 && (kind == token.Kind.RightParen || kind == token.Kind.Comma) {
+                break;
+            }
+            if kind == token.Kind.LeftParen || kind == token.Kind.LeftBracket || kind == token.Kind.LeftBrace {
+                depth += 1;
+            } else if kind == token.Kind.RightParen || kind == token.Kind.RightBracket || kind == token.Kind.RightBrace {
+                depth -= 1;
+            }
+            if text != "" && (self.tree.toks[at].line != line || self.tree.toks[at].column > end) {
+                text.push(" ");
+            }
+            text.push(self.tree.toks[at].text);
+            line = self.tree.toks[at].line;
+            end = self.tree.toks[at].column + len(self.tree.toks[at].text);
+            at += 1;
+        }
+        return text;
+    }
+
+    func is_ref(&self, e: int) -> bool {
+        return match self.tree.exprs[e] { ast.Expr.Ref(is_mut, of) => true, _ => false };
+    }
+
+    // the text of a file next to the source, put into the program
+    func include_text(mut self, e: int, args: &Vec[int]) -> bool {
+        mut path = String.new();
+        if len(args) == 1 {
+            if let ast.Expr.Literal(t) = self.tree.exprs[args[0]] {
+                if self.tree.toks[t].kind == token.Kind.String {
+                    path = self.tree.toks[t].text.slice(1, len(self.tree.toks[t].text) - 1);
+                }
+            }
+        }
+        if path == "" {
+            return self.fail_expr(e, String.from("include_str takes the path of a file in quotes, it is read while the program is built"));
+        }
+        if path.contains("\\") {
+            return self.fail_expr(args[0], String.from("write the path with /, windows takes it too"));
+        }
+        here = self.tree.files[self.module].path.clone();
+        mut full = path.clone();
+        if !path.starts_with("/") {
+            mut cut = 0;
+            for i, b in here.bytes() {
+                if b == u8('/') || b == u8('\\') {
+                    cut = i + 1;
+                }
+            }
+            full = f"{here.slice(0, cut)}{path}";
+        }
+        // what a package puts into programs has to come with it
+        mut in_package = false;
+        for dir in self.tree.pkg_dirs {
+            in_package = in_package || here.starts_with(f"{dir}/");
+        }
+        if in_package && (path.starts_with("/") || path.contains(":") || path.contains("..")) {
+            return self.fail_expr(args[0], String.from("a package can only include files of its own"));
+        }
+        match read_file(full) {
+            Ok(text) => {
+                let (line, _) = lexer.not_utf8(text);
+                if line > 0 {
+                    return self.fail_expr(args[0], f"{full} is not utf-8, include_str is for text");
+                }
+                self.tree.exprs[e] = ast.Expr.Literal(self.add_tok(token.Kind.String, quoted(text), self.tok_line(self.tree.expr_at[e]),
+                                                                   self.tok_column(self.tree.expr_at[e])));
+            }
+            Err(why) => {
+                return self.fail_expr(args[0], why);
+            }
+        }
+        self.notes[e] = note();
+        self.notes[e].ty = type.STR;
+        return true;
+    }
+
+    // e becomes a call of a function in a std file that std_methods brought in
+    func std_call(mut self, scope: int, e: int, file: str, name: str, given: &Vec[int], expected: int) -> bool {
         at = self.tree.expr_at[e];
         callee = self.made_ident(name, self.tok_line(at), self.tok_column(at));
         self.notes[callee].module_tok = STD_NAME;
         for i in 0..len(self.tree.files) {
-            if self.tree.files[i].path == "std/thread.nili" {
+            if self.tree.files[i].path == file {
                 self.notes[callee].module_index = i;
             }
         }
@@ -6583,6 +6869,9 @@ impl Sema {
             sym = self.lookup_ident(scope, callee);
         }
 
+        if callee_name >= 0 && sym < 0 && self.notes[callee].module_tok < 0 && self.is_one_of(callee_name, STD_CALLS) {
+            return self.check_std_call(scope, e, callee, callee_name, &args, expected);
+        }
         // Some, Ok and Err are builtin variants unless the program has its own
         if callee_name >= 0 && sym < 0 {
             if self.is_word(callee_name, "Some") || self.is_word(callee_name, "Ok") || self.is_word(callee_name, "Err") {
@@ -6602,11 +6891,20 @@ impl Sema {
         }
         if builtin_base && self.is_word(self.ident_tok(static_base), "Map") {
             name = self.field_name(callee);
+            if self.is_word(name, "from") && len(args) == 1 {
+                if let ast.Expr.Array(start, count) = self.tree.exprs[args[0]] {
+                    line = self.tok_line(name);
+                    column = self.tok_column(name);
+                    from = self.add_tok(token.Kind.Identifier, "from", line, column);
+                    args[0] = self.made_call(self.add_expr(ast.Expr.Field(self.made_ident("Vec", line, column), from), name), args[0]);
+                }
+                return self.std_call(scope, e, "std/basic.nili", "map_from", &args, expected);
+            }
             if !self.is_word(name, "new") || len(args) != 0 || self.kind(expected) != type.Kind.Map {
                 if self.is_word(name, "new") && len(args) == 0 {
                     return self.fail_expr(e, String.from("cannot infer the type of Map.new(), write the Map type out"));
                 }
-                return self.fail_expr(e, String.from("Map only has new()"));
+                return self.fail_expr(e, String.from("Map has new() and from([(key, value), ...])"));
             }
             self.notes[callee].ty = type.FUNC;
             self.notes[e].ty = expected;
@@ -7548,10 +7846,72 @@ impl Sema {
     }
 
     // like check_index, a place already checked its base
+    // the number type the name e stands for, also through an alias or a type parameter
+    func number_named(mut self, scope: int, e: int) -> int {
+        sym = self.lookup_ident(scope, e);
+        t = if sym < 0 { type_word(&self.tree.toks[self.ident_tok(e)]) } else if self.symbols[sym].is_type { self.symbols[sym].ty } else { type.UNKNOWN };
+        return if is_numeric(t) { t } else { type.UNKNOWN };
+    }
+
+    // int.MAX and the others are the number written out
+    func check_limit(mut self, scope: int, e: int, t: int, name: int) -> bool {
+        at = self.tree.expr_at[e];
+        line = self.tok_line(name);
+        column = self.tok_column(name);
+        word = self.text(name);
+        // MIN is every bit of MAX flipped, and for uint it is the other way round
+        mut turned = false;
+        mut digits = String.new();
+        if type.is_integer(t) && (word == "MIN" || word == "MAX") {
+            turned = if type.is_signed(t) { word == "MIN" } else { word == "MAX" };
+            digits = to_string(if type.is_signed(t) { (uint(1) << uint(type.bits(t) - 1)) - 1 } else { 0 });
+        } else if type.is_float(t) {
+            single = t == type.F32;
+            if word == "MIN" || word == "MAX" {
+                digits = String.from(if single { "3.4028234663852886e38" } else { "1.7976931348623157e308" });
+            } else if word == "EPSILON" {
+                digits = String.from(if single { "1.1920928955078125e-7" } else { "2.220446049250313e-16" });
+            } else if word == "INFINITY" || word == "NAN" {
+                digits = String.from("0.0");
+            }
+        }
+        if digits == "" {
+            self.fail_tok(name, f2("no '", word, "' in ", self.tname(t), ""));
+            limits = if type.is_float(t) { "MAX MIN EPSILON INFINITY NAN" } else { "MAX MIN" };
+            return self.help(f1("it has ", String.from(limits).replace(" ", ", "), ""));
+        }
+        mut value = self.made_number(&digits, line, column);
+        if type.is_float(t) {
+            self.tree.toks[self.tree.expr_at[value]].kind = token.Kind.Float;
+        }
+        if word == "INFINITY" || word == "NAN" {
+            mut one = value;
+            if word == "INFINITY" {
+                one = self.made_number("1.0", line, column);
+                self.tree.toks[self.tree.expr_at[one]].kind = token.Kind.Float;
+            }
+            value = self.add_expr(ast.Expr.Binary(token.Kind.Slash, one, value), at);
+        }
+        kind = if t == type.INT { token.Kind.TypeInt } else if t == type.UINT { token.Kind.TypeUint } else if t == type.FLOAT { token.Kind.TypeFloat } else { token.Kind.Identifier };
+        self.tree.exprs[e] = ast.Expr.Cast(self.add_tok(kind, self.tname(t), line, column), value);
+        if turned || (type.is_float(t) && word == "MIN") {
+            cast = self.add_expr(self.tree.exprs[e], at);
+            self.tree.exprs[e] = ast.Expr.Unary(if turned { token.Kind.Bang } else { token.Kind.Minus }, cast);
+        }
+        self.notes[e] = note();
+        return self.check_expr_at(scope, e, t);
+    }
+
     func check_field(mut self, scope: int, e: int, base_checked: bool, expected: int) -> bool {
         base = self.field_parts(e);
         name = self.field_name(e);
 
+        if !base_checked && self.is_ident(base) && self.notes[base].module_tok < 0 {
+            t = self.number_named(scope, base);
+            if t != type.UNKNOWN {
+                return self.check_limit(scope, e, t, name);
+            }
+        }
         // Shape.Empty is a variant without values
         mut enum_type = -1;
         if !base_checked {
@@ -7843,7 +8203,7 @@ impl Sema {
                 return self.help(String.from("leave the name out and give the arguments in order"));
             }
             // only check_format meets one
-            ast.Expr.Spec(value, spec) => {
+            ast.Expr.Spec(value, spec, width, precision) => {
                 return self.fail_expr(e, String.from("a format spec only goes between the braces of an f string"));
             }
             ast.Expr.Show(value) => {
@@ -8172,6 +8532,10 @@ impl Sema {
             ast.Expr.Index(b, i) => {
                 placeable = true;
             }
+            // what a parameter of a std function looks at
+            ast.Expr.Deref(b) => {
+                placeable = is_std_path(&self.tree.files[self.module].path);
+            }
             _ => {}
         }
         if !placeable {
@@ -8186,8 +8550,9 @@ impl Sema {
             self.fail_expr(place, f1("cannot point at ", self.tname(t), ""));
             return self.help(String.from("uint(f) is where a function starts, and a reference already is an address"));
         }
-        // like any *T: nothing would free what it reaches. std hands the runtime a String to fill
-        if self.types.owned(t) && !(t == type.STRING && is_std_path(&self.tree.files[self.module].path)) {
+        // like any *T: nothing would free what it reaches. std hands the runtime a String to fill, and
+        // takes what an Option holds out of it
+        if self.types.owned(t) && !is_std_path(&self.tree.files[self.module].path) {
             return self.fail_expr(place, f1("cannot point at ", self.tname(t), ", it owns memory"));
         }
         if !self.not_in_packed(place, "point") {
@@ -10620,11 +10985,11 @@ impl Sema {
         }
         mut what = -1;
         if os_module {
-            if name == "run" || name == "shell" {
+            if name == "run" || name == "shell" || name == "start" {
                 what = 2;
-            } else if name == "env" || name == "env_or" {
+            } else if name == "env" || name == "env_or" || name == "set_env" || name == "unset_env" {
                 what = 3;
-            } else if name == "remove_file" {
+            } else if name == "remove_file" || name == "current_dir" || name == "change_dir" {
                 what = 0;
             }
         } else if http_module && (name == "get" || name == "post" || name == "request" || name == "listen") {
@@ -11469,6 +11834,7 @@ impl Sema {
                 return self.check_undo(scope, s, body, current);
             }
             ast.Stmt.Expr(e) => {
+                self.dbg_alone = e;
                 if !self.check_value(scope, e, type.UNKNOWN) {
                     return false;
                 }
@@ -12841,7 +13207,7 @@ impl Sema {
     }
 
     func offer_words(mut self, words: str) {
-        for word in words.split(" ") {
+        for word in words.words() {
             self.add_offer(Offer.Method, word.clone(), String.new());
         }
     }
@@ -13041,6 +13407,7 @@ impl Sema {
             self.offer_words(VEC_HELPERS);
         } else if origin == MAP_ORIGIN {
             self.offer_words(MAP_METHODS);
+            self.offer_words(MAP_HELPERS);
         } else if origin == OPTION_ORIGIN {
             self.offer_words(OPTION_METHODS);
             self.offer_words(OPTION_HELPERS);
@@ -13062,6 +13429,7 @@ impl Sema {
         if type.is_integer(t) {
             self.offer_words(BIT_METHODS);
         }
+        self.offer_words(self.plain_helpers(t));
     }
 
     // the token the name at token t was declared at, -1 when it is not known
