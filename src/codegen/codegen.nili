@@ -827,6 +827,15 @@ impl Codegen {
     // which variant the enum at an address is, as an int
     func read_tag(mut self, t: int, at: *u8, unaligned: bool) -> *u8 {
         ikwid {
+            if self.tag_niche(t) {
+                ty = self.tag_type(self.l.s.types.infos[self.at(t)].field_types[0]);
+                inner = llvm.LLVMBuildLoad2(self.builder, ty, at, "");
+                if unaligned {
+                    llvm.LLVMSetAlignment(inner, 1);
+                }
+                some = llvm.LLVMBuildICmp(self.builder, i32(llvm.INT_NE), inner, self.const_int(ty, u64(-1)), "");
+                return llvm.LLVMBuildZExt(self.builder, some, self.i64_type(), "");
+            }
             bu = self.builder;
             count = self.count_niche(t);
             mut ty = self.i64_type();
@@ -892,7 +901,7 @@ impl Codegen {
 
     // where value f of an enum is
     func enum_part(mut self, t: int, at: *u8, f: int) -> *u8 {
-        if self.count_niche(t) > 0 {
+        if self.count_niche(t) > 0 || self.tag_niche(t) {
             return at;
         }
         if !self.shares(t) {
@@ -1008,7 +1017,7 @@ impl Codegen {
             if self.niche(t) {
                 return self.ptr_type();
             }
-            if self.count_niche(t) > 0 {
+            if self.count_niche(t) > 0 || self.tag_niche(t) {
                 return self.llvm_type(self.l.s.types.infos[self.at(t)].field_types[0]);
             }
             if k == type.Kind.Struct || k == type.Kind.Enum {
@@ -3574,11 +3583,34 @@ impl Codegen {
         return 0;
     }
 
+    // an enum like that around another enum is that one alone, with a tag of -1 when it is the first. a big one is left as
+    // it is, there the tag is a small part of it
+    func tag_niche(mut self, t: int) -> bool {
+        if self.kind(t) != type.Kind.Enum || self.is_seen_raw(t) || self.niche(t) || self.count_niche(t) > 0 {
+            return false;
+        }
+        a = self.at(t);
+        if len(self.l.s.types.infos[a].variant_sizes) != 2 || self.l.s.types.infos[a].variant_sizes[0] != 0 ||
+           self.l.s.types.infos[a].variant_sizes[1] != 1 || self.l.s.types.infos[a].is_packed {
+            return false;
+        }
+        inside = self.l.s.types.infos[a].field_types[0];
+        if self.kind(inside) != type.Kind.Enum || self.niche(inside) || self.count_niche(inside) > 0 || self.tag_niche(inside) {
+            return false;
+        }
+        i = self.at(inside);
+        return !self.l.s.types.infos[i].is_packed && len(self.l.s.types.infos[i].variant_names) < 255 && self.bytes_of(inside) <= BIG;
+    }
+
     // None of option type t
     func none(mut self, t: int) -> *u8 {
         ikwid {
             count = self.count_niche(t);
             ty = self.llvm_type(t);
+            if self.tag_niche(t) {
+                tag = self.const_int(self.tag_type(self.l.s.types.infos[self.at(t)].field_types[0]), u64(-1));
+                return llvm.LLVMBuildInsertValue(self.builder, llvm.LLVMConstNull(ty), tag, 0, "");
+            }
             if count == 0 {
                 return llvm.LLVMConstNull(ty);
             }
@@ -3594,7 +3626,7 @@ impl Codegen {
     // Some(inside) of option type t
     func some(mut self, t: int, inside: *u8) -> *u8 {
         ikwid {
-            if self.niche(t) || self.count_niche(t) > 0 {
+            if self.niche(t) || self.count_niche(t) > 0 || self.tag_niche(t) {
                 return inside;
             }
             bu = self.builder;
@@ -3610,7 +3642,7 @@ impl Codegen {
             if self.niche(at.dst.ty) {
                 return self.operand(self.l.m.args[at.args + 1]);
             }
-            if self.count_niche(at.dst.ty) > 0 {
+            if self.count_niche(at.dst.ty) > 0 || self.tag_niche(at.dst.ty) {
                 if self.l.m.args[at.args].bits == 0 {
                     return self.none(at.dst.ty);
                 }
@@ -3925,7 +3957,7 @@ impl Codegen {
             mut args = three(self.source_name, self.line_const(at.line), self.i32_const(at.column));
             mut out = self.nothing;
             // the runtime writes an option as an int tag and the value
-            plain_option = makes_string && self.count_niche(dst) > 0;
+            plain_option = makes_string && (self.count_niche(dst) > 0 || self.tag_niche(dst));
             mut out_type = self.nothing;
             if makes_string {
                 out_type = self.llvm_type(dst);
@@ -5203,8 +5235,8 @@ impl Codegen {
                                                              ranges.as_ptr(), 1);
                 }
             }
-            // a cap or len of -1 is the None
-            if self.count_niche(t) > 0 {
+            // a cap, len or tag of -1 is the None
+            if self.count_niche(t) > 0 || self.tag_niche(t) {
                 return self.debug_type(self.l.s.types.infos[a].field_types[0]);
             }
             if (k == type.Kind.Struct || k == type.Kind.Enum) && !self.niche(t) {

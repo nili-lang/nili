@@ -1,0 +1,34 @@
+// an option of a small enum is as big as the enum
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(f64), Rect(f64, f64), Name(String), Many(Vec[int]) }
+enum One { Only(int) }
+struct Holder { a: Option[Shape], b: Option[Color], c: Option[One], d: Option[Option[Color]], e: Option[Result[int, String]] }
+func pick(i: int) -> Option[Shape] {
+    if i % 6 == 0 { return None; }
+    if i % 6 == 1 { return Some(Shape.Dot); }
+    if i % 6 == 2 { return Some(Shape.Circle(1.5)); }
+    if i % 6 == 3 { return Some(Shape.Rect(1.0, f64(i))); }
+    if i % 6 == 4 { return Some(Shape.Name(f"a name that is long enough {i}")); }
+    return Some(Shape.Many(Vec.from([i, i + 1])));
+}
+func color(i: int) -> Option[Color] { if i == 0 { return None; } if i == 1 { return Some(Color.Red); } if i == 2 { return Some(Color.Green); } return Some(Color.Blue); }
+func change(v: &mut Vec[Option[Shape]], h: &mut Holder) -> Result[int, str] { undo { v[1] = None; v[5] = Some(Shape.Dot); v[2] = pick(4); v.push(None); h.a = pick(5); h.b = Some(Color.Blue); h.d = Some(None); return Err("no"); } }
+func main() {
+    print(size_of(Option[Shape]), size_of(Shape), size_of(Option[Color]), size_of(Option[Option[Color]]), size_of(Option[One]));
+    mut v: Vec[Option[Shape]] = Vec.new();
+    for i in 0..13 { v.push(pick(i)); }
+    print(v); w = v.clone(); assert(v == w);
+    for x in v { match x { None => { print("none"); } Some(Shape.Dot) => { print("dot"); } Some(Shape.Name(s)) => { print(s); } Some(_) => { print("other"); } } }
+    print(v.pop(), v.pop(), v[0].is_none(), v[1].is_some());
+    v[0] = Some(Shape.Name(String.from("set"))); v[4] = None; print(v[0], v[4]);
+    print(v[2]);
+    mut m: Map[int, Color] = Map.new(); m.insert(1, Color.Blue); m.insert(0, Color.Red);
+    print(m.get(1), m.get(5), m.get(0), m.remove(1), m.remove(1));
+    mut ms: Map[String, Shape] = Map.new(); ms.insert(String.from("a"), Shape.Name(String.from("x"))); print(ms.remove("a"), ms.remove("a"));
+    mut h = Holder { a: pick(4), b: color(1), c: Some(One.Only(-1)), d: Some(None), e: Some(Err(String.from("bad"))) };
+    print(h); k = h.clone(); assert(k == h); assert(h.d != None); h.d = None; assert(k != h); h.d = Some(Some(Color.Red)); print(h.d, h.e, h.b);
+    h.a = None; h.b = None; print(h); print(h.a.unwrap_or(Shape.Dot));
+    mut t = color(0); for i in 0..5 { t = color(i); print(t, t == Some(Color.Red)); }
+    many: [Option[Color]; 5] = [None; 5]; print(many);
+    h.a = pick(4); before = v.clone(); print(change(&mut v, &mut h)); assert(before == v); print(h, v);
+}
