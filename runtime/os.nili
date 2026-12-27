@@ -784,7 +784,8 @@ ikwid func tape_args() {
         if count < 0 || count > 2147483647 {
             replay_lost(tape_inputs);
         }
-        arg_bytes = malloc(uint(count + 1) * 8);
+        // nili_stack_limit looks for the environment after them, here it is empty
+        arg_bytes = malloc(uint(count + 2) * 8);
         if is_null(arg_bytes) {
             out_of_memory("replay\0".as_ptr(), 0, 0);
         }
@@ -793,6 +794,7 @@ ikwid func tape_args() {
             values.offset(i).write(uint(tape_c_text(tape_next(65, 65))));
         }
         values.offset(count).write(0);
+        values.offset(count + 1).write(0);
         arg_count = i32(count);
         arg_values = values;
     }
