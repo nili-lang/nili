@@ -39,9 +39,10 @@ extern func LLVMGetBasicBlockParent(block: *u8) -> *u8;
 AVAILABLE_EXTERNALLY_LINKAGE = 1;
 HIDDEN: i32 = 1;
 
-// fewer instructions than this are one part. without the optimizer there is nothing to lose, so the limit is lower
-SPLIT_FROM = 40000;
-SPLIT_FROM_O0 = 6000;
+// fewer instructions than this are one part
+SPLIT_FROM = 3000;
+// and fewer than this are optimized as a whole, only the machine code is made in parts
+OPTIMIZE_IN_PARTS_FROM = 40000;
 // a part ends at a function whose name says so once it has this many instructions, and at the second number wherever
 // it is. so what is added to one function does not move where the other parts begin
 PART_MIN = 8000;
@@ -115,8 +116,11 @@ ikwid func defined(module: *u8) -> Vec[*u8] {
 }
 
 // whether a module is worth the trouble
-pub ikwid func worth(module: *u8, level: int) -> bool {
-    limit = if level == 0 { SPLIT_FROM_O0 } else { SPLIT_FROM };
+pub ikwid func worth(module: *u8) -> bool {
+    return has(module, SPLIT_FROM);
+}
+
+ikwid func has(module: *u8, limit: int) -> bool {
     mut size = 0;
     for f in defined(module) {
         size += instructions(f);
@@ -125,6 +129,16 @@ pub ikwid func worth(module: *u8, level: int) -> bool {
         }
     }
     return false;
+}
+
+// why llvm would not take the module, empty when it does
+pub ikwid func verify(module: *u8) -> String {
+    none: *u8 = ptr_from(0);
+    message: Vec[*u8] = Vec.from([none]);
+    broken = llvm.LLVMVerifyModule(module, i32(llvm.RETURN_STATUS_ACTION), message.as_ptr()) != 0;
+    problem = if broken { f"llvm verify failed: {from_c(message[0])}" } else { String.new() };
+    llvm.LLVMDisposeMessage(message[0]);
+    return problem;
 }
 
 ikwid func run_passes(module: *u8, passes: str, machine: *u8) -> String {
@@ -232,7 +246,7 @@ ikwid func share_out(funcs: &mut Vec[Func]) -> int {
 }
 
 // for each part the functions of others it gets copies of
-func copies(funcs: &Vec[Func], own: &Vec[Vec[int]], level: int) -> Vec[Vec[int]] {
+func copies(funcs: &Vec[Func], own: &Vec[Vec[int]], most: int) -> Vec[Vec[int]] {
     mut out: Vec[Vec[int]] = Vec.new();
     mut seen: Vec[int] = Vec.new();
     seen.resize(len(funcs), -1);
@@ -241,7 +255,7 @@ func copies(funcs: &Vec[Func], own: &Vec[Vec[int]], level: int) -> Vec[Vec[int]]
         mut queue: Vec[(int, int)] = Vec.new();
         for f in own[p] {
             seen[f] = p;
-            queue.push((f, if level == 0 { 0 } else { COPY_SIZE }));
+            queue.push((f, most));
         }
         mut next = 0;
         while next < len(queue) {
@@ -382,11 +396,7 @@ ikwid func bitcode_key(module: *u8, seed: u64) -> u64 {
     return key;
 }
 
-ikwid func compile(module: *u8, machine: *u8, plan: &Plan, part: &mut Part) {
-    part.error = run_passes(module, f"default<O{plan.level}>", machine);
-    if part.error != "" {
-        return;
-    }
+ikwid func compile(module: *u8, machine: *u8, part: &mut Part) {
     none: *u8 = ptr_from(0);
     message: Vec[*u8] = Vec.from([none]);
     object: Vec[*u8] = Vec.from([none]);
@@ -400,7 +410,8 @@ ikwid func compile(module: *u8, machine: *u8, plan: &Plan, part: &mut Part) {
     llvm.LLVMDisposeMemoryBuffer(object[0]);
 }
 
-ikwid func make_part(bitcode: *u8, p: int, own: &Vec[int], copied: &Vec[int], plan: &Plan) -> Part {
+// passes is what the optimizer still has to do
+ikwid func make_part(bitcode: *u8, p: int, own: &Vec[int], copied: &Vec[int], plan: &Plan, passes: str) -> Part {
     mut part = Part { key: 0, found: false, object: String.new(), error: String.new() };
     context = llvm.LLVMContextCreate();
     none: *u8 = ptr_from(0);
@@ -415,7 +426,10 @@ ikwid func make_part(bitcode: *u8, p: int, own: &Vec[int], copied: &Vec[int], pl
     }
     cut(module[0], p, own, copied);
     machine = machine_for(plan);
-    part.error = run_passes(module[0], "globaldce,strip-dead-prototypes", machine);
+    part.error = verify(module[0]);
+    if part.error == "" {
+        part.error = run_passes(module[0], "globaldce,strip-dead-prototypes", machine);
+    }
     if part.error == "" {
         part.key = bitcode_key(module[0], plan.seed);
         path = cache.path_of("part", part.key);
@@ -424,7 +438,10 @@ ikwid func make_part(bitcode: *u8, p: int, own: &Vec[int], copied: &Vec[int], pl
         }
         part.found = part.object != "";
         if !part.found {
-            compile(module[0], machine, plan, &mut part);
+            part.error = run_passes(module[0], passes, machine);
+            if part.error == "" {
+                compile(module[0], machine, &mut part);
+            }
         }
     }
     llvm.LLVMDisposeTargetMachine(machine);
@@ -435,10 +452,14 @@ ikwid func make_part(bitcode: *u8, p: int, own: &Vec[int], copied: &Vec[int], pl
 
 // the objects of the module, which is of no use afterwards
 pub ikwid func build(module: *u8, machine: *u8, plan: &Plan) -> Vec[Part] {
-    // what holds for the whole program first: globals that never change become constants, and so do params that are
-    // always the same
+    passes = f"default<O{plan.level}>";
+    in_parts = plan.level == 0 || has(module, OPTIMIZE_IN_PARTS_FROM);
+    first = if in_parts { String.from("inferattrs,ipsccp,globalopt,globaldce") } else { passes.clone() };
+    rest = if in_parts { passes } else { String.from("globaldce") };
     if plan.level > 0 {
-        problem = run_passes(module, "inferattrs,ipsccp,globalopt,globaldce", machine);
+        // else what holds for the whole program first: globals that never change become constants, and so do params that
+        // are always the same
+        problem = run_passes(module, first, machine);
         if problem != "" {
             return Vec.from([Part { key: 0, found: false, object: String.new(), error: problem }]);
         }
@@ -457,7 +478,7 @@ pub ikwid func build(module: *u8, machine: *u8, plan: &Plan) -> Vec[Part] {
         own[funcs[i].part].push(i);
         sizes[funcs[i].part] += funcs[i].size;
     }
-    copied = copies(&funcs, &own, plan.level);
+    copied = copies(&funcs, &own, if in_parts && plan.level > 0 { COPY_SIZE } else { 0 });
     open_up(module, &funcs, &own, &copied);
     bitcode = LLVMWriteBitcodeToMemoryBuffer(module);
 
@@ -477,7 +498,7 @@ pub ikwid func build(module: *u8, machine: *u8, plan: &Plan) -> Vec[Part] {
                     break;
                 }
                 p = order[i];
-                parts[p] = make_part(bitcode, p, &own[p], &copied[p], plan);
+                parts[p] = make_part(bitcode, p, &own[p], &copied[p], plan, rest);
             }
         }
     });

@@ -780,25 +780,27 @@ func cached_runtime() -> String {
 }
 
 // all that an object depends on beside the program: the compiler and the flags
-func flags_hash(g: &mut codegen.Codegen) -> u64 {
+func flags_hash() -> u64 {
     mut h = cache.text_hash(runtime_text.BUILD, cache.text_hash(codegen.host_triple(), cache.HASH_START));
-    if g.march_native {
+    if march_native {
         // a native object only runs on this cpu with these features, so another machine must not read it back
         h = cache.text_hash(codegen.host_cpu(), h);
         h = cache.text_hash(codegen.host_cpu_features(), h);
     }
-    return cache.text_hash(f"{g.level} {g.march_native} {g.debug}", h);
+    return cache.text_hash(f"{opt_level} {march_native} {debug_info}", h);
 }
 
-// where this program's object is kept in the cache, empty when there is no cache. the key has every file the program
-// is made of with its path, so a different program never reads back an object that is not its own
-func program_object_path(g: &mut codegen.Codegen) -> String {
-    mut h = flags_hash(g);
-    for i in 0..len(g.l.s.tree.files) {
-        h = cache.text_hash(g.l.s.tree.files[i].path, h);
-        h = cache.text_hash(g.l.s.tree.files[i].source, h);
+// what this program's object is named after in the cache. it has every file the program is made of with its path, so a
+// different program never reads back an object that is not its own
+func program_key(tree: &ast.Tree, entry: str) -> u64 {
+    mut h = flags_hash();
+    for i in 0..len(tree.files) {
+        h = cache.text_hash(tree.files[i].path, h);
+        ikwid {
+            h = cache.bytes_hash(tree.files[i].source.as_ptr(), len(tree.files[i].source), h);
+        }
     }
-    return cache.path_of("object", cache.text_hash(g.entry_name, h));
+    return cache.text_hash(entry, h);
 }
 
 // how many objects of whole programs and of parts of big ones the cache keeps. every edit is a new object, so without
@@ -968,20 +970,31 @@ func link_program(objects: &Vec[String], out_path: str) -> int {
     return status;
 }
 
-// the objects go through cc with the runtime next to them, they only live in the temp dir until then
-func build(g: &mut codegen.Codegen, out_path: str) -> int {
-    // the dwarf of a mac program stays in its object, which lldb finds through the path the linker wrote down
-    if debug_info && codegen.host_triple().contains("apple") {
+// the dwarf of a mac program stays in its object, which lldb finds through the path the linker wrote down
+func keeps_object() -> bool {
+    return debug_info && codegen.host_triple().contains("apple");
+}
+
+// None when the cache does not have the objects of the program
+func link_cached(key: u64, out_path: str) -> Option[int] {
+    objects = cached_objects(&cache.path_of("object", key));
+    if len(objects) == 0 {
+        return None;
+    }
+    status = link_program(&objects, out_path);
+    delete_all(&objects);
+    return Some(status);
+}
+
+// the objects go through cc with the runtime next to them, they only live in the temp dir until then. key is where the
+// cache keeps them
+func build(g: &mut codegen.Codegen, out_path: str, key: u64) -> int {
+    if keeps_object() {
         path = f"{out_path}.o";
         return if g.object(path, "") { link_program(&Vec.from([path]), out_path) } else { 1 };
     }
-    // a program built before with the same files and flags links its objects from the cache instead of building them again
-    cache_path = program_object_path(g);
-    mut objects = cached_objects(&cache_path);
-    if len(objects) == 0 {
-        g.parts_seed = flags_hash(g);
-        objects = made_objects(g, &cache_path);
-    }
+    g.parts_seed = flags_hash();
+    objects = made_objects(g, &cache.path_of("object", key));
     if len(objects) == 0 {
         return 1;
     }
@@ -991,27 +1004,24 @@ func build(g: &mut codegen.Codegen, out_path: str) -> int {
 }
 
 func checked_program(path: str, builds: bool) -> Result[sema.Sema, int] {
-    match load(path, builds) {
-        Ok(tree) => {
-            mut s = sema.new(tree);
-            if !s.check() {
-                for error in s.errors {
-                    file = error.module;
-                    report(s.tree.files[file].path, s.tree.files[file].source, error.line, error.column,
-                           error.message, error.help);
-                }
-                return Err(1);
-            }
-            for w in s.warnings {
-                report_as(true, s.tree.files[w.module].path, s.tree.files[w.module].source, w.line, w.column,
-                          w.message, w.help);
-            }
-            return Ok(s);
+    return checked_tree(load(path, builds)?);
+}
+
+func checked_tree(tree: ast.Tree) -> Result[sema.Sema, int] {
+    mut s = sema.new(tree);
+    if !s.check() {
+        for error in s.errors {
+            file = error.module;
+            report(s.tree.files[file].path, s.tree.files[file].source, error.line, error.column,
+                   error.message, error.help);
         }
-        Err(status) => {
-            return Err(status);
-        }
+        return Err(1);
     }
+    for w in s.warnings {
+        report_as(true, s.tree.files[w.module].path, s.tree.files[w.module].source, w.line, w.column,
+                  w.message, w.help);
+    }
+    return Ok(s);
 }
 
 // -c checks the program and prints every error sema found, -i prints the ir of a program that passes.
@@ -1025,10 +1035,28 @@ func check_entry(path: str, mode: str, out_path: str, entry: str) -> int {
         put(2, f"error: -o {out_path} would write the program over a source file\n");
         return 1;
     }
-    match checked_program(path, mode == "b") {
-        Ok(s) => {
+    match load(path, mode == "b") {
+        Ok(tree) => {
+            // a program that was built before with the same files and flags only has to be linked
+            mut key: u64 = 0;
+            if mode == "b" && !freestanding && !keeps_object() {
+                key = program_key(&tree, entry);
+                if let Some(status) = link_cached(key, out_path) {
+                    return status;
+                }
+            }
+            let Ok(s) = checked_tree(tree) else {
+                return 1;
+            }
             if mode == "c" {
                 return 0;
+            }
+            // one with warnings has to say them every time, so it is kept where only this finds it
+            if key != 0 && len(s.warnings) > 0 {
+                key = cache.text_hash("warnings", key);
+                if let Some(status) = link_cached(key, out_path) {
+                    return status;
+                }
             }
             mut l = lower.new(s);
             l.program();
@@ -1060,7 +1088,7 @@ func check_entry(path: str, mode: str, out_path: str, entry: str) -> int {
                     status = 1;
                 }
             } else {
-                status = build(&mut g, out_path);
+                status = build(&mut g, out_path, key);
             }
             if g.error == "" {
                 // the build already said what went wrong

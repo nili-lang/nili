@@ -3,6 +3,8 @@ import lexer.token;
 
 pub struct Lexer {
     cs: Vec[char],
+    // the same text as bytes when it is all ascii, where every char is one of them. else empty
+    ascii: Vec[u8],
     pos: int,
     line: int,
     // counted in bytes like the c lexer, so a char moves it by its utf-8 width
@@ -13,7 +15,24 @@ pub func new(source: str) -> Lexer {
     cs = source.chars();
     // notepad puts a mark nobody sees at the start of a file
     start = if len(cs) > 0 && cs[0] == '\u{feff}' { 1 } else { 0 };
-    return Lexer { cs: cs, pos: start, line: 1, column: 1 };
+    ascii = if is_ascii(source) { source.bytes() } else { Vec.new() };
+    return Lexer { cs: cs, ascii: ascii, pos: start, line: 1, column: 1 };
+}
+
+func is_ascii(source: str) -> bool {
+    ikwid {
+        at = source.as_ptr();
+        words: *u64 = ptr_from(uint(at));
+        count = len(source);
+        mut all: u64 = 0;
+        for i in 0..count / 8 {
+            all = all | words.offset(i).read();
+        }
+        for i in count / 8 * 8..count {
+            all = all | u64(at.offset(i).read());
+        }
+        return all & 0x8080808080808080 == 0;
+    }
 }
 
 pub func width(c: char) -> int {
@@ -33,6 +52,9 @@ pub func width(c: char) -> int {
 // line and column of the first byte that is no utf-8, line 0 when there is none. a broken byte comes as U+FFFD, which is
 // three bytes long when it is really in the text
 pub func not_utf8(source: str) -> (int, int) {
+    if is_ascii(source) {
+        return (0, 0);
+    }
     mut at = 0;
     mut line = 1;
     mut start = 0;
@@ -76,6 +98,10 @@ func digit_value(c: char) -> int {
 }
 
 func keyword(text: str) -> token.Kind {
+    // from in to continue
+    if len(text) < 2 || len(text) > 8 {
+        return token.Kind.Identifier;
+    }
     if text == "func" { return token.Kind.KwFunc; }
     if text == "ikwid" { return token.Kind.KwIkwid; }
     if text == "mut" { return token.Kind.KwMut; }
@@ -249,6 +275,11 @@ impl Lexer {
     }
 
     func text(&self, start: int, end: int) -> String {
+        if len(self.ascii) > 0 {
+            ikwid {
+                return String.from(str_from(self.ascii.as_ptr().offset(start), end - start));
+            }
+        }
         mut text = String.new();
         for i in start..end {
             text.push_char(self.cs[i]);
@@ -606,11 +637,13 @@ impl Lexer {
             return self.long_string();
         }
         if is_alpha(c) || c == '_' {
-            while is_word_char(self.peek()) {
-                self.advance();
+            // no line ends in a word and all of it is one byte wide
+            while self.pos < len(self.cs) && is_word_char(self.cs[self.pos]) {
+                self.pos += 1;
             }
+            self.column += self.pos - start;
             word = self.text(start, self.pos);
-            return self.make(keyword(word), start, line, column);
+            return token.Token { kind: keyword(word), text: word, line: line, column: column };
         }
         if is_digit(c) {
             return self.number();

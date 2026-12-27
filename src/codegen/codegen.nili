@@ -541,6 +541,13 @@ impl Codegen {
         }
     }
 
+    func verified(mut self) -> bool {
+        ikwid {
+            problem = split.verify(self.module);
+            return problem == "" || self.fail(problem);
+        }
+    }
+
     func fail(mut self, message: str) -> bool {
         if self.error == "" {
             self.error = String.from(message);
@@ -4923,17 +4930,6 @@ impl Codegen {
                     return false;
                 }
             }
-
-            mut message: Vec[*u8] = Vec.new();
-            message.push(self.nothing);
-            broken = llvm.LLVMVerifyModule(self.module, i32(llvm.RETURN_STATUS_ACTION), message.as_ptr());
-            if broken != 0 {
-                mut text = String.from("llvm verify failed: ");
-                text.push(from_c(message[0]));
-                llvm.LLVMDisposeMessage(message[0]);
-                return self.fail(text);
-            }
-            llvm.LLVMDisposeMessage(message[0]);
             return true;
         }
     }
@@ -5429,7 +5425,7 @@ impl Codegen {
             return false;
         }
         ikwid { llvm.LLVMDisposeTargetMachine(target.machine); }
-        return self.build_module();
+        return self.build_module() && self.verified();
     }
 
     // the object file at path, optimized like -O2. arch is only for a freestanding build, empty for this cpu
@@ -5450,6 +5446,11 @@ impl Codegen {
             if !self.build_module() {
                 return false;
             }
+            in_parts = self.parts_seed != 0 && split.worth(self.module);
+            // the parts look at themselves, side by side
+            if !in_parts && !self.verified() {
+                return false;
+            }
             if self.freestanding {
                 self.bare_functions();
             }
@@ -5460,7 +5461,7 @@ impl Codegen {
             mut ok = self.check_all_asm(machine, &target.triple);
             self.runtime_attributes();
 
-            if ok && self.parts_seed != 0 && split.worth(self.module, level) {
+            if ok && in_parts {
                 plan = split.Plan { triple: target.triple.clone(), cpu: target.cpu.clone(), features: target.features.clone(),
                                     level: level, seed: self.parts_seed, on_diagnostic: ptr_from(uint(nili_on_diagnostic)) };
                 self.parts = split.build(self.module, machine, &plan);
