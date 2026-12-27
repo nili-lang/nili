@@ -16,23 +16,32 @@ pub enum Json {
 // nesting deeper than this is refused, so text from outside can't use up the stack
 MAX_DEPTH = 500;
 
+// text is where the bytes of the text start, which outlives the reader
 struct Reader {
-    cs: Vec[char],
+    text: *u8,
+    length: int,
     pos: int,
     depth: int,
 }
 
 impl Reader {
-    func peek(&self) -> char {
-        if self.pos < len(self.cs) {
-            return self.cs[self.pos];
+    // 0 behind the end
+    func byte_at(&self, i: int) -> u8 {
+        if i >= self.length {
+            return 0;
         }
-        return '\0';
+        ikwid {
+            return self.text.offset(i).read();
+        }
+    }
+
+    func peek(&self) -> char {
+        return char(self.byte_at(self.pos));
     }
 
     func skip_space(mut self) {
-        while self.pos < len(self.cs) {
-            c = self.cs[self.pos];
+        while self.pos < self.length {
+            c = self.peek();
             if c != ' ' && c != '\n' && c != '\t' && c != '\r' {
                 return;
             }
@@ -52,34 +61,44 @@ impl Reader {
         return true;
     }
 
+    // the text from start up to here
+    func since(&self, start: int) -> String {
+        ikwid {
+            return String.from(str_from(self.text.offset(start), self.pos - start));
+        }
+    }
+
     // "what at line:column"
     func fail(&self, what: str) -> String {
         mut line = 1;
         mut column = 1;
-        for i in 0..min(self.pos, len(self.cs)) {
-            if self.cs[i] == '\n' {
+        for i in 0..min(self.pos, self.length) {
+            b = self.byte_at(i);
+            if b == 10 {
                 line += 1;
                 column = 1;
-            } else {
+            } else if b < 128 || b >= 192 {
+                // the bytes after the first one of a character are between those
                 column += 1;
             }
         }
-        mut out = String.from(what);
-        out.push(" at ");
-        out.push(to_string(line));
-        out.push(":");
-        out.push(to_string(column));
-        return out;
+        return f"{what} at {line}:{column}";
+    }
+}
+
+func reader(text: str) -> Reader {
+    ikwid {
+        return Reader { text: text.as_ptr(), length: len(text), pos: 0, depth: 0 };
     }
 }
 
 // the json in text, or what is wrong with it and where
 pub func parse(text: str) -> Result[Json, String] {
-    mut r = Reader { cs: text.chars(), pos: 0, depth: 0 };
+    mut r = reader(text);
     match value(&mut r) {
         Ok(v) => {
             r.skip_space();
-            if r.pos < len(r.cs) {
+            if r.pos < r.length {
                 return Err(r.fail("more text after the value"));
             }
             return Ok(v);
@@ -121,22 +140,30 @@ func text(r: &mut Reader) -> Result[String, String] {
     r.pos += 1;
     mut out = String.new();
     while true {
-        if r.pos >= len(r.cs) {
+        start = r.pos;
+        mut c = r.peek();
+        while int(c) >= 0x20 && c != '"' && c != '\\' {
+            r.pos += 1;
+            c = r.peek();
+        }
+        if r.pos > start {
+            if c == '"' && len(out) == 0 {
+                out = r.since(start);
+            } else {
+                out.push(r.since(start));
+            }
+        }
+        if r.pos >= r.length {
             return Err(r.fail("a text that never ends"));
         }
-        c = r.cs[r.pos];
-        r.pos += 1;
         if c == '"' {
+            r.pos += 1;
             return Ok(out);
         }
         if int(c) < 0x20 {
-            r.pos -= 1;
             return Err(r.fail("a control character in a text"));
         }
-        if c != '\\' {
-            out.push_char(c);
-            continue;
-        }
+        r.pos += 1;
         e = r.peek();
         r.pos += 1;
         if e == '"' || e == '\\' || e == '/' {
@@ -214,10 +241,7 @@ func number(r: &mut Reader) -> Result[Json, String] {
             return Err(r.fail("a number without digits after e"));
         }
     }
-    mut s = String.new();
-    for i in start..r.pos {
-        s.push_char(r.cs[i]);
-    }
+    s = r.since(start);
     // an int has no -0
     if whole && s != "-0" {
         if let Some(n) = parse_int(s) {
