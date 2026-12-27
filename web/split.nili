@@ -2,7 +2,11 @@
 pub struct Plan { triple: String, cpu: String, features: String, level: int, seed: u64, on_diagnostic: *u8 }
 pub struct Part { key: u64, found: bool, object: String, error: String }
 
-pub func worth(module: *u8, level: int) -> bool {
+pub func verify(module: *u8) -> String {
+    return String.new();
+}
+
+pub func worth(module: *u8) -> bool {
     return false;
 }
 

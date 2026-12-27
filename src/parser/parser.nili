@@ -948,16 +948,15 @@ impl Parser {
 
     // level 6 is ||, then &&, equality, comparison, terms and factors, 0 is a unary
     func binary(mut self, level: int) -> Result[int, Fail] {
-        if level == 0 {
-            return self.unary();
-        }
-        mut left = self.binary(level - 1)?;
-        while binds_at(level, self.cur()) {
-            at = self.pos;
-            op = self.cur();
-            self.advance();
-            right = self.binary(level - 1)?;
-            left = self.add_expr(ast.Expr.Binary(op, left, right), at)?;
+        mut left = self.unary()?;
+        for tight in 1..level + 1 {
+            while binds_at(tight, self.cur()) {
+                at = self.pos;
+                op = self.cur();
+                self.advance();
+                right = self.binary(tight - 1)?;
+                left = self.add_expr(ast.Expr.Binary(op, left, right), at)?;
+            }
         }
         return Ok(left);
     }
