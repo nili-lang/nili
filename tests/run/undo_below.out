@@ -1,0 +1,7 @@
+true ["first, long enough to live on the heap"] 3 [[0, 0, 0], [0, 0, 0]]
+true ["first, long enough to live on the heap!", "one more"] 4 [[0, 0, 0], [0, 0, 5]]
+true ["first, long enough to live on the heap!", "one more"] 4 [[0, 0, 0], [0, 0, 5]]
+true ["first, long enough to live on the heap!!", "one more", "one more"] 5 [[0, 0, 0], [0, 0, 10]]
+true ["first, long enough to live on the heap!!", "one more", "one more"] 5 [[0, 0, 0], [0, 0, 10]]
+true ["first, long enough to live on the heap!!!", "one more", "one more", "one more"] 6 [[0, 0, 0], [0, 0, 15]]
+exit 0

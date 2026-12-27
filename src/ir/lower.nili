@@ -5349,25 +5349,14 @@ impl Lowerer {
             self.declare_func(self.s.lambdas[i].decl, 0);
         }
 
+        // the globals first, an undo also reaches those written below it
         for i in 0..len(self.s.prog) {
             s = self.s.prog[i];
             self.file = self.s.prog_module[i];
-            if self.is_template(s) {
+            if self.is_template(s) || self.func_of(s) >= 0 || self.impl_start(s) >= 0 {
                 continue;
             }
-            f = self.func_of(s);
-            start = self.impl_start(s);
-            if f >= 0 {
-                if self.s.tree.funcs[f].body >= 0 {
-                    self.lower_func(s);
-                }
-            } else if start >= 0 {
-                for k in 0..self.impl_count(s) {
-                    if !self.is_template(self.list(start + k)) {
-                        self.lower_func(self.list(start + k));
-                    }
-                }
-            } else if self.is_outside_var(s) {
+            if self.is_outside_var(s) {
                 // only a name for a symbol defined elsewhere, there is nothing to run
                 self.declare_outside(s);
             } else if len(self.s.module_asm(s)) > 0 {
@@ -5380,6 +5369,23 @@ impl Lowerer {
                 self.enter_init();
                 self.lower_stmt(s);
                 self.init_block = self.block;
+            }
+        }
+        for i in 0..len(self.s.prog) {
+            s = self.s.prog[i];
+            self.file = self.s.prog_module[i];
+            if self.is_template(s) {
+                continue;
+            }
+            f = self.func_of(s);
+            if f >= 0 && self.s.tree.funcs[f].body >= 0 {
+                self.lower_func(s);
+            }
+            start = self.impl_start(s);
+            for k in 0..self.impl_count(s) {
+                if !self.is_template(self.list(start + k)) {
+                    self.lower_func(self.list(start + k));
+                }
             }
         }
         for i in 0..len(self.s.instances) {
