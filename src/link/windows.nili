@@ -10,7 +10,7 @@ struct List { items: uint, count: int }
 extern func _ZN3lld4coff4linkEN4llvm8ArrayRefIPKcEERNS1_11raw_ostreamES7_bb(args: *List, out: *u8, err: *u8, exit_early: bool, dry: bool) -> bool;
 
 // false when it cannot, loud says why
-pub func link(object: &String, runtime: &String, out: &String, triple: &String, loud: bool, debug: bool) -> bool {
+pub func link(objects: &Vec[String], runtime: &String, out: &String, triple: &String, loud: bool, debug: bool) -> bool {
     if !lld.starts_with(triple, "x86_64") {
         if loud {
             os.eprint(f"error: the built-in Windows linker does not support the target {triple}");
@@ -34,7 +34,9 @@ pub func link(object: &String, runtime: &String, out: &String, triple: &String, 
     mut out_arg = String.from("-out:");
     out_arg.push(out);
     args.push(out_arg);
-    args.push(object.clone());
+    for object in objects {
+        args.push(object.clone());
+    }
     args.push(runtime.clone());
     system = platform.system_dir();
     for name in ["ucrtbase.dll", "kernel32.dll", "shell32.dll", "ws2_32.dll"] {

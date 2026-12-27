@@ -1,0 +1,486 @@
+// a big program is optimized and turned into machine code in parts, on all cores at once. each part has its own
+// functions and copies of small ones that they call, so that those still go into their callers. what a part looks like
+// depends only on the program, never on the machine, and a part that did not change since an earlier build comes from
+// the cache
+import cache;
+import codegen.llvm;
+import std.thread;
+
+extern func LLVMWriteBitcodeToMemoryBuffer(module: *u8) -> *u8;
+extern func LLVMGetBitcodeModuleInContext2(context: *u8, buffer: *u8, module: **u8) -> i32;
+extern func LLVMCreateMemoryBufferWithMemoryRange(at: *u8, length: u64, name: str, ends_in_zero: i32) -> *u8;
+extern func LLVMGetBufferStart(buffer: *u8) -> *u8;
+extern func LLVMGetBufferSize(buffer: *u8) -> u64;
+extern func LLVMCreateFunctionPassManagerForModule(module: *u8) -> *u8;
+extern func LLVMRunFunctionPassManager(passes: *u8, function: *u8) -> i32;
+extern func LLVMDisposePassManager(passes: *u8);
+extern func LLVMGetFirstGlobal(module: *u8) -> *u8;
+extern func LLVMGetNextGlobal(global: *u8) -> *u8;
+extern func LLVMIsGlobalConstant(global: *u8) -> i32;
+extern func LLVMDeleteGlobal(global: *u8);
+extern func LLVMDeleteFunction(function: *u8);
+extern func LLVMReplaceAllUsesWith(old: *u8, new: *u8);
+extern func LLVMSetValueName2(value: *u8, name: str, length: u64);
+extern func LLVMGetLinkage(global: *u8) -> i32;
+extern func LLVMGetVisibility(global: *u8) -> i32;
+extern func LLVMSetVisibility(global: *u8, visibility: i32);
+extern func LLVMGetFunctionCallConv(function: *u8) -> u32;
+extern func LLVMSetFunctionCallConv(function: *u8, convention: u32);
+extern func LLVMGetAttributeCountAtIndex(function: *u8, index: u32) -> u32;
+extern func LLVMGetAttributesAtIndex(function: *u8, index: u32, attributes: **u8);
+extern func LLVMGetEnumAttributeAtIndex(function: *u8, index: u32, kind: u32) -> *u8;
+extern func LLVMGetNextUse(use: *u8) -> *u8;
+extern func LLVMGetUser(use: *u8) -> *u8;
+extern func LLVMIsAInstruction(value: *u8) -> *u8;
+extern func LLVMIsACallInst(value: *u8) -> *u8;
+extern func LLVMGetCalledValue(call: *u8) -> *u8;
+extern func LLVMGetBasicBlockParent(block: *u8) -> *u8;
+
+AVAILABLE_EXTERNALLY_LINKAGE = 1;
+HIDDEN: i32 = 1;
+
+// fewer instructions than this are one part. without the optimizer there is nothing to lose, so the limit is lower
+SPLIT_FROM = 40000;
+SPLIT_FROM_O0 = 6000;
+// a part ends at a function whose name says so once it has this many instructions, and at the second number wherever
+// it is. so what is added to one function does not move where the other parts begin
+PART_MIN = 8000;
+PART_MAX = 20000;
+ENDS_EVERY: u64 = 8;
+// a function of up to this many instructions is copied into the parts that call it, and what that one calls in turn
+// up to a bit less
+COPY_SIZE = 200;
+
+// how the parts are made, the same for all of them
+pub struct Plan {
+    triple: String,
+    cpu: String,
+    features: String,
+    level: int,
+    // of the compiler and its flags
+    seed: u64,
+    on_diagnostic: *u8,
+}
+
+// an object, and what its place in the cache is named after. found when it came from there
+pub struct Part {
+    key: u64,
+    found: bool,
+    object: String,
+    error: String,
+}
+
+struct Func {
+    at: *u8,
+    size: int,
+    // goes into every caller, whatever its size
+    always: bool,
+    calls: Vec[int],
+    // functions that mention it, calls or not
+    users: Vec[int],
+    // something that isn't an instruction of a function mentions it
+    from_data: bool,
+    part: int,
+}
+
+ikwid func name_of(value: *u8) -> String {
+    length: Vec[u64] = Vec.from([0]);
+    return from_c(llvm.LLVMGetValueName2(value, length.as_ptr()));
+}
+
+ikwid func instructions(f: *u8) -> int {
+    mut count = 0;
+    mut block = llvm.LLVMGetFirstBasicBlock(f);
+    while !is_null(block) {
+        mut at = llvm.LLVMGetFirstInstruction(block);
+        while !is_null(at) {
+            count += 1;
+            at = llvm.LLVMGetNextInstruction(at);
+        }
+        block = llvm.LLVMGetNextBasicBlock(block);
+    }
+    return count;
+}
+
+ikwid func defined(module: *u8) -> Vec[*u8] {
+    mut out: Vec[*u8] = Vec.new();
+    mut f = llvm.LLVMGetFirstFunction(module);
+    while !is_null(f) {
+        if llvm.LLVMIsDeclaration(f) == 0 {
+            out.push(f);
+        }
+        f = llvm.LLVMGetNextFunction(f);
+    }
+    return out;
+}
+
+// whether a module is worth the trouble
+pub ikwid func worth(module: *u8, level: int) -> bool {
+    limit = if level == 0 { SPLIT_FROM_O0 } else { SPLIT_FROM };
+    mut size = 0;
+    for f in defined(module) {
+        size += instructions(f);
+        if size >= limit {
+            return true;
+        }
+    }
+    return false;
+}
+
+ikwid func run_passes(module: *u8, passes: str, machine: *u8) -> String {
+    options = llvm.LLVMCreatePassBuilderOptions();
+    failed = llvm.LLVMRunPasses(module, passes, machine, options);
+    llvm.LLVMDisposePassBuilderOptions(options);
+    if is_null(failed) {
+        return String.new();
+    }
+    text = llvm.LLVMGetErrorMessage(failed);
+    why = f"llvm passes failed: {from_c(text)}";
+    llvm.LLVMDisposeErrorMessage(text);
+    return why;
+}
+
+ikwid func survey(module: *u8) -> Vec[Func] {
+    always = llvm.LLVMGetEnumAttributeKindForName("alwaysinline", 12);
+    mut funcs: Vec[Func] = Vec.new();
+    mut index: Map[int, int] = Map.new();
+    for f in defined(module) {
+        index.insert(int(uint(f)), len(funcs));
+        is_always = !is_null(LLVMGetEnumAttributeAtIndex(f, llvm.FUNCTION_INDEX, always));
+        funcs.push(Func { at: f, size: instructions(f), always: is_always, calls: Vec.new(), users: Vec.new(),
+                          from_data: false, part: 0 });
+    }
+    for i in 0..len(funcs) {
+        mut use = llvm.LLVMGetFirstUse(funcs[i].at);
+        while !is_null(use) {
+            user = LLVMGetUser(use);
+            use = LLVMGetNextUse(use);
+            if is_null(LLVMIsAInstruction(user)) {
+                funcs[i].from_data = true;
+                continue;
+            }
+            from = index[int(uint(LLVMGetBasicBlockParent(llvm.LLVMGetInstructionParent(user))))];
+            funcs[i].users.push(from);
+            if !is_null(LLVMIsACallInst(user)) && LLVMGetCalledValue(user) == funcs[i].at {
+                funcs[from].calls.push(i);
+            } else {
+                // its address goes somewhere, a copy has to stay a mention of the one function
+                funcs[i].from_data = true;
+            }
+        }
+    }
+    // the uses of a value are a list the newest is in front of, its order must not matter
+    for i in 0..len(funcs) {
+        funcs[i].calls.sort();
+        funcs[i].calls.dedup();
+        funcs[i].users.sort();
+        funcs[i].users.dedup();
+    }
+    return funcs;
+}
+
+// gives every function its part, in the order they are in. one that only a single other function uses is where that
+// one is, llvm puts it into it whatever its size
+ikwid func share_out(funcs: &mut Vec[Func]) -> int {
+    count = len(funcs);
+    mut total = 0;
+    mut home: Vec[int] = Vec.new();
+    mut weight: Vec[int] = Vec.new();
+    weight.resize(count, 0);
+    for i in 0..count {
+        total += funcs[i].size;
+        mut at = i;
+        mut steps = 0;
+        while !funcs[at].from_data && len(funcs[at].users) == 1 && funcs[at].users[0] != at && steps < 64 {
+            at = funcs[at].users[0];
+            steps += 1;
+        }
+        // two that only use each other lead nowhere
+        if steps == 64 {
+            at = i;
+        }
+        home.push(at);
+        weight[at] += funcs[i].size;
+    }
+    // a program just above the limit gets smaller parts, so that there are some
+    mut least = PART_MIN;
+    while least > 1000 && total < least * 16 {
+        least /= 2;
+    }
+    most = least * PART_MAX / PART_MIN;
+    mut part = 0;
+    mut size = 0;
+    for i in 0..count {
+        if weight[i] == 0 {
+            continue;
+        }
+        if size > 0 && size + weight[i] > most {
+            part += 1;
+            size = 0;
+        }
+        funcs[i].part = part;
+        size += weight[i];
+        if size >= least && (cache.text_hash(name_of(funcs[i].at), cache.HASH_START) >> 7) % ENDS_EVERY == 0 {
+            part += 1;
+            size = 0;
+        }
+    }
+    for i in 0..count {
+        funcs[i].part = funcs[home[i]].part;
+    }
+    return if size > 0 { part + 1 } else { part };
+}
+
+// for each part the functions of others it gets copies of
+func copies(funcs: &Vec[Func], own: &Vec[Vec[int]], level: int) -> Vec[Vec[int]] {
+    mut out: Vec[Vec[int]] = Vec.new();
+    mut seen: Vec[int] = Vec.new();
+    seen.resize(len(funcs), -1);
+    for p in 0..len(own) {
+        mut taken: Vec[int] = Vec.new();
+        mut queue: Vec[(int, int)] = Vec.new();
+        for f in own[p] {
+            seen[f] = p;
+            queue.push((f, if level == 0 { 0 } else { COPY_SIZE }));
+        }
+        mut next = 0;
+        while next < len(queue) {
+            limit = queue[next].1;
+            for g in funcs[queue[next].0].calls {
+                if seen[g] != p && (funcs[g].always || funcs[g].size <= limit) {
+                    seen[g] = p;
+                    taken.push(g);
+                    queue.push((g, limit * 7 / 10));
+                }
+            }
+            next += 1;
+        }
+        out.push(taken);
+    }
+    return out;
+}
+
+// what other parts mention gets a name they can link to, the rest stays inside its part
+ikwid func open_up(module: *u8, funcs: &Vec[Func], own: &Vec[Vec[int]], copied: &Vec[Vec[int]]) {
+    mut outside: Vec[bool] = Vec.new();
+    for f in funcs {
+        outside.push(f.from_data);
+    }
+    for p in 0..len(own) {
+        for i in 0..len(own[p]) + len(copied[p]) {
+            f = if i < len(own[p]) { own[p][i] } else { copied[p][i - len(own[p])] };
+            for g in funcs[f].calls {
+                // a call of one that always goes into its caller is gone in the end
+                if funcs[g].part != p && !funcs[g].always {
+                    outside[g] = true;
+                }
+            }
+        }
+    }
+    for i in 0..len(funcs) {
+        if outside[i] && LLVMGetLinkage(funcs[i].at) == i32(llvm.INTERNAL_LINKAGE) {
+            llvm.LLVMSetLinkage(funcs[i].at, i32(llvm.EXTERNAL_LINKAGE));
+            LLVMSetVisibility(funcs[i].at, HIDDEN);
+        }
+    }
+    mut global = LLVMGetFirstGlobal(module);
+    while !is_null(global) {
+        linkage = LLVMGetLinkage(global);
+        if linkage == i32(llvm.INTERNAL_LINKAGE) {
+            llvm.LLVMSetLinkage(global, i32(llvm.EXTERNAL_LINKAGE));
+            LLVMSetVisibility(global, HIDDEN);
+        } else if linkage == i32(llvm.PRIVATE_LINKAGE) {
+            // a text is numbered in the order it is met, which would change every part behind a new one
+            LLVMSetValueName2(global, "", 0);
+        }
+        global = LLVMGetNextGlobal(global);
+    }
+}
+
+// f without its body, for calls that go to another part
+ikwid func only_declared(module: *u8, f: *u8) {
+    name = name_of(f);
+    new = llvm.LLVMAddFunction(module, "", llvm.LLVMGlobalGetValueType(f));
+    LLVMSetFunctionCallConv(new, LLVMGetFunctionCallConv(f));
+    LLVMSetVisibility(new, LLVMGetVisibility(f));
+    for i in 0..int(llvm.LLVMCountParams(f)) + 2 {
+        // the function itself, what it returns, then its params
+        index = if i == 0 { llvm.FUNCTION_INDEX } else { u32(i - 1) };
+        count = int(LLVMGetAttributeCountAtIndex(f, index));
+        none: *u8 = ptr_from(0);
+        mut attributes: Vec[*u8] = Vec.new();
+        attributes.resize(count + 1, none);
+        LLVMGetAttributesAtIndex(f, index, attributes.as_ptr());
+        for a in 0..count {
+            llvm.LLVMAddAttributeAtIndex(new, index, attributes[a]);
+        }
+    }
+    LLVMReplaceAllUsesWith(f, new);
+    LLVMDeleteFunction(f);
+    LLVMSetValueName2(new, name, u64(len(name)));
+}
+
+// takes out of the whole program in module what part p does not need
+ikwid func cut(module: *u8, p: int, own: &Vec[int], copied: &Vec[int]) {
+    funcs = defined(module);
+    mut keep: Vec[bool] = Vec.new();
+    keep.resize(len(funcs), false);
+    // reads the bodies, those of the other functions stay unread
+    reader = LLVMCreateFunctionPassManagerForModule(module);
+    for i in own {
+        keep[i] = true;
+        LLVMRunFunctionPassManager(reader, funcs[i]);
+    }
+    for i in copied {
+        keep[i] = true;
+        LLVMRunFunctionPassManager(reader, funcs[i]);
+        llvm.LLVMSetLinkage(funcs[i], i32(AVAILABLE_EXTERNALLY_LINKAGE));
+    }
+    LLVMDisposePassManager(reader);
+    for i in 0..len(funcs) {
+        if keep[i] {
+            continue;
+        }
+        if is_null(llvm.LLVMGetFirstUse(funcs[i])) {
+            LLVMDeleteFunction(funcs[i]);
+        } else {
+            only_declared(module, funcs[i]);
+        }
+    }
+    // the first part has the globals
+    mut next = LLVMGetFirstGlobal(module);
+    while p > 0 && !is_null(next) {
+        global = next;
+        next = LLVMGetNextGlobal(global);
+        linkage = LLVMGetLinkage(global);
+        if llvm.LLVMIsDeclaration(global) != 0 || linkage == i32(llvm.PRIVATE_LINKAGE) {
+            continue;
+        }
+        if linkage == i32(llvm.APPENDING_LINKAGE) {
+            LLVMDeleteGlobal(global);
+        } else if LLVMIsGlobalConstant(global) != 0 {
+            llvm.LLVMSetLinkage(global, i32(AVAILABLE_EXTERNALLY_LINKAGE));
+        } else {
+            llvm.LLVMSetInitializer(global, ptr_from(0));
+        }
+    }
+}
+
+ikwid func machine_for(plan: &Plan) -> *u8 {
+    none: *u8 = ptr_from(0);
+    target: Vec[*u8] = Vec.from([none]);
+    message: Vec[*u8] = Vec.from([none]);
+    llvm.LLVMGetTargetFromTriple(plan.triple, target.as_ptr(), message.as_ptr());
+    return llvm.LLVMCreateTargetMachine(target[0], plan.triple, plan.cpu, plan.features, i32(plan.level),
+                                        i32(llvm.RELOC_PIC), i32(llvm.CODE_MODEL_DEFAULT));
+}
+
+ikwid func bitcode_key(module: *u8, seed: u64) -> u64 {
+    bitcode = LLVMWriteBitcodeToMemoryBuffer(module);
+    key = cache.bytes_hash(LLVMGetBufferStart(bitcode), int(LLVMGetBufferSize(bitcode)), seed);
+    llvm.LLVMDisposeMemoryBuffer(bitcode);
+    return key;
+}
+
+ikwid func compile(module: *u8, machine: *u8, plan: &Plan, part: &mut Part) {
+    part.error = run_passes(module, f"default<O{plan.level}>", machine);
+    if part.error != "" {
+        return;
+    }
+    none: *u8 = ptr_from(0);
+    message: Vec[*u8] = Vec.from([none]);
+    object: Vec[*u8] = Vec.from([none]);
+    if llvm.LLVMTargetMachineEmitToMemoryBuffer(machine, module, i32(llvm.OBJECT_FILE), message.as_ptr(),
+                                                object.as_ptr()) != 0 {
+        part.error = f"cannot make an object: {from_c(message[0])}";
+        llvm.LLVMDisposeMessage(message[0]);
+        return;
+    }
+    part.object.push(str_from(LLVMGetBufferStart(object[0]), int(LLVMGetBufferSize(object[0]))));
+    llvm.LLVMDisposeMemoryBuffer(object[0]);
+}
+
+ikwid func make_part(bitcode: *u8, p: int, own: &Vec[int], copied: &Vec[int], plan: &Plan) -> Part {
+    mut part = Part { key: 0, found: false, object: String.new(), error: String.new() };
+    context = llvm.LLVMContextCreate();
+    none: *u8 = ptr_from(0);
+    llvm.LLVMContextSetDiagnosticHandler(context, plan.on_diagnostic, none);
+    module: Vec[*u8] = Vec.from([none]);
+    // the module takes the buffer, the memory stays ours
+    buffer = LLVMCreateMemoryBufferWithMemoryRange(LLVMGetBufferStart(bitcode), LLVMGetBufferSize(bitcode), "nili", 0);
+    if LLVMGetBitcodeModuleInContext2(context, buffer, module.as_ptr()) != 0 {
+        part.error = String.from("llvm cannot read what it wrote");
+        llvm.LLVMContextDispose(context);
+        return part;
+    }
+    cut(module[0], p, own, copied);
+    machine = machine_for(plan);
+    part.error = run_passes(module[0], "globaldce,strip-dead-prototypes", machine);
+    if part.error == "" {
+        part.key = bitcode_key(module[0], plan.seed);
+        path = cache.path_of("part", part.key);
+        if path != "" {
+            part.object = cache.whole(&path);
+        }
+        part.found = part.object != "";
+        if !part.found {
+            compile(module[0], machine, plan, &mut part);
+        }
+    }
+    llvm.LLVMDisposeTargetMachine(machine);
+    llvm.LLVMDisposeModule(module[0]);
+    llvm.LLVMContextDispose(context);
+    return part;
+}
+
+// the objects of the module, which is of no use afterwards
+pub ikwid func build(module: *u8, machine: *u8, plan: &Plan) -> Vec[Part] {
+    // what holds for the whole program first: globals that never change become constants, and so do params that are
+    // always the same
+    if plan.level > 0 {
+        problem = run_passes(module, "inferattrs,ipsccp,globalopt,globaldce", machine);
+        if problem != "" {
+            return Vec.from([Part { key: 0, found: false, object: String.new(), error: problem }]);
+        }
+    }
+    mut funcs = survey(module);
+    count = share_out(&mut funcs);
+    mut own: Vec[Vec[int]] = Vec.new();
+    mut sizes: Vec[int] = Vec.new();
+    mut order: Vec[int] = Vec.new();
+    for p in 0..count {
+        own.push(Vec.new());
+        sizes.push(0);
+        order.push(p);
+    }
+    for i in 0..len(funcs) {
+        own[funcs[i].part].push(i);
+        sizes[funcs[i].part] += funcs[i].size;
+    }
+    copied = copies(&funcs, &own, plan.level);
+    open_up(module, &funcs, &own, &copied);
+    bitcode = LLVMWriteBitcodeToMemoryBuffer(module);
+
+    // the big ones first, so that nobody waits for one at the end
+    order.sort_by_key(func(p: &int) -> int { return -sizes[*p]; });
+    mut parts: Vec[Part] = Vec.new();
+    for p in 0..count {
+        parts.push(Part { key: 0, found: false, object: String.new(), error: String.new() });
+    }
+    mut next: int = 0;
+    // shortcut: at most 16 at once, each needs up to 100 MB. raise it when machines with more cores ask for it
+    thread.each(min(count, min(16, thread.cores())), func(worker: int) {
+        ikwid {
+            while true {
+                i = ptr_to(next).atomic_add(1);
+                if i >= count {
+                    break;
+                }
+                p = order[i];
+                parts[p] = make_part(bitcode, p, &own[p], &copied[p], plan);
+            }
+        }
+    });
+    llvm.LLVMDisposeMemoryBuffer(bitcode);
+    return parts;
+}

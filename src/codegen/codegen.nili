@@ -4,6 +4,7 @@ import sema.type;
 import ir.ir;
 import ir.lower;
 import codegen.llvm;
+import codegen.split;
 import std.os;
 
 // set by on_diagnostic when llvm reports an error while it makes the object, with what it said
@@ -79,6 +80,8 @@ ikwid func init_targets() {
 struct Target {
     machine: *u8,
     triple: String,
+    cpu: String,
+    features: String,
 }
 
 // bytes, the way llvm lays a type out
@@ -138,6 +141,10 @@ pub struct Codegen {
     // the module is the runtime itself, which has no main
     is_runtime: bool,
     entry_name: String,
+    // what the cached parts of a program built in parts depend on beside their code, 0 to build it in one
+    parts_seed: u64,
+    // the objects of a program that object() built in parts, then there is no file at its path
+    parts: Vec[split.Part],
     // 0 to 3 like cc's -O. a kernel always gets 2, its globals only get their values when the optimizer folds them
     level: int,
     // -g: dwarf line tables and functions, so a debugger can step through the nili source
@@ -444,6 +451,8 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         freestanding: freestanding,
         is_runtime: false,
         entry_name: String.new(),
+        parts_seed: 0,
+        parts: Vec.new(),
         level: 2,
         debug: false,
         march_native: false,
@@ -5372,7 +5381,7 @@ impl Codegen {
                     message.push(bare);
                     message.push(", the targets are x86_64, aarch64 and riscv64");
                     self.fail(message);
-                    return Target { machine: self.nothing, triple: triple };
+                    return Target { machine: self.nothing, triple: triple, cpu: String.new(), features: String.new() };
                 }
                 bare.push("-unknown-none-elf");
                 triple = bare;
@@ -5389,7 +5398,7 @@ impl Codegen {
                 text.push(from_c(message[0]));
                 llvm.LLVMDisposeMessage(message[0]);
                 self.fail(text);
-                return Target { machine: self.nothing, triple: triple };
+                return Target { machine: self.nothing, triple: triple, cpu: String.new(), features: String.new() };
             }
 
             // --march=native is for a program that runs on this machine. a kernel gets its arch in features instead
@@ -5403,13 +5412,13 @@ impl Codegen {
                                                    i32(llvm.CODE_MODEL_DEFAULT));
             if is_null(machine) {
                 self.fail(f"cannot create target machine for {triple}");
-                return Target { machine: machine, triple: triple };
+                return Target { machine: machine, triple: triple, cpu: cpu, features: features };
             }
             llvm.LLVMSetTarget(self.module, triple);
             layout = llvm.LLVMCreateTargetDataLayout(machine);
             llvm.LLVMSetModuleDataLayout(self.module, layout);
             llvm.LLVMDisposeTargetData(layout);
-            return Target { machine: machine, triple: triple };
+            return Target { machine: machine, triple: triple, cpu: cpu, features: features };
         }
     }
 
@@ -5450,6 +5459,22 @@ impl Codegen {
             llvm.LLVMContextSetDiagnosticHandler(self.context, ptr_from(uint(nili_on_diagnostic)), self.nothing);
             mut ok = self.check_all_asm(machine, &target.triple);
             self.runtime_attributes();
+
+            if ok && self.parts_seed != 0 && split.worth(self.module, level) {
+                plan = split.Plan { triple: target.triple.clone(), cpu: target.cpu.clone(), features: target.features.clone(),
+                                    level: level, seed: self.parts_seed, on_diagnostic: ptr_from(uint(nili_on_diagnostic)) };
+                self.parts = split.build(self.module, machine, &plan);
+                if llvm_failed {
+                    self.take_llvm_error();
+                    return false;
+                }
+                for i in 0..len(self.parts) {
+                    if self.parts[i].error != "" {
+                        return self.fail(self.parts[i].error.clone());
+                    }
+                }
+                return true;
+            }
 
             if ok {
                 options = llvm.LLVMCreatePassBuilderOptions();
