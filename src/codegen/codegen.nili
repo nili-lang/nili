@@ -2232,7 +2232,9 @@ impl Codegen {
             } else if what == GLUE_PUT {
                 name = "nili.put";
             }
-            f = llvm.LLVMAddFunction(self.module, name, self.glue_type(what));
+            // a number at the end would change with every new one before it, and the parts that call this one with it
+            full = if self.parts_seed != 0 { f"{name}.{self.l.s.types.name(t)}" } else { String.from(name) };
+            f = llvm.LLVMAddFunction(self.module, full, self.glue_type(what));
             llvm.LLVMSetLinkage(f, i32(llvm.INTERNAL_LINKAGE));
             self.drop_types.push(t * 3 + what);
             self.drop_funcs.push(f);
@@ -5446,7 +5448,8 @@ impl Codegen {
             if !self.build_module() {
                 return false;
             }
-            in_parts = self.parts_seed != 0 && split.worth(self.module);
+            // assembly of its own can use names that only its object knows
+            in_parts = self.parts_seed != 0 && len(self.l.m.asm_texts) == 0 && split.worth(self.module);
             // the parts look at themselves, side by side
             if !in_parts && !self.verified() {
                 return false;
