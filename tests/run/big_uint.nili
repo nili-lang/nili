@@ -1,0 +1,8 @@
+// uint(n) takes every number a uint has, not only those an int has
+BIG: uint = uint(18446744073709551615);
+struct S { a: uint = uint(9223372036854775808) }
+func main() {
+    print(uint(16951812718151287961), BIG, S {}.a, uint(1.9), uint('a'), uint(true), uint(7));
+    print(f"{uint(18446744073709551615):x}", 9223372036854775807 + uint(1), uint(0xFFFFFFFFFFFFFFFF));
+    a: [int; 3] = [0; 3]; print(a[uint(2)]);
+}

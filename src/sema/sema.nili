@@ -7348,7 +7348,14 @@ impl Sema {
             self.notes[e].target = self.symbols[named].decl;
             return true;
         }
-        if !self.check_expr(scope, value, type.UNKNOWN) {
+        // uint(18446744073709551615), which is no int
+        mut wanted = type.UNKNOWN;
+        if target == type.UINT {
+            if let ast.Expr.Literal(_) = self.tree.exprs[value] {
+                wanted = type.UINT;
+            }
+        }
+        if !self.check_expr(scope, value, wanted) {
             return false;
         }
         if !self.convertible(self.ty(value), target) {
