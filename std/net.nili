@@ -1,4 +1,4 @@
-// tcp: a server that listens for connections, and connections to one
+// tcp: a server that listens for connections, and connections to one. udp: single packets
 import std.c;
 
 func reason(what: str, code: int) -> String {
@@ -147,6 +147,72 @@ impl Conn {
 }
 
 impl Drop for Conn {
+    func drop(mut self) {
+        ikwid { c.nili_net_close(self.handle); }
+    }
+}
+
+// sends and takes packets, which may get lost or come in another order. it is closed when the value goes away
+pub struct Udp {
+    // which one it got, for a port of 0
+    port: int,
+    private handle: *u8,
+}
+
+pub struct Packet {
+    text: String,
+    // who sent it, an answer goes there
+    host: String,
+    port: int,
+}
+
+// packets that come to host and port, like listen(). port 0 takes one that is free, enough for one that only asks
+pub func udp(host: str, port: int) -> Result[Udp, String] {
+    clean(host, port)?;
+    mut error = 0;
+    mut name = String.new();
+    ikwid {
+        handle = c.nili_udp_open(host, port, ptr_to(error));
+        if is_null(handle) {
+            return Err(failed("cannot take packets on", host, port, error));
+        }
+        return Ok(Udp { port: c.nili_net_name(handle, 0, ptr_to(name)), handle: handle });
+    }
+}
+
+impl Udp {
+    // one packet, about 65000 bytes at most. Ok only says that it left
+    func send(&self, text: str, host: str, port: int) -> Result[int, String] {
+        clean(host, port)?;
+        ikwid {
+            code = c.nili_udp_send(self.handle, host, port, text.as_ptr(), len(text));
+            if code != 0 {
+                return Err(failed("cannot send to", host, port, code));
+            }
+        }
+        return Ok(len(text));
+    }
+
+    // waits for the next packet
+    func receive(&self) -> Result[Packet, String] {
+        mut text = String.new();
+        mut from = String.new();
+        ikwid {
+            port = c.nili_udp_receive(self.handle, ptr_to(text), ptr_to(from));
+            if port < 0 {
+                return Err(reason("cannot receive", 0 - port));
+            }
+            return Ok(Packet { text: text, host: from, port: port });
+        }
+    }
+
+    // how many ms receive may wait before it is an error, 0 for as long as it takes
+    func timeout(&self, ms: int) {
+        ikwid { c.nili_net_timeout(self.handle, max(ms, 0)); }
+    }
+}
+
+impl Drop for Udp {
     func drop(mut self) {
         ikwid { c.nili_net_close(self.handle); }
     }

@@ -142,6 +142,10 @@ COND_START: u64 = 0;
 
 // numbers the sockets of linux go by
 SOCKET_LEVEL: i32 = 1;
+// SIG_BLOCK and SIG_SETMASK
+MASK_BLOCK: i32 = 0;
+MASK_SET: i32 = 2;
+RANGE_ERROR: i32 = 34;
 REUSE_ADDRESS: i32 = 2;
 RECEIVE_TIMEOUT: i32 = 20;
 SEND_TIMEOUT: i32 = 21;
@@ -161,4 +165,42 @@ ikwid func address_at() -> uint {
 
 ikwid func numeric_host() -> i32 {
     return 1;
+}
+
+// where a socket address has its family
+func family_at() -> int {
+    return 0;
+}
+
+extern func pipe2(ends: *i32, flags: i32) -> i32;
+
+// O_CLOEXEC
+ikwid func make_pipe(ends: *i32) -> bool {
+    return pipe2(ends, 0x80000) == 0;
+}
+
+ikwid func set_error(code: i32) {
+    __errno_location().write(code);
+}
+
+extern func statx(dir: i32, path: *u8, flags: i32, mask: u32, out: *u8) -> i32;
+
+// statx has the same layout on every cpu, stat has not
+ikwid func path_facts(path: *u8, follow: bool, out: *int) -> i32 {
+    mut room: [u64; 32] = [0; 32];
+    at: *u8 = ptr_from(uint(ptr_to(room[0])));
+    // AT_FDCWD, AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS
+    if statx(-100, path, if follow { 0 } else { 0x100 }, 0x7ff, at) != 0 {
+        return last_error();
+    }
+    mode: *u16 = ptr_from(uint(at) + 28);
+    nanos: *u32 = ptr_from(uint(at) + 120);
+    kind = mode.read() & 0xF000;
+    out.write(if kind == 0x4000 { 2 } else if kind == 0xA000 { 3 } else { 1 });
+    out.offset(1).write(int(room[5]));
+    out.offset(2).write(int(room[14]) * 1000 + int(nanos.read()) / 1000000);
+    out.offset(3).write(int(mode.read()));
+    out.offset(4).write(int(room[17]));
+    out.offset(5).write(int(room[4]));
+    return 0;
 }

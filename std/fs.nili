@@ -86,6 +86,84 @@ pub func remove_dir(path: str) -> Result[bool, String] {
     return Ok(true);
 }
 
+// removes a file, or a directory with everything in it. a link goes and what it leads to stays
+pub func remove_all(path: str) -> Result[bool, String] {
+    kind = facts(path, "remove", false)?.kind;
+    if kind == 2 {
+        for name in list(path)? {
+            remove_all(f"{path}/{name}")?;
+        }
+        return remove_dir(path);
+    }
+    ikwid {
+        // on windows a link to a directory goes like a directory
+        if c.nili_delete(path) != 0 && (kind != 3 || c.nili_remove_dir(path) != 0) {
+            return Err(f"cannot remove {path}");
+        }
+    }
+    return Ok(true);
+}
+
+struct Facts {
+    // 1 a file, 2 a directory, 3 a link
+    kind: int,
+    size: int,
+    modified: int,
+    disk: int,
+    number: int,
+}
+
+func facts(path: str, what: str, follow: bool = true) -> Result[Facts, String] {
+    clean(path)?;
+    mut out: [int; 6] = [0; 6];
+    ikwid {
+        code = int(c.nili_path_facts(path, int(follow), ptr_to(out[0])));
+        if code != 0 {
+            return Err(reason(what, path, code));
+        }
+    }
+    return Ok(Facts { kind: out[0], size: out[1], modified: out[2], disk: out[4], number: out[5] });
+}
+
+// how many bytes a file has
+pub func size(path: str) -> Result[int, String] {
+    return Ok(facts(path, "look at")?.size);
+}
+
+// when a file last changed, in ms since 1970 like os.now_ms()
+pub func modified(path: str) -> Result[int, String] {
+    return Ok(facts(path, "look at")?.modified);
+}
+
+// copies a file, one that is there already is replaced. how many bytes it has
+pub func copy(from: str, to: str) -> Result[int, String] {
+    source = facts(from, "copy")?;
+    if source.kind == 2 {
+        return Err(f"cannot copy {from}: it is a directory");
+    }
+    // opening it to write would empty it first
+    if let Ok(there) = facts(to, "copy") {
+        if there.disk == source.disk && there.number == source.number {
+            return Err(f"cannot copy {from} to {to}: it is the same file");
+        }
+    }
+    mut input = open(from)?;
+    mut out = create(to)?;
+    mut done = 0;
+    while true {
+        part = input.read(65536)?;
+        if part == "" {
+            break;
+        }
+        done += out.write(part)?;
+    }
+    out.close()?;
+    ikwid {
+        c.nili_copy_mode(from, to);
+    }
+    return Ok(done);
+}
+
 // gives a file or directory another path, a file that is there already is replaced
 pub func rename(from: str, to: str) -> Result[bool, String] {
     clean(from)?;
@@ -135,7 +213,40 @@ pub func create(path: str) -> Result[File, String] {
     return open_as(path, 1);
 }
 
+// a file that is there already, to read and to write in the middle of it
+pub func edit(path: str) -> Result[File, String] {
+    return open_as(path, 3);
+}
+
 impl File {
+    // the next read or write is at byte at, counted from 0. past the end is fine, a write there fills up with zeros
+    func seek(mut self, at: int) -> Result[int, String] {
+        if at < 0 {
+            return Err(f"cannot seek in {self.path}: {at} is before the start");
+        }
+        return self.place(at, 0);
+    }
+
+    // where the next read or write is
+    func position(&self) -> Result[int, String] {
+        return self.place(0, 1);
+    }
+
+    // how many bytes the file has by now
+    func size(&self) -> Result[int, String] {
+        return self.place(0, 2);
+    }
+
+    func place(&self, at: int, how: int) -> Result[int, String] {
+        ikwid {
+            found = c.nili_file_seek(self.handle, at, how);
+            if found < 0 {
+                return Err(reason("seek in", self.path, 0 - found));
+            }
+            return Ok(found);
+        }
+    }
+
     // the next max bytes, fewer near the end and empty text at the end
     func read(mut self, max: int) -> Result[String, String] {
         return self.more(max, 0);

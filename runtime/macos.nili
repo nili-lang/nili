@@ -139,6 +139,10 @@ COND_START: u64 = 0x3CB0B1BB;
 
 // numbers the sockets of macos go by
 SOCKET_LEVEL: i32 = 0xFFFF;
+// SIG_BLOCK and SIG_SETMASK
+MASK_BLOCK: i32 = 1;
+MASK_SET: i32 = 3;
+RANGE_ERROR: i32 = 34;
 REUSE_ADDRESS: i32 = 4;
 RECEIVE_TIMEOUT: i32 = 0x1006;
 SEND_TIMEOUT: i32 = 0x1005;
@@ -160,4 +164,45 @@ ikwid func address_at() -> uint {
 
 ikwid func numeric_host() -> i32 {
     return 2;
+}
+
+// where a socket address has its family, its length is in front
+func family_at() -> int {
+    return 1;
+}
+
+extern func pipe(ends: *i32) -> i32;
+
+// shortcut: a program another thread starts between the two steps gets a copy of the pipe
+ikwid func make_pipe(ends: *i32) -> bool {
+    if pipe(ends) != 0 {
+        return false;
+    }
+    keep_to_itself(int(ends.read()));
+    keep_to_itself(int(ends.offset(1).read()));
+    return true;
+}
+
+ikwid func set_error(code: i32) {
+    __error().write(code);
+}
+
+extern func stat(path: *u8, out: *u8) -> i32;
+extern func lstat(path: *u8, out: *u8) -> i32;
+
+ikwid func path_facts(path: *u8, follow: bool, out: *int) -> i32 {
+    mut room: [u64; 24] = [0; 24];
+    at: *u8 = ptr_from(uint(ptr_to(room[0])));
+    if (if follow { stat(path, at) } else { lstat(path, at) }) != 0 {
+        return last_error();
+    }
+    mode: *u16 = ptr_from(uint(at) + 4);
+    kind = mode.read() & 0xF000;
+    out.write(if kind == 0x4000 { 2 } else if kind == 0xA000 { 3 } else { 1 });
+    out.offset(1).write(int(room[12]));
+    out.offset(2).write(int(room[6]) * 1000 + int(room[7]) / 1000000);
+    out.offset(3).write(int(mode.read()));
+    out.offset(4).write(int(room[0] & 0xFFFFFFFF));
+    out.offset(5).write(int(room[1]));
+    return 0;
 }
