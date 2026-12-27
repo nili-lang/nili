@@ -9,12 +9,94 @@ struct List { items: uint, count: int }
 
 extern func _ZN3lld4coff4linkEN4llvm8ArrayRefIPKcEERNS1_11raw_ostreamES7_bb(args: *List, out: *u8, err: *u8, exit_early: bool, dry: bool) -> bool;
 
-// false when it cannot, loud says why
-pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out: &String, triple: &String, loud: bool, debug: bool) -> bool {
-    // cc knows better where the libraries of a program are
-    if len(inputs) > 0 {
-        return false;
+// where -l name is, looked for like the linker of mingw does. empty when it is nowhere
+func library(dirs: &Vec[String], name: str, fixed: bool) -> String {
+    for dir in dirs {
+        for file in [f"lib{name}.dll.a", f"{name}.dll.a", f"lib{name}.a", f"{name}.lib", f"lib{name}.dll", f"{name}.dll"] {
+            path = f"{dir}\\{file}";
+            if (!fixed || file == f"lib{name}.a") && platform.exists(&path) {
+                return path;
+            }
+        }
     }
+    return String.new();
+}
+
+// the libraries of the clang that would link otherwise, empty without one. a mingw64 shell has an older c library
+func toolchain() -> String {
+    for dir in os.env("PATH").unwrap_or(String.new()).split(";") {
+        if dir != "" && platform.exists(&f"{dir}\\clang.exe") {
+            lib = f"{dir}\\..\\lib";
+            if platform.exists(&f"{lib}\\libmingw32.a") && !dir.to_lower().contains("mingw64") {
+                return lib;
+            }
+            break;
+        }
+    }
+    return String.new();
+}
+
+// what clang gives every program: the c library, and what c code of mingw needs next to it
+func c_libraries(lib: &String) -> Vec[String] {
+    mut out: Vec[String] = Vec.new();
+    for name in ["mingw32", "moldname", "mingwex", "msvcrt", "advapi32", "shell32", "user32", "kernel32", "ws2_32"] {
+        out.push(f"{lib}\\lib{name}.a");
+    }
+    versions = f"{lib}\\clang";
+    for version in platform.list_dir(&versions, 8) {
+        builtins = f"{versions}\\{version}\\lib\\windows\\libclang_rt.builtins-x86_64.a";
+        if platform.exists(&builtins) {
+            out.push(builtins);
+            break;
+        }
+    }
+    return out;
+}
+
+// the files behind the link inputs of a program. None when cc has to see to them
+func files_of(inputs: &Vec[String], lib: &String) -> Option[Vec[String]] {
+    if os.env("LIBRARY_PATH").is_some() {
+        return None;
+    }
+    mut dirs: Vec[String] = Vec.new();
+    mut fixed = false;
+    for flag in inputs {
+        if flag.starts_with("-L") {
+            dirs.push(flag.slice(2, len(flag)));
+        }
+        fixed = fixed || flag == "-static";
+    }
+    if lib != "" {
+        dirs.push(lib.clone());
+    }
+    dirs.push(platform.system_dir());
+    mut out: Vec[String] = Vec.new();
+    for flag in inputs {
+        if flag.starts_with("-Wl,") || flag.starts_with("-l:") {
+            return None;
+        }
+        if flag.starts_with("-l") {
+            path = library(&dirs, flag.slice(2, len(flag)), fixed);
+            if path == "" {
+                return None;
+            }
+            out.push(path);
+        } else if !flag.starts_with("-") {
+            out.push(flag.clone());
+        }
+    }
+    return Some(out);
+}
+
+// false when it cannot, loud says why. inputs are the -L, -l, .a and .o of the program
+pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out: &String, triple: &String, loud: bool, debug: bool) -> bool {
+    lib = if len(inputs) > 0 { toolchain() } else { String.new() };
+    let Some(files) = files_of(inputs, &lib) else {
+        if loud {
+            os.eprint(f"error: the built-in Windows linker cannot find or use all of {inputs}");
+        }
+        return false;
+    };
     if !lld.starts_with(triple, "x86_64") {
         if loud {
             os.eprint(f"error: the built-in Windows linker does not support the target {triple}");
@@ -26,9 +108,19 @@ pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out
     args.push(String.from("-lldmingw"));
     args.push(String.from("-machine:x64"));
     args.push(String.from("-subsystem:console"));
-    args.push(String.from("-entry:nili_start"));
-    // llvm has main call this first, for c++ constructors that only a program linked by cc can have
-    args.push(String.from("-alternatename:__main=nili_no_constructors"));
+    if lib == "" {
+        args.push(String.from("-entry:nili_start"));
+        // llvm has main call this first, for c++ constructors that only the libraries of clang can run
+        args.push(String.from("-alternatename:__main=nili_no_constructors"));
+        // and only its start puts data of a dll in place
+        args.push(String.from("-runtime-pseudo-reloc:no"));
+    } else {
+        // what clang starts every program with
+        args.push(String.from("-entry:mainCRTStartup"));
+        args.push(String.from("-alternatename:__image_base__=__ImageBase"));
+        args.push(f"{lib}\\crt2.o");
+        args.push(f"{lib}\\crtbegin.o");
+    }
     // the 8 MB programs have on linux, windows gives 1 MB
     args.push(String.from("-stack:8388608"));
     // keeps the dwarf sections, the mingw driver does the same unless told to strip
@@ -42,8 +134,26 @@ pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out
         args.push(object.clone());
     }
     args.push(runtime.clone());
+    for file in files {
+        args.push(file.clone());
+    }
+    if len(inputs) > 0 {
+        // two c functions that are the same stay two, their addresses may be compared. and what only starts something in
+        // c++ is not left out
+        args.push(String.from("-opt:noicf"));
+        args.push(String.from("-opt:noref"));
+    }
+    if lib != "" {
+        for path in c_libraries(&lib) {
+            args.push(path.clone());
+        }
+        args.push(f"{lib}\\crtend.o");
+    }
     system = platform.system_dir();
     for name in ["ucrtbase.dll", "kernel32.dll", "shell32.dll", "ws2_32.dll"] {
+        if lib != "" {
+            break;
+        }
         mut path = system.clone();
         path.push(name);
         if !platform.exists(&path) {

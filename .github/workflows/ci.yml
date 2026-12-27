@@ -143,6 +143,12 @@ jobs:
           $env:PATH = "C:\Windows\System32"
           if (Get-Command clang -ErrorAction SilentlyContinue) { exit 1 }
           build\nili.exe run examples\hello.nili
+          if ($LASTEXITCODE) { exit 1 }
+          # a library is the dll of windows itself then
+          'extern func GetSystemMetrics(index: i32) -> i32; func main() { ikwid { print(GetSystemMetrics(80) > 0); } }' | Out-File -Encoding ascii screens.nili
+          build\nili.exe build screens.nili -o screens -luser32
+          if ($LASTEXITCODE) { exit 1 }
+          .\screens.exe
           exit $LASTEXITCODE
 
       - name: package
