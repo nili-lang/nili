@@ -6,7 +6,7 @@ import std.os;
 
 extern func fopen(path: str, mode: str) -> *u8;
 
-pub ikwid func link(objects: &Vec[String], runtime: &String, out: &String, triple: &String, loud: bool, debug: bool) -> bool {
+pub ikwid func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out: &String, triple: &String, loud: bool, debug: bool) -> bool {
     match llvm.write_module() {
         Ok(bytes) => {
             file = fopen(out, "wb");
