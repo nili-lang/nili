@@ -1,0 +1,92 @@
+// a Heap[T] gives its items back in order, whatever order they came in. T needs a <, a struct gets one from impl Ord
+
+pub struct Heap[T: Ord] {
+    // item i comes before items 2 * i + 1 and 2 * i + 2
+    private items: Vec[T],
+    private largest: bool,
+}
+
+// the smallest comes out first
+pub func new[T: Ord]() -> Heap[T] {
+    return Heap { items: Vec.new(), largest: false };
+}
+
+pub func largest_first[T: Ord]() -> Heap[T] {
+    return Heap { items: Vec.new(), largest: true };
+}
+
+// a heap of what is in v, the smallest comes out first
+pub func from[T: Ord](v: Vec[T]) -> Heap[T] {
+    mut h = Heap { items: v, largest: false };
+    mut i = len(h.items) / 2;
+    while i > 0 {
+        i -= 1;
+        h.sink(i);
+    }
+    return h;
+}
+
+impl Heap[T: Ord] {
+    func comes_first(&self, a: int, b: int) -> bool {
+        return if self.largest { self.items[a] > self.items[b] } else { self.items[a] < self.items[b] };
+    }
+
+    func sink(mut self, start: int) {
+        mut i = start;
+        while true {
+            mut best = i;
+            for child in 2 * i + 1..min(2 * i + 3, len(self.items)) {
+                if self.comes_first(child, best) {
+                    best = child;
+                }
+            }
+            if best == i {
+                return;
+            }
+            self.items.swap(i, best);
+            i = best;
+        }
+    }
+
+    func push(mut self, x: T) {
+        self.items.push(x);
+        mut i = len(self.items) - 1;
+        while i > 0 && self.comes_first(i, (i - 1) / 2) {
+            self.items.swap(i, (i - 1) / 2);
+            i = (i - 1) / 2;
+        }
+    }
+
+    func pop(mut self) -> Option[T] {
+        if len(self.items) > 1 {
+            self.items.swap(0, len(self.items) - 1);
+        }
+        x = self.items.pop();
+        self.sink(0);
+        return x;
+    }
+
+    // a copy of what pop gives next
+    func first(&self) -> Option[T] {
+        return self.items.get(0);
+    }
+
+    func len(&self) -> int {
+        return len(self.items);
+    }
+
+    func is_empty(&self) -> bool {
+        return len(self.items) == 0;
+    }
+
+    func clear(mut self) {
+        self.items.clear();
+    }
+}
+
+// for x in heap { } takes them out in order
+impl Iter for Heap[T: Ord] {
+    func next(mut self) -> Option[T] {
+        return self.pop();
+    }
+}
