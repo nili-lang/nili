@@ -1,7 +1,10 @@
 // a Set[T] holds each value once. T is anything that can be a Map key
 
+// takes no room next to a key
+struct Nothing {}
+
 pub struct Set[T] {
-    private items: Map[T, bool],
+    private items: Map[T, Nothing],
 }
 
 pub func new[T]() -> Set[T] {
@@ -25,7 +28,7 @@ impl Set[T] {
         if self.items.contains(&x) {
             return false;
         }
-        self.items.insert(x, true);
+        self.items.insert(x, Nothing {});
         return true;
     }
 
