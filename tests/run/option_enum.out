@@ -1,0 +1,33 @@
+32 32 1 2 16
+[None, Some(Dot), Some(Circle(1.5)), Some(Rect(1.0, 3.0)), Some(Name("a name that is long enough 4")), Some(Many([5, 6])), None, Some(Dot), Some(Circle(1.5)), Some(Rect(1.0, 9.0)), Some(Name("a name that is long enough 10")), Some(Many([11, 12])), None]
+none
+dot
+other
+other
+a name that is long enough 4
+other
+none
+dot
+other
+other
+a name that is long enough 10
+other
+none
+Some(None) Some(Some(Many([11, 12]))) true true
+Some(Name("set")) None
+Some(Circle(1.5))
+Some(Blue) None Some(Red) Some(Blue) None
+Some(Name("x")) None
+Holder { a: Some(Name("a name that is long enough 4")), b: Some(Red), c: Some(Only(-1)), d: Some(None), e: Some(Err("bad")) }
+Some(Some(Red)) Some(Err("bad")) Some(Red)
+Holder { a: None, b: None, c: Some(Only(-1)), d: Some(Some(Red)), e: Some(Err("bad")) }
+Dot
+None false
+Some(Red) true
+Some(Green) false
+Some(Blue) false
+Some(Blue) false
+[None, None, None, None, None]
+Err("no")
+Holder { a: Some(Name("a name that is long enough 4")), b: None, c: Some(Only(-1)), d: Some(Some(Red)), e: Some(Err("bad")) } [Some(Name("set")), Some(Dot), Some(Circle(1.5)), Some(Rect(1.0, 3.0)), None, Some(Many([5, 6])), None, Some(Dot), Some(Circle(1.5)), Some(Rect(1.0, 9.0)), Some(Name("a name that is long enough 10"))]
+exit 0
