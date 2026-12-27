@@ -1,0 +1,4 @@
+tests/errors/big_uint.nili:1:26: error: integer literal out of range for uint
+ 1 | func main() { print(uint(18446744073709551616)); }
+   |                          ^
+exit 1
