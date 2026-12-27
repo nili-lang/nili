@@ -1,0 +1,46 @@
+import std.set;
+// maps and sets that grow in place, against a plain list of what should be in there
+func rnd(seed: &mut int) -> int {
+    *seed = (*seed * 1103515245 + 12345) % 2147483648;
+    return *seed / 11;
+}
+func run(seed0: int, span: int, steps: int) {
+    mut seed = seed0;
+    mut a: Map[int, int] = Map.new();
+    mut b: Map[String, int] = Map.new();
+    mut c: Map[(int, u8), int] = Map.new();
+    mut d: set.Set[int] = set.new();
+    mut e: Map[char, u8] = Map.new();
+    mut want: Vec[int] = Vec.new();
+    want.resize(span, -1);
+    mut count = 0;
+    for i in 0..steps {
+        k = rnd(&mut seed) % span;
+        if rnd(&mut seed) % 4 == 0 {
+            assert(a.remove(&(k - 2)).is_some() == (want[k] >= 0));
+            b.remove(&f"{k}"); c.remove(&(k, u8(3))); d.remove(&k); e.remove(&char(k % 50000 + 1));
+            if want[k] >= 0 { count -= 1; }
+            want[k] = -1;
+        } else {
+            if want[k] < 0 { count += 1; }
+            want[k] = i % 200;
+            a.insert(k - 2, i % 200); b.insert(f"{k}", i % 200); c.insert((k, u8(3)), i % 200); d.insert(k); e.insert(char(k % 50000 + 1), u8(i % 200));
+        }
+        assert(len(a) == count && len(b) == count && len(c) == count && d.len() == count);
+    }
+    for k in 0..span {
+        assert(a.get(&(k - 2)).unwrap_or(-1) == want[k]);
+        assert(b.get(&f"{k}").unwrap_or(-1) == want[k]);
+        assert(c.get(&(k, u8(3))).unwrap_or(-1) == want[k]);
+        assert(d.contains(&k) == (want[k] >= 0));
+    }
+    mut sum = 0;
+    for k, v in a { sum += 1; assert(want[k + 2] == v); }
+    assert(sum == count);
+}
+func main() {
+    for s in 0..100 { run(s, 1 + s % 60, 200); }
+    for s in 0..5 { run(s, 3000, 9000); }
+    run(5, 20000, 60000);
+    print("ok");
+}

@@ -1328,49 +1328,85 @@ ikwid func map_probe(m: *Text, size: int, kind: int, key_size: int, data: *u8, c
     return 0;
 }
 
+// puts an entry that is not in the table yet into the first empty place from its own on
+ikwid func map_settle(m: *Text, size: int, kind: int, key_size: int, entry: *u8) {
+    mask = wrapping_sub(u64(m.cap.read()), 1);
+    mut at = entry_hash(entry, kind, key_size) & mask;
+    while word_at(entry_at(m.ptr.read(), at, size)) != 0 {
+        at = wrapping_add(at, 1) & mask;
+    }
+    memcpy(entry_at(m.ptr.read(), at, size), entry, uint(size));
+}
+
+// the table doubles where it is, so there are never two of them. an entry belongs into its old place or that many
+// places further on. they are taken out one after another from an empty place on, so all between where an entry belongs
+// and where it was have been put back by then, and it never has to go around one that still moves
 ikwid func map_grow(file: *u8, line: u32, column: u32, m: *Text, size: int, kind: int, key_size: int) {
     old_cap = m.cap.read();
     limit = max_capacity() / size - 1;
     if limit < 8 || old_cap > limit / 2 {
         out_of_memory(file, line, column);
     }
-    cap = max(old_cap * 2, 8);
+    cap = max(old_cap * 2, 4);
     bytes = uint(cap * size);
     large_memory(int(bytes));
-    entries = malloc(if kind < 0 { bytes + 8 } else { bytes });
-    if is_null(entries) {
+    mut zero = -1;
+    if kind < 0 && old_cap > 0 {
+        zero = zero_place(m, size).read();
+    }
+    // the run at the start can be the end of one that began at the end of the table. those wait outside, and so does the
+    // key 0, which looks like an empty place. the last one of them is room to move an entry through
+    mut waiting = 0;
+    while waiting < old_cap && is_used(m, size, kind, u64(waiting)) {
+        waiting += 1;
+    }
+    outside = malloc(uint((waiting + 2) * size));
+    entries = realloc(m.ptr.read(), if kind < 0 { bytes + 8 } else { bytes });
+    if is_null(outside) || is_null(entries) {
         out_of_memory(file, line, column);
     }
-    memset(entries, 0, bytes);
-    old = m.ptr.read();
-    mut old_zero = -1;
-    if kind < 0 && old_cap > 0 {
-        old_zero = zero_place(m, size).read();
-    }
+    memset(entries.offset(old_cap * size), 0, bytes - uint(old_cap * size));
     m.ptr.write(entries);
     m.cap.write(cap);
-    if kind < 0 {
-        zero_place(m, size).write(-1);
+    if waiting > 0 {
+        memcpy(outside, entries, uint(waiting * size));
+        memset(entries, 0, uint(waiting * size));
+    }
+    moved = outside.offset((waiting + 1) * size);
+    if zero >= waiting {
+        memcpy(outside.offset(waiting * size), entries.offset(zero * size), uint(size));
+        memset(entries.offset(zero * size), 0, uint(size));
     }
 
-    for i in 0..old_cap {
-        entry = old.offset(i * size);
-        if word_at(entry) != 0 || i == old_zero {
-            // no key is there twice, so the first empty place is right
+    for i in waiting..old_cap {
+        entry = entries.offset(i * size);
+        if word_at(entry) != 0 {
+            memcpy(moved, entry, uint(size));
+            zero_word: *int = ptr_from(uint(entry));
+            zero_word.write(0);
+            map_settle(m, size, kind, key_size, moved);
+        }
+    }
+    for i in 0..waiting {
+        if i != zero {
+            map_settle(m, size, kind, key_size, outside.offset(i * size));
+        }
+    }
+    if kind < 0 {
+        zero_place(m, size).write(-1);
+        if zero >= 0 {
+            // the last one in, its key does not mark a place as used
+            entry = outside.offset(min(zero, waiting) * size);
             mask = wrapping_sub(u64(cap), 1);
             mut at = entry_hash(entry, kind, key_size) & mask;
-            while is_used(m, size, kind, at) {
+            while word_at(entry_at(entries, at, size)) != 0 {
                 at = wrapping_add(at, 1) & mask;
             }
             memcpy(entry_at(entries, at, size), entry, uint(size));
-            if i == old_zero {
-                zero_place(m, size).write(int(at));
-            }
+            zero_place(m, size).write(int(at));
         }
     }
-    if !is_null(old) {
-        free(old);
-    }
+    free(outside);
 }
 
 // the entry for a key, made when it is not there yet. fresh says which, a fresh entry has no key or value
