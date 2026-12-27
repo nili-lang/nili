@@ -1,0 +1,23 @@
+["x"] 0
+["x"] 1
+["made in the defer"]
+eat 1
+drop 1
+1
+2
+func
+101
+drop 101
+Err("left at 1")
+["x"] 0
+["x"] 1
+["x"] 2
+["end", "made in the defer"]
+1
+2
+func
+107
+drop 107
+drop 7
+Ok(7)
+exit 0

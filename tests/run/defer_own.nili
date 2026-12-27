@@ -1,0 +1,28 @@
+// what a defer makes itself it can move and use up too, on every way out
+struct Loud { n: int }
+impl Drop for Loud { func drop(mut self) { print("drop", self.n); } }
+func eat(l: Loud) { print("eat", l.n); }
+struct Count { at: int }
+impl Iter for Count { func next(mut self) -> Option[int] { self.at += 1; return if self.at < 3 { Some(self.at) } else { None }; } }
+func work(n: int) -> Result[int, String] {
+    mut log: Vec[String] = Vec.new();
+    defer {
+        a = String.from("made in the defer");
+        b = a;
+        log.push(b);
+        print(log);
+        l = Loud { n: n };
+        if n == 1 { eat(l); }
+        for i in (Count { at: 0 }) { print(i); }
+        defer { c = Loud { n: 100 + n }; d = c; print(d.n); }
+        f = func(s: String) -> String { t = s; return t; };
+        print(f(String.from("func")));
+    }
+    for i in 0..3 {
+        defer { v = Vec.from([String.from("x")]); w = v; print(w, i); }
+        if i == n { return Err(f"left at {i}"); }
+    }
+    log.push(String.from("end"));
+    return Ok(n);
+}
+func main() { print(work(1)); print(work(7)); }

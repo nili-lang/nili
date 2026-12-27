@@ -579,8 +579,10 @@ pub struct Sema {
     in_anonymous: bool,
     loop_depth: int,
     loops: Vec[Loop],
-    // inside a defer the loops outside it do not count, and nothing may leave or move
+    // inside a defer the loops outside it do not count, and nothing may leave, or move when it is from outside
     defer_depth: int,
+    // the first symbol of the defer being checked
+    defer_mark: int,
     // inside ikwid { } or an ikwid func, where extern calls and raw memory are allowed
     ikwid_depth: int,
     // an ikwid panic may return, then code after a panic call is not dead
@@ -671,6 +673,7 @@ struct Depths {
     in_anonymous: bool,
     loop_depth: int,
     defer_depth: int,
+    defer_mark: int,
     ikwid_depth: int,
     repeats: int,
     module: int,
@@ -732,6 +735,7 @@ pub func new(tree: ast.Tree) -> Sema {
         loop_depth: 0,
         loops: Vec.new(),
         defer_depth: 0,
+        defer_mark: 0,
         ikwid_depth: 0,
         panic_overridden: false,
         dbg_alone: -1,
@@ -3833,12 +3837,14 @@ impl Sema {
         defers = self.defer_depth;
         self.loop_depth = 0;
         self.defer_depth = 0;
+        mark = self.defer_mark;
         // a ? or return in there does not leave the function around it
         tries = self.tries;
         ok = self.check_func_body(scope, decl, sym);
         self.tries = tries;
         self.loop_depth = loops;
         self.defer_depth = defers;
+        self.defer_mark = mark;
         self.lambda_stack.pop();
         if !ok {
             return false;
@@ -8060,7 +8066,7 @@ impl Sema {
         if self.symbols[sym].is_extern && !self.unchecked(e, f1("using extern variable '", self.text(name), "'")) {
             return false;
         }
-        if self.defer_depth > 0 {
+        if self.defer_depth > 0 && sym < self.defer_mark {
             self.symbols[sym].deferred = true;
         }
         self.notes[e].ty = self.symbols[sym].ty;
@@ -8295,7 +8301,7 @@ impl Sema {
             self.fail_tok(name, f1("cannot move out of '", self.text(name), "', it belongs to the caller"));
             return self.help(String.from("mut self only lends the value, a method that takes self can move it"));
         }
-        if self.defer_depth > 0 {
+        if self.defer_depth > 0 && sym < self.defer_mark {
             return self.fail_tok(name, f1("cannot move '", self.text(name), "' inside a defer"));
         }
         if self.symbols[sym].deferred {
@@ -9049,7 +9055,7 @@ impl Sema {
                 if self.symbols[sym].is_type {
                     return self.fail_tok(name, f1("cannot assign to type '", self.text(name), "'"));
                 }
-                if self.defer_depth > 0 {
+                if self.defer_depth > 0 && sym < self.defer_mark {
                     self.symbols[sym].deferred = true;
                 }
                 if !self.not_looped(sym, name) {
@@ -10923,9 +10929,12 @@ impl Sema {
         }
         loops = self.loop_depth;
         self.loop_depth = 0;
+        mark = self.defer_mark;
         self.defer_depth += 1;
+        self.defer_mark = len(self.symbols);
         ok = self.check_stmt(scope, body, current);
         self.defer_depth -= 1;
+        self.defer_mark = mark;
         self.loop_depth = loops;
         return ok;
     }
@@ -11664,16 +11673,17 @@ impl Sema {
 
     func depths(&self) -> Depths {
         return Depths { in_anonymous: self.in_anonymous, loop_depth: self.loop_depth, defer_depth: self.defer_depth,
-                        ikwid_depth: self.ikwid_depth, repeats: self.repeats, module: self.module,
-                        lambda_stack: len(self.lambda_stack), undo_stack: len(self.undo_stack),
-                        reach_stack: len(self.reach_stack), body_loans: len(self.body_loans),
-                        lent_globals: len(self.lent_globals) };
+                        defer_mark: self.defer_mark, ikwid_depth: self.ikwid_depth, repeats: self.repeats,
+                        module: self.module, lambda_stack: len(self.lambda_stack),
+                        undo_stack: len(self.undo_stack), reach_stack: len(self.reach_stack),
+                        body_loans: len(self.body_loans), lent_globals: len(self.lent_globals) };
     }
 
     func restore(mut self, d: &Depths) {
         self.in_anonymous = d.in_anonymous;
         self.loop_depth = d.loop_depth;
         self.defer_depth = d.defer_depth;
+        self.defer_mark = d.defer_mark;
         self.ikwid_depth = d.ikwid_depth;
         self.repeats = d.repeats;
         self.module = d.module;

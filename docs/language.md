@@ -575,7 +575,7 @@ same way.
 - Every side of a `|` gives the same names with the same types. A condition after `if` can't move anything or use `?`,
   and an arm with one doesn't count as covering its pattern.
 - A lowercase name in a pattern is always a new name. To compare with a variable write `n if n == limit`.
-- A `defer` can't return, break, move a value or use `?`.
+- A `defer` can't return, break or use `?`, and can't move a value from outside of it.
 
 `undo { ... }` takes back what its block changed when the block fails, so nothing is left half done:
 
