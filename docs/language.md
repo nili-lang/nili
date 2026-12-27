@@ -115,11 +115,12 @@ Exceeding either limit is a source error. A run of comments does not count as ne
   ```
 - **Format strings.** `f"{name} is {age} years old"` is a new `String`. Between braces goes any expression
   that is text, a number, a `bool` or a `char`, which goes in like `to_string` makes it. `{{` and `}}` are the
-  braces themselves. After a `:` comes how the value looks, `[<>^][0][width][.precision][x X b o]`:
+  braces themselves. After a `:` comes how the value looks, `[<>^][+][#][0][width][.precision][x X b o]`:
   `{x:.2}` has two digits after the point, `{n:5}` takes at least 5 chars, `{n:05}` pads with zeros,
   `{s:<8}`, `{s:>8}` and `{s:^8}` put text on the left, right or middle, and `{n:x}`, `{n:X}`, `{n:b}` and
   `{n:o}` write integers in base 16, 2 or 8. Numbers go on the right and text on the left unless the spec
-  says otherwise.
+  says otherwise. `{n:+}` writes a `+` in front of a number that is not negative, `{n:#x}`, `{n:#b}` and `{n:#o}` the
+  `0x`, `0b` or `0o`. A width or precision can be worked out, in braces of its own: `{s:{width}}`, `{x:.{digits}}`.
 
 ## Types
 
@@ -645,7 +646,10 @@ lent on, but not kept or moved. Until the loop ends, the variable holding the it
 |---|---|
 | `print(a, b, ...)` | prints its values separated by spaces, then a newline, structs and lists too |
 | `print_inline(a, b, ...)` | the same without the newline, and it shows right away, for a question or progress |
+| `eprint(a, b, ...)`, `eprint_inline(a, b, ...)` | like `print` and `print_inline`, on stderr |
+| `dbg(x)` | shows the place, the code and the value of `x` on stderr and gives `x` back, so it goes around any part of an expression. `dbg(x);` alone only looks at `x` |
 | `panic(message)` | stops the program, see below |
+| `todo()`, `unreachable()` | stop it too, for code that is not written yet and for a place no run should get to. Both take a message, and a function may end with them instead of a `return` |
 | `assert(cond)` | panics when `cond` is false, `assert(cond, message)` says why, see below |
 | `len(x)` | of an array, slice, `Vec`, `Map`, `str` or `String` |
 | `box(x)` | puts `x` in a `Box` |
@@ -655,6 +659,8 @@ lent on, but not kept or moved. Until the loop ends, the variable holding the it
 | `read_line()` | the next line of stdin without its newline, `None` at the end |
 | `read_file(path)` | `Result[String, String]` |
 | `write_file(path, text)` | `Result[int, String]`, the bytes written |
+| `include_str(path)` | the text of a file as a `str`, read while the program is built. `path` is in quotes and starts from the source file |
+| `args()` | the arguments of the program as a `Vec[String]`, without its name |
 | `arg_count()`, `arg(i)` | the command line, `arg(0)` is the program |
 | `is_null(p)` | whether a raw pointer is null |
 | `ptr_from(address)` | a raw pointer to an address, see [Raw pointers](#raw-pointers) |
@@ -667,13 +673,31 @@ lent on, but not kept or moved. Until the loop ends, the variable holding the it
 | `owns_memory(T)` | whether a `T` owns memory, like `String` or a struct holding a `Vec`. `if owns_memory(T)` in a generic function is decided per type, so only the side that is taken has to make sense for it |
 | `asm("code", "constraints", ...)` | inline assembly, see [Inline assembly](#inline-assembly) |
 
+A program that has a function or variable called `args`, `eprint`, `dbg`, `todo`, `unreachable` or `include_str` gets
+its own.
+
+Every number type has `MAX` and `MIN`, like `int.MAX` or `u8.MIN`, and `float` and `f32` have `EPSILON`, `INFINITY` and
+`NAN` too.
+
 Methods of the builtin types:
 
+- **Numbers.**
+  - `clamp(low, high)`, and `sign()`, which is -1, 0 or 1
+  - integers: `pow(n)`, and `checked_add(b)`, `checked_sub(b)`, `checked_mul(b)`, `None` when it overflows, and
+    `saturating_add(b)`, `saturating_sub(b)`, `saturating_mul(b)`, which stop at `MAX` or `MIN`
+- **`char`.**
+  - `is_digit()`, `is_letter()`, `is_alnum()`, `is_space()`, `is_upper()`, `is_lower()`. Letters are those of every script,
+    digits only `0` to `9`
+  - `to_upper()`, `to_lower()`, `to_digit(base = 10) -> Option[int]`
 - **`String`.**
   - `String.new()`, `String.from(s)`
   - `push(s)`, `push_char(c)`
   - `contains(s)`, `find(s) -> Option[int]`, `slice(start, end)`, `clone()`
-  - `starts_with(s)`, `ends_with(s)`, `trim()`, which drops spaces, tabs and line ends at both ends
+  - `starts_with(s)`, `ends_with(s)`, `trim()`, which drops spaces, tabs and line ends at both ends, `trim_start()` and
+    `trim_end()` for one of them
+  - `strip_prefix(s)` and `strip_suffix(s)`, an `Option` with what is left, `None` when it is not there
+  - `split_once(sep) -> Option[(String, String)]`, what is before and after the first `sep`, `find_last(s) -> Option[int]`
+  - `lines() -> Vec[String]`, `repeat(n)`, `pad_left(width)`, `pad_right(width)`
   - `split(sep) -> Vec[String]`, the pieces between each `sep`, empty ones too, and `words() -> Vec[String]`,
     the runs of text between spaces, tabs and line ends. `for word in text.words()` copies nothing as long as its
     body leaves `text` alone, the same for `split` and `chars`
@@ -681,6 +705,8 @@ Methods of the builtin types:
     Armenian letters. Each letter becomes one letter, so `ß` stays, and `i` becomes `I` in every language
   - `chars() -> Vec[char]`, `bytes() -> Vec[u8]`
   - `as_ptr() -> *u8`, the bytes in place, needs `ikwid`
+  - `pop() -> Option[char]`, `insert(at, s)`, `remove(at) -> char`, `truncate(n)`, `clear()`. A place is counted in
+    bytes, as in `slice`, and one in the middle of a char panics
 
   A `str` has the methods that only read.
 - **`Vec[T]`.**
@@ -694,8 +720,9 @@ Methods of the builtin types:
     `Map[(int, int), Tile]`. No floats, and no type with an `impl Eq`. Looking for a key only lends it, `insert` keeps it.
   - `Map.new()`
   - `insert(k, v)`, `remove(k) -> Option[V]`, `clear()`
-  - `contains(k)`, `keys() -> Vec[K]`
-  - `get(k) -> Option[V]`, only when the values own nothing
+  - `Map.from([(k, v), ...])`
+  - `contains(k)`, `keys() -> Vec[K]`, `values() -> Vec[V]`
+  - `get(k) -> Option[V]`, a copy of the value, and `get_or(k, x)`, which is `x` when the key is missing
   - `m[k]` panics when the key is missing. Keys of a `String` map can be looked up with a `str`, or with a lent `&String`, and `contains` on a
   `Vec[String]` takes them the same way.
 - **`Option` and `Result`.**
@@ -703,6 +730,8 @@ Methods of the builtin types:
   - `unwrap()`, `unwrap_or(x)`, `ok_or(e) -> Result[T, E]` on an `Option`
   - `expect(text)`, what is inside, or a panic with `text` and the error of an `Err`
   - `map(f)`, with `f` of what is in a `Some` or an `Ok`, and `map_err(f)` for an `Err`
+  - `and_then(f)`, for an `f` that can fail as well, `or(other)`, and `unwrap_or_else(f)`, which only runs `f` when it is needed
+  - `take()` on an `Option` gives what is in it and leaves `None`, `ok()` and `err()` turn a `Result` into an `Option`
 
 Everything in [`std.vec`](#the-standard-library) is a method of `Vec` too, and `join(sep)` of a `Vec[String]`. No
 import is needed, and they go one after another:
@@ -728,7 +757,9 @@ own imports can use.
 - `std.vec`, for any `Vec[T]`. The helpers take a `&func`, so a closure can go in:
   - `sort(&mut v)` for a `T: Ord`, and `sort_by(&mut v, less)`, both stable
   - `contains(&v, &x)` and `index_of(&v, &x) -> Option[int]` for a `T: Eq`
-  - `max_at(&v)` and `min_at(&v) -> Option[int]` for a `T: Ord`
+  - `max_at(&v)` and `min_at(&v) -> Option[int]` for a `T: Ord`, and `v.max()` and `v.min() -> Option[T]`, copies
+  - `sort_by_key(&mut v, key)`, stable, `key` runs once for each item, and `binary_search(&v, &x) -> Result[int, int]` in
+    a sorted one: `Ok` with where it is or `Err` with where it would go
   - `reverse(&mut v)`
   - `map(&v, f) -> Vec[U]`
   - `retain(&mut v, keep)`, and `filter(&v, keep) -> Vec[T]`, a new one with copies
@@ -736,11 +767,27 @@ own imports can use.
   - `find(&v, test) -> Option[int]`
   - `any`, `all` and `count` with a test
   - `fold(&v, start, step)`, and `v.sum()` of numbers
+  - `get(&v, i) -> Option[T]`, a copy, `None` out of range, and `v.first()` like `v.last()`
+  - `take(&v, n)` and `skip(&v, n)`, `chunks(&v, n)` cut into pieces and `windows(&v, n)` every `n` neighbours, and
+    `zip(&v, &w) -> Vec[(T, U)]`, all with copies
+  - `flat_map(&v, f)`, `filter_map(&v, f)` for an `f` that gives an `Option`, `group_by(&v, key) -> Map[K, Vec[T]]`
+  - `truncate(&mut v, n)`, `resize(&mut v, n, x)`, `fill(&mut v, x)`, and `dedup(&mut v)`, which drops an item equal to the one
+    before it
 
   Each one takes a function that gets `&T`.
 - `std.set`: a `set.Set[T]` holds each value once, `T` is anything a `Map` key can be. `set.new()` and
   `set.from(v)`, then `insert(x) -> bool`, true for a new one, `contains(&x)`, `remove(&x)`, `len()`, `clear()`,
   `values() -> Vec[T]`, and with another set `union(&s)`, `common(&s)` and `without(&s)`. `==` works.
+- `std.deque`: a `deque.Deque[T]` takes and gives items at both ends. `deque.new()` and `deque.from(v)`, then
+  `push_back(x)`, `push_front(x)`, `pop_back()`, `pop_front()`, copies with `first()`, `last()` and `get(i)`, `len()`,
+  `is_empty()`, `clear()` and `values()`.
+- `std.heap`: a `heap.Heap[T: Ord]` gives the smallest item first. `heap.new()`, `heap.from(v)` and
+  `heap.largest_first()`, then `push(x)`, `pop() -> Option[T]`, `first()`, `len()`, `is_empty()`, `clear()`, and
+  `for x in h { }` takes everything out in order. For jobs with a priority write an `impl Ord` that compares it.
+- `std.sorted_map`: a `sorted_map.SortedMap[K: Ord, V]` keeps its keys in order. `sorted_map.new()`, then `insert(k, v)` and
+  `remove(&k)`, which give the old value, `get(&k)` and `contains(&k)`, `change(&k, func(v: &mut V) { })` in place,
+  `first()`, `last()`, `pop_first()` and `pop_last()`, an `Option[(K, V)]`, `range(&from, &to)` without `to` itself,
+  `items()`, `keys()`, `values()`, `len()`, `is_empty()` and `clear()`.
 - `std.text`: `join(&parts, sep)`, `repeat(text, n)`, `pad_left(text, width)` and `pad_right(text, width)`,
   `lines(text)`, `from_bytes(&bytes) -> Result[String, String]`, `to_hex(&bytes)` and
   `from_hex(text) -> Result[Vec[u8], String]`.
@@ -753,26 +800,37 @@ own imports can use.
   - on `int`: `gcd(a, b)` and `ipow(base, exp)`
 - `std.os`:
   - `eprint(text)`, a line on stderr
+  - `flush()`, what was printed goes out now, also into a file or another program
   - `exit(code)`, which ends the program at once and drops nothing
   - `env(name) -> Option[String]` and `env_or(name, fallback)`
+  - `set_env(name, value)` and `unset_env(name)`, for this program and those it starts. Do it before other threads start
+  - `current_dir() -> Result[String, String]` and `change_dir(path)`
   - `remove_file(path) -> Result[bool, String]` and `temp_dir()`
   - `path_join(base, part)`, `path_dir(path)`, `path_base(path)` and `path_ext(path)`
   - `shell(command) -> int`, the exit code of the command, run by the shell
   - `run(program, &args, input) -> Result[Output, String]` runs a program without a shell reading its arguments,
     with `input` on its stdin. `Output` has `code`, `out` and `err`. A program that is not there gives a
     `code` that is not 0, and `err` says why
+  - `start(program, &args) -> Result[Process, String]` starts one and goes on at once. `p.write(text)?` goes to its stdin and
+    `p.close_input()` ends that, `p.read_line()?`, `p.read(max)?` and `for line in p { }` give what it writes to stdout,
+    stderr stays shared. `p.is_running()`, `p.kill()`, and `p.wait() -> int` closes its stdin, throws away what it still
+    writes and gives the exit code. It runs on when the `Process` goes away
   - `is_windows()`
   - `now_ms() -> int`, milliseconds since 1970
 - `std.fs`, files and directories beyond `read_file` and `write_file`. What can fail gives a `Result` with the reason:
   - `exists(path)`, `is_dir(path)`, `list(path) -> Result[Vec[String], String]`, the sorted names in it
   - `make_dir(path)` with the ones above it, `remove_dir(path)` when it is empty, `rename(from, to)`
+  - `remove_all(path)` removes a file, or a directory with everything in it. Of a link only the link goes
+  - `copy(from, to)`, `size(path)` in bytes, and `modified(path)` in milliseconds since 1970
   - `append(path, text)` writes at the end of a file, a new one when it is not there
   - `open(path) -> Result[File, String]` for a file too big to read at once: `for line in fs.open(path)? { }`, or
     `f.read_line()? -> Option[String]` and `f.read(max)?`, which gives empty text at the end
   - Windows does not rename or remove a file that is still open, `f.close()?` it first.
   - `create(path) -> Result[File, String]`, then `f.write(text)?`. `f.close()?` says whether all of it reached the
     file. A `File` closes itself when it goes away
-- `std.net`, connections over tcp. What can fail gives a `Result` with the reason:
+  - `edit(path)` opens one that is there to read and to write. `f.seek(at)?` goes to a byte, `f.position()?` and `f.size()?` say
+    where it is and how long the file is, with `open` and `create` too
+- `std.net`, connections over tcp and packets over udp. What can fail gives a `Result` with the reason:
   - `listen(host, port) -> Result[Listener, String]`, with `"127.0.0.1"` for this computer alone and `"0.0.0.0"` for
     everybody. Port 0 takes one that is free, `l.port` says which. `l.accept()?` waits for the next `Conn`
   - `connect(host, port) -> Result[Conn, String]`
@@ -781,6 +839,8 @@ own imports can use.
   - `c.write(text)?` sends all of it, `c.timeout(ms)` makes a read or write that waits longer an error, `c.peer()` is
     who is at the other end. Both close themselves when they go away
   - For many at once give each one a thread: `thread.start(l.accept()?, serve)`
+  - `udp(host, port) -> Result[Udp, String]` takes packets, port 0 for one that is free. `u.send(text, host, port)?`,
+    `u.receive()? -> Packet` with `text`, `host` and `port`, and `u.timeout(ms)`. Packets can get lost
 - `std.cli`, command line options. `mut a = cli.new("what the program does");`, then ask for each one with its help:
   - `a.flag("verbose", "v", "say more")` is a `bool`, `a.text("out", "o", "where to", "-")` and
     `a.number("jobs", "j", "how many", 4)` have a fallback, `a.value(name, short, help)` is an `Option[String]` and
@@ -864,6 +924,8 @@ own imports can use.
     `share()` on either makes another handle for another thread
   - `thread.mutex(value)` is a value several threads change one at a time: `m.change(func(v: &mut int) { *v += 1; })`,
     `m.get()` for a copy, and `m.share()` for another handle. `change` inside `change` of the same one panics
+  - `thread.rwlock(value)` is one that is read more than changed. `r.look(func(v: &int) { })` runs on many threads at once,
+    `r.change(f)` waits until nobody looks, and `get()` and `share()` are there too. `change` inside `look` panics
   - Which thread is first differs from run to run, so `nili replay` only repeats a program with `spawn` or `start` when
     that does not matter
 - `std.c` holds the C functions these call. Like any `extern`, they need `ikwid`.

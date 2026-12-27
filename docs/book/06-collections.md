@@ -132,8 +132,27 @@ func main() {
 [3, 3, 4, 5]
 ```
 
-`Vec.from(["seal"]).last()`, `any`, `all`, `find` and `fold` are there too. [language.md](../language.md#builtins) lists all of
-them.
+Some look at a list in pieces, or put it together with another one:
+
+```nili
+func main() {
+    names = Vec.from(["seal", "whale", "orca"]);
+    sizes = Vec.from([2, 25, 8]);
+    print(sizes.max(), names.first(), names.get(9));
+    print(names.zip(&sizes));
+    print(sizes.chunks(2), sizes.windows(2));
+    print(names.group_by(func(n: &str) -> int { return len(*n); })[4]);
+}
+```
+
+```output
+Some(25) seal None
+[("seal", 2), ("whale", 25), ("orca", 8)]
+[[2, 25], [8]] [[2, 25], [25, 8]]
+["seal", "orca"]
+```
+
+`any`, `all`, `find`, `fold` and more are there too. [language.md](../language.md#builtins) lists all of them.
 
 ## Map
 
@@ -203,6 +222,36 @@ func main() {
 ```output
 false true 3
 true false
+```
+
+Three more modules hold things in an order. `std.deque` has a list that is quick at both ends, `std.heap` one that always
+gives the smallest item next, and `std.sorted_map` a map with its keys sorted:
+
+```nili
+import std.deque;
+import std.heap;
+import std.sorted_map;
+
+func main() {
+    mut line = deque.from(Vec.from(["ada", "grace"]));
+    line.push_back("linus");
+    print(line.pop_front(), line.len());
+
+    mut jobs = heap.from(Vec.from([30, 5, 12]));
+    jobs.push(1);
+    print(jobs.pop(), jobs.pop());
+
+    mut depths: sorted_map.SortedMap[str, int] = sorted_map.new();
+    depths.insert("seal", 600);
+    depths.insert("orca", 1000);
+    print(depths.items(), depths.first());
+}
+```
+
+```output
+Some("ada") 2
+Some(1) Some(5)
+[("orca", 1000), ("seal", 600)] Some(("orca", 1000))
 ```
 
 ## Counting words

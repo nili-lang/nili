@@ -82,7 +82,8 @@ It prints `tea, cake cost 75`. `main` returns nothing or an `int` exit code from
 - `for i, x in items` gives the index too. `for mut x in items { x += 1; }` changes the items in place, `for k, mut v in m`
   the values of a map.
 - `outer: for ... { ... break outer; }`, `continue outer;` too.
-- f strings: `f"{name} is {age}"`, `{x:.2}`, `{n:5}`, `{n:05}`, `{s:<8}`, `{n:x}`. They make a `String`.
+- f strings: `f"{name} is {age}"`, `{x:.2}`, `{n:5}`, `{n:05}`, `{s:<8}`, `{n:x}`, `{n:#x}` (0xff), `{n:+}`, `{s:{width}}`,
+  `{x:.{digits}}`. They make a `String`.
 - `r"\d+"` has no escapes. `"""` holds text over several lines, without the indentation the lines share. `f"""` and `r"""`
   too.
 - `defer close();` runs when the block ends.
@@ -100,9 +101,13 @@ It prints `tea, cake cost 75`. `main` returns nothing or an `int` exit code from
 - `len(s)` counts bytes, not chars. `s.chars()` is a `Vec[char]`, `s.bytes()` a `Vec[u8]`.
 - Methods: `push(s) push_char(c) contains(s) find(s) -> Option[int] slice(start, end) clone() starts_with(s)
   ends_with(s) trim() split(sep) -> Vec[String] words() -> Vec[String] chars() bytes() replace(old, new) to_upper()
-  to_lower()`. `slice` takes byte positions. There is no `len()` method: use `len(s)`.
+  to_lower() trim_start() trim_end() strip_prefix(s) -> Option[String] strip_suffix(s) split_once(sep) ->
+  Option[(String, String)] find_last(s) lines() repeat(n) pad_left(n) pad_right(n)`, and on a `mut String` `pop() ->
+  Option[char] insert(at, s) remove(at) -> char truncate(n) clear()`. Positions are bytes. There is no `len()` method: use `len(s)`.
 - `to_string(x)` turns a number, bool or char into a `String`. `parse_int(s)` and `parse_float(s)` give an
   `Option`.
+- `char`: `is_digit() is_letter() is_alnum() is_space() is_upper() is_lower() to_upper() to_lower() to_digit(base = 10) ->
+  Option[int]`.
 - Text compares with `==` and `<` in any mix of `str` and `String`.
 
 ## Collections
@@ -112,19 +117,26 @@ It prints `tea, cake cost 75`. `main` returns nothing or an `int` exit code from
   items without changing the length, so pushes after it do not grow the Vec again. `len(v)`, `v[i]`, `v[i] = x`, `v[i].field += 1`.
   Without an import: `last()`, `map(f) filter(f) any(f) all(f) count(f) find(f) fold(start, f) sum()` with a
   `func(x: &T) -> ...`, `sort() sort_by(less) reverse() retain(f) extend(other_vec) index_of(&x)`, and `join(sep)`
-  on a `Vec[String]`. `v.map(f).filter(g)` works.
+  on a `Vec[String]`. `v.map(f).filter(g)` works. Also `first() get(i) -> Option[T] max() min() -> Option[T] take(n)
+  skip(n) chunks(n) windows(n) zip(&w) flat_map(f) filter_map(f) group_by(key) -> Map[K, Vec[T]] sort_by_key(key)
+  binary_search(&x) -> Result[int, int] dedup() truncate(n) resize(n, x) fill(x)`.
 - `f(v[1..3])` lends a slice of a `Vec` or an array as a `[]T`. A slice only goes straight into a call or a `for`,
   it can't be stored or returned. `Vec.from(v[1..3])` copies it.
 - `import std.set;`, then `mut s: set.Set[int] = set.new();`: `insert(x) contains(&x) remove(&x) len() values()`.
+- The same way `deque.Deque[T]` (`push_back push_front pop_back pop_front first last get(i) len`), `heap.Heap[T]`
+  (`push(x) pop() first() len()`, smallest first, `heap.largest_first()`) and `sorted_map.SortedMap[K, V]` (`insert(k, v)
+  get(&k) remove(&k) change(&k, f) first() last() pop_first() range(&a, &b) items() keys() len()`), from `std.deque`,
+  `std.heap` and `std.sorted_map`.
 - `Map[K, V]` with keys that are integers, `char`, `bool`, text, or tuples, structs and enums of them, no floats: `insert(k, v) remove(k)
-  contains(k) keys() -> Vec[K] clear()`, `m[k]` (stops the program when k is missing), and `get(k) ->
-  Option[V]` only when the values own nothing. Loop with `for k, v in m { }`, in no order.
+  contains(k) keys() values() clear()`, `m[k]` (stops the program when k is missing), `get(k) -> Option[V]` and
+  `get_or(k, x)`, both a copy, and `Map.from([(k, v)])`. Loop with `for k, v in m { }`, in no order.
 - `Box[T]` for recursive types: `box(x)`.
 - Tuples: `(int, String)` is a type, `(1, s)` a value, `t.0` its first part. `func f() -> (int, int)`, then
   `let (a, b) = f();`. In patterns too: `match p { (0, x) => ..., (_, y) => ... }`.
 - `x.clone()` copies anything, with everything it owns: a `Vec[String]`, a `Map`, your own structs and enums.
 - `Option[T]` is `Some(x)` or `None`, `Result[T, E]` is `Ok(x)` or `Err(e)`. Methods: `is_some is_none is_ok
-  is_err unwrap unwrap_or(x) expect(text) map(f) map_err(f)`. `x?` returns `None` or the `Err` from the current function, which must return
+  is_err unwrap unwrap_or(x) expect(text) map(f) map_err(f) and_then(f) or(x)
+  unwrap_or_else(f) take() ok() err()`. `x?` returns `None` or the `Err` from the current function, which must return
   an `Option` or a `Result`. An error of another type becomes a `String`, or the one variant of an enum error that holds
   just that type (`enum AppError { Io(String), Parse(ParseError) }`). `option.ok_or("why")?` in a function with a `Result`.
 - An empty `Vec.new()`, `Map.new()` or `None` needs its type written somewhere: `v: Vec[String] = Vec.new();`.
@@ -230,7 +242,10 @@ func main() {
 `print(...)`, `print_inline(...)` (no newline, shows right away), `panic(s)`, `assert(cond)` or `assert(cond, "why")`, `len(x)`, `box(x)`, `abs min max`, `to_string(x)`, `parse_int(s)`, `parse_int(s, 16)`, `parse_float(s)`,
 `read_line() -> Option[String]` (stdin without the newline, None at the end), `read_file(path) ->
 Result[String, String]`, `write_file(path, text) -> Result[int, String]`, `arg_count()`, `arg(i)` (`arg(0)` is
-the program), `wrapping_add wrapping_sub wrapping_mul`.
+the program), `args() -> Vec[String]` (without it), `eprint(...)`, `eprint_inline(...)`, `dbg(x)` (shows x on stderr and gives
+it back), `todo()`, `unreachable()`, `include_str("file.txt")` (read while building), `wrapping_add wrapping_sub wrapping_mul`.
+Numbers: `int.MAX u8.MIN float.INFINITY float.NAN float.EPSILON`, `x.clamp(lo, hi) sign()`, integers `pow(n) checked_add(b)
+checked_sub checked_mul -> Option`, `saturating_add(b) saturating_sub saturating_mul`.
 Integers have `x.count_ones() leading_zeros() trailing_zeros() rotate_left(n) rotate_right(n) swap_bytes()`.
 An array length can be a global that never changes or a sum of those: `[u8; SIZE * 2]`, `[0; SIZE]`.
 `a[i..j] = items;` copies an array or slice over a part of an array or `Vec`, both sides as long.
@@ -263,12 +278,16 @@ fetches its newest version, then `import name.module;` uses `module.nili` of it.
 - `std.os`: `eprint(s)`, `exit(code)`, `env(name) -> Option[String]`, `now_ms()`, `shell(command) -> int` (the
   exit code), `is_windows()`, and `run(program, &args, input) -> Result[Output, String]` with `Output { code,
   out, err }`. `run` passes each argument as it is, without a shell reading it. Also `env_or(name, fallback)`,
-  `temp_dir()`, `remove_file(path) -> Result[bool, String]`, `path_join(a, b)`, `path_dir`, `path_base`, `path_ext`.
+  `temp_dir()`, `remove_file(path) -> Result[bool, String]`, `path_join(a, b)`, `path_dir`, `path_base`, `path_ext`,
+  `flush()`, `set_env(name, value)?`, `current_dir()?`, `change_dir(path)?`. In the background: `mut p = os.start("prog", &args)?`,
+  `p.write(s)?`, `p.close_input()`, `p.read_line()? -> Option[String]`, `p.is_running()`, `p.kill()`, `p.wait() -> int`.
 - `std.fs`: `list(dir)`, `make_dir(path)`, `remove_dir(path)`, `rename(from, to)`, `append(path, text)`, each a `Result`,
   `exists(path)` and `is_dir(path)`. Big files: `for line in fs.open(path)? { }`, `f.read(max)?`, and
-  `mut f = fs.create(path)?; f.write(text)?; f.close()?;`.
+  `mut f = fs.create(path)?; f.write(text)?; f.close()?;`. Also `copy(from, to)`, `size(path)`, `modified(path)` in ms,
+  `remove_all(path)` with everything in it, and `fs.edit(path)?` to read and write one: `f.seek(at)?`, `f.position()?`, `f.size()?`.
 - `std.net`, tcp: `l = net.listen("127.0.0.1", 8080)?`, `conn = l.accept()?`, `net.connect(host, port)?`,
   `c.read_line()? -> Option[String]`, `c.read(max)?` (empty at the end), `c.write(text)?`, `c.timeout(ms)`, `c.peer()`.
+  Udp: `u = net.udp("127.0.0.1", 0)?`, `u.send(text, host, port)?`, `p = u.receive()?` with `p.text p.host p.port`.
   Closed when they go away. One thread each: `thread.start(l.accept()?, func(c: net.Conn) { mut conn = c; ... })`.
 - `std.cli`: `mut a = cli.new("about");`, `a.flag("all", "a", "help") -> bool`, `a.text(name, short, help, "x")`,
   `a.number(name, short, help, 4)`, `a.value(name, short, help) -> Option[String]`, then `a.argument(name, help)`,
@@ -297,7 +316,8 @@ fetches its newest version, then `import name.module;` uses `module.nili` of it.
   result. `data` moves in and `f` can use nothing else from outside. Channel:
   `let (out, inbox): (thread.Sender[T], thread.Receiver[T]) = thread.channel();`, `out.send(x)`, `for x in inbox { }`,
   which ends when every `Sender` is gone, `share()` for one more handle. Shared value: `m = thread.mutex(0)`,
-  `m.change(func(v: &mut int) { *v += 1; })`, `m.get()`, `m.share()`.
+  `m.change(func(v: &mut int) { *v += 1; })`, `m.get()`, `m.share()`. Read more than changed: `thread.rwlock(x)`,
+  `r.look(func(v: &T) { ... })`, `r.change(...)`.
 - `std.http` server: `for req in http.listen("127.0.0.1", 8080)? { thread.start(req, handle); }` with
   `func handle(req: http.Request)`. `req.method path query headers body peer`, `req.header(name)`, `req.param(name)`,
   and one of `req.text(s)`, `req.html(s)`, `req.json(s)`, `req.reply(status, &headers, body)`.
@@ -349,6 +369,7 @@ func test_double() {
 | `v.len()`, `s.length()` | `len(v)`, `len(s)` |
 | `a + b` on text | `f"{a}{b}"` or `s.push(b)` |
 | `v.append(x)`, `m.put(k, v)` | `v.push(x)`, `m.insert(k, v)` |
+| `n.abs()`, `a.max(b)` | `abs(n)`, `max(a, b)` |
 | `let x = 1`, `var`, `const` | `x = 1;`, `mut x = 1;` |
 | `x = 2` on an immutable x | declare it `mut x = 1;` |
 | `fn`, `def`, `function` | `func` |
