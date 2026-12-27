@@ -1,0 +1,98 @@
+// a Deque[T] takes and gives items at both ends, a queue or a stack
+
+// front is turned around, so both ends are the end of a Vec
+pub struct Deque[T] {
+    private front: Vec[T],
+    private back: Vec[T],
+}
+
+pub func new[T]() -> Deque[T] {
+    return Deque { front: Vec.new(), back: Vec.new() };
+}
+
+// what is in v, in that order
+pub func from[T](v: Vec[T]) -> Deque[T] {
+    return Deque { front: Vec.new(), back: v };
+}
+
+// the first half of v turned around, the rest stays. half and not all, so pops from both ends in turn stay cheap
+func first_half[T](v: &mut Vec[T]) -> Vec[T] {
+    mut kept: Vec[T] = Vec.new();
+    keep = len(v) / 2;
+    for _i in 0..keep {
+        if let Some(x) = v.pop() {
+            kept.push(x);
+        }
+    }
+    mut out: Vec[T] = Vec.new();
+    while let Some(x) = v.pop() {
+        out.push(x);
+    }
+    while let Some(x) = kept.pop() {
+        v.push(x);
+    }
+    return out;
+}
+
+impl Deque[T] {
+    func push_back(mut self, x: T) {
+        self.back.push(x);
+    }
+
+    func push_front(mut self, x: T) {
+        self.front.push(x);
+    }
+
+    func pop_back(mut self) -> Option[T] {
+        if len(self.back) == 0 {
+            self.back = first_half(&mut self.front);
+        }
+        return self.back.pop();
+    }
+
+    func pop_front(mut self) -> Option[T] {
+        if len(self.front) == 0 {
+            self.front = first_half(&mut self.back);
+        }
+        return self.front.pop();
+    }
+
+    // a copy of item i, counted from the front, None when there is no such item
+    func get(&self, i: int) -> Option[T] {
+        n = len(self.front);
+        return if i < n { self.front.get(if i < 0 { -1 } else { n - 1 - i }) } else { self.back.get(i - n) };
+    }
+
+    // a copy of the item at the front
+    func first(&self) -> Option[T] {
+        return self.get(0);
+    }
+
+    func last(&self) -> Option[T] {
+        return self.get(self.len() - 1);
+    }
+
+    func len(&self) -> int {
+        return len(self.front) + len(self.back);
+    }
+
+    func is_empty(&self) -> bool {
+        return self.len() == 0;
+    }
+
+    func clear(mut self) {
+        self.front.clear();
+        self.back.clear();
+    }
+
+    // copies of all items, from front to back
+    func values(&self) -> Vec[T] {
+        mut out: Vec[T] = Vec.new();
+        for i in 0..self.len() {
+            if let Some(x) = self.get(i) {
+                out.push(x);
+            }
+        }
+        return out;
+    }
+}

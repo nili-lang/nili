@@ -1,0 +1,220 @@
+// a SortedMap[K, V] is a Map that keeps its keys in order. K needs a <, a struct gets one from impl Ord
+
+// how many keys lie in one part, a part that is full is cut in half
+PART = 256;
+
+struct Part[K: Ord, V] {
+    keys: Vec[K],
+    values: Vec[V],
+}
+
+pub struct SortedMap[K: Ord, V] {
+    // in order, none of them is empty
+    private parts: Vec[Part[K, V]],
+    private count: int,
+}
+
+pub func new[K: Ord, V]() -> SortedMap[K, V] {
+    return SortedMap { parts: Vec.new(), count: 0 };
+}
+
+struct Spot { part: int, at: int, found: bool }
+
+impl SortedMap[K: Ord, V] {
+    // where key is, or where it would go
+    func find(&self, key: &K) -> Spot {
+        mut low = 0;
+        mut high = len(self.parts);
+        while low < high {
+            mid = (low + high) / 2;
+            if self.parts[mid].keys[len(self.parts[mid].keys) - 1] < key {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        if low == len(self.parts) {
+            // after the last one
+            part = max(low - 1, 0);
+            return Spot { part: part, at: if low == 0 { 0 } else { len(self.parts[part].keys) }, found: false };
+        }
+        return match self.parts[low].keys.binary_search(key) {
+            Ok(at) => Spot { part: low, at: at, found: true },
+            Err(at) => Spot { part: low, at: at, found: false },
+        };
+    }
+
+    // what was there under the same key
+    func insert(mut self, key: K, value: V) -> Option[V] {
+        spot = self.find(&key);
+        if spot.found {
+            old = self.parts[spot.part].values.remove(spot.at);
+            self.parts[spot.part].values.insert(spot.at, value);
+            return Some(old);
+        }
+        if len(self.parts) == 0 {
+            self.parts.push(Part { keys: Vec.new(), values: Vec.new() });
+        }
+        self.parts[spot.part].keys.insert(spot.at, key);
+        self.parts[spot.part].values.insert(spot.at, value);
+        self.count += 1;
+        if len(self.parts[spot.part].keys) > PART {
+            self.cut(spot.part);
+        }
+        return None;
+    }
+
+    func cut(mut self, p: int) {
+        mut keys: Vec[K] = Vec.new();
+        mut values: Vec[V] = Vec.new();
+        for _i in 0..PART / 2 {
+            if let Some(k) = self.parts[p].keys.pop() {
+                keys.push(k);
+            }
+            if let Some(v) = self.parts[p].values.pop() {
+                values.push(v);
+            }
+        }
+        keys.reverse();
+        values.reverse();
+        self.parts.insert(p + 1, Part { keys: keys, values: values });
+    }
+
+    // a copy of the value
+    func get(&self, key: &K) -> Option[V] {
+        spot = self.find(key);
+        return if spot.found { self.parts[spot.part].values.get(spot.at) } else { None };
+    }
+
+    func contains(&self, key: &K) -> bool {
+        return self.find(key).found;
+    }
+
+    // f changes the value in place, false when the key is not there
+    func change(mut self, key: &K, f: &func(&mut V)) -> bool {
+        spot = self.find(key);
+        if spot.found {
+            f(&mut self.parts[spot.part].values[spot.at]);
+        }
+        return spot.found;
+    }
+
+    func remove(mut self, key: &K) -> Option[V] {
+        spot = self.find(key);
+        if !spot.found {
+            return None;
+        }
+        let (_, value) = self.take_out(spot.part, spot.at);
+        return Some(value);
+    }
+
+    func take_out(mut self, p: int, at: int) -> (K, V) {
+        key = self.parts[p].keys.remove(at);
+        value = self.parts[p].values.remove(at);
+        self.count -= 1;
+        if len(self.parts[p].keys) == 0 {
+            self.parts.remove(p);
+        }
+        return (key, value);
+    }
+
+    // takes out the smallest key
+    func pop_first(mut self) -> Option[(K, V)] {
+        return if self.count == 0 { None } else { Some(self.take_out(0, 0)) };
+    }
+
+    // takes out the largest key
+    func pop_last(mut self) -> Option[(K, V)] {
+        if self.count == 0 {
+            return None;
+        }
+        p = len(self.parts) - 1;
+        return Some(self.take_out(p, len(self.parts[p].keys) - 1));
+    }
+
+    // a copy of the smallest key and its value
+    func first(&self) -> Option[(K, V)] {
+        return if self.count == 0 { None } else { self.pair(0, 0) };
+    }
+
+    // a copy of the largest key and its value
+    func last(&self) -> Option[(K, V)] {
+        p = len(self.parts) - 1;
+        return if p < 0 { None } else { self.pair(p, len(self.parts[p].keys) - 1) };
+    }
+
+    func pair(&self, p: int, at: int) -> Option[(K, V)] {
+        if let Some(k) = self.parts[p].keys.get(at) {
+            if let Some(v) = self.parts[p].values.get(at) {
+                return Some((k, v));
+            }
+        }
+        return None;
+    }
+
+    // copies of the keys from from up to below to with their values, in order
+    func range(&self, from: &K, to: &K) -> Vec[(K, V)] {
+        return self.pairs(self.find(from), &self.find(to));
+    }
+
+    // copies of everything, in order
+    func items(&self) -> Vec[(K, V)] {
+        return self.pairs(Spot { part: 0, at: 0, found: false }, &Spot { part: len(self.parts), at: 0, found: false });
+    }
+
+    func pairs(&self, start: Spot, end: &Spot) -> Vec[(K, V)] {
+        mut out: Vec[(K, V)] = Vec.new();
+        mut at = start.at;
+        for p in start.part..len(self.parts) {
+            while at < len(self.parts[p].keys) {
+                if p > end.part || (p == end.part && at >= end.at) {
+                    return out;
+                }
+                if let Some(pair) = self.pair(p, at) {
+                    out.push(pair);
+                }
+                at += 1;
+            }
+            at = 0;
+        }
+        return out;
+    }
+
+    func keys(&self) -> Vec[K] {
+        mut out: Vec[K] = Vec.new();
+        for p in 0..len(self.parts) {
+            for i in 0..len(self.parts[p].keys) {
+                if let Some(k) = self.parts[p].keys.get(i) {
+                    out.push(k);
+                }
+            }
+        }
+        return out;
+    }
+
+    // in the order of the keys
+    func values(&self) -> Vec[V] {
+        mut out: Vec[V] = Vec.new();
+        for p in 0..len(self.parts) {
+            for i in 0..len(self.parts[p].values) {
+                if let Some(v) = self.parts[p].values.get(i) {
+                    out.push(v);
+                }
+            }
+        }
+        return out;
+    }
+
+    func len(&self) -> int {
+        return self.count;
+    }
+
+    func is_empty(&self) -> bool {
+        return self.count == 0;
+    }
+
+    func clear(mut self) {
+        self.parts.clear();
+        self.count = 0;
+    }
+}

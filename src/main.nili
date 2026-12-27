@@ -1318,9 +1318,9 @@ func token_at_byte(s: &sema.Sema, l: int, c: int) -> int {
     return found;
 }
 
-// std.option is only there for the methods of Option and Result
-STD_MODULES = ["base64", "c", "cli", "csv", "fs", "hash", "http", "json", "math", "net", "os", "random", "regex", "set", "text",
-               "thread", "time", "vec"];
+// std.option, std.basic and std.letters are only there for methods and functions that need no import
+STD_MODULES = ["base64", "c", "cli", "csv", "deque", "fs", "hash", "heap", "http", "json", "math", "net", "os", "random", "regex", "set",
+               "sorted_map", "text", "thread", "time", "vec"];
 
 KEYWORDS = "func mut return if else while for in match struct enum impl trait import pub extern defer break continue true false undo let const self ikwid int uint float bool char str";
 
