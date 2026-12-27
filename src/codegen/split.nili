@@ -274,6 +274,41 @@ func copies(funcs: &Vec[Func], own: &Vec[Vec[int]], most: int) -> Vec[Vec[int]] 
     return out;
 }
 
+// llvm numbers functions of the same name with one count for the whole module, which moves with every new text or
+// function. they get a count for each name instead, so that a change in one part leaves the names in others alone
+ikwid func steady_names(funcs: &Vec[Func]) {
+    mut counts: Map[String, int] = Map.new();
+    mut taken: Map[String, bool] = Map.new();
+    mut bases: Vec[String] = Vec.new();
+    for f in funcs {
+        name = name_of(f.at);
+        bytes = name.bytes();
+        mut end = len(name);
+        while end > 0 && bytes[end - 1] >= 48 && bytes[end - 1] <= 57 {
+            end -= 1;
+        }
+        numbered = LLVMGetLinkage(f.at) == i32(llvm.INTERNAL_LINKAGE) && end > 1 && end < len(name) && bytes[end - 1] == 46;
+        bases.push(if numbered { name.slice(0, end - 1) } else { String.new() });
+        if numbered {
+            LLVMSetValueName2(f.at, "", 0);
+        } else {
+            taken.insert(name, true);
+        }
+    }
+    for i in 0..len(funcs) {
+        if bases[i] == "" {
+            continue;
+        }
+        mut count = counts.get(&bases[i]).unwrap_or(0) + 1;
+        while taken.contains(&f"{bases[i]}.{count}") {
+            count += 1;
+        }
+        counts.insert(bases[i].clone(), count);
+        name = f"{bases[i]}.{count}";
+        LLVMSetValueName2(funcs[i].at, name, u64(len(name)));
+    }
+}
+
 // what other parts mention gets a name they can link to, the rest stays inside its part
 ikwid func open_up(module: *u8, funcs: &Vec[Func], own: &Vec[Vec[int]], copied: &Vec[Vec[int]]) {
     mut outside: Vec[bool] = Vec.new();
@@ -465,6 +500,7 @@ pub ikwid func build(module: *u8, machine: *u8, plan: &Plan) -> Vec[Part] {
         }
     }
     mut funcs = survey(module);
+    steady_names(&funcs);
     count = share_out(&mut funcs);
     mut own: Vec[Vec[int]] = Vec.new();
     mut sizes: Vec[int] = Vec.new();

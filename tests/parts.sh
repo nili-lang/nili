@@ -1,0 +1,127 @@
+#!/bin/sh
+# big programs are compiled in parts, which the cache keeps one by one. whatever the cache has, however many cores there
+# are and however many builds run at once, the same source has to give the same program.
+# usage: tests/parts.sh build/nili
+nili=$(cd "$(dirname "${1:-build/nili}")" && pwd)/$(basename "${1:-build/nili}")
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+failed=0
+fail() {
+    echo "FAIL parts: $1"
+    failed=1
+}
+
+# n functions that call each other, own memory, use globals and a table of funcs, and one with an undo
+program() {
+    awk -v n="$1" 'BEGIN {
+        print "mut total = 0;\nmut names: Vec[String] = Vec.new();\nLIMIT = 1000;"
+        print "struct Item { name: String, value: int }"
+        print "func twice(f: &func(int) -> int, x: int) -> int { return f(f(x)); }"
+        for (i = 0; i < n; i++) {
+            printf "func work%d(x: int) -> int {\n    mut items: Vec[Item] = Vec.new();\n", i
+            printf "    for i in 0..3 { items.push(Item { name: f\"n{x + i}\", value: (x * %d + i) %% LIMIT }); }\n", i + 3
+            print "    mut sum = 0;\n    for item in items { sum += item.value + len(item.name); }"
+            printf "    total += sum %% 7;\n    if sum %% 11 == 0 { names.push(items[%d].name.clone()); }\n", i % 3
+            if (i > 0) printf "    if x > 0 { sum += work%d(x - 1) %% 100; }\n", i - 1
+            if (i > 40) printf "    if x %% 2 == 1 { sum += work%d(x / 2) %% 10; }\n", i - 40
+            print "    return sum + twice(func(y: int) -> int { return y + x; }, sum % 5);\n}"
+        }
+        print "func main() {\n    mut all = 0;"
+        for (i = 0; i < n; i++) printf "    all += work%d(%d);\n", i, i % 4
+        print "    print(all, total, len(names), names[0]);\n}"
+    }'
+}
+
+XDG_CACHE_HOME=$tmp/cache
+LOCALAPPDATA=$tmp/cache
+export XDG_CACHE_HOME LOCALAPPDATA
+mkdir "$tmp/cache"
+cd "$tmp" || exit 1
+
+build() {
+    out=$1
+    shift
+    "$nili" build big.nili -o "$out" "$@" || fail "$out does not build"
+}
+
+# the linker writes a time or a name into some programs, so only linux compares them byte by byte
+same() {
+    if [ "$(./"$1")" != "$want" ]; then
+        fail "$1 prints something else"
+    fi
+    if [ "$(uname -s)" = Linux ] && ! cmp -s "$1" "$2"; then
+        fail "$1 is not the same program as $2"
+    fi
+}
+
+cached() {
+    find "$tmp/cache" -name "nili-$1-*"
+}
+
+want=
+for size in 30 400; do
+    program $size > big.nili
+    want=
+    for level in -O0 -O3; do
+        build first $level
+        # every level prints the same
+        [ -z "$want" ] && want=$(./first)
+        [ -z "$want" ] && fail "a program of $size functions prints nothing"
+        same first first
+        [ "$(cached part | wc -l)" -gt 1 ] || fail "$size functions at $level were not made in parts"
+
+        build again $level
+        same again first
+
+        # only the parts are left
+        cached object | while read -r f; do rm "$f"; done
+        build from_parts $level
+        same from_parts first
+
+        # half of a part, and one that is gone
+        broken=$(cached part | sort | head -1)
+        head -c 100 "$broken" > cut && cp cut "$broken"
+        rm "$(cached part | sort | tail -1)"
+        build repaired $level
+        same repaired first
+    done
+    if command -v taskset > /dev/null 2>&1; then
+        cached '*' | while read -r f; do rm "$f"; done
+        taskset -c 0 "$nili" build big.nili -o one_core -O3 || fail "one core does not build"
+        same one_core first
+    fi
+done
+
+# a change in one function, with a new text and a new type in it, leaves most parts as they are. it stays on its line,
+# panics say theirs, so what is below a new line in a file is made again
+program 400 > big.nili
+build before -O3
+all=$(cached part | wc -l)
+awk '!/^func work200\(/ { print } /^func work200\(/ { print $0 " if x == 77 { fresh: Vec[(int, String)] = Vec.new(); print(\"a new text\", len(fresh)); }" }' big.nili > edited.nili
+mv edited.nili big.nili
+build edited -O3
+want=$(./before)
+same edited edited
+made=$(($(cached part | wc -l) - all))
+[ $made -ge 1 ] && [ $made -le 6 ] || fail "$made new parts for one changed function"
+
+# four at once with an empty cache
+cached '*' | while read -r f; do rm "$f"; done
+program 60 > big.nili
+build first
+want=$(./first)
+cached '*' | while read -r f; do rm "$f"; done
+for i in 1 2 3 4; do
+    "$nili" build big.nili -o "at_once$i" &
+done
+wait
+for i in 1 2 3 4; do
+    same "at_once$i" first
+done
+
+# and without a place for a cache
+(unset XDG_CACHE_HOME LOCALAPPDATA HOME; "$nili" build big.nili -o no_cache) || fail "does not build without a cache"
+same no_cache first
+
+[ $failed = 0 ] && echo "parts tests passed"
+exit $failed
