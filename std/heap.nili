@@ -82,11 +82,35 @@ impl Heap[T: Ord] {
     func clear(mut self) {
         self.items.clear();
     }
+
+    // copies of all items, in the order pop gives them
+    func sorted(&self) -> Vec[T] {
+        mut left = Heap { items: self.items.skip(0), largest: self.largest };
+        mut out: Vec[T] = Vec.new();
+        while let Some(x) = left.pop() {
+            out.push(x);
+        }
+        return out;
+    }
 }
 
 // for x in heap { } takes them out in order
 impl Iter for Heap[T: Ord] {
     func next(mut self) -> Option[T] {
         return self.pop();
+    }
+}
+
+// two are the same when they give the same items in the same order
+impl Eq for Heap[T: Ord] {
+    func eq(&self, other: &Heap[T]) -> bool {
+        return self.sorted() == other.sorted();
+    }
+}
+
+// in the order they come out
+impl Show for Heap[T: Ord] {
+    func show(&self) -> String {
+        return f"{self.sorted()}";
     }
 }

@@ -85,3 +85,9 @@ impl Set[T] {
         return out;
     }
 }
+
+impl Show for Set[T] {
+    func show(&self) -> String {
+        return f"{self.values()}";
+    }
+}
