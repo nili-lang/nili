@@ -3998,7 +3998,7 @@ impl Lowerer {
 
     // { for.items = text.for.words(); for for.index in 0..len(for.items) { word = &for.items[for.index]; body } } without
     // the list. nothing changes text in the body, so each word is looked for when its round starts. the same for
-    // for.split when what it splits by is written right there, and for.chars. false when the block is something else
+    // for.lines, for.chars and for.split when what it splits by is written right there. false when the block is something else
     func lower_pieces(mut self, start: int, count: int) -> bool {
         if count != 2 {
             return false;
@@ -4031,7 +4031,8 @@ impl Lowerer {
         }
         splits = self.named(self.field_name(callee), "for.split");
         chars = self.named(self.field_name(callee), "for.chars");
-        if !splits && !chars && !self.named(self.field_name(callee), "for.words") {
+        lines = self.named(self.field_name(callee), "for.lines");
+        if !splits && !chars && !lines && !self.named(self.field_name(callee), "for.words") {
             return false;
         }
         if splits {
@@ -4080,7 +4081,8 @@ impl Lowerer {
             }
             args.push(self.emit_addr(at, type.INT));
             args.push(self.emit_addr(piece, type.STRING));
-            more = self.runtime(callee, if splits { "nili_string_next_piece" } else { "nili_string_next_word" }, &args, type.BOOL);
+            next = if splits { "nili_string_next_piece" } else if lines { "nili_string_next_line" } else { "nili_string_next_word" };
+            more = self.runtime(callee, next, &args, type.BOOL);
             self.br(more, body_block, exit_block);
         }
 

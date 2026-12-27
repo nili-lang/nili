@@ -1,4 +1,4 @@
 abş
 exit 101
 stderr:
-panic at std/text.nili:231:13: insert at 3, which is in the middle of a char
+panic at std/text.nili:224:13: insert at 3, which is in the middle of a char
