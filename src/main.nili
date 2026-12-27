@@ -14,6 +14,7 @@ import std.fs;
 import std.json;
 import std.vec;
 import platform;
+import cache;
 import pkg;
 import project;
 
@@ -673,7 +674,7 @@ func print_tree(path: str) -> int {
 
 // links the object and the runtime. nili does it alone, unless the program has link inputs of its own or needs more
 // than the system's c library, then cc does. the link inputs come last
-func link_object(object_path: &String, runtime_path: &String, out_path: str) -> int {
+func link_object(objects: &Vec[String], runtime_path: &String, out_path: str) -> int {
     mut program = String.from(out_path);
     suffix = platform.exe_suffix();
     if len(out_path) < len(suffix) || out_path.slice(len(out_path) - len(suffix), len(out_path)) != suffix {
@@ -681,12 +682,12 @@ func link_object(object_path: &String, runtime_path: &String, out_path: str) -> 
     }
     if len(link_flags) + len(project_flags) == 0 {
         triple = codegen.host_triple();
-        if host.link(object_path, runtime_path, &program, &triple, false, debug_info) {
+        if host.link(objects, runtime_path, &program, &triple, false, debug_info) {
             return 0;
         }
         if !platform.has_cc() {
             // No C link driver can report the error, so show the built-in linker's diagnostics.
-            if host.link(object_path, runtime_path, &program, &triple, true, debug_info) {
+            if host.link(objects, runtime_path, &program, &triple, true, debug_info) {
                 return 0;
             }
             put(2, "error: cannot link the program; no C link driver was found\n");
@@ -694,7 +695,9 @@ func link_object(object_path: &String, runtime_path: &String, out_path: str) -> 
         }
     }
     mut argv = platform.link_command();
-    argv.push(object_path.clone());
+    for object in objects {
+        argv.push(object.clone());
+    }
     argv.push(runtime_path.clone());
     argv.push(String.from("-o"));
     argv.push(program);
@@ -719,15 +722,6 @@ func temp_file(suffix: str) -> String {
         put(2, message);
     }
     return path;
-}
-
-// fnv-1a, only to tell runtimes apart in the cache
-func text_hash(text: str, seed: u64) -> u64 {
-    mut h = seed;
-    for c in text.chars() {
-        h = wrapping_mul(h ^ u64(c), 1099511628211);
-    }
-    return h;
 }
 
 // compiles the runtime into an object. it is always optimized, whatever the program asked for
@@ -758,38 +752,6 @@ func build_runtime(path: &String) -> bool {
     return ok;
 }
 
-// a cached object ends in the hash of what is before it, which linkers do not read. a power cut or a full disk can
-// leave part of a file behind, and lld ends the whole compiler on one of those
-func seal(object: str) -> String {
-    h = text_hash(object, 14695981039346656037);
-    return f"{platform.hex8(h >> 32)}{platform.hex8(h)}";
-}
-
-func seal_into(object_path: &String, path: &String) -> bool {
-    mut bytes = read_file(object_path.clone()).unwrap_or(String.new());
-    end = seal(bytes);
-    bytes.push(end);
-    return write_file(path.clone(), bytes).is_ok();
-}
-
-// true when path is there and whole, what is not whole is deleted
-func is_whole(path: &String) -> bool {
-    if !platform.exists(path) {
-        return false;
-    }
-    bytes = read_file(path.clone()).unwrap_or(String.new());
-    end = len(bytes) - 16;
-    if end > 0 {
-        ikwid {
-            if seal(str_from(bytes.as_ptr(), end)) == str_from(bytes.as_ptr().offset(end), 16) {
-                return true;
-            }
-        }
-    }
-    platform.delete(path);
-    return false;
-}
-
 // the runtime compiled once per runtime text and compiler, kept in the user's cache so a build only links it.
 // empty when there is no cache, then the build compiles the runtime itself
 func cached_runtime() -> String {
@@ -797,13 +759,8 @@ func cached_runtime() -> String {
     if dir == "" {
         return String.new();
     }
-    h = text_hash(runtime_text.BUILD, text_hash(runtime_source(), 14695981039346656037));
-    mut path = dir.clone();
-    path.push("/nili-runtime-");
-    path.push(platform.hex8(h >> 32));
-    path.push(platform.hex8(h));
-    path.push(".o");
-    if is_whole(&path) {
+    path = cache.path_of("runtime", cache.text_hash(runtime_text.BUILD, cache.text_hash(runtime_source(), cache.HASH_START)));
+    if cache.whole(&path) != "" {
         return path;
     }
 
@@ -815,54 +772,46 @@ func cached_runtime() -> String {
     if partial == "" {
         return String.new();
     }
-    if !build_runtime(&partial) || !seal_into(&partial, &partial) || !platform.move_file(&partial, &path) {
+    if !build_runtime(&partial) || !cache.seal_into(&partial, &partial) || !platform.move_file(&partial, &path) {
         platform.delete(&partial);
         return String.new();
     }
     return path;
 }
 
-// where this program's object is kept in the cache, empty when there is no cache. the key is the compiler
-// build, every file the program is made of with its path, and the flags that change the object, so a
-// different program or a different compiler never reads back an object that is not its own
-func program_object_path(g: &mut codegen.Codegen) -> String {
-    dir = platform.cache_dir();
-    if dir == "" {
-        return String.new();
-    }
-    mut h = text_hash(runtime_text.BUILD, text_hash(codegen.host_triple(), 14695981039346656037));
-    for i in 0..len(g.l.s.tree.files) {
-        h = text_hash(g.l.s.tree.files[i].path, h);
-        h = text_hash(g.l.s.tree.files[i].source, h);
-    }
-    h = text_hash(g.entry_name, h);
+// all that an object depends on beside the program: the compiler and the flags
+func flags_hash(g: &mut codegen.Codegen) -> u64 {
+    mut h = cache.text_hash(runtime_text.BUILD, cache.text_hash(codegen.host_triple(), cache.HASH_START));
     if g.march_native {
         // a native object only runs on this cpu with these features, so another machine must not read it back
-        h = text_hash(codegen.host_cpu(), h);
-        h = text_hash(codegen.host_cpu_features(), h);
+        h = cache.text_hash(codegen.host_cpu(), h);
+        h = cache.text_hash(codegen.host_cpu_features(), h);
     }
-    mut flags: u64 = u64(g.level + 1);
-    if g.march_native {
-        flags = flags ^ 0x100;
-    }
-    if g.debug {
-        flags = flags ^ 0x10000;
-    }
-    h = wrapping_mul(h ^ flags, 1099511628211);
-    mut path = dir.clone();
-    path.push("/nili-object-");
-    path.push(platform.hex8(h >> 32));
-    path.push(platform.hex8(h));
-    path.push(".o");
-    return path;
+    return cache.text_hash(f"{g.level} {g.march_native} {g.debug}", h);
 }
 
-// how many program objects the cache keeps. every edit is a new object, so without a limit it only grows
-OBJECT_CACHE_LIMIT = 256;
+// where this program's object is kept in the cache, empty when there is no cache. the key has every file the program
+// is made of with its path, so a different program never reads back an object that is not its own
+func program_object_path(g: &mut codegen.Codegen) -> String {
+    mut h = flags_hash(g);
+    for i in 0..len(g.l.s.tree.files) {
+        h = cache.text_hash(g.l.s.tree.files[i].path, h);
+        h = cache.text_hash(g.l.s.tree.files[i].source, h);
+    }
+    return cache.path_of("object", cache.text_hash(g.entry_name, h));
+}
 
-// deletes program objects in the order the directory lists them until the cache is back under the
-// limit. the one just stored always stays
-func prune_program_objects(just_stored: &String) {
+// how many objects of whole programs and of parts of big ones the cache keeps. every edit is a new object, so without
+// a limit it only grows
+OBJECT_CACHE_LIMIT = 256;
+PART_CACHE_LIMIT = 512;
+
+// what an object in the cache starts with when it is a list of parts instead, a name on each line
+PARTS_LIST = "nili parts\n";
+
+// deletes objects of a kind in the order the directory lists them until the cache is back under the limit. the ones
+// just stored always stay
+func prune_objects(kind: str, limit: int, just_stored: &Vec[String]) {
     dir = platform.cache_dir();
     mut name_at = 19;
     if platform.is_windows() {
@@ -872,103 +821,172 @@ func prune_program_objects(just_stored: &String) {
     }
     mut objects: Vec[String] = Vec.new();
     for name in platform.list_dir(&dir, name_at) {
-        if name.starts_with("nili-object-") && name.ends_with(".o") {
-            objects.push(name.clone());
+        if name.starts_with(f"nili-{kind}-") && name.ends_with(".o") {
+            objects.push(f"{dir}/{name}");
         }
     }
-    mut remove = len(objects) - OBJECT_CACHE_LIMIT;
-    for name in objects {
+    mut remove = len(objects) - limit;
+    for path in objects {
         if remove <= 0 {
             break;
         }
-        if f"{dir}/{name}" != *just_stored {
-            platform.delete(&f"{dir}/{name}");
+        if !just_stored.contains(path) {
+            platform.delete(path);
             remove -= 1;
         }
     }
 }
 
-// keeps a copy of the object at object_path under path, made under a new name and moved into place like the runtime
-func store_program_object(path: &String, object_path: &String) {
+// keeps object under path, made under a new name and moved into place like the runtime
+func store_object(path: &String, object: str) {
     if len(path) == 0 || platform.exists(path) {
         return;
     }
     dir = platform.cache_dir();
-    if !platform.is_windows() && !platform.make_dir(&dir) {
+    if !platform.is_windows() && !platform.exists(&dir) && !platform.make_dir(&dir) {
         return;
     }
     partial = platform.create_new(&dir, ".o");
     if partial == "" {
         return;
     }
-    if !seal_into(object_path, &partial) || !platform.move_file(&partial, path) {
+    if write_file(partial.clone(), f"{object}{cache.seal(object)}").is_err() || !platform.move_file(&partial, path) {
         platform.delete(&partial);
-        return;
     }
-    prune_program_objects(path);
 }
 
-// links the object with the runtime, from the cache when there is one
-func link_program(object_path: &String, out_path: str) -> int {
+// object in a new file, false when there is no room for it
+func add_object(objects: &mut Vec[String], object: &String) -> bool {
+    path = temp_file(".o");
+    if path == "" {
+        return false;
+    }
+    objects.push(path.clone());
+    if let Err(why) = write_file(path.clone(), object) {
+        put(2, f"error: cannot write {path}: {why}\n");
+        return false;
+    }
+    return true;
+}
+
+// the objects of a program that was built before, empty when the cache does not have all of them. they are copies, so
+// another build can prune the cache at any time
+func cached_objects(path: &String) -> Vec[String] {
+    mut objects: Vec[String] = Vec.new();
+    if path == "" {
+        return objects;
+    }
+    object = cache.whole(path);
+    if object == "" {
+        return objects;
+    }
+    mut ok = true;
+    if object.starts_with(PARTS_LIST) {
+        for name in object.split("\n") {
+            if ok && name.ends_with(".o") {
+                part = cache.whole(&f"{platform.cache_dir()}/{name}");
+                ok = part != "" && add_object(&mut objects, &part);
+            }
+        }
+    } else {
+        ok = add_object(&mut objects, &object);
+    }
+    if !ok {
+        delete_all(&objects);
+        objects.clear();
+    }
+    return objects;
+}
+
+func delete_all(paths: &Vec[String]) {
+    for path in paths {
+        platform.delete(path);
+    }
+}
+
+// compiles the program into objects and keeps them in the cache under cache_path
+func made_objects(g: &mut codegen.Codegen, cache_path: &String) -> Vec[String] {
+    path = temp_file(".o");
+    mut objects: Vec[String] = Vec.new();
+    if path == "" {
+        return objects;
+    }
+    if !g.object(path, "") {
+        platform.delete(&path);
+        return objects;
+    }
+    if len(g.parts) == 0 {
+        if cache_path != "" {
+            store_object(cache_path, read_file(path.clone()).unwrap_or(String.new()));
+            prune_objects("object", OBJECT_CACHE_LIMIT, &Vec.from([cache_path.clone()]));
+        }
+        objects.push(path);
+        return objects;
+    }
+
+    platform.delete(&path);
+    mut list = String.from(PARTS_LIST);
+    mut stored: Vec[String] = Vec.new();
+    for i in 0..len(g.parts) {
+        if !add_object(&mut objects, &g.parts[i].object) {
+            delete_all(&objects);
+            objects.clear();
+            return objects;
+        }
+        part_path = cache.path_of("part", g.parts[i].key);
+        if part_path != "" {
+            if !g.parts[i].found {
+                store_object(&part_path, g.parts[i].object);
+            }
+            list.push(part_path.slice(len(platform.cache_dir()) + 1, len(part_path)));
+            list.push("\n");
+            stored.push(part_path);
+        }
+    }
+    if cache_path != "" {
+        store_object(cache_path, list);
+        prune_objects("part", PART_CACHE_LIMIT, &stored);
+        prune_objects("object", OBJECT_CACHE_LIMIT, &Vec.from([cache_path.clone()]));
+    }
+    return objects;
+}
+
+// links the objects with the runtime, from the cache when there is one
+func link_program(objects: &Vec[String], out_path: str) -> int {
     cached = cached_runtime();
     if cached != "" {
-        return link_object(object_path, &cached, out_path);
+        return link_object(objects, &cached, out_path);
     }
     mut status = 1;
     runtime_path = temp_file(".o");
     if runtime_path != "" {
         if build_runtime(&runtime_path) {
-            status = link_object(object_path, &runtime_path, out_path);
+            status = link_object(objects, &runtime_path, out_path);
         }
         platform.delete(&runtime_path);
     }
     return status;
 }
 
-// the object goes through cc with the runtime next to it, it only lives in the temp dir until then
+// the objects go through cc with the runtime next to them, they only live in the temp dir until then
 func build(g: &mut codegen.Codegen, out_path: str) -> int {
     // the dwarf of a mac program stays in its object, which lldb finds through the path the linker wrote down
-    keep = debug_info && codegen.host_triple().contains("apple");
-    // a program built before with the same files and flags links its object from the cache instead of building it again
-    cache_path = if keep { String.new() } else { program_object_path(g) };
-    mut from_cache = false;
-    mut object_path = String.from(out_path);
-    if len(cache_path) > 0 && is_whole(&cache_path) {
-        object_path = cache_path.clone();
-        from_cache = true;
-    } else if keep {
-        object_path.push(".o");
-    } else {
-        object_path = temp_file(".o");
+    if debug_info && codegen.host_triple().contains("apple") {
+        path = f"{out_path}.o";
+        return if g.object(path, "") { link_program(&Vec.from([path]), out_path) } else { 1 };
     }
-    if object_path == "" {
+    // a program built before with the same files and flags links its objects from the cache instead of building them again
+    cache_path = program_object_path(g);
+    mut objects = cached_objects(&cache_path);
+    if len(objects) == 0 {
+        g.parts_seed = flags_hash(g);
+        objects = made_objects(g, &cache_path);
+    }
+    if len(objects) == 0 {
         return 1;
     }
-    mut status = 1;
-    made = from_cache || g.object(object_path, "");
-    if made {
-        if !from_cache && len(cache_path) > 0 {
-            store_program_object(&cache_path, &object_path);
-        }
-        status = link_program(&object_path, out_path);
-        if from_cache && status != 0 && !platform.exists(&cache_path) {
-            // another build pruned the cached object since it was found: build it here and link that instead
-            rebuilt = temp_file(".o");
-            if rebuilt != "" {
-                if g.object(rebuilt, "") {
-                    if len(cache_path) > 0 {
-                        store_program_object(&cache_path, &rebuilt);
-                    }
-                    status = link_program(&rebuilt, out_path);
-                }
-                object_path = rebuilt;
-                from_cache = false;
-            }
-        }
-    }
-    if !keep && !from_cache {
-        platform.delete(&object_path);
-    }
+    status = link_program(&objects, out_path);
+    delete_all(&objects);
     return status;
 }
 

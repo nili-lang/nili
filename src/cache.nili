@@ -1,0 +1,73 @@
+// what the compiler keeps between builds, in the user's cache: files named after a hash of all that goes into them
+import std.fs;
+import platform;
+
+pub HASH_START: u64 = 14695981039346656037;
+
+// fnv-1a over the characters
+pub func text_hash(text: str, seed: u64) -> u64 {
+    mut h = seed;
+    for c in text.chars() {
+        h = wrapping_mul(h ^ u64(c), 1099511628211);
+    }
+    return h;
+}
+
+// for much memory, eight bytes at a time
+pub ikwid func bytes_hash(at: *u8, length: int, seed: u64) -> u64 {
+    mut h = seed ^ u64(length);
+    words: *u64 = ptr_from(uint(at));
+    for i in 0..length / 8 {
+        h = wrapping_mul(h ^ words.offset(i).read(), 0x9e3779b97f4a7c15);
+        h = h ^ (h >> 32);
+    }
+    for i in length / 8 * 8..length {
+        h = wrapping_mul(h ^ u64(at.offset(i).read()), 0x9e3779b97f4a7c15);
+        h = h ^ (h >> 32);
+    }
+    return h;
+}
+
+// a cached object ends in the hash of what is before it, which linkers do not read. a power cut or a full disk can
+// leave part of a file behind, and lld ends the whole compiler on one of those
+pub func seal(object: str) -> String {
+    ikwid {
+        bytes = object.bytes();
+        h = bytes_hash(bytes.as_ptr(), len(bytes), HASH_START);
+        return f"{platform.hex8(h >> 32)}{platform.hex8(h)}";
+    }
+}
+
+pub func seal_into(object_path: &String, path: &String) -> bool {
+    mut bytes = read_file(object_path.clone()).unwrap_or(String.new());
+    end = seal(bytes);
+    bytes.push(end);
+    return write_file(path.clone(), bytes).is_ok();
+}
+
+// what path holds without its seal, empty when it isn't there or not whole. what is not whole is deleted
+pub func whole(path: &String) -> String {
+    mut bytes = read_file(path.clone()).unwrap_or(String.new());
+    end = len(bytes) - 16;
+    if end > 0 {
+        ikwid {
+            if seal(str_from(bytes.as_ptr(), end)) == str_from(bytes.as_ptr().offset(end), 16) {
+                bytes.truncate(end);
+                return bytes;
+            }
+        }
+    }
+    if platform.exists(path) {
+        platform.delete(path);
+    }
+    return String.new();
+}
+
+// the file for what hashes to key, empty when there is no cache
+pub func path_of(kind: str, key: u64) -> String {
+    dir = platform.cache_dir();
+    if dir == "" {
+        return dir;
+    }
+    return f"{dir}/nili-{kind}-{platform.hex8(key >> 32)}{platform.hex8(key)}.o";
+}

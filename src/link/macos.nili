@@ -24,12 +24,12 @@ func system_library() -> String {
 }
 
 // false when it cannot, loud says why
-pub func link(object: &String, runtime: &String, out: &String, triple: &String, loud: bool, debug: bool) -> bool {
+pub func link(objects: &Vec[String], runtime: &String, out: &String, triple: &String, loud: bool, debug: bool) -> bool {
     mut arch = "arm64";
     if lld.starts_with(triple, "x86_64") {
         arch = "x86_64";
     }
-    mut library = object.clone();
+    mut library = objects[0].clone();
     library.push(".tbd");
     match write_file(library, system_library()) {
         Ok(n) => {}
@@ -50,7 +50,9 @@ pub func link(object: &String, runtime: &String, out: &String, triple: &String, 
     args.push(String.from("11.0.0"));
     args.push(String.from("-o"));
     args.push(out.clone());
-    args.push(object.clone());
+    for object in objects {
+        args.push(object.clone());
+    }
     args.push(runtime.clone());
     args.push(library.clone());
     texts = lld.c_texts(&args);

@@ -18,7 +18,7 @@ func library(dirs: &Vec[str], name: str) -> String {
 }
 
 // false when it cannot, loud says why
-pub func link(object: &String, runtime: &String, out: &String, triple: &String, loud: bool, debug: bool) -> bool {
+pub func link(objects: &Vec[String], runtime: &String, out: &String, triple: &String, loud: bool, debug: bool) -> bool {
     mut dirs: Vec[str] = Vec.new();
     mut loader = String.new();
     if lld.starts_with(triple, "x86_64") {
@@ -68,7 +68,9 @@ pub func link(object: &String, runtime: &String, out: &String, triple: &String, 
     args.push(String.from("nili_start"));
     args.push(String.from("-o"));
     args.push(out.clone());
-    args.push(object.clone());
+    for object in objects {
+        args.push(object.clone());
+    }
     args.push(runtime.clone());
     args.push(libc);
     args.push(String.from("--as-needed"));

@@ -1,0 +1,11 @@
+// takes the place of src/codegen/split.nili in the compiler for the browser, which has one core and no llvm
+pub struct Plan { triple: String, cpu: String, features: String, level: int, seed: u64, on_diagnostic: *u8 }
+pub struct Part { key: u64, found: bool, object: String, error: String }
+
+pub func worth(module: *u8, level: int) -> bool {
+    return false;
+}
+
+pub func build(module: *u8, machine: *u8, plan: &Plan) -> Vec[Part] {
+    return Vec.new();
+}
