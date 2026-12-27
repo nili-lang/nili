@@ -402,6 +402,7 @@ pub func LLVMConstStringInContext2(context: *u8, bytes: *u8, length: u64, no_nul
         return give(new_val(v));
     }
 }
+pub func LLVMConstStructInContext(context: *u8, values: **u8, count: u32, packed: i32) -> *u8 { return give(0); }
 pub func LLVMConstNamedStruct(ty: *u8, values: **u8, count: u32) -> *u8 {
     ikwid { return give(new_val(with_list(blank(Kind.List, id(ty)), &ids(values, int(count))))); }
 }
