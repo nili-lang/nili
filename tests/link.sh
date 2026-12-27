@@ -58,22 +58,29 @@ EOF
     chmod +x "$tmp/fake/cc"
     printf '@echo this build used clang 1>&2\r\n@exit /b 1\r\n' > "$tmp/fake/clang.cmd"
     plain=$PATH
-    # libs_program PATH FLAGS..., built with that PATH
+    # a build that may not use cc. with none to be found the built-in linker says what is wrong
+    own() {
+        PATH="$tmp/fake:$plain" "$nili" build "$@" || {
+            PATH="$tmp" "$nili" build "$@"
+            exit 1
+        }
+    }
+    # libs_program HOW FLAGS..., built by own or by nili as it is
     libs_program() {
-        path=$1
+        how=$1
         shift
         rm -f "$tmp/libs-out" "$tmp/libs-out.exe"
-        PATH=$path "$nili" build "$tmp/libs.nili" -o "$tmp/libs-out" "-L$libs" -lshared_one -lstatic_one -lcpp_one "$tmp/object.o" $cpp "$@"
+        $how "$tmp/libs.nili" -o "$tmp/libs-out" "-L$libs" -lshared_one -lstatic_one -lcpp_one "$tmp/object.o" $cpp "$@"
         [ "$(PATH="$libs:$plain" LD_LIBRARY_PATH="$libs" "$tmp/libs-out" | tr -d '\r')" = "142 1.0" ] || {
             echo "FAIL a program with libraries $*" >&2
             exit 1
         }
     }
-    libs_program "$tmp/fake:$plain"
+    libs_program own
     # and one that cc has to do
     case $system in
-        Darwin) SDKROOT=$(xcrun --show-sdk-path) libs_program "$plain" ;;
-        *) libs_program "$plain" -Wl,--gc-sections ;;
+        Darwin) (export SDKROOT=macosx; libs_program "$nili build") ;;
+        *) libs_program "$nili build" -Wl,--gc-sections ;;
     esac
     if "$nili" build "$tmp/libs.nili" -o "$tmp/libs-out" "-L$libs" -lno_such_library > "$tmp/lost" 2>&1; then
         echo "FAIL a library that is not there" >&2
@@ -86,13 +93,13 @@ EOF
         Darwin)
             echo 'extern func CFStringGetTypeID() -> uint; extern func sqlite3_libversion_number() -> i32;
 func main() { ikwid { print(CFStringGetTypeID() > 0, sqlite3_libversion_number() > 3000000); } }' > "$tmp/system.nili"
-            PATH="$tmp/fake:$plain" "$nili" build "$tmp/system.nili" -o "$tmp/system" -Wl,-framework,CoreFoundation -lsqlite3
+            own "$tmp/system.nili" -o "$tmp/system" -Wl,-framework,CoreFoundation -lsqlite3
             [ "$("$tmp/system")" = "true true" ]
             ;;
         Windows)
             echo 'extern func GetSystemMetrics(index: i32) -> i32; extern func timeGetTime() -> u32;
 func main() { ikwid { print(GetSystemMetrics(80) >= 0, timeGetTime() >= 0); } }' > "$tmp/system.nili"
-            PATH="$tmp/fake:$plain" "$nili" build "$tmp/system.nili" -o "$tmp/system" -luser32 -lwinmm
+            own "$tmp/system.nili" -o "$tmp/system" -luser32 -lwinmm
             [ "$("$tmp/system" | tr -d '\r')" = "true true" ]
             ;;
     esac
