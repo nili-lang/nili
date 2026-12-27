@@ -1,0 +1,26 @@
+// a loop over lines() makes no list, a kept list has the same lines
+struct Doc { text: String }
+func count(t: str) -> int { mut n = 0; for l in t.lines() { n += len(l) + 1; } return n; }
+func by_ref(t: &String) -> int { mut n = 0; for l in t.lines() { if l == "" { continue; } n += 1; } return n; }
+func find(t: String, want: str) -> Option[String] { for l in t.lines() { if l.contains(want) { return Some(l.clone()); } } return None; }
+func main() {
+    for t in ["", "\n", "a", "a\n", "a\n\n", "\r\n", "a\r\nb\r", "a\r\r\nb", "\n\nx", "ş\né\n"] {
+        mut s = String.new();
+        for l in t.lines() { s.push(f"[{len(l)}:{l}]".replace("\r", "R")); }
+        mut w = String.new();
+        kept = t.lines();
+        for l in kept { w.push(f"[{len(l)}:{l}]".replace("\r", "R")); }
+        assert(s == w);
+        print(len(kept), s, count(t), by_ref(&String.from(t)));
+    }
+    print(find(String.from("one\ntwo\nthree"), "tw"), find(String.from("one"), "x"));
+    mut grows = String.from("a\nb\nc");
+    for l in grows.lines() { grows.push(l); }
+    print(grows);
+    mut keep: Vec[String] = Vec.new();
+    d = Doc { text: String.from("x\ny") };
+    for l in d.text.lines() { keep.push(l.clone()); }
+    for i, l in d.text.lines() { keep.push(f"{i}{l}"); }
+    out: for l in "p q\nr s".lines() { for w in l.words() { if w == "r" { break out; } keep.push(w.clone()); } }
+    print(keep);
+}

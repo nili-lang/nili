@@ -1017,6 +1017,29 @@ extern func nili_string_next_word(file: *u8, line: u32, column: u32, bytes: *u8,
     }
 }
 
+// the same for lines, without the \n and one \r before it. there is none after the last \n
+extern func nili_string_next_line(file: *u8, line: u32, column: u32, bytes: *u8, count: int, at: *int, out: *Text) -> int {
+    ikwid {
+        start = at.read();
+        if start >= count {
+            return 0;
+        }
+        end = "\n";
+        mut length = find(bytes.offset(start), count - start, end.as_ptr(), 1);
+        if length < 0 {
+            length = count - start;
+        }
+        at.write(start + length + 1);
+        if length > 0 && byte_at(bytes, start + length - 1) == 13 {
+            length -= 1;
+        }
+        out.ptr.write(bytes.offset(start));
+        out.len.write(length);
+        out.cap.write(0);
+        return 1;
+    }
+}
+
 // the char at the start of bytes, and how many bytes it takes from bit 32 on
 extern func nili_string_next_char(file: *u8, line: u32, column: u32, bytes: *u8, count: int) -> int {
     ikwid {

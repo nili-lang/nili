@@ -142,20 +142,13 @@ pub func from_hex(text: str) -> Result[Vec[u8], String] {
 // splits text into owned lines, stripping a trailing newline and one trailing carriage return per line
 pub func lines(text: str) -> Vec[String] {
     mut out: Vec[String] = Vec.new();
-    if len(text) == 0 {
-        return out;
-    }
-    parts = text.split("\n");
-    mut count = len(parts);
-    if count > 0 && text.ends_with("\n") && parts[count - 1] == "" {
-        count -= 1;
-    }
-    for i in 0..count {
-        if parts[i].ends_with("\r") {
-            out.push(String.from(parts[i].slice(0, len(parts[i]) - 1)));
-        } else {
-            out.push(parts[i].clone());
+    mut left = len(text);
+    for part in text.split("\n") {
+        left -= len(part) + 1;
+        if left < 0 && part == "" {
+            break;
         }
+        out.push(if part.ends_with("\r") { part.slice(0, len(part) - 1) } else { part.clone() });
     }
     return out;
 }

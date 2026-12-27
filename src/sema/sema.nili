@@ -9628,7 +9628,7 @@ impl Sema {
                 self.body_loans.pop();
             }
             if ok {
-                self.lend_pieces(block, made, mark);
+                self.lend_pieces(block, made, mark, true);
             }
             if held >= 0 {
                 self.symbols[held].looped -= 1;
@@ -9641,46 +9641,53 @@ impl Sema {
     }
 
     // for word in text.words(): nobody but the loop sees the list, and its body changed nothing in text since mark. so
-    // the pieces can look into text, with no memory of their own. the same for split, and for parts = text.split(",")
+    // the pieces can look into text, with no memory of their own. the same for split and lines, and for parts = text.split(",")
     // when parts never changes or moves and text stays as it is for as long as there is a parts
-    func lend_pieces(mut self, scope: int, start: int, mark: int) {
-        match self.tree.exprs[start] {
-            ast.Expr.Call(method, _, _) => {
-                match self.tree.exprs[method] {
-                    ast.Expr.Field(base, name) => {
-                        mut root = base;
-                        match self.tree.exprs[base] {
-                            ast.Expr.Deref(inner) => { root = inner; }
-                            _ => {}
-                        }
-                        if !self.is_ident(root) {
-                            return;
-                        }
-                        sym = self.lookup_ident(scope, root);
-                        if sym < 0 || self.symbols[sym].is_global || !(self.is_word(name, "split") || self.is_word(name, "words") || self.is_word(name, "chars")) {
-                            return;
-                        }
-                        mut t = self.symbols[sym].ty;
-                        if self.kind(t) == type.Kind.Ref {
-                            t = self.elem(t);
-                        }
-                        if t != type.STRING && t != type.STR {
-                            return;
-                        }
-                        for i in mark..len(self.touched) {
-                            if self.touched[i] == sym {
-                                return;
-                            }
-                        }
-                        lent = self.add_tok(token.Kind.Identifier, f"for.{self.text(name)}",
-                                            self.tok_line(name), self.tok_column(name));
-                        self.tree.exprs[method] = ast.Expr.Field(base, lent);
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
+    func lend_pieces(mut self, scope: int, start: int, mark: int, in_loop: bool) {
+        let ast.Expr.Call(method, args, _) = self.tree.exprs[start] else {
+            return;
         }
+        mut base = -1;
+        mut name = -1;
+        if let ast.Expr.Field(from, called) = self.tree.exprs[method] {
+            if self.is_word(called, "split") || self.is_word(called, "words") || self.is_word(called, "chars") {
+                base = from;
+                name = called;
+            }
+        } else if in_loop && self.is_ident(method) && self.notes[method].module_tok == STD_NAME &&
+                  self.is_word(self.ident_tok(method), "lines") {
+            // text.lines() is a call of a function in std by now
+            base = self.list(args);
+            name = self.ident_tok(method);
+        }
+        if base < 0 {
+            return;
+        }
+        mut root = base;
+        if let ast.Expr.Deref(inner) = self.tree.exprs[base] {
+            root = inner;
+        }
+        if !self.is_ident(root) {
+            return;
+        }
+        sym = self.lookup_ident(scope, root);
+        if sym < 0 || self.symbols[sym].is_global {
+            return;
+        }
+        mut t = self.symbols[sym].ty;
+        if self.kind(t) == type.Kind.Ref {
+            t = self.elem(t);
+        }
+        if t != type.STRING && t != type.STR {
+            return;
+        }
+        for i in mark..len(self.touched) {
+            if self.touched[i] == sym {
+                return;
+            }
+        }
+        lent = self.add_tok(token.Kind.Identifier, f"for.{self.text(name)}", self.tok_line(name), self.tok_column(name));
+        self.tree.exprs[method] = ast.Expr.Field(base, lent);
     }
 
     // slice_from(p, n), what it looks at is nobody's to give back
@@ -11665,7 +11672,7 @@ impl Sema {
                 stays = stays && self.touched[i] != last.sym;
             }
             if stays {
-                self.lend_pieces(block, last.value, last.mark);
+                self.lend_pieces(block, last.value, last.mark, false);
             }
         }
         self.had_error = !ok;
