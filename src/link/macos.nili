@@ -23,8 +23,16 @@ func system_library() -> String {
     return text;
 }
 
-// xcode's tools have the list of every system library and framework, in the sdk cc uses too. empty without them
+// xcode's tools have the list of every system library and framework, in the sdk cc uses too. empty without them. what
+// runs under make has SDKROOT from there
 func sdk() -> String {
+    if let Some(path) = os.env("SDKROOT") {
+        return if platform.exists(&f"{path}/SDKSettings.json") { path } else { String.new() };
+    }
+    if let Some(dir) = os.env("DEVELOPER_DIR") {
+        path = f"{dir}/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk";
+        return if platform.exists(&f"{path}/SDKSettings.json") { path } else { String.new() };
+    }
     for dir in ["/var/db/xcode_select_link/SDKs", "/var/db/xcode_select_link/Platforms/MacOSX.platform/Developer/SDKs",
                 "/Library/Developer/CommandLineTools/SDKs",
                 "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs"] {
@@ -59,14 +67,9 @@ pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out
             return false;
         }
     }
-    // these tell cc something
-    for name in ["SDKROOT", "DEVELOPER_DIR", "LIBRARY_PATH"] {
-        if os.env(name).is_some() {
-            return false;
-        }
-    }
     found = sdk();
-    if found == "" && len(inputs) == 0 {
+    // cc may know better which one is meant
+    if found == "" && (len(inputs) == 0 || os.env("SDKROOT").is_some() || os.env("DEVELOPER_DIR").is_some()) {
         return false;
     }
     return link_with(found, objects, runtime, inputs, out, triple, loud);
@@ -117,6 +120,11 @@ func link_with(sdk: str, objects: &Vec[String], runtime: &String, inputs: &Vec[S
     } else {
         args.push(String.from("-syslibroot"));
         args.push(String.from(sdk));
+        for dir in os.env("LIBRARY_PATH").unwrap_or(String.new()).split(":") {
+            if dir != "" {
+                args.push(f"-L{dir}");
+            }
+        }
         args.push(String.from("-L/usr/local/lib"));
         args.push(String.from("-lSystem"));
     }
