@@ -1,0 +1,20 @@
+// == and print for std.deque, std.heap, std.sorted_map and std.set go by what is inside, not by how it lies there
+import std.deque;
+import std.heap;
+import std.sorted_map;
+import std.set;
+struct Job { cost: int, name: String }
+impl Ord for Job { func cmp(&self, o: &Job) -> int { return self.cost - o.cost; } }
+func main() {
+    a = deque.from(Vec.from(["x", "y", "z"]));
+    mut b: deque.Deque[str] = deque.new(); b.push_front("y"); b.push_front("x"); b.push_back("z");
+    print(a == b, a != b, a, Some(b.clone())); b.pop_back(); print(a == b, b);
+    h = heap.from(Vec.from([3, 1, 2])); mut g: heap.Heap[int] = heap.new(); for x in [2, 1, 3] { g.push(x); }
+    print(h == g, h, h.len()); g.push(1); print(h == g, g);
+    j = heap.from(Vec.from([Job { cost: 2, name: String.from("b") }, Job { cost: 1, name: String.from("a") }])); print(j, j == j.clone());
+    mut m: sorted_map.SortedMap[int, String] = sorted_map.new(); mut n: sorted_map.SortedMap[int, String] = sorted_map.new();
+    for i in 0..600 { m.insert(i, f"{i}"); n.insert(599 - i, f"{599 - i}"); }
+    print(m == n); n.remove(&5); print(m == n); for i in 3..600 { m.remove(&i); } print(m);
+    v: deque.Deque[Vec[String]] = deque.from(Vec.from([Vec.from([String.from("q")])])); print(v, v == v.clone());
+    s = set.from(Vec.from([7])); print(s);
+}

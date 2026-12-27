@@ -218,3 +218,30 @@ impl SortedMap[K: Ord, V] {
         self.count = 0;
     }
 }
+
+// two are the same when they hold the same keys with the same values
+impl Eq for SortedMap[K: Ord, V] {
+    func eq(&self, other: &SortedMap[K, V]) -> bool {
+        return self.items() == other.items();
+    }
+}
+
+// text and char get their quotes inside of a Vec
+func quoted[T](x: T) -> String {
+    text = f"{Vec.from([x])}";
+    return text.slice(1, len(text) - 1);
+}
+
+// like a Map, but in order
+impl Show for SortedMap[K: Ord, V] {
+    func show(&self) -> String {
+        mut parts: Vec[String] = Vec.new();
+        mut left = self.items();
+        left.reverse();
+        while let Some(pair) = left.pop() {
+            let (k, v) = pair;
+            parts.push(f"{quoted(k)}: {quoted(v)}");
+        }
+        return f"{{{parts.join(", ")}}}";
+    }
+}

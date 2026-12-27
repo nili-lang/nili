@@ -1,0 +1,11 @@
+true false ["x", "y", "z"] Some(["x", "y", "z"])
+false ["x", "y"]
+true [1, 2, 3] 3
+false [1, 1, 2, 3]
+[Job { cost: 1, name: "a" }, Job { cost: 2, name: "b" }] true
+true
+false
+{0: "0", 1: "1", 2: "2"}
+[["q"]] true
+[7]
+exit 0

@@ -96,3 +96,16 @@ impl Deque[T] {
         return out;
     }
 }
+
+// two are the same when they hold the same items in the same order, however they came in
+impl Eq for Deque[T: Eq] {
+    func eq(&self, other: &Deque[T]) -> bool {
+        return self.values() == other.values();
+    }
+}
+
+impl Show for Deque[T: Show] {
+    func show(&self) -> String {
+        return f"{self.values()}";
+    }
+}
