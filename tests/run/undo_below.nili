@@ -1,0 +1,46 @@
+// an undo reaches globals written below it, and in the file that called it
+import lib.attempt;
+
+mut hook: func() = quiet;
+
+func quiet() {}
+
+func by_hook(yes: bool) -> Result[int, str] {
+    undo {
+        hook();
+        if yes { return Err("no"); }
+    }
+    return Ok(0);
+}
+
+func by_name(yes: bool) -> Result[int, str] {
+    undo {
+        change();
+        if yes { return Err("no"); }
+    }
+    return Ok(0);
+}
+
+mut words: Vec[String] = Vec.from([String.from("first, long enough to live on the heap")]);
+mut count = 3;
+mut grid = [[0; 3]; 2];
+
+func change() {
+    words.push(String.from("one more"));
+    words[0].push("!");
+    count += 1;
+    grid[1][2] += 5;
+}
+
+func say(ok: bool) { print(ok, words, count, grid); }
+
+func main() {
+    say(by_name(true).is_err());
+    say(by_name(false).is_ok());
+    hook = change;
+    say(by_hook(true).is_err());
+    say(by_hook(false).is_ok());
+    attempt.set(change);
+    say(attempt.attempt(true).is_err());
+    say(attempt.attempt(false).is_ok());
+}

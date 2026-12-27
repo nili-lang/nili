@@ -1,0 +1,18 @@
+// runs what it was given earlier, what that changed goes back when it fails
+mut job: func() = nothing;
+
+func nothing() {}
+
+pub func set(f: func()) {
+    job = f;
+}
+
+pub func attempt(fails: bool) -> Result[int, str] {
+    undo {
+        job();
+        if fails {
+            return Err("no");
+        }
+    }
+    return Ok(1);
+}
