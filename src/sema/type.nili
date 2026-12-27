@@ -80,12 +80,17 @@ pub struct Info {
     drops: bool,
 }
 
+// what two types of the same shape have in common, a function type has all of it in its name
+struct Shape { kind: int, generic: int, elem: int, error: int, key: int, length: int, mutable: bool, name: String }
+
 pub struct Types {
     infos: Vec[Info],
+    // the first type of each shape, see intern
+    shapes: Map[Shape, int],
 }
 
 pub func new_types() -> Types {
-    return Types { infos: Vec.new() };
+    return Types { infos: Vec.new(), shapes: Map.new() };
 }
 
 func info_of(kind: Kind, name: String) -> Info {
@@ -180,6 +185,19 @@ func basic_name(t: int) -> str {
     return "unknown";
 }
 
+// None for a struct or an enum of the program, two of them are never the same
+func shape_of(info: &Info) -> Option[Shape] {
+    if info.kind == Kind.Struct || (info.kind == Kind.Enum && info.generic == Generic.NoGeneric) {
+        return None;
+    }
+    if info.kind == Kind.Func {
+        return Some(Shape { kind: int(info.kind), generic: 0, elem: 0, error: 0, key: 0, length: 0, mutable: false,
+                            name: info.name.clone() });
+    }
+    return Some(Shape { kind: int(info.kind), generic: int(info.generic), elem: info.elem, error: info.error, key: info.key,
+                        length: info.length, mutable: info.mutable, name: String.new() });
+}
+
 impl Types {
     func is_compound(&self, t: int) -> bool {
         return t >= FIRST_COMPOUND && t - FIRST_COMPOUND < len(self.infos);
@@ -227,24 +245,20 @@ impl Types {
     }
 
     func add(mut self, info: Info) -> int {
+        if let Some(shape) = shape_of(&info) {
+            if !self.shapes.contains(&shape) {
+                self.shapes.insert(shape, FIRST_COMPOUND + len(self.infos));
+            }
+        }
         self.infos.push(info);
         return FIRST_COMPOUND + len(self.infos) - 1;
     }
 
     // the same shape always gives the same type, so types compare with ==. structs and enums go by declaration
     func intern(mut self, info: Info) -> int {
-        for i in 0..len(self.infos) {
-            kind = self.infos[i].kind;
-            generic = self.infos[i].generic;
-            nominal = kind == Kind.Struct || (kind == Kind.Enum && generic == Generic.NoGeneric);
-            // a function type is its parameters and result, all of them in its name
-            if kind == Kind.Func && info.kind == Kind.Func && self.infos[i].name == info.name {
-                return FIRST_COMPOUND + i;
-            }
-            if kind == info.kind && kind != Kind.Func && !nominal && generic == info.generic && self.infos[i].elem == info.elem &&
-               self.infos[i].error == info.error && self.infos[i].key == info.key &&
-               self.infos[i].length == info.length && self.infos[i].mutable == info.mutable {
-                return FIRST_COMPOUND + i;
+        if let Some(shape) = shape_of(&info) {
+            if let Some(t) = self.shapes.get(&shape) {
+                return t;
             }
         }
         return self.add(info);

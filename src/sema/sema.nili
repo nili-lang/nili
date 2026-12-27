@@ -8690,7 +8690,8 @@ impl Sema {
     func save_moves(&self, scope: int) -> Moves {
         mut moves = Moves { syms: Vec.new(), moved: Vec.new(), parts: Vec.new() };
         mut s = scope;
-        while s >= 0 {
+        // globals and functions, in the scopes of the files and the one around those, never move
+        while s >= self.module_scope(len(self.tree.files)) {
             for i in 0..len(self.scopes[s].syms) {
                 id = self.scopes[s].syms[i];
                 moves.syms.push(id);
