@@ -92,8 +92,8 @@ for size in 30 400; do
     fi
 done
 
-# a change in one function, with a new text and a new type in it, leaves most parts as they are. it stays on its line,
-# panics say theirs, so what is below a new line in a file is made again
+# a change in one function, with a new text and a new type in it, leaves most parts as they are, and so
+# does a new line above everything. panics say the right line all the same
 program 400 > big.nili
 build before -O3
 all=$(cached part | wc -l)
@@ -104,6 +104,23 @@ want=$(./before)
 same edited edited
 made=$(($(cached part | wc -l) - all))
 [ $made -ge 1 ] && [ $made -le 6 ] || fail "$made new parts for one changed function"
+
+# big enough to be optimized in parts, which is when lines are counted from the start of a function
+program 900 > big.nili
+awk '!/^func main/ { print } /^func main/ { print "func bad(x: [int; 3], i: int) -> int {\n    return x[i];\n}\n" $0 "\n    if total == -1 { print(bad([1, 2, 3], 7)); }" }' big.nili > edited.nili
+sed 's/total == -1/total != -1/' edited.nili > big.nili
+line=$(grep -n 'return x\[i\];' big.nili | cut -d: -f1)
+build panics -O3
+./panics 2> said > /dev/null
+grep -q "big.nili:$line:" said || fail "a panic on line $line says $(cat said)"
+all=$(cached part | wc -l)
+{ echo "// a new line"; cat big.nili; } > edited.nili
+mv edited.nili big.nili
+build moved -O3
+./moved 2> said > /dev/null
+grep -q "big.nili:$((line + 1)):" said || fail "a panic on line $((line + 1)) says $(cat said)"
+made=$(($(cached part | wc -l) - all))
+[ $made -le 3 ] || fail "$made new parts for one new line"
 
 # four at once with an empty cache
 cached '*' | while read -r f; do rm "$f"; done

@@ -52,6 +52,9 @@ ENDS_EVERY: u64 = 8;
 // up to a bit less
 COPY_SIZE = 200;
 
+// what the names of the texts start with that say where a function is in its file, see line_start in codegen.nili
+pub LINES = "nili.at.";
+
 // how the parts are made, the same for all of them
 pub struct Plan {
     triple: String,
@@ -118,6 +121,11 @@ ikwid func defined(module: *u8) -> Vec[*u8] {
 // whether a module is worth the trouble
 pub ikwid func worth(module: *u8) -> bool {
     return has(module, SPLIT_FROM);
+}
+
+// whether a program of this many ir instructions is optimized in parts
+pub func is_big(instrs: int) -> bool {
+    return instrs >= OPTIMIZE_IN_PARTS_FROM / 2;
 }
 
 ikwid func has(module: *u8, limit: int) -> bool {
@@ -274,6 +282,18 @@ func copies(funcs: &Vec[Func], own: &Vec[Vec[int]], most: int) -> Vec[Vec[int]] 
     return out;
 }
 
+// the texts with LINES are seen from outside, so nobody else takes those out that no function needs in the end
+ikwid func drop_unused_lines(module: *u8) {
+    mut next = LLVMGetFirstGlobal(module);
+    while !is_null(next) {
+        global = next;
+        next = LLVMGetNextGlobal(global);
+        if is_null(llvm.LLVMGetFirstUse(global)) && name_of(global).starts_with(LINES) {
+            LLVMDeleteGlobal(global);
+        }
+    }
+}
+
 // llvm numbers functions of the same name with one count for the whole module, which moves with every new text or
 // function. they get a count for each name instead, so that a change in one part leaves the names in others alone
 ikwid func steady_names(funcs: &Vec[Func]) {
@@ -335,7 +355,9 @@ ikwid func open_up(module: *u8, funcs: &Vec[Func], own: &Vec[Vec[int]], copied: 
     mut global = LLVMGetFirstGlobal(module);
     while !is_null(global) {
         linkage = LLVMGetLinkage(global);
-        if linkage == i32(llvm.INTERNAL_LINKAGE) {
+        if name_of(global).starts_with(LINES) {
+            LLVMSetVisibility(global, HIDDEN);
+        } else if linkage == i32(llvm.INTERNAL_LINKAGE) {
             llvm.LLVMSetLinkage(global, i32(llvm.EXTERNAL_LINKAGE));
             LLVMSetVisibility(global, HIDDEN);
         } else if linkage == i32(llvm.PRIVATE_LINKAGE) {
@@ -396,9 +418,9 @@ ikwid func cut(module: *u8, p: int, own: &Vec[int], copied: &Vec[int]) {
             only_declared(module, funcs[i]);
         }
     }
-    // the first part has the globals
+    // the part without functions has the globals
     mut next = LLVMGetFirstGlobal(module);
-    while p > 0 && !is_null(next) {
+    while len(own) > 0 && !is_null(next) {
         global = next;
         next = LLVMGetNextGlobal(global);
         linkage = LLVMGetLinkage(global);
@@ -499,9 +521,11 @@ pub ikwid func build(module: *u8, machine: *u8, plan: &Plan) -> Vec[Part] {
             return Vec.from([Part { key: 0, found: false, object: String.new(), error: problem }]);
         }
     }
+    drop_unused_lines(module);
     mut funcs = survey(module);
     steady_names(&funcs);
-    count = share_out(&mut funcs);
+    // one more for the globals
+    count = share_out(&mut funcs) + 1;
     mut own: Vec[Vec[int]] = Vec.new();
     mut sizes: Vec[int] = Vec.new();
     mut order: Vec[int] = Vec.new();

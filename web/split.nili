@@ -6,6 +6,12 @@ pub func verify(module: *u8) -> String {
     return String.new();
 }
 
+pub LINES = "";
+
+pub func is_big(instrs: int) -> bool {
+    return false;
+}
+
 pub func worth(module: *u8) -> bool {
     return false;
 }

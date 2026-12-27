@@ -85,6 +85,7 @@ pub extern func LLVMConstReal(ty: *u8, value: float) -> *u8;
 pub extern func LLVMConstNull(ty: *u8) -> *u8;
 pub extern func LLVMConstAllOnes(ty: *u8) -> *u8;
 pub extern func LLVMConstStringInContext2(context: *u8, bytes: *u8, length: u64, no_nul: i32) -> *u8;
+pub extern func LLVMConstStructInContext(context: *u8, values: **u8, count: u32, packed: i32) -> *u8;
 pub extern func LLVMConstNamedStruct(ty: *u8, values: **u8, count: u32) -> *u8;
 pub extern func LLVMConstArray2(ty: *u8, values: **u8, count: u64) -> *u8;
 pub extern func LLVMIsConstant(value: *u8) -> i32;

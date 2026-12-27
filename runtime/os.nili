@@ -52,11 +52,20 @@ ikwid func say_number(value: u64, is_signed: bool) {
 }
 
 ikwid func panic_start(file: *u8, line: u32, column: u32) {
+    mut path = file;
+    mut at = line;
+    // in a big program the line counts from where its function starts: a 1, that line and then the path. see line_start in
+    // codegen.nili
+    if file.read() == 1 && file.offset(1).read() == 0 {
+        words: *u32 = ptr_from(uint(file));
+        at = wrapping_add(line, words.offset(1).read());
+        path = file.offset(8);
+    }
     fflush(standard_output());
     say("panic at ");
-    fwrite(file, 1, uint(c_length(file)), standard_error());
+    fwrite(path, 1, uint(c_length(path)), standard_error());
     say(":");
-    say_number(u64(line), false);
+    say_number(u64(at), false);
     say(":");
     say_number(u64(column), false);
     say(": ");

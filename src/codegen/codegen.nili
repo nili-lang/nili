@@ -203,7 +203,17 @@ pub struct Codegen {
     glue_depth: int,
     // the path of the file the current instruction is from, and the ones made so far by file
     source_name: *u8,
+    source_file: int,
     file_names: Map[int, *u8],
+    // a big program that is built in parts says lines from where their function starts, so that a new line in a file does
+    // not change every function below it. there source_name points at a 1, the line the function starts at and the path
+    steady_lines: bool,
+    // the function lines are counted from now, -1 for lines of the file
+    lines_of: int,
+    line_starts: Map[(int, int), *u8],
+    line_names: Map[String, int],
+    // the line a copy is made at, for functions that copy, which every file calls
+    copy_line: int,
     // functions that can call themselves, see find_deep, and the thread's own lowest stack address they compare with
     deep: Vec[bool],
     stack_limit: *u8,
@@ -235,6 +245,13 @@ pub struct Codegen {
     // temps that are the address of an enum's tag have the enum here, the others -1
     tag_of: Vec[int],
     blocks: Vec[*u8],
+}
+
+// an i32 that may be below zero
+func llvm_int32(ty: *u8, value: int) -> *u8 {
+    ikwid {
+        return llvm.LLVMConstInt(ty, u64(value) & 0xffffffff, 0);
+    }
 }
 
 func one(a: *u8) -> Vec[*u8] {
@@ -497,6 +514,12 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         drop_funcs: Vec.new(),
         glue_depth: 0,
         source_name: nothing,
+        source_file: 0,
+        steady_lines: false,
+        lines_of: -1,
+        line_starts: Map.new(),
+        line_names: Map.new(),
+        copy_line: 0,
         file_names: Map.new(),
         deep: Vec.new(),
         stack_limit: nothing,
@@ -617,6 +640,14 @@ impl Codegen {
 
     func i32_const(&self, value: int) -> *u8 {
         return self.const_int(self.i32_type(), u64(value));
+    }
+
+    // a line of the file the function being made is in, the way source_name says it
+    func line_const(&self, line: int) -> *u8 {
+        if self.lines_of >= 0 {
+            return llvm_int32(self.i32_type(), line - self.l.m.funcs[self.lines_of].line);
+        }
+        return self.i32_const(line);
     }
 
     func i64_const(&self, value: int) -> *u8 {
@@ -1294,7 +1325,7 @@ impl Codegen {
     }
     func emit_panic(mut self, at: ir.Instr, message: *u8, length: *u8) {
         ikwid {
-            mut args = three(self.source_name, self.i32_const(at.line), self.i32_const(at.column));
+            mut args = three(self.source_name, self.line_const(at.line), self.i32_const(at.column));
             args.push(message);
             args.push(length);
             llvm.LLVMBuildCall2(self.builder, self.panic_type, self.panic_func, args.as_ptr(), 5, "");
@@ -1364,7 +1395,7 @@ impl Codegen {
             ok_block = llvm.LLVMGetInsertBlock(bu);
 
             llvm.LLVMPositionBuilderAtEnd(bu, panic_block);
-            mut args = three(self.source_name, self.i32_const(at.line), self.i32_const(at.column));
+            mut args = three(self.source_name, self.line_const(at.line), self.i32_const(at.column));
             args.push(index);
             args.push(self.i32_const(self.is_int_flag(at.b.ty)));
             args.push(s.length);
@@ -1388,7 +1419,7 @@ impl Codegen {
             ok_block = llvm.LLVMGetInsertBlock(bu);
 
             llvm.LLVMPositionBuilderAtEnd(bu, panic_block);
-            mut args = three(self.source_name, self.i32_const(at.line), self.i32_const(at.column));
+            mut args = three(self.source_name, self.line_const(at.line), self.i32_const(at.column));
             args.push(first);
             args.push(self.i32_const(self.is_int_flag(at.b.ty)));
             args.push(last);
@@ -1837,7 +1868,8 @@ impl Codegen {
     func call_copy(mut self, t: int, at: *u8, line: *u8, column: *u8) {
         ikwid {
             if self.owned(t) {
-                args = three(at, line, column);
+                // the function is for all files, so it gets the line in the file
+                args = three(at, if self.glue_depth == 0 { self.i32_const(self.copy_line) } else { line }, column);
                 f = self.glue(t, GLUE_COPY);
                 llvm.LLVMBuildCall2(self.builder, self.glue_type(GLUE_COPY), f, args.as_ptr(), 3, "");
             }
@@ -2246,6 +2278,11 @@ impl Codegen {
             // the body is made with its own builder, the function being emitted keeps its place
             saved_builder = self.builder;
             saved_func = self.cur;
+            saved_lines = self.lines_of;
+            if saved_lines >= 0 {
+                self.lines_of = -1;
+                self.in_file(self.source_file);
+            }
             self.builder = llvm.LLVMCreateBuilderInContext(self.context);
             self.cur = f;
 
@@ -2266,6 +2303,10 @@ impl Codegen {
             llvm.LLVMDisposeBuilder(self.builder);
             self.builder = saved_builder;
             self.cur = saved_func;
+            if saved_lines >= 0 {
+                self.lines_of = saved_lines;
+                self.in_file(self.source_file);
+            }
             self.glue_depth -= 1;
             return f;
         }
@@ -2591,7 +2632,7 @@ impl Codegen {
             item = self.llvm_type(elem);
             size = llvm.LLVMSizeOf(item);
             file = self.source_name;
-            line = self.i32_const(at.line);
+            line = self.line_const(at.line);
             column = self.i32_const(at.column);
             is_signed = llvm.LLVMConstInt(t64, u64(self.is_int_flag(at.b.ty)), 0);
 
@@ -2859,7 +2900,7 @@ impl Codegen {
                 llvm.LLVMPositionBuilderBefore(self.builder, first);
             }
             self.in_file(self.file_of(self.in_func));
-            mut args = three(self.source_name, self.i32_const(self.l.m.funcs[self.in_func].line), self.i32_const(self.l.m.funcs[self.in_func].column));
+            mut args = three(self.source_name, self.line_const(self.l.m.funcs[self.in_func].line), self.i32_const(self.l.m.funcs[self.in_func].column));
             args.push(llvm.LLVMConstNull(self.ptr_type()));
             args.push(self.i64_const(1));
             args.push(self.i64_const(self.bytes_of(t)));
@@ -3313,7 +3354,7 @@ impl Codegen {
             inlineable = key == type.STRING || key == type.STR || self.kind(key) == type.Kind.Basic;
             key_size = llvm.LLVMSizeOf(self.llvm_type(key));
             file = self.source_name;
-            line = self.i32_const(at.line);
+            line = self.line_const(at.line);
             column = self.i32_const(at.column);
 
             mut data = self.nothing;
@@ -3881,7 +3922,7 @@ impl Codegen {
             dst = at.dst.ty;
             makes_string = dst != type.VOID && (dst == type.STRING || self.kind(dst) != type.Kind.Basic);
 
-            mut args = three(self.source_name, self.i32_const(at.line), self.i32_const(at.column));
+            mut args = three(self.source_name, self.line_const(at.line), self.i32_const(at.column));
             mut out = self.nothing;
             // the runtime writes an option as an int tag and the value
             plain_option = makes_string && self.count_niche(dst) > 0;
@@ -4077,7 +4118,7 @@ impl Codegen {
                     value = text;
                 }
                 if is_extern && param == type.STR {
-                    mut parts = three(self.source_name, self.i32_const(at.line), self.i32_const(at.column));
+                    mut parts = three(self.source_name, self.line_const(at.line), self.i32_const(at.column));
                     parts.push(llvm.LLVMBuildExtractValue(bu, value, 0, ""));
                     parts.push(llvm.LLVMBuildExtractValue(bu, value, 1, ""));
                     value = self.call_runtime("nili_c_text", p, &parts);
@@ -4120,6 +4161,29 @@ impl Codegen {
             self.file_names.insert(file, self.const_cstr(path));
         }
         self.source_name = self.file_names[file];
+        self.source_file = file;
+        if self.lines_of >= 0 {
+            self.source_name = self.line_start(self.lines_of, file);
+        }
+    }
+
+    func line_start(mut self, f: int, file: int) -> *u8 {
+        if let Some(there) = self.line_starts.get((f, file)) {
+            return there;
+        }
+        ikwid {
+            path = self.l.s.tree.files[file].path.bytes();
+            text = llvm.LLVMConstStringInContext2(self.context, path.as_ptr(), u64(len(path)), 0);
+            fields = three(self.i32_const(1), self.i32_const(self.l.m.funcs[f].line), text);
+            value = llvm.LLVMConstStructInContext(self.context, fields.as_ptr(), 3, 0);
+            count = self.line_names.get(&self.l.m.funcs[f].name).unwrap_or(0);
+            self.line_names.insert(self.l.m.funcs[f].name.clone(), count + 1);
+            // seen from outside, else llvm looks into it and every part has its number again
+            global = llvm.LLVMAddGlobal(self.module, llvm.LLVMTypeOf(value), f"{split.LINES}{count}.{self.l.m.funcs[f].name}");
+            llvm.LLVMSetInitializer(global, value);
+            self.line_starts.insert((f, file), global);
+            return global;
+        }
     }
 
     // the file function f is written in
@@ -4137,6 +4201,7 @@ impl Codegen {
             if self.debug && at.line > 0 {
                 self.locate(at.line, at.column);
             }
+            self.copy_line = at.line;
             if at.line > 0 {
                 self.in_file(at.file);
             }
@@ -4275,7 +4340,7 @@ impl Codegen {
             } else if op == ir.Op.Copy {
                 // a box around the type of b is made for it first
                 t = self.elem(at.b.ty);
-                line = self.i32_const(at.line);
+                line = self.line_const(at.line);
                 column = self.i32_const(at.column);
                 mut to = a;
                 if self.elem(at.a.ty) == t {
@@ -4489,6 +4554,10 @@ impl Codegen {
     func emit_func(mut self, index: int, f: *u8) -> bool {
         ikwid {
             self.cur = f;
+            if self.steady_lines {
+                self.lines_of = index;
+                self.in_file(self.file_of(index));
+            }
             self.find_uses(index);
             self.slots.clear();
             self.temps.clear();
@@ -4549,6 +4618,10 @@ impl Codegen {
                 }
             }
             self.free_huge();
+            if self.steady_lines {
+                self.lines_of = -1;
+                self.in_file(self.source_file);
+            }
             return true;
         }
     }
@@ -5445,6 +5518,15 @@ impl Codegen {
             defer llvm.LLVMDisposeTargetMachine(machine);
             // shortcut: malloc on windows, thread locals there need the startup code to know about them
             self.pools_boxes = level > 0 && !self.freestanding && !os.is_windows();
+            if self.parts_seed != 0 && !self.debug {
+                mut instrs = 0;
+                for i in 0..len(self.l.m.funcs) {
+                    for b in 0..len(self.l.m.funcs[i].blocks) {
+                        instrs += len(self.l.m.funcs[i].blocks[b].instrs);
+                    }
+                }
+                self.steady_lines = split.is_big(instrs);
+            }
             if !self.build_module() {
                 return false;
             }
