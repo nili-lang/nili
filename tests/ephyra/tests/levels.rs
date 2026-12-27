@@ -6,6 +6,14 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+fn said_by(exe: &Path, dir: &Path, program: &Node) -> (String, Option<i32>) {
+    let (said, code) = run(&mut Command::new(exe), &dir.join("out"))
+        .unwrap_or_else(|| panic!("{} does not end", exe.display()));
+    // threads that panic at once write over each other
+    let all = if program.to_string().contains("thread.map(") { said.find("panic at ") } else { None };
+    (said[..all.unwrap_or(said.len())].to_string(), code)
+}
+
 fn same_at_both_levels(nili: &Path, dir: &Path, program: &Node) {
     let source = dir.join("a.nili");
     fs::write(&source, program.to_string()).unwrap();
@@ -23,15 +31,21 @@ fn same_at_both_levels(nili: &Path, dir: &Path, program: &Node) {
             signature(format!("does not build: {}", why.replace(|c: char| c.is_ascii_digit(), "")));
             panic!("the program does not build: {said}");
         }
-        let (said, code) = run(&mut Command::new(&exe), &dir.join("out"))
-            .unwrap_or_else(|| panic!("the {level} program does not end"));
-        // threads that panic at once write over each other
-        let all = if program.to_string().contains("thread.map(") { said.find("panic at ") } else { None };
-        results.push((said[..all.unwrap_or(said.len())].to_string(), code));
+        results.push(said_by(&exe, dir, program));
     }
     let code = results[0].1;
     classify(code == Some(101), "panics");
     assert!(matches!(code, Some(0 | 101)), "the program crashed: {:?}", results[0]);
+    // a Map has another order each time it runs, so then one of the runs of each has to be the same
+    if results[0] != results[1] && program.to_string().contains("Map") {
+        let again = |level: &str| -> Vec<_> {
+            (0..30).map(|_| said_by(&dir.join(format!("a{level}.exe")), dir, program)).collect()
+        };
+        let slow = again("-O0");
+        if again("-O3").iter().any(|r| slow.contains(r)) {
+            return;
+        }
+    }
     assert_eq!(results[0], results[1], "-O0 and -O3 differ");
 }
 
