@@ -1084,12 +1084,16 @@ extern func nili_file_open(path: *u8, mode: int, error: *int) -> *u8 {
 // socket. how many, 0 at the end of the file, or the error below zero
 extern func nili_file_read(handle: *u8, out: *Text, max: int, lines: int) -> int {
     ikwid {
+        f: *OpenFile = ptr_from(uint(handle));
+        socket = f.socket.read();
+        // EBADF. libc says so too, but forgets what was written and not on the disk yet
+        if socket == WRITTEN {
+            return -9;
+        }
         if replaying {
             return replay_result(70, out);
         }
-        f: *OpenFile = ptr_from(uint(handle));
         room = handle.offset(32);
-        socket = f.socket.read();
         is_file = socket < 0;
         first = out.len.read();
         mut status = 0;
