@@ -25,6 +25,43 @@ for size in 0 700; do
     [ "$("$tmp/whole")" = whole ]
 done
 
+# libraries are linked without cc: a shared one, a static one with a constructor and an object, by name and by path
+if command -v cc > /dev/null 2>&1 && command -v ar > /dev/null 2>&1; then
+    echo 'int shared_value(void) { return 40; }' > "$tmp/shared.c"
+    echo 'static int ready; __attribute__((constructor)) static void start(void) { ready = 2; }
+int static_value(void) { return ready; }' > "$tmp/static.c"
+    echo 'int object_value(void) { return 100; }' > "$tmp/object.c"
+    mkdir "$tmp/libs"
+    cc -shared -fPIC -Wl,-soname,libshared_one.so "$tmp/shared.c" -o "$tmp/libs/libshared_one.so"
+    cc -c -fPIC "$tmp/static.c" -o "$tmp/static.o" && ar rcs "$tmp/libs/libstatic_one.a" "$tmp/static.o"
+    cc -c -fPIC "$tmp/object.c" -o "$tmp/object.o"
+    cat > "$tmp/libs.nili" <<'EOF'
+extern func shared_value() -> i32;
+extern func static_value() -> i32;
+extern func object_value() -> i32;
+extern func cos(x: float) -> float;
+func main() {
+    ikwid {
+        print(shared_value() + static_value() + object_value(), cos(0.0));
+    }
+}
+EOF
+    # the second time cc has to do it
+    for more in "" -Wl,--as-needed; do
+        rm -f "$tmp/libs-out"
+        "$nili" build "$tmp/libs.nili" -o "$tmp/libs-out" "-L$tmp/libs" -lshared_one -lstatic_one "$tmp/object.o" $more
+        [ "$(LD_LIBRARY_PATH="$tmp/libs" "$tmp/libs-out")" = "142 1.0" ] || {
+            echo "FAIL a program with libraries $more" >&2
+            exit 1
+        }
+    done
+    if "$nili" build "$tmp/libs.nili" -o "$tmp/libs-out" "-L$tmp/libs" -lno_such_library > "$tmp/lost" 2>&1; then
+        echo "FAIL a library that is not there" >&2
+        exit 1
+    fi
+    grep -q no_such_library "$tmp/lost"
+fi
+
 mkdir "$tmp/no-cc"
 status=0
 PATH="$tmp/no-cc" "$nili" build "$tmp/unresolved.nili" -o "$tmp/unresolved" \

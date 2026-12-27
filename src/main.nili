@@ -12,6 +12,7 @@ import fmt.fmt;
 import lsp.lsp;
 import std.fs;
 import std.json;
+import std.os;
 import std.vec;
 import platform;
 import cache;
@@ -26,6 +27,10 @@ extern func getenv(name: str) -> *u8;
 RUNTIME_PATH = "<runtime>";
 // the link inputs after build, cc gets them as they are
 mut link_flags: Vec[String] = Vec.new();
+// nili build has nothing to do after a build, and the os takes the memory back faster than drops do
+mut leaves = false;
+// what it says it built, for a project
+mut built_name = String.new();
 // the link inputs of the nili.toml the file belongs to, they come first
 mut project_flags: Vec[String] = Vec.new();
 // build --freestanding writes the object itself and links nothing
@@ -556,11 +561,9 @@ func build_project(path: &String, given: &String) -> int {
         }
         out = f"{dir}/{name}";
     }
-    status = check(path, "b", out);
-    if status == 0 {
-        print("built", out);
-    }
-    return status;
+    leaves = true;
+    built_name = out.clone();
+    return check(path, "b", out);
 }
 
 // the tree of the file and of everything it imports, or why there is none
@@ -680,19 +683,21 @@ func link_object(objects: &Vec[String], runtime_path: &String, out_path: str) ->
     if len(out_path) < len(suffix) || out_path.slice(len(out_path) - len(suffix), len(out_path)) != suffix {
         program.push(suffix);
     }
-    if len(link_flags) + len(project_flags) == 0 {
-        triple = codegen.host_triple();
-        if host.link(objects, runtime_path, &program, &triple, false, debug_info) {
+    mut inputs = project_flags.clone();
+    for flag in link_flags {
+        inputs.push(flag.clone());
+    }
+    triple = codegen.host_triple();
+    if host.link(objects, runtime_path, &inputs, &program, &triple, false, debug_info) {
+        return 0;
+    }
+    if !platform.has_cc() {
+        // No C link driver can report the error, so show the built-in linker's diagnostics.
+        if host.link(objects, runtime_path, &inputs, &program, &triple, true, debug_info) {
             return 0;
         }
-        if !platform.has_cc() {
-            // No C link driver can report the error, so show the built-in linker's diagnostics.
-            if host.link(objects, runtime_path, &program, &triple, true, debug_info) {
-                return 0;
-            }
-            put(2, "error: cannot link the program; no C link driver was found\n");
-            return 1;
-        }
+        put(2, "error: cannot link the program; no C link driver was found\n");
+        return 1;
     }
     mut argv = platform.link_command();
     for object in objects {
@@ -701,11 +706,8 @@ func link_object(objects: &Vec[String], runtime_path: &String, out_path: str) ->
     argv.push(runtime_path.clone());
     argv.push(String.from("-o"));
     argv.push(program);
-    for flag in project_flags {
+    for flag in inputs {
         argv.push(flag.clone());
-    }
-    for i in 0..len(link_flags) {
-        argv.push(link_flags[i].clone());
     }
     return platform.run(&argv);
 }
@@ -1030,6 +1032,15 @@ func check(path: str, mode: str, out_path: str) -> int {
     return check_entry(path, mode, out_path, "main");
 }
 
+func leave(status: int) {
+    if leaves {
+        if status == 0 && built_name != "" {
+            print("built", built_name);
+        }
+        os.exit(status);
+    }
+}
+
 func check_entry(path: str, mode: str, out_path: str, entry: str) -> int {
     if mode == "b" && (out_path.ends_with(".nili") || out_path == path) {
         put(2, f"error: -o {out_path} would write the program over a source file\n");
@@ -1042,6 +1053,7 @@ func check_entry(path: str, mode: str, out_path: str, entry: str) -> int {
             if mode == "b" && !freestanding && !keeps_object() {
                 key = program_key(&tree, entry);
                 if let Some(status) = link_cached(key, out_path) {
+                    leave(status);
                     return status;
                 }
             }
@@ -1100,6 +1112,7 @@ func check_entry(path: str, mode: str, out_path: str, entry: str) -> int {
                 put(2, g.error);
                 put(2, "\n");
             }
+            leave(status);
             g.dispose();
             return status;
         }
@@ -3654,6 +3667,7 @@ func main() -> int {
     }
 
     if mode == "build" && count >= 5 && arg(3) == "-o" && !arg(2).starts_with("-") && build_options(count, 5, count) {
+        leaves = true;
         return check(arg(2), "b", arg(4));
     }
     if count >= 3 && mode == "run" && arg(2) != "--" {

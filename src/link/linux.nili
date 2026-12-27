@@ -4,6 +4,7 @@ import link.lld;
 import platform;
 import std.os;
 
+extern func gnu_get_libc_version() -> *u8;
 extern func _ZN3lld3elf4linkEN4llvm8ArrayRefIPKcEERNS1_11raw_ostreamES7_bb(args: *u8, count: int, out: *u8, err: *u8, exit_early: bool, dry: bool) -> bool;
 
 func library(dirs: &Vec[str], name: str) -> String {
@@ -17,8 +18,28 @@ func library(dirs: &Vec[str], name: str) -> String {
     return String.new();
 }
 
-// false when it cannot, loud says why
-pub func link(objects: &Vec[String], runtime: &String, out: &String, triple: &String, loud: bool, debug: bool) -> bool {
+// whether link inputs of the program are only libraries and objects, and nothing else says what cc would do with them
+func knows(inputs: &Vec[String]) -> bool {
+    for flag in inputs {
+        if flag == "-static" || lld.starts_with(flag, "-Wl,") {
+            return false;
+        }
+    }
+    if os.env("LIBRARY_PATH").is_some() || os.env("LD_RUN_PATH").is_some() {
+        return false;
+    }
+    // before 2.34 constructors in a c++ library were run by a piece of the program that only cc puts in
+    ikwid {
+        version = from_c(gnu_get_libc_version()).split(".");
+        return len(version) > 1 && version[0] == "2" && parse_int(version[1]).unwrap_or(0) >= 34;
+    }
+}
+
+// false when it cannot, loud says why. inputs are the -L, -l, .a, .o and .so of the program
+pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out: &String, triple: &String, loud: bool, debug: bool) -> bool {
+    if len(inputs) > 0 && !knows(inputs) {
+        return false;
+    }
     mut dirs: Vec[str] = Vec.new();
     mut loader = String.new();
     if lld.starts_with(triple, "x86_64") {
@@ -72,6 +93,14 @@ pub func link(objects: &Vec[String], runtime: &String, out: &String, triple: &St
         args.push(object.clone());
     }
     args.push(runtime.clone());
+    for flag in inputs {
+        args.push(flag.clone());
+    }
+    if len(inputs) > 0 {
+        for dir in dirs {
+            args.push(f"-L{dir}");
+        }
+    }
     args.push(libc);
     args.push(String.from("--as-needed"));
     args.push(libm);
