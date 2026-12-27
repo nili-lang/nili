@@ -1,0 +1,27 @@
+// methods of Option, Result, numbers and Vec
+struct P { name: String, age: int }
+func half(n: int) -> Option[int] { return if n % 2 == 0 { Some(n / 2) } else { None }; }
+func main() {
+    o: Option[int] = Some(8);
+    no: Option[int] = None;
+    print(o.and_then(half), o.and_then(func(x: int) -> Option[int] { return half(x + 1); }), no.or(Some(3)), o.or(None), no.unwrap_or_else(func() -> int { return 7; }));
+    mut t = Some(String.from("taken")); a = t.take(); print(a, t, t.take());
+    r: Result[int, String] = Ok(4);
+    e: Result[int, String] = Err(String.from("bad"));
+    print(r.clone().ok(), r.clone().err(), e.clone().ok(), e.clone().err());
+    print(r.and_then(func(x: int) -> Result[String, String] { return Ok(f"<{x}>"); }), e.clone().or(Ok(1)), e.unwrap_or_else(func(why: String) -> int { return len(why); }));
+    n = 15;
+    print(n.clamp(0, 10), n.clamp(20, 30), 2.5.clamp(0.0, 1.0), n.sign(), (0 - n).sign(), 0.sign(), (-2.5).sign(), n.pow(3), 2.0.sign());
+    print(int.MAX.checked_add(1), n.checked_add(1), int.MIN.checked_sub(1), u8(3).checked_sub(4), u8(4).checked_sub(4), int.MIN.checked_mul(-1), i8(-128).checked_mul(i8(-1)), i8(-64).checked_mul(i8(2)), u8(16).checked_mul(16), u8(15).checked_mul(17));
+    print(int.MAX.saturating_add(1), int.MIN.saturating_add(-1), int.MIN.saturating_sub(1), u8(3).saturating_sub(4), int.MIN.saturating_mul(-1), int.MIN.saturating_mul(2), u8(200).saturating_add(100), i8(100).saturating_sub(i8(-100)));
+    v = Vec.from([5, 3, 8, 1, 9]);
+    w = Vec.from(["a", "b", "c"]);
+    print(v.zip(&w), v.chunks(2), v.windows(3), v.windows(9), v.take(2), v.skip(3), v.take(99), v.skip(99), v.take(-1));
+    print(v.flat_map(func(x: &int) -> Vec[int] { return Vec.from([*x, *x * 10]); }), v.filter_map(func(x: &int) -> Option[String] { return if *x > 4 { Some(f"{*x}!") } else { None }; }));
+    g = v.group_by(func(x: &int) -> bool { return *x > 4; }); print(g[true], g[false]);
+    gs = w.group_by(func(x: &str) -> str { return *x; }); print(gs["a"], len(gs));
+    mut ps = Vec.from([P { name: String.from("z"), age: 3 }, P { name: String.from("b"), age: 9 }, P { name: String.from("m"), age: 1 }]);
+    ps.sort_by_key(func(p: &P) -> int { return p.age; }); print(ps);
+    ps.sort_by_key(func(p: &P) -> String { return p.name.clone(); }); print(ps);
+    mut q = v.clone(); q.sort(); print(q, q.binary_search(&8), q.binary_search(&4), q.binary_search(&0), q.binary_search(&99));
+}

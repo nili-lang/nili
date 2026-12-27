@@ -1,0 +1,50 @@
+// std.deque, std.heap and std.sorted_map
+import std.deque;
+import std.heap;
+import std.sorted_map;
+import std.random;
+struct Step { cost: int, name: String }
+impl Ord for Step { func cmp(&self, o: &Step) -> int { return self.cost - o.cost; } }
+func main() {
+    mut d = deque.from(Vec.from([1, 2, 3]));
+    d.push_front(0); d.push_back(4);
+    print(d.values(), d.get(0), d.get(4), d.get(5), d.get(-1), d.first(), d.last(), d.len());
+    print(d.pop_back(), d.pop_front(), d.values());
+    mut q: deque.Deque[str] = deque.new();
+    print(q.pop_front(), q.pop_back(), q.is_empty(), q.first(), q.last());
+    q.push_front("b"); q.push_front("a"); print(q.pop_back(), q.pop_back(), q.pop_back());
+    mut x: deque.Deque[int] = deque.new(); mut sum = 0;
+    for i in 0..200000 { x.push_back(i); if i % 3 == 0 { sum += x.pop_front().unwrap_or(0); } if i % 7 == 0 { sum += x.pop_back().unwrap_or(0); } }
+    print(sum, x.len());
+    mut h = heap.from(Vec.from([5, 3, 9, 1, 7]));
+    h.push(4);
+    print(h.first(), h.len());
+    for v in h { print_inline(v, ""); }
+    print();
+    mut b: heap.Heap[str] = heap.largest_first();
+    for w in ["fig", "kiwi", "apple"] { b.push(w); }
+    print(b.pop(), b.pop(), b.pop(), b.pop());
+    mut s: heap.Heap[Step] = heap.new();
+    s.push(Step { cost: 7, name: String.from("far") }); s.push(Step { cost: 2, name: String.from("near") });
+    print(s.pop().unwrap().name);
+    mut m: sorted_map.SortedMap[str, int] = sorted_map.new();
+    print(m.insert("pear", 3), m.insert("apple", 1), m.insert("fig", 2), m.insert("fig", 20));
+    print(m.items(), m.keys(), m.values(), m.get(&"fig"), m.get(&"x"), m.first(), m.last(), m.len());
+    print(m.range(&"b", &"pear"), m.range(&"z", &"zz"), m.change(&"pear", func(v: &mut int) { *v += 1; }), m.get(&"pear"));
+    print(m.remove(&"apple"), m.remove(&"apple"), m.pop_last(), m.pop_first(), m.pop_first(), m.first(), m.last(), m.is_empty());
+    mut big: sorted_map.SortedMap[int, String] = sorted_map.new();
+    mut check: Map[int, String] = Map.new();
+    mut k = 1;
+    for i in 0..20000 {
+        k = k * 48271 % 2147483647;
+        key = k % 5000;
+        if i % 3 == 2 { a = big.remove(&key); c = check.remove(&key); if a != c { panic("remove"); } }
+        else { big.insert(key, f"{i}"); check.insert(key, f"{i}"); }
+    }
+    mut keys = check.keys(); keys.sort();
+    print(keys == big.keys(), big.len() == len(check));
+    for key in keys { if big.get(&key).unwrap() != check[key] { panic("get"); } }
+    mut n = 0; for p in big.range(&100, &200) { if p.0 < 100 || p.0 >= 200 { panic("range"); } n += 1; }
+    mut want = 0; for key in keys { if key >= 100 && key < 200 { want += 1; } }
+    print(n == want);
+}

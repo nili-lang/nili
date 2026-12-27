@@ -1,4 +1,4 @@
-tests/errors/format_spec_bad.nili:4:9: error: a format after : is [<>^][0][width][.precision][x X b o], like {x:.2} or {n:>5}
+tests/errors/format_spec_bad.nili:4:9: error: a format after : is [<>^][+][#][0][width][.precision][x X b o], like {x:.2}, {n:>5} or {n:{width}}
  4 |     s = f"{n:5q}";
    |         ^
 exit 1

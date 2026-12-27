@@ -8,13 +8,14 @@ const compiler = await WebAssembly.compile(readFileSync("build/web/nili.wasm"));
 const sources = new Map();
 for (const dir of ["tests/run", "examples"])
     for (const name of readdirSync(dir, { recursive: true }))
-        if (name.endsWith(".nili")) sources.set(`${dir}/${name}`, new Uint8Array(readFileSync(`${dir}/${name}`)));
+        if (/\.(nili|txt)$/.test(name)) sources.set(`${dir}/${name}`, new Uint8Array(readFileSync(`${dir}/${name}`)));
 
 const { HOME, XDG_CACHE_HOME, ...env } = process.env;
 const tmp = mkdtempSync(`${tmpdir()}/nili-`);
 let failed = 0;
 let checked = 0;
 for (const path of sources.keys()) {
+    if (!path.endsWith(".nili")) continue;
     if (path.split("/").length > (path.startsWith("examples") ? 2 : 3)) continue;
     const files = new Map(sources);
     let said = "";

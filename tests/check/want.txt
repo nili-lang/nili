@@ -1298,6 +1298,7 @@ exit 1
 tests/check/error_353.nili:1:32: error: no method 'nope' in String
  1 | func f() { s = String.new(); s.nope(); }
    |                                ^
+   = help: did you mean 'pop'?
 exit 1
 == tests/check/error_354.nili
 tests/check/error_354.nili:1:39: error: expected str, found String
@@ -1514,7 +1515,7 @@ exit 1
 tests/check/error_409.nili:1:20: error: no method 'push' in str
  1 | func f(s: str) { s.push("a"); }
    |                    ^
-   = help: did you mean 'push'?
+   = help: a str never changes, make a String of it with String.from(...) first
 exit 1
 == tests/check/error_411.nili
 exit 0
@@ -1563,10 +1564,11 @@ tests/check/error_426.nili:1:23: error: cannot infer the type of Map.new(), writ
    |                       ^
 exit 1
 == tests/check/error_427.nili
-tests/check/error_427.nili:1:37: error: cannot get a String out of Map[int, String], use map[key] or remove
+tests/check/error_427.nili:1:31: warning: unused variable 'x'
  1 | func f(m: Map[int, String]) { x = m.get(1); }
-   |                                     ^
-exit 1
+   |                               ^
+   = help: remove it, or name it _x to keep it
+exit 0
 == tests/check/error_428.nili
 tests/check/error_428.nili:1:28: error: cannot call a mut method on immutable 'm'
  1 | func f(m: Map[int, int]) { m.insert(1, 2); }

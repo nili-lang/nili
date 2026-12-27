@@ -1,0 +1,52 @@
+// copy, size, modified, edit, seek and remove_all of std.fs
+import std.fs;
+import std.os;
+
+func work(dir: str) -> Result[int, String] {
+    fs.make_dir(f"{dir}/a/b/c")?;
+    fs.make_dir(f"{dir}/keep")?;
+    one = f"{dir}/a/one.txt";
+    write_file(one, "0123456789")?;
+    age = os_now() - fs.modified(one)?;
+    print(fs.size(one)?, age > -60000 && age < 60000, fs.copy(one, f"{dir}/a/two.txt")?, read_file(f"{dir}/a/two.txt")?);
+    // the same file under another name, a directory, one that is not there
+    print(fs.copy(one, f"{dir}/a/./one.txt").is_err(), read_file(one)?, fs.copy(dir, one).is_err(), fs.size(f"{dir}/nope").is_err());
+
+    mut f = fs.edit(one)?;
+    print(f.read(3)?, f.position()?, f.size()?);
+    f.write("abc")?;
+    print(f.read(2)?, f.position()?, f.seek(0)?, f.read(20)?);
+    f.write("END")?;
+    f.seek(12)?;
+    print(f.read(5)?, f.seek(-1).is_err());
+    f.close()?;
+    mut out = fs.create(f"{dir}/a/three")?;
+    out.write("hello world")?;
+    print(out.position()?, out.size()?, out.seek(6)?);
+    out.write("W")?;
+    out.seek(13)?;
+    out.write("!")?;
+    out.close()?;
+    print(read_file(f"{dir}/a/three")? == "hello World\0\0!", read_file(one)?, fs.edit(f"{dir}/nope").is_err());
+    mut lines = fs.open(one)?;
+    lines.seek(10)?;
+    print(lines.read_line()?, lines.read_line()?);
+    lines.close()?;
+
+    // what a link leads to stays
+    write_file(f"{dir}/keep/file", "x")?;
+    if !os.is_windows() {
+        ikwid { os.shell(f"ln -s '{dir}/keep' '{dir}/a/b/link'"); }
+    }
+    print(fs.remove_all(one)?, fs.exists(one), fs.remove_all(f"{dir}/a")?, fs.exists(f"{dir}/a"), fs.exists(f"{dir}/keep/file"));
+    print(fs.remove_all(f"{dir}/a").is_err(), fs.remove_all(dir)?, fs.exists(dir));
+    return Ok(1);
+}
+
+func os_now() -> int {
+    ikwid { return os.now_ms(); }
+}
+
+func main() {
+    ikwid { print(work(f"{os.temp_dir()}/nili_more_{os.now_ms()}")); }
+}

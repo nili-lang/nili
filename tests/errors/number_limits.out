@@ -1,0 +1,12 @@
+tests/errors/number_limits.nili:2:15: error: no 'MAXIMUM' in int
+ 2 |     print(int.MAXIMUM);
+   |               ^
+   = help: it has MAX, MIN
+tests/errors/number_limits.nili:3:15: error: no 'INFINITY' in int
+ 3 |     print(int.INFINITY);
+   |               ^
+   = help: it has MAX, MIN
+tests/errors/number_limits.nili:4:11: error: undefined name 'str'
+ 4 |     print(str.MAX);
+   |           ^
+exit 1

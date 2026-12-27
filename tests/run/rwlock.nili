@@ -1,0 +1,24 @@
+import std.thread;
+
+func work(given: (thread.RwLock[Vec[int]], thread.Sender[int], int)) {
+    let (list, done, mine) = given;
+    for k in 0..500 {
+        if k % 10 == mine {
+            list.change(func(v: &mut Vec[int]) { v.push(1); v.push(1); });
+        } else {
+            list.look(func(v: &Vec[int]) { if len(v) % 2 != 1 { panic("half a change"); } });
+        }
+    }
+    done.send(1);
+}
+
+func main() {
+    list = thread.rwlock(Vec.from([1]));
+    let (done, all): (thread.Sender[int], thread.Receiver[int]) = thread.channel();
+    for i in 0..4 { thread.start((list.share(), done.share(), i), work); }
+    for _i in 0..4 { all.receive(); }
+    print(len(list.get()));
+    // a look inside a look is fine, a change there would wait for ever
+    list.look(func(v: &Vec[int]) { list.look(func(w: &Vec[int]) { print(len(v), len(w)); }); });
+    list.look(func(_v: &Vec[int]) { list.change(func(w: &mut Vec[int]) { w.clear(); }); });
+}

@@ -1,0 +1,90 @@
+// starts itself and talks to it, and the environment and directory of the program
+import std.fs;
+import std.os;
+
+func child(what: str) -> int {
+    ikwid {
+        if what == "upper" {
+            while let Some(line) = read_line() { print(line.to_upper()); }
+            return 3;
+        }
+        if what == "lines" {
+            for i in 0..40000 { print("line", i); }
+            return 5;
+        }
+        if what == "early" {
+            print_inline("early");
+            os.flush();
+            for line in one("wait").unwrap() { print(line); }
+            return 0;
+        }
+        if what == "wait" { read_line(); return 6; }
+        if what == "env" { print(os.env("NILI_WORD")); }
+        return 0;
+    }
+}
+
+func one(what: str) -> Result[os.Process, String] {
+    ikwid { return os.start(arg(0), &Vec.from([String.from(what)])); }
+}
+
+func word() -> Result[Option[String], String] {
+    mut p = one("env")?;
+    return p.read_line();
+}
+
+func work() -> Result[int, String] {
+    mut p = one("upper")?;
+    p.write("one\ntw")?;
+    print(p.read_line()?, p.is_running());
+    p.write("o\n")?;
+    print(p.read_line()?);
+    p.close_input();
+    print(p.read_line()?, p.wait(), p.wait(), p.is_running(), p.write("x").is_err());
+
+    // it has more to say than a pipe holds
+    mut many = one("lines")?;
+    print(many.read_line()?, many.wait());
+    mut n = 0;
+    for line in one("lines")? { n += len(line); }
+    print(n);
+
+    mut early = one("early")?;
+    print(early.read(100)?);
+    early.kill();
+    mut stuck = one("wait")?;
+    stuck.kill();
+    print(stuck.wait());
+    // wait ends its stdin
+    mut waits = one("wait")?;
+    print(waits.wait());
+
+    // nobody reads this any more
+    mut gone = one("quit")?;
+    while gone.is_running() { }
+    print(gone.write("into nothing").is_err(), gone.wait());
+
+    ikwid {
+        print(os.start("no-such-program", &Vec.new()).is_err());
+        os.set_env("NILI_WORD", "çay")?;
+        print(os.env("NILI_WORD"), word()?);
+        os.unset_env("NILI_WORD")?;
+        print(os.env("NILI_WORD"), word()?, os.set_env("a=b", "").is_err(), os.set_env("", "").is_err());
+
+        here = os.current_dir()?;
+        dir = f"{os.temp_dir()}/nili_dir_{os.now_ms()}";
+        fs.make_dir(f"{dir}/inside")?;
+        os.change_dir(dir)?;
+        print(fs.is_dir("inside"), os.current_dir()? != here, os.change_dir("nope").is_err());
+        os.change_dir(here)?;
+        print(os.current_dir()? == here);
+        fs.remove_all(dir)?;
+    }
+    return Ok(1);
+}
+
+func main() -> int {
+    if arg_count() > 1 { return child(arg(1)); }
+    print(work());
+    return 0;
+}

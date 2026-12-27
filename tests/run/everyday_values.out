@@ -1,0 +1,43 @@
+true false true false true false true
+true false true false true Ş ğ true
+Some(7) Some(15) Some(15) None None
+Some('ş')
+abc
+Some('c')
+ab
+ağüb
+ğ
+a
+üb
+übh 4
+0 true
+[hi there  ][  hi there] Some(("a", "b=c")) None Some(4) None Some(3)
+Some("foo") None ["a", "b"] ababab [  ab][ab  ]
+Some(3) Some(1) 3 2 Some(1) None None
+[3, 1, 2]
+[3, 1, 2, 7, 7]
+[3, 1]
+[9, 9]
+None None
+Some("b") b Some("b") ["b", "a"]
+["b", "a", "z"]
+Some("y") Some("x") ["x"]
+Some([1, 2]) None [[1, 2]] [0] [1, 2] {"a": [1, 2]}
+1 5 2
+{1: 'b'}
+9223372036854775807 -9223372036854775808 18446744073709551615 0 255 -128 32767 4294967295 -2147483648 9223372036854775807 65535
+inf -inf nan 1.7976931348623157e+308 -1.7976931348623157e+308 2.220446049250313e-16 3.4028234663852886e+38 1.1920928955078125e-07
+256 0
+["b", "a", "z"]
+line "one"
+şeker\n
+ 20
+1
+exit 0
+stderr:
+err 1 2.5 c [9, 9] S { a: 1, b: "q" }
+no  newline
+[tests/run/everyday_values.nili:33] b + 1 = 257
+[tests/run/everyday_values.nili:33] w = ["b", "a", "z"]
+[tests/run/everyday_values.nili:33] &w = ["b", "a", "z"]
+[tests/run/everyday_values.nili:33] x = 514

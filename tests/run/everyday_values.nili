@@ -1,0 +1,36 @@
+// methods of char, text, Vec and Map, limits of the number types, eprint, dbg and include_str
+struct S { a: int, b: String }
+func f(n: int) -> int { if n > 3 { return 1; } todo(); }
+func big[T](x: T) -> T { return T.MAX; }
+func main() {
+    print('5'.is_digit(), 'a'.is_digit(), 'ş'.is_letter(), '5'.is_letter(), '日'.is_letter(), '_'.is_alnum(), 'x'.is_alnum());
+    print(' '.is_space(), 'a'.is_space(), 'Ş'.is_upper(), 'ş'.is_upper(), 'ş'.is_lower(), 'ş'.to_upper(), 'Ğ'.to_lower(), 'ß'.is_lower());
+    print('7'.to_digit(), 'f'.to_digit(16), 'F'.to_digit(16), 'g'.to_digit(16), '9'.to_digit(8));
+    mut s = String.from("abcş");
+    print(s.pop()); print(s); print(s.pop()); print(s);
+    s.insert(1, "ğü"); print(s); print(s.remove(1)); print(s.remove(0)); print(s);
+    s.truncate(1000); s.push("hello"); s.truncate(4); print(s, len(s)); s.clear(); print(len(s), s == "");
+    t = "  hi there  ";
+    print(f"[{t.trim_start()}][{t.trim_end()}]", "a=b=c".split_once("="), "abc".split_once("-"), "abcabc".find_last("bc"), "abc".find_last("x"), "abc".find_last(""));
+    print("foo.txt".strip_suffix(".txt"), "foo.txt".strip_prefix("bar"), "a\r\nb\n".lines(), "ab".repeat(3), f"[{"ab".pad_left(4)}][{"ab".pad_right(4)}]");
+    mut v = Vec.from([3, 1, 2, 2]);
+    print(v.max(), v.min(), v.first(), v.last(), v.get(1), v.get(9), v.get(-1));
+    v.dedup(); print(v); v.resize(5, 7); print(v); v.truncate(2); print(v); v.fill(9); print(v);
+    e: Vec[String] = Vec.new(); print(e.max(), e.get(0));
+    mut w = Vec.from([String.from("b"), String.from("a")]);
+    print(w.max(), w.first(), w.get(0), w); w.resize(3, String.from("z")); print(w);
+    ss = Vec.from(["x", "y"]); print(ss.max(), ss.get(0), ss.take(1));
+    mut m: Map[String, Vec[int]] = Map.new();
+    m.insert(String.from("a"), Vec.from([1, 2]));
+    print(m.get("a"), m.get("b"), m.values(), m.get_or("b", Vec.from([0])), m.get_or("a", Vec.new()), m);
+    n: Map[String, int] = Map.from([(String.from("x"), 1), (String.from("y"), 2)]);
+    print(n.get_or("x", 0), n.get_or("q", 5), len(n));
+    k = Map.from([(1, 'a'), (1, 'b')]); print(k);
+    print(int.MAX, int.MIN, uint.MAX, uint.MIN, u8.MAX, i8.MIN, i16.MAX, u32.MAX, i32.MIN, big(3), big(u16(1)));
+    print(float.INFINITY, -float.INFINITY, float.NAN, float.MAX, float.MIN, float.EPSILON, f32.MAX, f32.EPSILON);
+    b: int = int(u8.MAX) + 1; print(b, len(args()));
+    eprint("err", 1, 2.5, 'c', v, S { a: 1, b: String.from("q") }); eprint_inline("no ", "newline"); eprint();
+    x = dbg(b + 1) * 2; dbg(w); dbg(&w); dbg(x); print(w);
+    print(include_str("lib/words.txt"), len(include_str("lib/words.txt")));
+    print(f(4));
+}

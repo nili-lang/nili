@@ -1,0 +1,10 @@
+tests/errors/format_wrong.nili:4:16: error: + is for numbers, not str
+ 4 |     print(f"{s:+}");
+   |                ^
+tests/errors/format_wrong.nili:5:16: error: # puts 0x, 0b or 0o in front, so it needs x, X, b or o at the end
+ 5 |     print(f"{n:#}");
+   |                ^
+tests/errors/format_wrong.nili:6:17: error: expected int, found str
+ 6 |     print(f"{n:{s}}");
+   |                 ^
+exit 1

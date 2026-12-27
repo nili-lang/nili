@@ -1,0 +1,11 @@
+func main() {
+    mut s = String.new();
+    s.push_str("a");
+    print("a".is_digit());
+    print(1.5.checked_add(1.0));
+    n = -4;
+    print(n.abs());
+    print(dbg());
+    t = "x";
+    t.clear();
+}
