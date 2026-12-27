@@ -192,6 +192,8 @@ pub struct Codegen {
     // one drop function per owned type, made the first time it is needed
     drop_types: Vec[int],
     drop_funcs: Vec[*u8],
+    // how many of them are being made inside each other
+    glue_depth: int,
     // the path of the file the current instruction is from, and the ones made so far by file
     source_name: *u8,
     file_names: Map[int, *u8],
@@ -484,6 +486,7 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         seen_raw: Vec.new(),
         drop_types: Vec.new(),
         drop_funcs: Vec.new(),
+        glue_depth: 0,
         source_name: nothing,
         file_names: Map.new(),
         deep: Vec.new(),
@@ -2217,6 +2220,10 @@ impl Codegen {
             llvm.LLVMSetLinkage(f, i32(llvm.INTERNAL_LINKAGE));
             self.drop_types.push(t * 3 + what);
             self.drop_funcs.push(f);
+            self.glue_depth += 1;
+            if self.glue_depth > 8 {
+                self.keep_apart(f);
+            }
 
             // the body is made with its own builder, the function being emitted keeps its place
             saved_builder = self.builder;
@@ -2241,7 +2248,16 @@ impl Codegen {
             llvm.LLVMDisposeBuilder(self.builder);
             self.builder = saved_builder;
             self.cur = saved_func;
+            self.glue_depth -= 1;
             return f;
+        }
+    }
+
+    // for a function that sits deep in others like it. each level put into its caller can double the work of llvm
+    func keep_apart(&self, f: *u8) {
+        ikwid {
+            kind = llvm.LLVMGetEnumAttributeKindForName("noinline", 8);
+            llvm.LLVMAddAttributeAtIndex(f, llvm.FUNCTION_INDEX, llvm.LLVMCreateEnumAttribute(self.context, kind, 0));
         }
     }
 
@@ -4586,6 +4602,9 @@ impl Codegen {
                     if self.takes_func(i) {
                         inline = llvm.LLVMGetEnumAttributeKindForName("alwaysinline", 12);
                         llvm.LLVMAddAttributeAtIndex(f, llvm.FUNCTION_INDEX, llvm.LLVMCreateEnumAttribute(self.context, inline, 0));
+                    }
+                    if self.l.eq_called.contains(i) {
+                        self.keep_apart(f);
                     }
                     self.funcs.push(f);
                 }

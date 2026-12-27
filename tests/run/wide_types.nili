@@ -35,4 +35,9 @@ func main() {
     x = S29 { a: Some(box(S30 { n: 1 })), b: Vec.new() };
     y = S0 { a: None, b: Vec.new() };
     print(x, y, x == x, y == y);
+    // in a loop llvm looks deeper into them
+    for i in 0..2 {
+        z = y.clone();
+        print(y == z, i);
+    }
 }

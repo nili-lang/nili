@@ -76,6 +76,10 @@ exit 7" ] || [ -n "$(ls "$tmp/t")" ]; then
     failed=1
 fi
 
+# only -O3 looks that deep, this took all the memory once
+{ "$nili" build tests/run/wide_types.nili -o "$tmp/wide" -O3 && "$tmp/wide"; echo "exit $?"; } | cmp -s - tests/run/wide_types.out ||
+    { echo "FAIL wide_types at -O3"; failed=1; }
+
 # the runtime is compiled once into the cache and linked from there, an -O0 build behaves the same
 for round in 1 2; do
     got=$(XDG_CACHE_HOME="$tmp/cache" "$nili" build "$tmp/run.nili" -o "$tmp/fast" -O0 && echo x | "$tmp/fast" y; echo "exit $?")

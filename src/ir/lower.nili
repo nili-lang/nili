@@ -85,6 +85,9 @@ pub struct Lowerer {
     // the show function made for a struct or enum without its own Show, by type, and the same for ==
     show_funcs: Map[int, int],
     eq_funcs: Map[int, int],
+    // how many of them are being made inside each other, and those too deep to be put into their caller
+    eq_depth: int,
+    eq_called: Vec[int],
     hash_funcs: Map[int, int],
     key_funcs: Map[int, int],
     // where the statement being lowered starts, for instructions with no place of their own
@@ -121,6 +124,8 @@ pub func new(s: sema.Sema) -> Lowerer {
         file: 0,
         show_funcs: Map.new(),
         eq_funcs: Map.new(),
+        eq_depth: 0,
+        eq_called: Vec.new(),
         hash_funcs: Map.new(),
         key_funcs: Map.new(),
         stmt_line: 0,
@@ -3415,6 +3420,10 @@ impl Lowerer {
         });
         f = len(self.m.funcs) - 1;
         self.eq_funcs.insert(t, f);
+        self.eq_depth += 1;
+        if self.eq_depth > 8 {
+            self.eq_called.push(f);
+        }
         outer = self.cur;
         outer_block = self.block;
         self.cur = f;
@@ -3483,6 +3492,7 @@ impl Lowerer {
             }
             self.op1(ir.Op.Ret, ir.bool_operand(true));
         }
+        self.eq_depth -= 1;
         self.cur = outer;
         self.block = outer_block;
         return f;
