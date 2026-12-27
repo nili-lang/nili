@@ -84,7 +84,7 @@ pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out
     args.push(String.from("--hash-style=gnu"));
     args.push(String.from("--eh-frame-hdr"));
     args.push(String.from("-dynamic-linker"));
-    args.push(loader);
+    args.push(loader.clone());
     args.push(String.from("-e"));
     args.push(String.from("nili_start"));
     args.push(String.from("-o"));
@@ -93,8 +93,10 @@ pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out
         args.push(object.clone());
     }
     args.push(runtime.clone());
+    cpp = library(&dirs, "libstdc++.so.6");
     for flag in inputs {
-        args.push(flag.clone());
+        // the name without a number is kept where only gcc looks, or not there at all
+        args.push(if flag == "-lstdc++" && cpp != "" { cpp.clone() } else { flag.clone() });
     }
     if len(inputs) > 0 {
         for dir in dirs {
@@ -104,6 +106,17 @@ pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out
     args.push(libc);
     args.push(String.from("--as-needed"));
     args.push(libm);
+    if len(inputs) > 0 {
+        // what c++ code unwinds with, and what cc takes for libc: a few of its functions are in a small archive, and the
+        // guard of gcc's stack checks on arm is in the loader
+        for name in ["libgcc_s.so.1", "libc_nonshared.a"] {
+            more = library(&dirs, name);
+            if more != "" {
+                args.push(more);
+            }
+        }
+        args.push(loader);
+    }
     // threads live in libc since glibc 2.34, in libpthread before that
     pthread = library(&dirs, "libpthread.so.0");
     if pthread != "" {
