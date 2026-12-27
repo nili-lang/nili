@@ -2,6 +2,8 @@
 extern func posix_spawn_file_actions_init(actions: *u8) -> i32;
 extern func posix_spawn_file_actions_destroy(actions: *u8) -> i32;
 extern func posix_spawn_file_actions_addopen(actions: *u8, fd: i32, path: *u8, flags: i32, mode: u32) -> i32;
+extern func posix_spawn_file_actions_adddup2(actions: *u8, fd: i32, as: i32) -> i32;
+extern func kill(pid: i32, signal: i32) -> i32;
 extern func posix_spawnp(pid: *i32, executable: *u8, actions: *u8, attr: *u8, argv: *uint, env: *uint) -> i32;
 extern func waitpid(pid: i32, status: *i32, options: i32) -> i32;
 
@@ -71,6 +73,179 @@ ikwid func run_child(executable: *u8, argv: *uint, input: *u8, output: *u8, erro
         }
     }
     return status;
+}
+
+// its pid, or the errno below zero. ends gets our side of its stdin and stdout, stderr stays the one of this program
+ikwid func start_child(executable: *u8, argv: *uint, ends: *int) -> int {
+    mut pairs: [i32; 4] = [-1; 4];
+    mut error: i32 = 0;
+    for k in 0..2 {
+        if error == 0 && !make_pipe(ptr_to(pairs[2 * k])) {
+            error = last_error();
+        }
+    }
+    mut storage: [u64; 10] = [0; 10];
+    actions: *u8 = ptr_from(uint(ptr_to(storage[0])));
+    mut pid: i32 = 0;
+    if error == 0 {
+        error = posix_spawn_file_actions_init(actions);
+        if error == 0 {
+            error = posix_spawn_file_actions_adddup2(actions, pairs[0], 0);
+            if error == 0 {
+                error = posix_spawn_file_actions_adddup2(actions, pairs[3], 1);
+            }
+            if error == 0 {
+                error = posix_spawnp(ptr_to(pid), executable, actions, ptr_from(0), argv, child_environment());
+            }
+            posix_spawn_file_actions_destroy(actions);
+        }
+    }
+    for k in 0..4 {
+        if pairs[k] >= 0 && (error != 0 || k == 0 || k == 3) {
+            close(pairs[k]);
+        }
+    }
+    if error != 0 {
+        return 0 - int(error);
+    }
+    ends.write(int(pairs[1]));
+    ends.offset(1).write(int(pairs[2]));
+    return int(pid);
+}
+
+ikwid func child_status(id: int, waits: bool) -> int {
+    mut status: i32 = 0;
+    while true {
+        // WNOHANG
+        got = waitpid(i32(id), ptr_to(status), i32(int(!waits)));
+        if got == 0 {
+            return 1 << 40;
+        }
+        if got > 0 {
+            return int(status);
+        }
+        if last_error() != 4 {
+            return 0 - int(last_error());
+        }
+    }
+    return 0;
+}
+
+ikwid func child_stop(id: int) {
+    kill(i32(id), 9);
+}
+
+// one that ended already leaves nothing behind then
+ikwid func child_forget(id: int, ended: bool) {
+    if !ended {
+        child_status(id, false);
+    }
+}
+
+ikwid func pipe_receive(end: int, out: *u8, size: int) -> int {
+    mut got = read(i32(end), out, uint(size));
+    while got < 0 && last_error() == 4 {
+        got = read(i32(end), out, uint(size));
+    }
+    return got;
+}
+
+ikwid func pipe_send(end: int, bytes: *u8, size: int) -> int {
+    // a program that is gone is an error here and not the signal that ends this one. SIGPIPE is 13, a sigset_t is 128
+    // bytes at most and has it in bit 12
+    mut pipe_signal: [u64; 16] = [0; 16];
+    mut before: [u64; 16] = [0; 16];
+    pipe_signal[0] = 1 << 12;
+    pthread_sigmask(MASK_BLOCK, ptr_to(pipe_signal[0]), ptr_to(before[0]));
+    mut wrote = write(i32(end), bytes, uint(size));
+    while wrote < 0 && last_error() == 4 {
+        wrote = write(i32(end), bytes, uint(size));
+    }
+    // EPIPE
+    if wrote < 0 && last_error() == 32 {
+        mut pending: [u64; 16] = [0; 16];
+        sigpending(ptr_to(pending[0]));
+        if pending[0] & (1 << 12) != 0 {
+            mut signal: i32 = 0;
+            sigwait(ptr_to(pipe_signal[0]), ptr_to(signal));
+        }
+        set_error(32);
+    }
+    error = last_error();
+    pthread_sigmask(MASK_SET, ptr_to(before[0]), ptr_from(0));
+    set_error(error);
+    return wrote;
+}
+
+extern func read(file: i32, out: *u8, size: uint) -> int;
+extern func write(file: i32, bytes: *u8, size: uint) -> int;
+extern func pthread_sigmask(how: i32, set: *u64, before: *u64) -> i32;
+extern func sigpending(set: *u64) -> i32;
+extern func sigwait(set: *u64, signal: *i32) -> i32;
+
+ikwid func pipe_close(end: int) {
+    close(i32(end));
+}
+
+extern func setenv(name: *u8, value: *u8, replaces: i32) -> i32;
+extern func unsetenv(name: *u8) -> i32;
+extern func getcwd(out: *u8, size: uint) -> *u8;
+extern func chdir(path: *u8) -> i32;
+extern func chmod(path: *u8, mode: u32) -> i32;
+extern func fseeko(file: *u8, at: int, how: i32) -> i32;
+extern func ftello(file: *u8) -> int;
+
+ikwid func read_env(name: *u8) -> *u8 {
+    return getenv(name);
+}
+
+// a null value takes it out
+ikwid func write_env(name: *u8, value: *u8) -> i32 {
+    done = if is_null(value) { unsetenv(name) } else { setenv(name, value, 1) };
+    return if done == 0 { 0 } else { last_error() };
+}
+
+ikwid func current_directory(out: *Text) -> i32 {
+    mut size = 1024;
+    while true {
+        room = malloc(uint(size));
+        if is_null(room) {
+            return 12;
+        }
+        found = !is_null(getcwd(room, uint(size)));
+        error = last_error();
+        if found {
+            nili_string_push(room, 0, 0, out, room, c_length(room));
+        }
+        free(room);
+        if found {
+            return 0;
+        }
+        if error != RANGE_ERROR {
+            return error;
+        }
+        size *= 2;
+    }
+    return 0;
+}
+
+ikwid func change_directory(path: *u8) -> i32 {
+    return if chdir(path) == 0 { 0 } else { last_error() };
+}
+
+ikwid func copy_mode(from: *u8, to: *u8) {
+    mut facts: [int; 6] = [0; 6];
+    if path_facts(from, true, ptr_to(facts[0])) == 0 {
+        chmod(to, u32(facts[3] & 0o777));
+    }
+}
+
+// where it is then, or the errno below zero
+ikwid func seek_file(file: *u8, at: int, how: int) -> int {
+    if fseeko(file, at, i32(how)) != 0 {
+        return 0 - int(last_error());
+    }
+    return ftello(file);
 }
 
 extern func access(path: *u8, mode: i32) -> i32;
@@ -187,6 +362,8 @@ extern func listen(socket: i32, waiting: i32) -> i32;
 extern func accept(socket: i32, address: *u8, size: *u32) -> i32;
 extern func getsockname(socket: i32, address: *u8, size: *u32) -> i32;
 extern func getpeername(socket: i32, address: *u8, size: *u32) -> i32;
+extern func sendto(socket: i32, bytes: *u8, size: uint, flags: i32, address: *u8, address_size: u32) -> int;
+extern func recvfrom(socket: i32, out: *u8, size: uint, flags: i32, address: *u8, address_size: *u32) -> int;
 extern func setsockopt(socket: i32, level: i32, name: i32, value: *u8, size: u32) -> i32;
 extern func recv(socket: i32, out: *u8, size: uint, flags: i32) -> int;
 extern func send(socket: i32, bytes: *u8, size: uint, flags: i32) -> int;
@@ -228,6 +405,26 @@ ikwid func socket_listen(socket: int, address: *u8, size: u32) -> bool {
     one: i32 = 1;
     setsockopt(i32(socket), SOCKET_LEVEL, REUSE_ADDRESS, ptr_from(uint(ptr_to(one))), 4);
     return bind(i32(socket), address, size) == 0 && listen(i32(socket), 1024) == 0;
+}
+
+ikwid func socket_bind(socket: int, address: *u8, size: u32) -> bool {
+    return bind(i32(socket), address, size) == 0;
+}
+
+ikwid func socket_send_to(socket: int, bytes: *u8, count: int, address: *u8, size: u32) -> int {
+    mut sent = sendto(i32(socket), bytes, uint(count), SEND_FLAGS, address, size);
+    while sent < 0 && last_error() == 4 {
+        sent = sendto(i32(socket), bytes, uint(count), SEND_FLAGS, address, size);
+    }
+    return sent;
+}
+
+ikwid func socket_receive_from(socket: int, out: *u8, count: int, address: *u8, size: *u32) -> int {
+    mut got = recvfrom(i32(socket), out, uint(count), 0, address, size);
+    while got < 0 && last_error() == 4 {
+        got = recvfrom(i32(socket), out, uint(count), 0, address, size);
+    }
+    return got;
 }
 
 ikwid func socket_accept(socket: int) -> int {

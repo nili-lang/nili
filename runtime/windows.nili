@@ -202,28 +202,114 @@ extern func nili_is_windows() -> bool {
     return true;
 }
 
+// null when it could not start
+ikwid func create_process(line: *u16, input: *u8, output: *u8, errors: *u8) -> *u8 {
+    // STARTUPINFOW, 104 bytes: cb, STARTF_USESTDHANDLES in dwFlags at 60, the three handles from 80 on
+    mut startup: [u64; 13] = [0; 13];
+    startup[0] = 104;
+    startup[7] = u64(0x100) << 32;
+    startup[10] = uint(input);
+    startup[11] = uint(output);
+    startup[12] = uint(errors);
+    // PROCESS_INFORMATION: the process, its thread and their ids
+    mut info: [u64; 3] = [0; 3];
+    if CreateProcessW(ptr_from(0), line, ptr_from(0), ptr_from(0), 1, 0, ptr_from(0), ptr_from(0),
+                      ptr_to(startup[0]), ptr_to(info[0])) == 0 {
+        return ptr_from(0);
+    }
+    CloseHandle(ptr_from(info[1]));
+    return ptr_from(info[0]);
+}
+
+extern func CreatePipe(reads: *u64, writes: *u64, security: *u64, size: u32) -> i32;
+extern func ReadFile(handle: *u8, out: *u8, size: u32, got: *u32, overlapped: *u8) -> i32;
+extern func WriteFile(handle: *u8, bytes: *u8, size: u32, wrote: *u32, overlapped: *u8) -> i32;
+extern func TerminateProcess(process: *u8, code: u32) -> i32;
+extern func GetStdHandle(which: u32) -> *u8;
+extern func DuplicateHandle(from: *u8, handle: *u8, to: *u8, out: *u64, access: u32, inherit: i32, options: u32) -> i32;
+
+// the handle of the process, or the error below zero. ends gets our side of its stdin and stdout.
+// shortcut: a program another thread starts at that moment gets a copy of the pipes and keeps them open while it runs
+ikwid func start_child(line: *u8, argv: *uint, ends: *int) -> int {
+    mut security: [u64; 3] = [24, 0, 1];
+    mut handles: [u64; 5] = [0; 5];
+    wide = wide_from_utf8(line);
+    mut process: *u8 = ptr_from(0);
+    if !is_null(wide) && CreatePipe(ptr_to(handles[0]), ptr_to(handles[1]), ptr_to(security[0]), 0) != 0 &&
+       CreatePipe(ptr_to(handles[2]), ptr_to(handles[3]), ptr_to(security[0]), 0) != 0 {
+        SetHandleInformation(ptr_from(handles[1]), 1, 0);
+        SetHandleInformation(ptr_from(handles[2]), 1, 0);
+        // STD_ERROR_HANDLE, DUPLICATE_SAME_ACCESS
+        me = GetCurrentProcess();
+        DuplicateHandle(me, GetStdHandle(0xFFFFFFF4), me, ptr_to(handles[4]), 0, 1, 2);
+        process = create_process(wide, ptr_from(handles[0]), ptr_from(handles[3]), ptr_from(handles[4]));
+    }
+    free(ptr_from(uint(wide)));
+    for i in 0..5 {
+        ours = i == 1 || i == 2;
+        if handles[i] != 0 && (!ours || is_null(process)) {
+            CloseHandle(ptr_from(handles[i]));
+        }
+    }
+    if is_null(process) {
+        return -2;
+    }
+    ends.write(int(handles[1]));
+    ends.offset(1).write(int(handles[2]));
+    return int(uint(process));
+}
+
+ikwid func child_status(id: int, waits: bool) -> int {
+    process: *u8 = ptr_from(uint(id));
+    // WAIT_OBJECT_0 is 0
+    if WaitForSingleObject(process, if waits { 0xFFFFFFFF } else { 0 }) != 0 {
+        return 1 << 40;
+    }
+    mut code: u32 = 0;
+    GetExitCodeProcess(process, ptr_to(code));
+    return int(i32(code));
+}
+
+ikwid func child_stop(id: int) {
+    TerminateProcess(ptr_from(uint(id)), 137);
+}
+
+ikwid func child_forget(id: int, ended: bool) {
+    CloseHandle(ptr_from(uint(id)));
+}
+
+// the end of a pipe is an error on windows, ERROR_BROKEN_PIPE
+ikwid func pipe_receive(end: int, out: *u8, size: int) -> int {
+    mut got: u32 = 0;
+    if ReadFile(ptr_from(uint(end)), out, u32(size), ptr_to(got), ptr_from(0)) == 0 {
+        return 0;
+    }
+    return int(got);
+}
+
+ikwid func pipe_send(end: int, bytes: *u8, size: int) -> int {
+    mut wrote: u32 = 0;
+    if WriteFile(ptr_from(uint(end)), bytes, u32(min(size, 1000000000)), ptr_to(wrote), ptr_from(0)) == 0 {
+        return -1;
+    }
+    return int(wrote);
+}
+
+ikwid func pipe_close(end: int) {
+    CloseHandle(ptr_from(uint(end)));
+}
+
 // Windows starts the program itself, so no cmd.exe reads %names% in the arguments.
 ikwid func run_child(line: *u8, argv: *uint, input: *u8, output: *u8, errors: *u8) -> i32 {
     handles = [inherited(input, false), inherited(output, true), inherited(errors, true)];
     wide = wide_from_utf8(line);
     mut code: u32 = 0xFFFFFFFF;
     if !is_null(wide) && !is_null(handles[0]) && !is_null(handles[1]) && !is_null(handles[2]) {
-        // STARTUPINFOW, 104 bytes: cb, STARTF_USESTDHANDLES in dwFlags at 60, the three handles from 80 on
-        mut startup: [u64; 13] = [0; 13];
-        startup[0] = 104;
-        startup[7] = u64(0x100) << 32;
-        startup[10] = uint(handles[0]);
-        startup[11] = uint(handles[1]);
-        startup[12] = uint(handles[2]);
-        // PROCESS_INFORMATION: the process, its thread and their ids
-        mut info: [u64; 3] = [0; 3];
-        if CreateProcessW(ptr_from(0), wide, ptr_from(0), ptr_from(0), 1, 0, ptr_from(0), ptr_from(0),
-                          ptr_to(startup[0]), ptr_to(info[0])) != 0 {
-            process: *u8 = ptr_from(info[0]);
+        process = create_process(wide, handles[0], handles[1], handles[2]);
+        if !is_null(process) {
             WaitForSingleObject(process, 0xFFFFFFFF);
             GetExitCodeProcess(process, ptr_to(code));
             CloseHandle(process);
-            CloseHandle(ptr_from(info[1]));
         }
     }
     for i in 0..3 {
@@ -395,6 +481,103 @@ ikwid func list_directory(path: *u8, out: *Text) -> i32 {
     return 0;
 }
 
+extern func _wgetenv(name: *u16) -> *u16;
+extern func _wputenv_s(name: *u16, value: *u16) -> i32;
+extern func _wgetcwd(out: *u16, room: i32) -> *u16;
+extern func _wchdir(path: *u16) -> i32;
+extern func _fseeki64(file: *u8, at: int, how: i32) -> i32;
+extern func _ftelli64(file: *u8) -> int;
+extern func GetFileInformationByHandle(handle: *u8, out: *u32) -> i32;
+
+// utf-8 for the caller to keep, null when it is not set
+ikwid func read_env(name: *u8) -> *u8 {
+    wide = wide_from_utf8(name);
+    if is_null(wide) {
+        return ptr_from(0);
+    }
+    value = _wgetenv(wide);
+    free(ptr_from(uint(wide)));
+    return if is_null(value) { ptr_from(0) } else { utf8_from_wide(value) };
+}
+
+// a null value takes it out, which is what an empty one does on windows anyway
+ikwid func write_env(name: *u8, value: *u8) -> i32 {
+    wide = wide_from_utf8(name);
+    wide_value = wide_from_utf8(if is_null(value) { "\0".as_ptr() } else { value });
+    mut error: i32 = 12;
+    if !is_null(wide) && !is_null(wide_value) {
+        error = _wputenv_s(wide, wide_value);
+    }
+    free(ptr_from(uint(wide)));
+    free(ptr_from(uint(wide_value)));
+    return error;
+}
+
+ikwid func current_directory(out: *Text) -> i32 {
+    wide = _wgetcwd(ptr_from(0), 0);
+    if is_null(wide) {
+        return last_error();
+    }
+    text = utf8_from_wide(wide);
+    free(ptr_from(uint(wide)));
+    if is_null(text) {
+        return 12;
+    }
+    nili_string_push(text, 0, 0, out, text, c_length(text));
+    free(text);
+    return 0;
+}
+
+ikwid func change_directory(path: *u8) -> i32 {
+    wide = wide_from_utf8(path);
+    if is_null(wide) {
+        return 12;
+    }
+    status = _wchdir(wide);
+    free(ptr_from(uint(wide)));
+    return if status == 0 { 0 } else { last_error() };
+}
+
+// what may run is decided by the name on windows
+ikwid func copy_mode(from: *u8, to: *u8) {
+}
+
+ikwid func seek_file(file: *u8, at: int, how: int) -> int {
+    if _fseeki64(file, at, i32(how)) != 0 {
+        return 0 - int(last_error());
+    }
+    return _ftelli64(file);
+}
+
+// shortcut: windows keeps its own reason, here it is always no such file
+ikwid func path_facts(path: *u8, follow: bool, out: *int) -> i32 {
+    wide = wide_from_utf8(path);
+    if is_null(wide) {
+        return 12;
+    }
+    // no access, shared with all, OPEN_EXISTING. FILE_FLAG_BACKUP_SEMANTICS opens directories too and
+    // FILE_FLAG_OPEN_REPARSE_POINT a link itself
+    handle = CreateFileW(wide, 0, 7, ptr_from(0), 3, if follow { 0x02000000 } else { 0x02200000 }, ptr_from(0));
+    free(ptr_from(uint(wide)));
+    if uint(handle) == 0xFFFFFFFFFFFFFFFF {
+        return 2;
+    }
+    // BY_HANDLE_FILE_INFORMATION: attributes, three times, volume, size, links, index, the high half first
+    mut info: [u32; 13] = [0; 13];
+    got = GetFileInformationByHandle(handle, ptr_to(info[0]));
+    CloseHandle(handle);
+    if got == 0 {
+        return 2;
+    }
+    out.write(if info[0] & 0x400 != 0 && !follow { 3 } else if info[0] & 0x10 != 0 { 2 } else { 1 });
+    out.offset(1).write((int(info[8]) << 32) | int(info[9]));
+    out.offset(2).write((((int(info[6]) << 32) | int(info[5])) - 116444736000000000) / 10000);
+    out.offset(3).write(0);
+    out.offset(4).write(int(info[7]));
+    out.offset(5).write((int(info[11]) << 32) | int(info[12]));
+    return 0;
+}
+
 extern func Sleep(ms: u32);
 extern func _localtime64(seconds: *i64) -> *i32;
 
@@ -496,6 +679,8 @@ extern func getpeername(socket: int, address: *u8, size: *u32) -> i32;
 extern func setsockopt(socket: int, level: i32, name: i32, value: *u8, size: i32) -> i32;
 extern func recv(socket: int, out: *u8, size: i32, flags: i32) -> i32;
 extern func send(socket: int, bytes: *u8, size: i32, flags: i32) -> i32;
+extern func sendto(socket: int, bytes: *u8, size: i32, flags: i32, address: *u8, address_size: i32) -> i32;
+extern func recvfrom(socket: int, out: *u8, size: i32, flags: i32, address: *u8, address_size: *u32) -> i32;
 extern func closesocket(socket: int) -> i32;
 extern func getaddrinfo(host: *u8, service: *u8, hints: *u64, out: *u64) -> i32;
 extern func freeaddrinfo(list: *u8);
@@ -540,6 +725,30 @@ ikwid func socket_connect(socket: int, address: *u8, size: u32) -> bool {
 
 ikwid func socket_listen(socket: int, address: *u8, size: u32) -> bool {
     return bind(socket, address, i32(size)) == 0 && listen(socket, 1024) == 0;
+}
+
+ikwid func socket_bind(socket: int, address: *u8, size: u32) -> bool {
+    return bind(socket, address, i32(size)) == 0;
+}
+
+ikwid func socket_send_to(socket: int, bytes: *u8, count: int, address: *u8, size: u32) -> int {
+    return int(sendto(socket, bytes, i32(count), 0, address, i32(size)));
+}
+
+ikwid func socket_receive_from(socket: int, out: *u8, count: int, address: *u8, size: *u32) -> int {
+    while true {
+        got = recvfrom(socket, out, i32(count), 0, address, size);
+        // WSAECONNRESET says that an earlier packet found nobody, which is no reason to stop
+        if got >= 0 || WSAGetLastError() != 10054 {
+            return int(got);
+        }
+    }
+    return -1;
+}
+
+// where a socket address has its family
+func family_at() -> int {
+    return 0;
 }
 
 ikwid func socket_accept(socket: int) -> int {

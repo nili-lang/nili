@@ -10,13 +10,16 @@ const decoder = new TextDecoder();
 const encoder = new TextEncoder();
 
 // the exit code. write gets 1 or 2 and bytes
-export async function run(module, { args = [], env = {}, files = new Map(), stdin = new Uint8Array(), write }) {
+export async function run(module, { args = [], env: given = {}, files = new Map(), stdin = new Uint8Array(), write }) {
+    const env = { ...given };
     let instance;
     let error = 0;
     let read = 0;
     const open = new Map();
     let last = 2;
     const texts = new Map();
+    const times = new Map();
+    const started = Date.now();
 
     const memory = () => new Uint8Array(instance.exports.memory.buffer);
     const view = () => new DataView(instance.exports.memory.buffer);
@@ -47,14 +50,15 @@ export async function run(module, { args = [], env = {}, files = new Map(), stdi
 
     // a buffer that doubles, so many small writes stay cheap
     const put = (file, bytes) => {
-        const end = file.length + bytes.length;
+        const end = file.at + bytes.length;
         if (end > file.bytes.length) {
             const larger = new Uint8Array(Math.max(end, file.bytes.length * 2));
             larger.set(file.bytes.subarray(0, file.length));
             file.bytes = larger;
         }
-        file.bytes.set(bytes, file.length);
-        file.length = end;
+        file.bytes.set(bytes, file.at);
+        file.at = end;
+        file.length = Math.max(file.length, end);
     };
 
     // these return an int or a pointer
@@ -67,8 +71,9 @@ export async function run(module, { args = [], env = {}, files = new Map(), stdi
             if (how.includes("x") && files.has(path)) return fail(17) + 1;
             if (!is_dir(path.split("/").slice(0, -1).join("/"))) return fail(2) + 1;
             const old = how[0] == "w" ? new Uint8Array() : files.get(path) ?? new Uint8Array();
-            const file = { path, at: 0, bytes: old, length: old.length, writes: how[0] != "r" };
+            const file = { path, at: how[0] == "a" ? old.length : 0, bytes: old, length: old.length, writes: how[0] != "r" || how.includes("+") };
             if (file.writes) files.set(path, old);
+            if (how.includes("+")) file.bytes = old.slice();
             open.set(++last, file);
             return last;
         },
@@ -101,6 +106,12 @@ export async function run(module, { args = [], env = {}, files = new Map(), stdi
         strtol: at => parseInt(text(at)) || 0,
         clock: () => Math.floor(performance.now() * 1000),
         nili_web_now: () => Date.now(),
+        nili_web_seek(file, at, how) {
+            const f = open.get(file);
+            const to = at + [0, f.at, f.length][how];
+            if (to < 0) return -22;
+            return f.at = to;
+        },
         opendir(at) {
             const path = name(at);
             if (!is_dir(path)) return fail(files.has(path) ? 20 : 2) + 1;
@@ -121,7 +132,10 @@ export async function run(module, { args = [], env = {}, files = new Map(), stdi
         isatty: () => 0,
         fclose(file) {
             const f = open.get(file);
-            if (f.writes) files.set(f.path, f.bytes.slice(0, f.length));
+            if (f.writes) {
+                files.set(f.path, f.bytes.slice(0, f.length));
+                times.set(f.path, Date.now());
+            }
             open.delete(file);
             return 0;
         },
@@ -160,6 +174,18 @@ export async function run(module, { args = [], env = {}, files = new Map(), stdi
             return 0;
         },
         nili_web_error: () => error,
+        nili_web_env(at, value) {
+            if (value) env[text(at)] = text(value);
+            else delete env[text(at)];
+        },
+        nili_web_facts(at, out) {
+            const path = name(at);
+            if (!files.has(path) && !is_dir(path)) return fail(2);
+            // the order in the Map tells files apart
+            const facts = [is_dir(path) ? 2 : 1, files.get(path)?.length ?? 0, times.get(path) ?? started, 0, 1, [...files.keys()].indexOf(path)];
+            facts.forEach((fact, i) => view().setBigInt64(out + 8 * i, BigInt(fact), true));
+            return 0;
+        },
         // shortcut: it keeps the thread busy, a real sleep needs a page with cross origin isolation
         nili_web_sleep(ms) {
             const end = Date.now() + ms;

@@ -523,11 +523,29 @@ extern func nili_format_radix_uint(file: *u8, line: u32, column: u32, out: *Text
     }
 }
 
-// pushes text padded to width chars. align is 1 left, 2 right, 3 center. zero pads with 0 after the sign
+// pushes text padded to width chars. align is 1 left, 2 right, 3 center. of flags 1 pads with 0 after the sign, 2 puts a +
+// in front of a number without a -, and 4 times 16, 8 or 2 puts 0x, 0o or 0b in front of the digits
 extern func nili_string_push_padded(file: *u8, line: u32, column: u32, s: *Text, bytes: *u8, count: int, width: int,
-                                    align: int, zero: int) {
+                                    align: int, flags: int) {
     ikwid {
-        mut chars = 0;
+        zero = flags & 1;
+        mut head: [u8; 3] = [48; 3];
+        mut before_digits = 0;
+        mut sign = 0;
+        if count > 0 && (byte_at(bytes, 0) == 45 || byte_at(bytes, 0) == 43) {
+            head[0] = byte_at(bytes, 0);
+            sign = 1;
+        } else if flags & 2 != 0 && count > 0 && byte_at(bytes, 0) != 110 {
+            head[0] = 43;
+            before_digits = 1;
+        }
+        if flags >= 8 {
+            at = sign + before_digits;
+            head[at] = 48;
+            head[at + 1] = if flags >= 64 { 120 } else if flags >= 32 { 111 } else { 98 };
+            before_digits += 2;
+        }
+        mut chars = before_digits;
         for i in 0..count {
             if byte_at(bytes, i) & 0xc0 != 0x80 {
                 chars += 1;
@@ -539,21 +557,20 @@ extern func nili_string_push_padded(file: *u8, line: u32, column: u32, s: *Text,
         }
         mut fill: u8 = 32;
         mut before = 0;
-        mut sign = 0;
         if zero != 0 {
             fill = 48;
             before = pad;
-            if count > 0 && (byte_at(bytes, 0) == 45 || byte_at(bytes, 0) == 43) {
-                sign = 1;
-            }
+            nili_string_push(file, line, column, s, ptr_to(head[0]), sign + before_digits);
         } else if align == 2 {
             before = pad;
         } else if align == 3 {
             before = pad / 2;
         }
-        nili_string_push(file, line, column, s, bytes, sign);
         for i in 0..before {
             push_byte(file, line, column, s, fill);
+        }
+        if zero == 0 {
+            nili_string_push(file, line, column, s, ptr_to(head[0]), sign + before_digits);
         }
         nili_string_push(file, line, column, s, bytes.offset(sign), count - sign);
         for i in before..pad {
@@ -890,6 +907,19 @@ func lower_of(c: u32) -> u32 {
     if c == 0x4C0 { return 0x4CF; }
     if c == 0x18F { return 0x259; }
     return c;
+}
+
+extern func nili_char_upper(c: u32) -> u32 {
+    return upper_of(c);
+}
+
+extern func nili_char_lower(c: u32) -> u32 {
+    return lower_of(c);
+}
+
+// s keeps its first count bytes
+extern func nili_string_cut(s: *Text, count: int) {
+    ikwid { s.len.write(count); }
 }
 
 ikwid func change_case(file: *u8, line: u32, column: u32, out: *Text, bytes: *u8, count: int, upper: bool) {

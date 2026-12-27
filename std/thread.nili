@@ -378,6 +378,165 @@ impl Drop for Mutex[T] {
     }
 }
 
+struct Shelf[T] {
+    value: T,
+    handles: int,
+    // the threads inside look, and the one inside change
+    readers: Vec[u64],
+    writer: u64,
+    // how many threads wait to change it, new readers let them go first
+    writers: int,
+}
+
+// a value many threads look at together and one at a time changes. share() makes another handle to the same value
+pub struct RwLock[T] {
+    private at: *Shelf[T],
+}
+
+pub func rwlock[T](value: T) -> RwLock[T] {
+    ikwid {
+        none: *Shelf[T] = ptr_from(0);
+        at = room_for(none);
+        at.write(Shelf { value: value, handles: 1, readers: Vec.new(), writer: 0, writers: 0 });
+        return RwLock { at: at };
+    }
+}
+
+func look_on[T](at: *Shelf[T], s: &Shelf[T], f: &func(&T)) {
+    f(&s.value);
+}
+
+func change_on[T](at: *Shelf[T], s: &mut Shelf[T], f: &func(&mut T)) {
+    f(&mut s.value);
+}
+
+func copy_shelf[T](at: *Shelf[T], s: &Shelf[T]) -> T {
+    return s.value.clone();
+}
+
+func count_shelf[T](at: *Shelf[T], s: &mut Shelf[T], change: int) -> int {
+    s.handles += change;
+    return s.handles;
+}
+
+// the four below are called with the lock held. false when the thread has to wait
+func reader_in[T](at: *Shelf[T], s: &mut Shelf[T], me: u64) -> bool {
+    if s.writer == me {
+        panic("this thread is inside change of the same rwlock already, it would wait for itself");
+    }
+    // one that looks already would wait for a writer that waits for it
+    if s.writer != 0 || (s.writers > 0 && !s.readers.contains(me)) {
+        return false;
+    }
+    s.readers.push(me);
+    return true;
+}
+
+func reader_out[T](at: *Shelf[T], s: &mut Shelf[T], me: u64) {
+    for i in 0..len(s.readers) {
+        if s.readers[i] == me {
+            s.readers.remove(i);
+            return;
+        }
+    }
+}
+
+func writer_in[T](at: *Shelf[T], s: &mut Shelf[T], me: u64) -> bool {
+    if s.writer == me || s.readers.contains(me) {
+        panic("this thread is inside look or change of the same rwlock already, it would wait for itself");
+    }
+    if s.writer != 0 || len(s.readers) > 0 {
+        return false;
+    }
+    s.writer = me;
+    return true;
+}
+
+func writers_wait[T](at: *Shelf[T], s: &mut Shelf[T], change: int) {
+    s.writers += change;
+}
+
+func writer_out[T](at: *Shelf[T], s: &mut Shelf[T]) {
+    s.writer = 0;
+}
+
+ikwid func start_look[T](at: *Shelf[T]) {
+    c.nili_lock(lock_of(at));
+    while !reader_in(at, ptr_from(uint(at)), c.nili_thread_id()) {
+        c.nili_wait(lock_of(at));
+    }
+    c.nili_unlock(lock_of(at));
+}
+
+ikwid func end_look[T](at: *Shelf[T]) {
+    c.nili_lock(lock_of(at));
+    reader_out(at, ptr_from(uint(at)), c.nili_thread_id());
+    c.nili_wake(lock_of(at));
+    c.nili_unlock(lock_of(at));
+}
+
+impl RwLock[T] {
+    // f looks at the value. other threads can look at the same time, none can change it
+    func look(&self, f: &func(&T)) {
+        ikwid {
+            start_look(self.at);
+            look_on(self.at, ptr_from(uint(self.at)), f);
+            end_look(self.at);
+        }
+    }
+
+    // f gets the value while every other thread has to wait
+    func change(&self, f: &func(&mut T)) {
+        ikwid {
+            lock = lock_of(self.at);
+            c.nili_lock(lock);
+            writers_wait(self.at, ptr_from(uint(self.at)), 1);
+            while !writer_in(self.at, ptr_from(uint(self.at)), c.nili_thread_id()) {
+                c.nili_wait(lock);
+            }
+            writers_wait(self.at, ptr_from(uint(self.at)), -1);
+            c.nili_unlock(lock);
+            change_on(self.at, ptr_from(uint(self.at)), f);
+            c.nili_lock(lock);
+            writer_out(self.at, ptr_from(uint(self.at)));
+            c.nili_wake(lock);
+            c.nili_unlock(lock);
+        }
+    }
+
+    // a copy of the value as it is now
+    func get(&self) -> T {
+        ikwid {
+            start_look(self.at);
+            copy = copy_shelf(self.at, ptr_from(uint(self.at)));
+            end_look(self.at);
+            return copy;
+        }
+    }
+
+    func share(&self) -> RwLock[T] {
+        ikwid {
+            c.nili_lock(lock_of(self.at));
+            count_shelf(self.at, ptr_from(uint(self.at)), 1);
+            c.nili_unlock(lock_of(self.at));
+        }
+        return RwLock { at: self.at };
+    }
+}
+
+impl Drop for RwLock[T] {
+    func drop(mut self) {
+        ikwid {
+            c.nili_lock(lock_of(self.at));
+            left = count_shelf(self.at, ptr_from(uint(self.at)), -1);
+            c.nili_unlock(lock_of(self.at));
+            if left == 0 {
+                let_go(self.at);
+            }
+        }
+    }
+}
+
 struct Job[T] {
     // runs and frees this job. it comes first, so a thread finds it without knowing T
     run: func(*u8),

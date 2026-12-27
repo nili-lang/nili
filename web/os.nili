@@ -10,6 +10,9 @@ extern func opendir(path: *u8) -> *u8;
 extern func readdir(dir: *u8) -> *u8;
 extern func closedir(dir: *u8) -> i32;
 extern func nili_web_error() -> i32;
+extern func nili_web_seek(file: *u8, at: int, how: int) -> int;
+extern func nili_web_facts(path: *u8, out: *int) -> i32;
+extern func nili_web_env(name: *u8, value: *u8);
 extern func nili_web_now() -> int;
 extern func nili_web_sleep(ms: int);
 extern func nili_web_local_time(seconds: int, room: *u64);
@@ -246,4 +249,76 @@ ikwid func socket_timeout(socket: int, ms: int) {
 }
 
 ikwid func socket_close(socket: int) {
+}
+
+ikwid func socket_bind(socket: int, address: *u8, size: u32) -> bool {
+    return false;
+}
+
+ikwid func socket_send_to(socket: int, bytes: *u8, count: int, address: *u8, size: u32) -> int {
+    return -1;
+}
+
+ikwid func socket_receive_from(socket: int, out: *u8, count: int, address: *u8, size: *u32) -> int {
+    return -1;
+}
+
+func family_at() -> int {
+    return 0;
+}
+
+// ENOSYS
+ikwid func start_child(executable: *u8, argv: *uint, ends: *int) -> int {
+    return -38;
+}
+
+ikwid func child_status(id: int, waits: bool) -> int {
+    return 0;
+}
+
+ikwid func child_stop(id: int) {
+}
+
+ikwid func child_forget(id: int, ended: bool) {
+}
+
+ikwid func pipe_receive(end: int, out: *u8, size: int) -> int {
+    return -1;
+}
+
+ikwid func pipe_send(end: int, bytes: *u8, size: int) -> int {
+    return -1;
+}
+
+ikwid func pipe_close(end: int) {
+}
+
+ikwid func read_env(name: *u8) -> *u8 {
+    return getenv(name);
+}
+
+ikwid func write_env(name: *u8, value: *u8) -> i32 {
+    nili_web_env(name, value);
+    return 0;
+}
+
+// a page has the one directory
+ikwid func current_directory(out: *Text) -> i32 {
+    nili_string_push(ptr_from(0), 0, 0, out, "/".as_ptr(), 1);
+    return 0;
+}
+
+ikwid func change_directory(path: *u8) -> i32 {
+    return 38;
+}
+
+ikwid func copy_mode(from: *u8, to: *u8) {
+}
+
+ikwid func seek_file(file: *u8, at: int, how: int) -> int {
+    return nili_web_seek(file, at, how);
+}
+
+ikwid func path_facts(path: *u8, follow: bool, out: *int) -> i32 {
+    return if nili_web_facts(path, out) == 0 { 0 } else { last_error() };
 }
