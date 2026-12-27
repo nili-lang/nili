@@ -261,6 +261,32 @@ It works by copying what the block may change before it changes. One item like `
 a method that takes `mut self`, like `take` here, could change anything, so all of `self` is copied. For a big
 `self` in a hot place, change the items in the block itself.
 
+## While you write it
+
+`todo()` stands where code is still missing, so the rest can already build and run. `unreachable()` says that no run gets
+there. Both stop the program, and a function may end with them. `dbg(x)` shows a value with its code and place on stderr and
+gives it back, so it fits into the middle of an expression:
+
+```nili
+func price(kind: str, count: int) -> int {
+    if kind == "fish" {
+        return dbg(count * 3) + 1;
+    }
+    todo("prices for the rest");
+}
+
+func main() {
+    print(price("fish", 4));
+    print(price("ice", 1));
+}
+```
+
+```output
+[main.nili:3] count * 3 = 12
+13
+panic at main.nili:5:5: not written yet: prices for the rest
+```
+
 ## Testing
 
 A test is a function whose name starts with `test_`. It passes when it returns and fails when it panics, and
@@ -298,13 +324,13 @@ FAIL test_double
 ## Input and arguments
 
 `read_line()` gives the next line of input as `Some(line)`, and `None` when the input ends. To ask on the
-same line, write the question with `print_inline("name: ")`, which adds no new line. `arg_count()` and
-`arg(i)` give the command line, where `arg(0)` is the program itself. A small `cat`:
+same line, write the question with `print_inline("name: ")`, which adds no new line. `args()` gives
+the arguments as a `Vec[String]`. A small `cat`:
 
 ```nili
 func main() -> int {
-    if arg_count() > 1 {
-        match read_file(arg(1)) {
+    if let Some(path) = args().get(0) {
+        match read_file(path) {
             Ok(text) => { print(text); }
             Err(e) => {
                 print(e);
