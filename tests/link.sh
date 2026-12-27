@@ -1,11 +1,109 @@
 #!/bin/sh
+# programs with libraries, and what the built-in linker says about a failed link
 set -eu
-# On Linux the built-in linker must explain a failed link even without a C driver.
-[ "$(uname -s)" = Linux ] || exit 0
 nili=${1:-build/nili}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+# libraries are linked without cc: a shared one with data, a static one with a constructor, one in c++ and an object, by
+# name and by path. a cc that always fails comes first, so a build that needs one shows
+system=$(uname -s)
+cc=cc
+cxx="c++ -fPIC"
+ar=ar
+cpp=-lstdc++
+guard=-fstack-protector-all
+case $system in
+    Darwin) cpp=-lc++ ;;
+    *_NT*) cc=clang cxx=clang++ cpp=-lc++ system=Windows guard=; command -v ar > /dev/null 2>&1 || ar=llvm-ar ;;
+esac
+if command -v $cc > /dev/null 2>&1 && command -v $ar > /dev/null 2>&1; then
+    echo 'int shared_data = 30; int shared_value(void) { return shared_data - 20; }' > "$tmp/shared.c"
+    echo 'static int ready; int atexit(void (*f)(void)); static void end(void) { }
+__attribute__((constructor)) static void start(void) { ready = atexit(end) ? 0 : 2; }
+extern int shared_data; static __thread int own = 28;
+int static_value(void) { return ready + shared_data * 0 + own++; }' > "$tmp/static.c"
+    echo '#include <string>
+#include <vector>
+#include <stdexcept>
+static std::vector<int> items{1, 2, 3};
+extern "C" int cpp_value(void) {
+    try { throw std::runtime_error("four"); }
+    catch (std::exception &e) { return items.size() + std::string(e.what()).size() - 7; }
+}' > "$tmp/cpp.cpp"
+    echo 'int object_value(void) { return 102; }' > "$tmp/object.c"
+    libs=$tmp/libs
+    mkdir "$libs" "$tmp/fake"
+    case $system in
+        Darwin) cc -dynamiclib -install_name "$libs/libshared_one.dylib" "$tmp/shared.c" -o "$libs/libshared_one.dylib" ;;
+        Windows) clang -shared "$tmp/shared.c" -o "$libs/shared_one.dll" "-Wl,--out-implib,$libs/libshared_one.dll.a" ;;
+        *) cc -shared -fPIC -Wl,-soname,libshared_one.so "$tmp/shared.c" -o "$libs/libshared_one.so" ;;
+    esac
+    $cc -c -fPIC $guard "$tmp/static.c" -o "$tmp/static.o" && $ar rcs "$libs/libstatic_one.a" "$tmp/static.o"
+    $cxx -c "$tmp/cpp.cpp" -o "$tmp/cpp.o" && $ar rcs "$libs/libcpp_one.a" "$tmp/cpp.o"
+    $cc -c -fPIC "$tmp/object.c" -o "$tmp/object.o"
+    cat > "$tmp/libs.nili" <<'EOF'
+extern func shared_value() -> i32;
+extern func static_value() -> i32;
+extern func object_value() -> i32;
+extern func cpp_value() -> i32;
+extern func cos(x: float) -> float;
+func main() {
+    ikwid {
+        print(shared_value() + static_value() + object_value() + cpp_value(), cos(0.0));
+    }
+}
+EOF
+    printf '#!/bin/sh\necho "this build used cc" >&2\nexit 1\n' > "$tmp/fake/cc"
+    chmod +x "$tmp/fake/cc"
+    printf '@echo this build used clang 1>&2\r\n@exit /b 1\r\n' > "$tmp/fake/clang.cmd"
+    plain=$PATH
+    # libs_program PATH FLAGS..., built with that PATH
+    libs_program() {
+        path=$1
+        shift
+        rm -f "$tmp/libs-out" "$tmp/libs-out.exe"
+        PATH=$path "$nili" build "$tmp/libs.nili" -o "$tmp/libs-out" "-L$libs" -lshared_one -lstatic_one -lcpp_one "$tmp/object.o" $cpp "$@"
+        [ "$(PATH="$libs:$plain" LD_LIBRARY_PATH="$libs" "$tmp/libs-out" | tr -d '\r')" = "142 1.0" ] || {
+            echo "FAIL a program with libraries $*" >&2
+            exit 1
+        }
+    }
+    libs_program "$tmp/fake:$plain"
+    # and one that cc has to do
+    case $system in
+        Darwin) SDKROOT=$(xcrun --show-sdk-path) libs_program "$plain" ;;
+        *) libs_program "$plain" -Wl,--gc-sections ;;
+    esac
+    if "$nili" build "$tmp/libs.nili" -o "$tmp/libs-out" "-L$libs" -lno_such_library > "$tmp/lost" 2>&1; then
+        echo "FAIL a library that is not there" >&2
+        exit 1
+    fi
+    grep -q no_such_library "$tmp/lost"
+
+    # what the system itself brings
+    case $system in
+        Darwin)
+            echo 'extern func CFStringGetTypeID() -> uint; extern func sqlite3_libversion_number() -> i32;
+func main() { ikwid { print(CFStringGetTypeID() > 0, sqlite3_libversion_number() > 3000000); } }' > "$tmp/system.nili"
+            PATH="$tmp/fake:$plain" "$nili" build "$tmp/system.nili" -o "$tmp/system" -Wl,-framework,CoreFoundation -lsqlite3
+            [ "$("$tmp/system")" = "true true" ]
+            ;;
+        Windows)
+            echo 'extern func GetSystemMetrics(index: i32) -> i32; extern func timeGetTime() -> u32;
+func main() { ikwid { print(GetSystemMetrics(80) >= 0, timeGetTime() >= 0); } }' > "$tmp/system.nili"
+            PATH="$tmp/fake:$plain" "$nili" build "$tmp/system.nili" -o "$tmp/system" -luser32 -lwinmm
+            [ "$("$tmp/system" | tr -d '\r')" = "true true" ]
+            ;;
+    esac
+fi
+
+if [ "$system" != Linux ]; then
+    echo 'link tests passed'
+    exit 0
+fi
+
+# On Linux the built-in linker must explain a failed link even without a C driver.
 cat > "$tmp/unresolved.nili" <<'EOF'
 extern func nili_test_missing_external() -> int;
 func main() {
@@ -25,43 +123,6 @@ for size in 0 700; do
     [ "$("$tmp/whole")" = whole ]
 done
 
-# libraries are linked without cc: a shared one, a static one with a constructor and an object, by name and by path
-if command -v cc > /dev/null 2>&1 && command -v ar > /dev/null 2>&1; then
-    echo 'int shared_value(void) { return 40; }' > "$tmp/shared.c"
-    echo 'static int ready; __attribute__((constructor)) static void start(void) { ready = 2; }
-int static_value(void) { return ready; }' > "$tmp/static.c"
-    echo 'int object_value(void) { return 100; }' > "$tmp/object.c"
-    mkdir "$tmp/libs"
-    cc -shared -fPIC -Wl,-soname,libshared_one.so "$tmp/shared.c" -o "$tmp/libs/libshared_one.so"
-    cc -c -fPIC "$tmp/static.c" -o "$tmp/static.o" && ar rcs "$tmp/libs/libstatic_one.a" "$tmp/static.o"
-    cc -c -fPIC "$tmp/object.c" -o "$tmp/object.o"
-    cat > "$tmp/libs.nili" <<'EOF'
-extern func shared_value() -> i32;
-extern func static_value() -> i32;
-extern func object_value() -> i32;
-extern func cos(x: float) -> float;
-func main() {
-    ikwid {
-        print(shared_value() + static_value() + object_value(), cos(0.0));
-    }
-}
-EOF
-    # the second time cc has to do it
-    for more in "" -Wl,--as-needed; do
-        rm -f "$tmp/libs-out"
-        "$nili" build "$tmp/libs.nili" -o "$tmp/libs-out" "-L$tmp/libs" -lshared_one -lstatic_one "$tmp/object.o" $more
-        [ "$(LD_LIBRARY_PATH="$tmp/libs" "$tmp/libs-out")" = "142 1.0" ] || {
-            echo "FAIL a program with libraries $more" >&2
-            exit 1
-        }
-    done
-    if "$nili" build "$tmp/libs.nili" -o "$tmp/libs-out" "-L$tmp/libs" -lno_such_library > "$tmp/lost" 2>&1; then
-        echo "FAIL a library that is not there" >&2
-        exit 1
-    fi
-    grep -q no_such_library "$tmp/lost"
-fi
-
 mkdir "$tmp/no-cc"
 status=0
 PATH="$tmp/no-cc" "$nili" build "$tmp/unresolved.nili" -o "$tmp/unresolved" \
@@ -72,4 +133,4 @@ if [ "$status" -ne 1 ] || ! grep -Fq 'undefined symbol: nili_test_missing_extern
     cat "$tmp/link-error" >&2
     exit 1
 fi
-printf 'native linker diagnostic tests passed\n'
+echo 'link tests passed'
