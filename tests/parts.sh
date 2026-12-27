@@ -105,7 +105,7 @@ same edited edited
 made=$(($(cached part | wc -l) - all))
 [ $made -ge 1 ] && [ $made -le 6 ] || fail "$made new parts for one changed function"
 
-# big enough to be optimized in parts, which is when lines are counted from the start of a function
+# lines are counted from the start of a function there
 program 900 > big.nili
 awk '!/^func main/ { print } /^func main/ { print "func bad(x: [int; 3], i: int) -> int {\n    return x[i];\n}\n" $0 "\n    if total == -1 { print(bad([1, 2, 3], 7)); }" }' big.nili > edited.nili
 sed 's/total == -1/total != -1/' edited.nili > big.nili
