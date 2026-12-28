@@ -1,0 +1,5 @@
+// nothing else here may need std.vec
+func main() {
+    m: Map[int, String] = Map.from([(1, String.from("a")), (2, String.from("b")), (1, String.from("c"))]);
+    print(m[1], m[2], len(m));
+}
