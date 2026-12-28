@@ -9266,6 +9266,10 @@ impl Sema {
             }
             // the defer drops what the variable has then, so it can't be moved away before
             if existing >= 0 && self.defer_depth > 0 && existing < self.defer_mark {
+                if self.symbols[existing].moved || self.symbols[existing].moved_parts != 0 {
+                    self.fail_tok(name, f1("use of moved value '", self.text(name), "'"));
+                    return self.help(String.from("the defer runs later, give it a new value before the defer"));
+                }
                 self.symbols[existing].deferred = true;
             }
             if existing >= 0 && self.symbols[existing].is_extern && len(self.undo_stack) > 0 {
@@ -9564,6 +9568,13 @@ impl Sema {
         }
         if !placed {
             return false;
+        }
+        if part.sym >= 0 && op == token.Kind.Equal && (parts & (1 << part.field)) != 0 {
+            in_func = len(self.lambda_stack) > 0 && part.sym < self.lambdas[self.lambda_stack[len(self.lambda_stack) - 1]].mark;
+            if in_func || (self.defer_depth > 0 && part.sym < self.defer_mark) {
+                self.fail_expr(target, String.from("this was moved away, and it only gets a value again later or never"));
+                return self.help(String.from("give it a new value before the defer or the func value"));
+            }
         }
         mut allowed = is_numeric(self.ty(target));
         if is_bit_op(op) {
