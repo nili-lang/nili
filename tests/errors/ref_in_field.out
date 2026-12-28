@@ -1,0 +1,7 @@
+tests/errors/ref_in_field.nili:2:12: error: a type with & is only for parameters and results, keep the value, an index or a pool.Key here
+ 2 |     first: &int,
+   |            ^
+tests/errors/ref_in_field.nili:6:16: error: a type with & is only for parameters and results, keep the value, an index or a pool.Key here
+ 6 |     names: Vec[&String] = Vec.new();
+   |                ^
+exit 1

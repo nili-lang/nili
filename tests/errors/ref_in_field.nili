@@ -1,0 +1,7 @@
+struct Team {
+    first: &int,
+}
+
+func main() {
+    names: Vec[&String] = Vec.new();
+}
