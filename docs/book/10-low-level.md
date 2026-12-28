@@ -12,8 +12,8 @@ can't break memory safety.
 
 ## Calling C
 
-`extern func` names a C function. Its parameters and result are numbers, `bool`, `char`, `str` or raw pointers,
-and a `str` is passed as a nul ended copy:
+`extern func` names a C function. Its parameters and result are numbers, `bool`, `char`, raw pointers and structs
+of them, and a `str` is passed as a nul ended copy:
 
 ```nili
 extern func strlen(s: str) -> u64;
@@ -34,7 +34,36 @@ func main() {
 ```
 
 Libraries are linked with `-l`, like `nili build app.nili -o app -lm`. An `extern func` with a body goes the
-other way: it is a Nili function that C calls by its name.
+other way: it is a Nili function that C calls, by its name or as a callback:
+
+```nili
+struct Divided { whole: i32, rest: i32 }
+
+extern func div(a: i32, b: i32) -> Divided;
+extern func qsort(items: *u8, count: uint, size: uint, compare: extern func(*u8, *u8) -> i32);
+
+extern func smaller_first(a: *u8, b: *u8) -> i32 {
+    left: *i32 = ptr_from(uint(a));
+    right: *i32 = ptr_from(uint(b));
+    ikwid {
+        return left.read() - right.read();
+    }
+}
+
+func main() {
+    mut items: [i32; 4] = [30, 10, 40, 20];
+    ikwid {
+        print(div(17, 5));
+        qsort(ptr_from(uint(ptr_to(items[0]))), 4, 4, smaller_first);
+    }
+    print(items);
+}
+```
+
+```output
+Divided { whole: 3, rest: 2 }
+[10, 20, 30, 40]
+```
 
 ## Raw pointers
 

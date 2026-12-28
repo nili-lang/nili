@@ -146,14 +146,14 @@ tests/check/error_038.nili:1:8: error: a packed struct cannot be generic
    |        ^
 exit 1
 == tests/check/error_039.nili
-tests/check/error_039.nili:1:19: error: a packed struct holds numbers, bool, char, pointers, arrays of them and packed structs, not String
+tests/check/error_039.nili:1:19: error: a packed struct holds numbers, bool, char, pointers, arrays and structs of them, not String
  1 | struct A packed { s: String }
    |                   ^
 exit 1
 == tests/check/error_040.nili
-tests/check/error_040.nili:1:38: error: a packed struct holds numbers, bool, char, pointers, arrays of them and packed structs, not P
- 1 | struct P { x: u8 } struct A packed { p: P }
-   |                                      ^
+tests/check/error_040.nili:1:42: error: a packed struct cannot hold P, it owns memory
+ 1 | struct P { x: String } struct A packed { p: P }
+   |                                          ^
 exit 1
 == tests/check/error_041.nili
 tests/check/error_041.nili:1:74: error: cannot borrow inside packed struct A, its fields may sit on any byte
@@ -329,7 +329,7 @@ tests/check/error_082.nili:1:15: error: c cannot pass a str to nili, take *u8 in
    |               ^
 exit 1
 == tests/check/error_083.nili
-tests/check/error_083.nili:1:13: error: cannot get String back from c, use numbers, bool, char or pointers
+tests/check/error_083.nili:1:13: error: cannot get String back from c, use numbers, bool, char, structs of them or pointers
  1 | extern func k() -> String { return String.new(); }
    |             ^
 exit 1
@@ -1473,12 +1473,12 @@ tests/check/error_395.nili:1:29: error: expected float, found f32
    = help: numbers never convert by themselves, write float(...) around the f32
 exit 1
 == tests/check/error_397.nili
-tests/check/error_397.nili:1:35: error: cannot pass P to c, use numbers, bool, char, str or pointers
- 1 | struct P { x: int } extern func f(p: P);
-   |                                   ^
+tests/check/error_397.nili:1:38: error: cannot pass P to c, use numbers, bool, char, str, structs of them or pointers
+ 1 | struct P { x: String } extern func f(p: P);
+   |                                      ^
 exit 1
 == tests/check/error_398.nili
-tests/check/error_398.nili:1:13: error: cannot get str back from c, use numbers, bool, char or pointers
+tests/check/error_398.nili:1:13: error: cannot get str back from c, use numbers, bool, char, structs of them or pointers
  1 | extern func f() -> str;
    |             ^
 exit 1
@@ -1799,6 +1799,17 @@ tests/check/error_490.nili:3:46: error: 'name' is kept by the function, pass a s
    |                                              ^
    = help: the function keeps the str after it returns, a lent String would be freed under it
 exit 1
+== tests/check/error_align_odd.nili
+tests/check/error_align_odd.nili:1:16: error: a struct's align is 1, 2, 4, 8 or 16
+ 1 | struct V align(3) { x: int } func main() {}
+   |                ^
+   = help: a variable can have more, like `mut page: Page align(4096) = ...;`
+exit 1
+== tests/check/error_align_packed.nili
+tests/check/error_align_packed.nili:1:23: error: a packed struct has no align, its fields may sit on any byte
+ 1 | struct V packed align(8) { x: int } func main() {}
+   |                       ^
+exit 1
 == tests/check/error_array_size.nili
 tests/check/error_array_size.nili:8:13: error: an array length has to be known while compiling
  8 |     a = [0; x];
@@ -1931,6 +1942,11 @@ tests/check/error_copy_items.nili:17:67: error: cannot change 'v' here, somethin
     |                                                                   ^
     = help: work out the part that changes 'v' first and keep it in a variable
 exit 1
+== tests/check/error_extern_type_word.nili
+tests/check/error_extern_type_word.nili:1:25: error: expected func after extern in a type
+ 1 | func main() { x: extern int = 1; }
+   |                         ^
+exit 1
 == tests/check/error_global_not_pub.nili
 tests/check/error_global_not_pub.nili:3:18: error: 'name' is not pub in consts
  3 |     print(consts.name);
@@ -1952,6 +1968,21 @@ tests/check/error_str_from.nili:1:32: error: str_from needs ikwid { } or an ikwi
  1 | func f(p: *u8) -> str { return str_from(p, 3); }
    |                                ^
    = help: nili cannot check this, wrap it in ikwid { } once you know it is safe
+exit 1
+== tests/check/error_union_drop.nili
+tests/check/error_union_drop.nili:1:8: error: a union cannot have a Drop
+ 1 | struct V union { x: int } impl Drop for V { func drop(mut self) {} } func main() {}
+   |        ^
+exit 1
+== tests/check/error_union_generic.nili
+tests/check/error_union_generic.nili:1:8: error: a union or a struct with align(n) cannot be generic
+ 1 | struct V[T] union { x: T } func main() {}
+   |        ^
+exit 1
+== tests/check/error_union_owned.nili
+tests/check/error_union_owned.nili:1:18: error: a union cannot hold String, nothing would know when to drop it
+ 1 | struct V union { name: String, id: int } func main() {}
+   |                  ^
 exit 1
 == tests/check/ok_012.nili
 exit 0
@@ -2458,4 +2489,6 @@ exit 0
 == tests/check/ok_481.nili
 exit 0
 == tests/check/ok_483.nili
+exit 0
+== tests/check/ok_c_struct_whole.nili
 exit 0

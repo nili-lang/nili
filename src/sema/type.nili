@@ -1,4 +1,6 @@
 // a type is an int: the basic ones are fixed and the compound ones live in a Types table
+import std.os;
+
 pub UNKNOWN = 0;
 pub VOID = 1;
 pub INT = 2;
@@ -74,6 +76,13 @@ pub struct Info {
     variant_sizes: Vec[int],
     // a packed struct has no padding, its fields can sit on any byte
     is_packed: bool,
+    // a union has every field at its start
+    is_union: bool,
+    // align(n) of a struct, 0 for what its fields need
+    align: int,
+    // extern func(...), only ever behind a Ptr. rest is for the ones with a ...
+    is_c: bool,
+    rest: bool,
     // an enum made of all types with an impl of a trait, field_names has a name for what each variant holds
     is_trait: bool,
     // has an impl Drop, so it is owned whatever its fields are
@@ -114,6 +123,10 @@ func info_of(kind: Kind, name: String) -> Info {
         variant_starts: Vec.new(),
         variant_sizes: Vec.new(),
         is_packed: false,
+        is_union: false,
+        align: 0,
+        is_c: false,
+        rest: false,
         is_trait: false,
         drops: false,
     };
@@ -131,6 +144,9 @@ pub func from_word(word: str) -> int {
     if word == "u64" { return UINT; }
     if word == "f32" { return F32; }
     if word == "f64" { return FLOAT; }
+    // c's long is the one number with another size on windows
+    if word == "c_long" { return if os.is_windows() { I32 } else { INT }; }
+    if word == "c_ulong" { return if os.is_windows() { U32 } else { UINT }; }
     return UNKNOWN;
 }
 
@@ -285,6 +301,10 @@ impl Types {
     }
 
     func ptr(mut self, elem: int) -> int {
+        // the address of a c function is written without a *
+        if self.is_c_func(elem) {
+            return self.prefixed(Kind.Ptr, "", elem);
+        }
         return self.prefixed(Kind.Ptr, "*", elem);
     }
 
@@ -307,6 +327,40 @@ impl Types {
             info.field_types.push(p);
         }
         return self.intern(info);
+    }
+
+    func is_c_func(&self, t: int) -> bool {
+        return self.kind(t) == Kind.Func && self.infos[t - FIRST_COMPOUND].is_c;
+    }
+
+    func is_union(&self, t: int) -> bool {
+        return self.kind(t) == Kind.Struct && self.infos[t - FIRST_COMPOUND].is_union;
+    }
+
+    // where a c function starts, the type of extern func(i32, ...) -> i32
+    func c_func_type(mut self, params: &Vec[int], result: int, rest: bool) -> int {
+        mut plain = self.func_type(params, result);
+        mut info = self.infos[plain - FIRST_COMPOUND].clone();
+        mut name = String.from("extern ");
+        if rest {
+            name.push("func(");
+            for p in params {
+                name.push(self.name(p));
+                name.push(", ");
+            }
+            name.push("...)");
+            if result != VOID {
+                name.push(" -> ");
+                name.push(self.name(result));
+            }
+        } else {
+            name.push(info.name);
+        }
+        info.name = name;
+        info.is_c = true;
+        info.rest = rest;
+        plain = self.intern(info);
+        return self.ptr(plain);
     }
 
     // tuples with the same types in them are the same type

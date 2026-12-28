@@ -5,6 +5,7 @@ import sema.sema;
 import sema.type;
 import ir.ir;
 import ir.lower;
+import codegen.cabi;
 import codegen.llvm;
 import codegen.split;
 import std.os;
@@ -253,6 +254,9 @@ pub struct Codegen {
     hash_seed: *u8,
     funcs: Vec[*u8],
     func_types: Vec[*u8],
+    c_rules: cabi.Rules,
+    // what c calls for the exported functions that have structs in their types
+    c_entries: Map[int, *u8],
     globals: Vec[*u8],
 
     // per function state
@@ -266,6 +270,19 @@ pub struct Codegen {
     // by type, once it was asked for
     hiddens: Vec[Option[Hidden]],
     blocks: Vec[*u8],
+}
+
+// a c function as llvm has it
+struct CLook {
+    types: Vec[int],
+    result: int,
+    ret: *u8,
+    // for structs, None for the rest
+    back: Option[cabi.Pass],
+    passes: Vec[Option[cabi.Pass]],
+    params: Vec[*u8],
+    // the llvm param each of the types starts at, and how many there are
+    first: Vec[int],
 }
 
 // an i32 that may be below zero
@@ -556,6 +573,8 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         hash_seed: nothing,
         funcs: Vec.new(),
         func_types: Vec.new(),
+        c_rules: cabi.Rules.Memory,
+        c_entries: Map.new(),
         globals: Vec.new(),
         cur: nothing,
         slots: Vec.new(),
@@ -701,6 +720,26 @@ impl Codegen {
             if self.l.s.types.infos[a].kind == type.Kind.Enum {
                 fields.push(self.tag_type(t));
             }
+            if self.l.s.types.is_union(t) {
+                // whole numbers as wide as its alignment, so that a copy has every bit
+                mut size = 0;
+                mut align = max(self.l.s.types.infos[a].align, 1);
+                for i in 0..len(self.l.s.types.infos[a].field_types) {
+                    ft = self.l.s.types.infos[a].field_types[i];
+                    layout = self.abi_layout(self.llvm_type(ft));
+                    size = max(size, layout.size);
+                    if !self.l.s.types.infos[a].is_packed {
+                        align = max(align, layout.align);
+                    }
+                }
+                each = min(align, 8);
+                fields.push(llvm.LLVMArrayType2(self.whole_number(each), u64((size + align - 1) / align * align / each)));
+                if align > 8 {
+                    fields.push(llvm.LLVMArrayType2(self.whole_number(align), 0));
+                }
+                llvm.LLVMStructSetBody(ty, fields.as_ptr(), u32(len(fields)), 0);
+                return ty;
+            }
             if self.shares(t) {
                 self.shared_words(t, &mut fields);
                 llvm.LLVMStructSetBody(ty, fields.as_ptr(), u32(len(fields)), 0);
@@ -720,8 +759,21 @@ impl Codegen {
                 fields = placed;
                 self.field_order[a] = order;
             }
+            // no items, but the struct gets their alignment
+            if self.l.s.types.infos[a].align > 1 {
+                fields.push(llvm.LLVMArrayType2(self.whole_number(self.l.s.types.infos[a].align), 0));
+            }
             llvm.LLVMStructSetBody(ty, fields.as_ptr(), u32(len(fields)), packed);
             return ty;
+        }
+    }
+
+    func whole_number(&self, bytes: int) -> *u8 {
+        ikwid {
+            if bytes == 1 { return llvm.LLVMInt8TypeInContext(self.context); }
+            if bytes == 2 { return llvm.LLVMInt16TypeInContext(self.context); }
+            if bytes == 4 { return self.i32_type(); }
+            return if bytes == 8 { self.i64_type() } else { llvm.LLVMInt128TypeInContext(self.context) };
         }
     }
 
@@ -764,6 +816,9 @@ impl Codegen {
 
     // field i of a struct, or of an enum that does not share
     func field_part(mut self, t: int, at: *u8, i: int) -> *u8 {
+        if self.l.s.types.is_union(t) {
+            return at;
+        }
         ty = self.llvm_type(t);
         return self.part(ty, at, self.place_of(t, i));
     }
@@ -787,6 +842,24 @@ impl Codegen {
             if self.l.s.types.infos[i].kind == type.Kind.Ptr {
                 self.see_raw(self.l.s.types.infos[i].elem);
             }
+            if self.l.s.types.infos[i].is_union {
+                self.see_raw(type.FIRST_COMPOUND + i);
+            }
+            if self.l.s.types.infos[i].is_c {
+                self.see_raw(self.l.s.types.infos[i].elem);
+                for t in self.l.s.types.infos[i].field_types.clone() {
+                    self.see_raw(t);
+                }
+            }
+        }
+        // c has its own idea of where the fields are
+        for i in 0..len(self.l.m.funcs) {
+            if self.l.m.funcs[i].is_extern || self.l.m.funcs[i].is_export {
+                self.see_raw(self.l.m.funcs[i].return_type);
+                for t in self.l.m.funcs[i].params.clone() {
+                    self.see_raw(t);
+                }
+            }
         }
         for i in 0..len(self.l.m.globals) {
             if self.l.m.globals[i].outside || self.l.m.globals[i].is_extern {
@@ -796,7 +869,16 @@ impl Codegen {
         for f in 0..len(self.l.m.funcs) {
             for b in 0..len(self.l.m.funcs[f].blocks) {
                 for i in 0..len(self.l.m.funcs[f].blocks[b].instrs) {
-                    if self.l.m.funcs[f].blocks[b].instrs[i].op == ir.Op.Convert {
+                    at = self.l.m.funcs[f].blocks[b].instrs[i];
+                    // and the ones that go into a ...
+                    if at.op == ir.Op.Call && !at.is_builtin && (at.target < 0 || self.l.m.funcs[at.target].is_extern) {
+                        for k in 0..at.arg_count {
+                            if self.kind(self.l.m.args[at.args + k].ty) == type.Kind.Struct && self.calls_c(at) {
+                                self.see_raw(self.l.m.args[at.args + k].ty);
+                            }
+                        }
+                    }
+                    if at.op == ir.Op.Convert {
                         t = self.l.m.funcs[f].blocks[b].instrs[i].a.ty;
                         if self.kind(t) == type.Kind.Ref {
                             self.see_raw(self.elem(t));
@@ -805,6 +887,10 @@ impl Codegen {
                 }
             }
         }
+    }
+
+    func calls_c(&self, at: ir.Instr) -> bool {
+        return at.target >= 0 || self.kind(at.a.ty) == type.Kind.Ptr;
     }
 
     func see_raw(mut self, t: int) {
@@ -2464,7 +2550,8 @@ impl Codegen {
     func box_word(mut self, class: int, word: int) -> *u8 {
         ikwid {
             if is_null(self.box_lists) {
-                ty = llvm.LLVMArrayType2(self.i64_type(), u64(BOX_CLASSES * 3));
+                // the word at the end is the runtime's, see nili_box_more
+                ty = llvm.LLVMArrayType2(self.i64_type(), u64(BOX_CLASSES * 3 + 1));
                 self.box_lists = self.thread_global(ty, "nili.box_lists");
             }
             at = one(self.i64_const(class * 3 + word));
@@ -4450,14 +4537,21 @@ impl Codegen {
             if at.is_builtin {
                 return self.emit_print(at);
             }
+            if at.target < 0 && self.kind(at.a.ty) == type.Kind.Ptr {
+                t = self.elem(at.a.ty);
+                a = self.at(t);
+                params = self.l.s.types.infos[a].field_types.clone();
+                return self.emit_c_call(at, self.operand(at.a), &params, self.elem(t), self.l.s.types.infos[a].rest);
+            }
             if at.target < 0 {
                 return self.emit_indirect(at);
             }
 
-            // c wants a nul at the end of a str, so it gets a copy that is freed once the call returns
             callee = at.target;
-            is_extern = self.l.m.funcs[callee].is_extern;
-            p = self.ptr_type();
+            if self.l.m.funcs[callee].is_extern {
+                return self.emit_c_call(at, self.funcs[callee], &self.l.m.funcs[callee].params.clone(),
+                                        self.l.m.funcs[callee].return_type, self.l.m.funcs[callee].rest);
+            }
             mut args: Vec[*u8] = Vec.new();
             for i in 0..at.arg_count {
                 o = self.l.m.args[at.args + i];
@@ -4472,23 +4566,10 @@ impl Codegen {
                     }
                     value = text;
                 }
-                if is_extern && param == type.STR {
-                    mut parts = three(self.source_name, self.line_const(at.line), self.i32_const(at.column));
-                    parts.push(llvm.LLVMBuildExtractValue(bu, value, 0, ""));
-                    parts.push(llvm.LLVMBuildExtractValue(bu, value, 1, ""));
-                    value = self.call_runtime("nili_c_text", p, &parts);
-                }
                 args.push(if self.big(o.ty) { self.place(o.ty, value) } else { value });
             }
 
             result = self.call(self.func_types[callee], self.funcs[callee], &mut args, self.l.m.funcs[callee].return_type);
-            if is_extern {
-                for i in 0..at.arg_count {
-                    if self.l.m.funcs[callee].params[i] == type.STR {
-                        self.free(args[i]);
-                    }
-                }
-            }
             if at.dst.kind == ir.OperandKind.Temp {
                 self.temps[at.dst.index] = result;
             }
@@ -4654,10 +4735,9 @@ impl Codegen {
                 return self.emit_asm(at);
             } else if op == ir.Op.FuncAddr {
                 // uint(f) is a number, a function value stays a pointer
+                result = self.c_entries.get(&at.target).unwrap_or(self.funcs[at.target]);
                 if at.dst.ty == type.UINT {
-                    result = llvm.LLVMBuildPtrToInt(bu, self.funcs[at.target], self.i64_type(), "");
-                } else {
-                    result = self.funcs[at.target];
+                    result = llvm.LLVMBuildPtrToInt(bu, result, self.i64_type(), "");
                 }
             } else if op == ir.Op.Write {
                 store = llvm.LLVMBuildStore(bu, b, a);
@@ -4785,7 +4865,7 @@ impl Codegen {
                         if self.kind(self.l.s.types.infos[self.at(self.elem(at.a.ty))].key) != type.Kind.Basic {
                             calls[i].push(at.target);
                         }
-                    } else if at.op == ir.Op.Call && !at.is_builtin {
+                    } else if at.op == ir.Op.Call && !at.is_builtin && self.kind(at.a.ty) != type.Kind.Ptr {
                         any = like(&mut calls, &mut kinds, at.arg_count, self.elem(at.a.ty));
                         calls[i].push(any);
                     }
@@ -4981,27 +5061,344 @@ impl Codegen {
         }
     }
 
-    // c callers widen small numbers and bools, and callees may count on it
-    func c_extensions(mut self, f: *u8, index: int) {
-        ikwid {
-            sign = llvm.LLVMGetEnumAttributeKindForName("signext", 7);
-            zero = llvm.LLVMGetEnumAttributeKindForName("zeroext", 7);
-            count = len(self.l.m.funcs[index].params);
-            for p in 0..count + 1 {
-                // index 0 is the return value, params start at 1
-                mut t = self.l.m.funcs[index].return_type;
-                if p > 0 {
-                    t = self.l.m.funcs[index].params[p - 1];
-                }
-                small = t == type.BOOL || (type.is_integer(t) && type.bits(t) < 32);
-                if small {
-                    mut kind = zero;
-                    if type.is_signed(t) {
-                        kind = sign;
-                    }
-                    llvm.LLVMAddAttributeAtIndex(f, u32(p), llvm.LLVMCreateEnumAttribute(self.context, kind, 0));
+    // ---- calls between nili and c
+
+    // the numbers and pointers in a t that lies at at
+    func c_leaves(mut self, t: int, at: int, leaves: &mut Vec[cabi.Leaf]) {
+        k = self.kind(t);
+        ty = self.llvm_type(t);
+        if k == type.Kind.Array {
+            each = self.bytes_of(self.elem(t));
+            for i in 0..self.l.s.types.infos[self.at(t)].length {
+                self.c_leaves(self.elem(t), at + i * each, leaves);
+            }
+            return;
+        }
+        if k != type.Kind.Struct {
+            leaves.push(cabi.Leaf { at: at, size: self.bytes_of(t), is_float: type.is_float(t) });
+            return;
+        }
+        a = self.at(t);
+        for i in 0..self.l.s.types.field_count(t) {
+            // the _pad of a packed struct is there in place of an alignment, to c it is a gap
+            if self.l.s.types.infos[a].is_packed && self.l.s.types.infos[a].field_names[i].starts_with("_pad") {
+                continue;
+            }
+            mut offset = 0;
+            if !self.l.s.types.is_union(t) {
+                ikwid {
+                    offset = int(llvm.LLVMOffsetOfElement(llvm.LLVMGetModuleDataLayout(self.module), ty, u32(self.place_of(t, i))));
                 }
             }
+            self.c_leaves(self.l.s.types.field_type(t, i), at + offset, leaves);
+        }
+    }
+
+    // the alignment t has from its fields
+    func natural_align(mut self, t: int) -> int {
+        if self.kind(t) != type.Kind.Struct {
+            return self.abi_layout(self.llvm_type(t)).align;
+        }
+        mut align = 1;
+        if !self.l.s.types.infos[self.at(t)].is_packed {
+            for i in 0..self.l.s.types.field_count(t) {
+                field = self.llvm_type(self.l.s.types.field_type(t, i));
+                align = max(align, self.abi_layout(field).align);
+            }
+        }
+        return align;
+    }
+
+    func c_pass(mut self, t: int) -> cabi.Pass {
+        whole = self.abi_layout(self.llvm_type(t));
+        mut leaves: Vec[cabi.Leaf] = Vec.new();
+        if whole.size <= 32 {
+            self.c_leaves(t, 0, &mut leaves);
+        }
+        shape = cabi.Shape { size: whole.size, align: whole.align, natural: self.natural_align(t), leaves: leaves };
+        return cabi.pass(self.c_rules, &shape);
+    }
+
+    func piece_type(&self, p: cabi.Piece) -> *u8 {
+        ikwid {
+            match p {
+                cabi.Piece.Word => { return self.i64_type(); }
+                cabi.Piece.Wide => { return llvm.LLVMInt128TypeInContext(self.context); }
+                cabi.Piece.Float => { return llvm.LLVMFloatTypeInContext(self.context); }
+                cabi.Piece.Double => { return llvm.LLVMDoubleTypeInContext(self.context); }
+            }
+        }
+    }
+
+    // the llvm arguments that p becomes
+    func pass_types(&self, p: &cabi.Pass) -> Vec[*u8] {
+        mut types: Vec[*u8] = Vec.new();
+        if p.in_memory {
+            types.push(self.ptr_type());
+        } else if p.together && len(p.pieces) > 1 {
+            ikwid { types.push(llvm.LLVMArrayType2(self.piece_type(p.pieces[0]), u64(len(p.pieces)))); }
+        } else {
+            for piece in p.pieces {
+                types.push(self.piece_type(piece));
+            }
+        }
+        return types;
+    }
+
+    // how a function of c that takes types and gives back a result looks to llvm
+    func c_look(mut self, types: &Vec[int], result: int) -> CLook {
+        mut look = CLook { types: types.clone(), result: result, ret: self.void_type(), back: None, params: Vec.new(),
+                           passes: Vec.new(), first: Vec.new() };
+        mut left = cabi.Registers { words: 6, floats: 8 };
+        if self.kind(result) == type.Kind.Struct {
+            back = self.c_pass(result);
+            mut parts = self.pass_types(&back);
+            if back.in_memory {
+                look.params.push(parts[0]);
+                left.take_number(false);
+            } else if len(parts) == 1 {
+                look.ret = parts[0];
+            } else {
+                ikwid { look.ret = llvm.LLVMStructTypeInContext(self.context, parts.as_ptr(), u32(len(parts)), 0); }
+            }
+            look.back = Some(back);
+        } else {
+            look.ret = self.llvm_type(result);
+        }
+        for t in types {
+            look.first.push(len(look.params));
+            if self.kind(t) != type.Kind.Struct {
+                left.take_number(type.is_float(t));
+                look.params.push(if t == type.STR { self.ptr_type() } else { self.llvm_type(t) });
+                look.passes.push(None);
+                continue;
+            }
+            mut pass = self.c_pass(t);
+            if self.c_rules == cabi.Rules.SysV && !pass.in_memory && !left.take(&pass) {
+                pass = cabi.memory();
+            }
+            for part in self.pass_types(&pass) {
+                look.params.push(part);
+            }
+            look.passes.push(Some(pass));
+        }
+        look.first.push(len(look.params));
+        return look;
+    }
+
+    // the function type when only the first count arguments are fixed
+    func c_func_type(mut self, look: &CLook, count: int, rest: bool) -> *u8 {
+        ikwid {
+            return llvm.LLVMFunctionType(look.ret, look.params.as_ptr(), u32(look.first[count]), i32(int(rest)));
+        }
+    }
+
+    func c_attribute(mut self, value: *u8, is_call: bool, index: int, name: str, number: int, ty: *u8) {
+        ikwid {
+            kind = llvm.LLVMGetEnumAttributeKindForName(name, u64(len(name)));
+            attribute = if is_null(ty) { llvm.LLVMCreateEnumAttribute(self.context, kind, u64(number)) }
+            else { llvm.LLVMCreateTypeAttribute(self.context, kind, ty) };
+            if is_call {
+                llvm.LLVMAddCallSiteAttribute(value, u32(index), attribute);
+            } else {
+                llvm.LLVMAddAttributeAtIndex(value, u32(index), attribute);
+            }
+        }
+    }
+
+    // of a function, or of a call. index 0 is what comes back, the params start at 1
+    func c_attributes(mut self, value: *u8, is_call: bool, look: &CLook) {
+        // c callers widen small numbers and bools, and callees may count on it
+        for i in 0..len(look.types) + 1 {
+            t = if i == 0 { look.result } else { look.types[i - 1] };
+            at = if i == 0 { 0 } else { look.first[i - 1] + 1 };
+            if t == type.BOOL || (type.is_integer(t) && type.bits(t) < 32) {
+                self.c_attribute(value, is_call, at, if type.is_signed(t) { "signext" } else { "zeroext" }, 0, self.nothing);
+            }
+        }
+        if let Some(back) = &look.back {
+            if back.in_memory {
+                self.c_attribute(value, is_call, 1, "sret", 0, self.llvm_type(look.result));
+                self.c_attribute(value, is_call, 1, "align", self.c_align(look.result), self.nothing);
+            }
+        }
+        // only x86-64 has the bytes themselves among the arguments, the others the address of a copy
+        for i in 0..len(look.types) {
+            if let Some(pass) = &look.passes[i] {
+                if pass.in_memory && self.c_rules == cabi.Rules.SysV {
+                    self.c_attribute(value, is_call, look.first[i] + 1, "byval", 0, self.llvm_type(look.types[i]));
+                    self.c_attribute(value, is_call, look.first[i] + 1, "align", self.c_align(look.types[i]), self.nothing);
+                }
+            }
+        }
+    }
+
+    func c_align(mut self, t: int) -> int {
+        return max(self.abi_layout(self.llvm_type(t)).align, 8);
+    }
+
+    // memory for a struct on its way to or from c, never smaller than its pieces
+    func c_room(mut self, t: int) -> *u8 {
+        ikwid {
+            ty = if self.bytes_of(t) > 32 { self.llvm_type(t) } else { llvm.LLVMArrayType2(self.i64_type(), 4) };
+            room = self.entry_alloca(ty);
+            llvm.LLVMSetAlignment(room, u32(max(self.c_align(t), 16)));
+            return room;
+        }
+    }
+
+    // where a piece is in memory
+    func piece_at(mut self, room: *u8, i: int) -> *u8 {
+        return if i == 0 { room } else { self.item_at(self.i64_type(), room, self.i64_const(i)) };
+    }
+
+    // a call of a c function at f, rest says that it ends with a ... after the params
+    func emit_c_call(mut self, at: ir.Instr, f: *u8, params: &Vec[int], result: int, rest: bool) -> bool {
+        ikwid {
+            bu = self.builder;
+            mut types = params.clone();
+            mut values: Vec[*u8] = Vec.new();
+            mut texts: Vec[*u8] = Vec.new();
+            for i in 0..at.arg_count {
+                o = self.l.m.args[at.args + i];
+                mut value = self.operand(o);
+                is_text = o.ty == type.STRING || o.ty == type.STR;
+                if i >= len(params) {
+                    // what goes into a ... is at least an int or a double
+                    small = o.ty == type.BOOL || (type.is_integer(o.ty) && type.bits(o.ty) < 32);
+                    if small {
+                        value = llvm.LLVMBuildIntCast2(bu, value, self.i32_type(), i32(int(type.is_signed(o.ty))), "");
+                    } else if o.ty == type.F32 {
+                        value = llvm.LLVMBuildFPCast(bu, value, self.llvm_type(type.FLOAT), "");
+                    }
+                    types.push(if is_text { type.STR } else if small { type.I32 } else if o.ty == type.F32 { type.FLOAT } else { o.ty });
+                }
+                // c wants a nul at the end of a text, so it gets a copy that is freed once the call returns
+                if is_text {
+                    mut parts = three(self.source_name, self.line_const(at.line), self.i32_const(at.column));
+                    parts.push(llvm.LLVMBuildExtractValue(bu, value, 0, ""));
+                    parts.push(llvm.LLVMBuildExtractValue(bu, value, 1, ""));
+                    value = self.call_runtime("nili_c_text", self.ptr_type(), &parts);
+                    texts.push(value);
+                }
+                values.push(value);
+            }
+
+            look = self.c_look(&types, result);
+            mut args: Vec[*u8] = Vec.new();
+            mut back = self.nothing;
+            if look.back.is_some() {
+                back = self.c_room(result);
+                if look.first[0] == 1 {
+                    args.push(back);
+                }
+            }
+            for i in 0..len(values) {
+                match &look.passes[i] {
+                    None => { args.push(values[i]); }
+                    Some(pass) => {
+                        room = self.c_room(types[i]);
+                        self.put(types[i], values[i], room);
+                        if pass.in_memory {
+                            args.push(room);
+                        } else {
+                            parts = self.pass_types(pass);
+                            for p in 0..len(parts) {
+                                args.push(llvm.LLVMBuildLoad2(bu, parts[p], self.piece_at(room, p), ""));
+                            }
+                        }
+                    }
+                }
+            }
+            ty = self.c_func_type(&look, len(params), rest);
+            mut got = llvm.LLVMBuildCall2(bu, ty, f, args.as_ptr(), u32(len(args)), "");
+            self.c_attributes(got, true, &look);
+            if let Some(pass) = &look.back {
+                if !pass.in_memory {
+                    llvm.LLVMBuildStore(bu, got, back);
+                }
+                got = self.take(result, back);
+            }
+            for text in texts {
+                self.free(text);
+            }
+            if at.dst.kind == ir.OperandKind.Temp {
+                self.temps[at.dst.index] = got;
+            }
+            return true;
+        }
+    }
+
+    // c calls an exported function with structs through one that puts them where nili has them
+    func emit_c_entry(mut self, index: int, f: *u8) {
+        ikwid {
+            bu = self.builder;
+            self.cur = f;
+            llvm.LLVMPositionBuilderAtEnd(bu, llvm.LLVMAppendBasicBlockInContext(self.context, f, ""));
+            types = self.l.m.funcs[index].params.clone();
+            result = self.l.m.funcs[index].return_type;
+            look = self.c_look(&types, result);
+            mut args: Vec[*u8] = Vec.new();
+            for i in 0..len(types) {
+                match &look.passes[i] {
+                    None => { args.push(llvm.LLVMGetParam(f, u32(look.first[i]))); }
+                    Some(pass) => {
+                        mut room = llvm.LLVMGetParam(f, u32(look.first[i]));
+                        if !pass.in_memory {
+                            room = self.c_room(types[i]);
+                            for p in 0..look.first[i + 1] - look.first[i] {
+                                llvm.LLVMBuildStore(bu, llvm.LLVMGetParam(f, u32(look.first[i] + p)), self.piece_at(room, p));
+                            }
+                        }
+                        args.push(if self.big(types[i]) { room } else { llvm.LLVMBuildLoad2(bu, self.llvm_type(types[i]), room, "") });
+                    }
+                }
+            }
+            mut to = self.nothing;
+            if look.back.is_some() {
+                to = if look.first[0] == 1 { llvm.LLVMGetParam(f, 0) } else { self.c_room(result) };
+            }
+            if self.big(result) {
+                args.push(to);
+            }
+            got = llvm.LLVMBuildCall2(bu, self.func_types[index], self.funcs[index], args.as_ptr(), u32(len(args)), "");
+            if look.back.is_some() && !self.big(result) {
+                llvm.LLVMBuildStore(bu, got, to);
+            }
+            if result == type.VOID || look.first[0] == 1 {
+                llvm.LLVMBuildRetVoid(bu);
+            } else if look.back.is_some() {
+                llvm.LLVMBuildRet(bu, llvm.LLVMBuildLoad2(bu, look.ret, to, ""));
+            } else {
+                llvm.LLVMBuildRet(bu, got);
+            }
+        }
+    }
+
+    // the symbol that c has for one of the program's functions, there is one with that name already when two files
+    // declare it
+    func c_symbol(mut self, index: int, look: &CLook) -> *u8 {
+        ikwid {
+            name = self.l.m.funcs[index].name.clone();
+            ty = self.c_func_type(look, len(look.types), self.l.m.funcs[index].rest);
+            mut f = llvm.LLVMGetNamedFunction(self.module, name);
+            if !is_null(f) && llvm.LLVMGlobalGetValueType(f) != ty && self.l.m.funcs[index].is_export {
+                // the body decides how it looks, nothing calls the other one yet
+                old = f;
+                llvm.LLVMSetValueName2(old, "", 0);
+                f = llvm.LLVMAddFunction(self.module, name, ty);
+                for i in 0..len(self.funcs) {
+                    if self.funcs[i] == old {
+                        self.funcs[i] = f;
+                    }
+                }
+            } else if is_null(f) {
+                f = llvm.LLVMAddFunction(self.module, name, ty);
+            }
+            if llvm.LLVMGlobalGetValueType(f) == ty {
+                self.c_attributes(f, false, look);
+            }
+            return f;
         }
     }
 
@@ -5017,43 +5414,40 @@ impl Codegen {
     func declare_funcs(mut self) -> bool {
         ikwid {
             for i in 0..len(self.l.m.funcs) {
-                is_extern = self.l.m.funcs[i].is_extern;
-                mut params: Vec[*u8] = Vec.new();
-                count = len(self.l.m.funcs[i].params);
-                for p in 0..count {
-                    t = self.l.m.funcs[i].params[p];
-                    if is_extern && t == type.STR {
-                        params.push(self.ptr_type());
-                    } else {
-                        params.push(self.param_type(t));
+                is_export = self.l.m.funcs[i].is_export;
+                mut has_struct = self.kind(self.l.m.funcs[i].return_type) == type.Kind.Struct;
+                for t in self.l.m.funcs[i].params {
+                    has_struct = has_struct || self.kind(t) == type.Kind.Struct;
+                }
+                if self.l.m.funcs[i].is_extern || is_export {
+                    look = self.c_look(&self.l.m.funcs[i].params.clone(), self.l.m.funcs[i].return_type);
+                    f = self.c_symbol(i, &look);
+                    if !is_export || !has_struct {
+                        self.funcs.push(f);
+                        self.func_types.push(self.c_func_type(&look, len(look.types), self.l.m.funcs[i].rest));
+                        continue;
                     }
+                    self.c_entries.insert(i, f);
+                }
+                mut params: Vec[*u8] = Vec.new();
+                for t in self.l.m.funcs[i].params {
+                    params.push(self.param_type(t));
                 }
                 ty = self.func_type(&mut params, self.l.m.funcs[i].return_type);
                 self.func_types.push(ty);
-
                 name = self.l.m.funcs[i].name.clone();
-                if is_extern || self.l.m.funcs[i].is_export {
-                    // two externs of the same c function share one declaration
-                    mut f = llvm.LLVMGetNamedFunction(self.module, name);
-                    if is_null(f) {
-                        f = llvm.LLVMAddFunction(self.module, name, ty);
-                    }
-                    self.funcs.push(f);
-                    self.c_extensions(f, i);
-                } else {
-                    f = llvm.LLVMAddFunction(self.module, name_of("nili.", &name), ty);
-                    llvm.LLVMSetLinkage(f, i32(llvm.INTERNAL_LINKAGE));
-                    // one that is handed a func goes into each caller, where the func is known and its calls
-                    // become direct, like a copy per func value
-                    if self.takes_func(i) {
-                        inline = llvm.LLVMGetEnumAttributeKindForName("alwaysinline", 12);
-                        llvm.LLVMAddAttributeAtIndex(f, llvm.FUNCTION_INDEX, llvm.LLVMCreateEnumAttribute(self.context, inline, 0));
-                    }
-                    if self.l.eq_called.contains(i) {
-                        self.keep_apart(f);
-                    }
-                    self.funcs.push(f);
+                f = llvm.LLVMAddFunction(self.module, name_of("nili.", &name), ty);
+                llvm.LLVMSetLinkage(f, i32(llvm.INTERNAL_LINKAGE));
+                // one that is handed a func goes into each caller, where the func is known and its calls
+                // become direct, like a copy per func value
+                if self.takes_func(i) {
+                    inline = llvm.LLVMGetEnumAttributeKindForName("alwaysinline", 12);
+                    llvm.LLVMAddAttributeAtIndex(f, llvm.FUNCTION_INDEX, llvm.LLVMCreateEnumAttribute(self.context, inline, 0));
                 }
+                if self.l.eq_called.contains(i) {
+                    self.keep_apart(f);
+                }
+                self.funcs.push(f);
             }
 
             for i in 0..len(self.l.m.globals) {
@@ -5342,6 +5736,11 @@ impl Codegen {
                     return false;
                 }
             }
+            for i in 0..len(self.l.m.funcs) {
+                if let Some(f) = self.c_entries.get(&i) {
+                    self.emit_c_entry(i, f);
+                }
+            }
             if self.debug {
                 llvm.LLVMDIBuilderFinalize(self.di);
             }
@@ -5457,6 +5856,8 @@ impl Codegen {
                 mut offset: u64 = 0;
                 if self.is_hidden(t) {
                     offset = u64(self.hidden_offset(t, i));
+                } else if self.l.s.types.is_union(t) {
+                    offset = 0;
                 } else if i == 0 || !self.shares(t) {
                     offset = llvm.LLVMOffsetOfElement(data, aggregate, u32(self.place_of(t, i)));
                 } else {
@@ -5846,6 +6247,7 @@ impl Codegen {
                 return Target { machine: machine, triple: triple, cpu: cpu, features: features };
             }
             llvm.LLVMSetTarget(self.module, triple);
+            self.c_rules = cabi.rules_of(&triple);
             layout = llvm.LLVMCreateTargetDataLayout(machine);
             llvm.LLVMSetModuleDataLayout(self.module, layout);
             llvm.LLVMDisposeTargetData(layout);

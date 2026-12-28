@@ -1,0 +1,14 @@
+tests/errors/c_rest_args.nili:5:11: error: expected at least 1 arguments, got 0
+ 5 |     printf();
+   |           ^
+tests/errors/c_rest_args.nili:6:12: error: expected str, found int
+ 6 |     printf(1);
+   |            ^
+   = help: to_string(...) turns it into a String
+tests/errors/c_rest_args.nili:7:28: error: cannot pass Vec[int] to c, use numbers, bool, char, str, structs or pointers
+ 7 |     printf("%d\n", Vec.from([1]));
+   |                            ^
+tests/errors/c_rest_args.nili:8:20: error: cannot pass Pair to c, use numbers, bool, char, str, structs or pointers
+ 8 |     printf("%d\n", Pair { name: String.from("a"), x: 1 });
+   |                    ^
+exit 1

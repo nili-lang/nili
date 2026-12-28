@@ -1,0 +1,9 @@
+// one field of a union is there at a time, and only the program knows which
+struct Value union { whole: i32, part: f32 }
+
+func main() {
+    a = Value { whole: 1, part: 2.0 };
+    b = Value { part: 2.0 };
+    c = Value {};
+    print(b.whole);
+}

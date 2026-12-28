@@ -304,6 +304,15 @@ pub struct Tree {
     import_files: Vec[int],
     // the `extern mut` globals, which c, assembly or a boot loader also read and write
     extern_vars: Vec[int],
+    // the structs that are unions and the number tokens of their align(n), by their name tokens
+    unions: Map[int, bool],
+    aligns: Map[int, int],
+    // extern("name"): the token with the name c has for a function or variable, by its name token here
+    c_names: Map[int, int],
+    // the extern functions with a ... at the end, by name token
+    c_rest: Map[int, bool],
+    // the func types written as extern func(...), and whether they end with a ...
+    c_funcs: Map[int, bool],
     // the token with the name in section("name") of a variable, by its statement
     sections: Map[int, int],
     // impl Trait for Type: pairs of the impl statement and the trait's name
@@ -365,6 +374,11 @@ pub func new_tree() -> Tree {
         imports: Vec.new(),
         import_files: Vec.new(),
         extern_vars: Vec.new(),
+        unions: Map.new(),
+        aligns: Map.new(),
+        c_names: Map.new(),
+        c_rest: Map.new(),
+        c_funcs: Map.new(),
         sections: Map.new(),
         trait_impls: Vec.new(),
         bounds: Vec.new(),
@@ -379,6 +393,12 @@ pub func new_tree() -> Tree {
 // writes the tree the way -p shows it
 pub struct Printer {
     out: String,
+}
+
+// the text of a token between quotes
+pub func quoted(t: &Tree, at: int) -> String {
+    text = t.toks[at].text.clone();
+    return token.decode(&String.from(text.slice(1, len(text) - 1)));
 }
 
 impl Printer {
@@ -520,12 +540,15 @@ impl Printer {
                 self.out.push(")");
             }
             Type.Func(start, count, result) => {
-                self.out.push("func(");
+                self.out.push(if t.c_funcs.contains(at) { "extern func(" } else { "func(" });
                 for i in 0..count {
                     if i > 0 {
                         self.out.push(", ");
                     }
                     self.type_node(t, t.lists[start + i]);
+                }
+                if t.c_funcs.get(&at).unwrap_or(false) {
+                    self.out.push(if count > 0 { ", ..." } else { "..." });
                 }
                 self.out.push(")");
                 if result >= 0 {
@@ -693,6 +716,10 @@ impl Printer {
         }
         if f.is_extern {
             self.out.push("extern ");
+            if let Some(at) = t.c_names.get(&f.name) {
+                self.tok(t, at);
+                self.out.push(" ");
+            }
         }
         if f.is_ikwid {
             self.out.push("ikwid ");
@@ -718,6 +745,9 @@ impl Printer {
             self.tok(t, t.lists[f.params + 2 * i]);
             self.out.push(": ");
             self.type_node(t, t.lists[f.params + 2 * i + 1]);
+        }
+        if t.c_rest.contains(f.name) {
+            self.out.push(if f.param_count > 0 { ", ..." } else { "..." });
         }
         self.out.push(")");
         if f.ret >= 0 {
@@ -930,6 +960,13 @@ impl Printer {
                 self.type_params(t, tp, tp_count);
                 if is_packed {
                     self.out.push(" packed");
+                }
+                if t.unions.contains(name) {
+                    self.out.push(" union");
+                }
+                if let Some(at) = t.aligns.get(&name) {
+                    self.out.push(" align ");
+                    self.tok(t, at);
                 }
                 self.out.push("\n");
                 for i in 0..count {

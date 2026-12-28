@@ -333,7 +333,7 @@ A `packed` struct has no padding between its fields, for layouts the hardware fi
 struct Gdtr packed { limit: u16, base: u64 }     // 10 bytes, not 16
 ```
 
-It can hold numbers, `bool`, `char`, raw pointers, arrays of them and other packed structs, and can't be
+It can hold numbers, `bool`, `char`, raw pointers, and arrays and structs of them, and can't be
 generic. Its fields may sit on any byte, so they can't be borrowed, sliced or looped over in place, and can't be
 reached through a raw pointer. Reading and writing them works as usual.
 
@@ -1051,11 +1051,37 @@ ikwid func c_length(s: str) -> int {
 }
 ```
 
-An `extern func` can take numbers, `bool`, `char`, `str` and raw pointers, and can return numbers, `bool`,
-`char` and raw pointers. A `str` is passed as a nul ended copy. Calling an `extern` function needs `ikwid`, and
-so do `from_c` and `Vec.as_ptr()`. Libraries are linked with `nili build app.nili -o app -lname`. A program
-with link inputs is linked by the system's C compiler, `cc` or `clang` on Windows, others by nili itself. Only link
-inputs can be given: `-L` and `-l` flags, `-Wl,` linker options, `-static`, and `.a` or `.o` files.
+An `extern func` can take and return numbers, `bool`, `char`, raw pointers and structs of them, and it can take a
+`str`, which is passed as a nul ended copy. A text can also go where the function wants a `*u8`, so that one can be
+null too. Calling an `extern` function needs `ikwid`, and so do `from_c` and `Vec.as_ptr()`.
+
+Structs go to C and come back by value, the way each system's C compiler does it. The fields have to be the ones C has,
+in the same order:
+
+```
+struct Color { r: u8, g: u8, b: u8, a: u8 }
+
+extern func ClearBackground(color: Color);
+```
+
+A `...` at the end takes any number of arguments more. Small numbers become an `i32` and an `f32` a `float` on the way,
+like in C:
+
+```
+extern func printf(format: str, ...) -> i32;
+
+ikwid func main() {
+    printf("%d %.2f %s\n", 42, 1.5, "seal");
+}
+```
+
+A C name that is a word of Nili, or that you want to call something else, goes in front:
+`extern("match") func c_match(x: i32) -> i32;`. `c_long` and `c_ulong` are C's `long`, which is an `i32` on Windows and
+an `int` elsewhere.
+
+Libraries are linked with `nili build app.nili -o app -lname`. Only link inputs can be given: `-L` and `-l` flags,
+`-Wl,` linker options, `-static`, and `.a` or `.o` files. nili links most programs itself, and leaves what it can't do
+to the system's C compiler, `cc` or `clang` on Windows.
 
 An `extern func` with a body goes the other way: it is Nili code that C, or assembly, calls by its own name.
 It is checked like any other function, so calling it from Nili needs no `ikwid`. C has no `str` to give it,
@@ -1066,6 +1092,31 @@ extern func kmain(info: *u8) -> u32 {
     return 0;
 }
 ```
+
+`extern func(i32) -> i32` is also a type: the address of a function that C can call, or that came from C. The name of any
+`extern func` is a value of it, which is how callbacks are handed over. Calling through one needs `ikwid`:
+
+```
+extern func qsort(items: *u8, count: uint, size: uint, compare: extern func(*u8, *u8) -> i32);
+
+extern func by_value(a: *u8, b: *u8) -> i32 {
+    left: *i32 = ptr_from(uint(a));
+    right: *i32 = ptr_from(uint(b));
+    ikwid {
+        return left.read() - right.read();
+    }
+}
+```
+
+C can call it from a thread of its own too. A callback has no captured variables, C libraries hand a `*u8` along for
+that. A `union` is a struct with all its fields in the same place. A literal gives one of them, and using a field needs
+`ikwid`, since only the program knows which one is there. It can't own memory, and can't be printed or compared:
+
+```
+struct Value union { whole: i64, part: float, bytes: [u8; 8] }
+```
+
+`struct Matrix align(16) { ... }` gives a struct more alignment than its fields need, up to 16.
 
 Globals can be shared the same way. `extern mut name: T = value;` is a global with the C symbol `name`, which C,
 assembly or a boot loader may read and write behind Nili's back, so the optimizer never folds it. With no value,

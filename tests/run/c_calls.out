@@ -1,0 +1,17 @@
+Divided { whole: 4, rest: 7 }
+Divided { whole: 8, rest: 14 }
+[1, 2, 3, 5, 7, 9] true
+4
+8
+4 nili
+4
+Divided { whole: 8, rest: 14 }
+15
+true
+1065353216
+3.1416 [219, 15, 73, 64, 9]
+1 9
+1078530011
+8 12 16 16 32 13
+true
+exit 0

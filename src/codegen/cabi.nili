@@ -1,0 +1,172 @@
+// how c hands structs to functions and gets them back. llvm leaves that to the compiler, every system has rules of its
+// own. numbers and pointers go the same way everywhere
+
+pub enum Rules {
+    // x86-64 linux and macos
+    SysV,
+    Win64,
+    // arm64 linux
+    Arm,
+    // arm64 macos
+    Apple,
+    Riscv,
+    // everything in memory
+    Memory,
+}
+
+pub func rules_of(triple: str) -> Rules {
+    if triple.starts_with("x86_64") {
+        return if triple.contains("windows") { Rules.Win64 } else { Rules.SysV };
+    }
+    if triple.starts_with("aarch64") || triple.starts_with("arm64") {
+        return if triple.contains("apple") { Rules.Apple } else { Rules.Arm };
+    }
+    return if triple.starts_with("riscv64") { Rules.Riscv } else { Rules.Memory };
+}
+
+// a number or a pointer in a struct
+pub struct Leaf {
+    at: int,
+    size: int,
+    is_float: bool,
+}
+
+pub struct Shape {
+    size: int,
+    align: int,
+    // without the align(n) of the struct itself
+    natural: int,
+    // empty for one of more than 32 bytes, those go through memory on every system
+    leaves: Vec[Leaf],
+}
+
+pub enum Piece {
+    Word,
+    Wide,
+    Float,
+    Double,
+}
+
+pub struct Pass {
+    // through memory, else as these pieces, one after the other from the start of the struct
+    in_memory: bool,
+    pieces: Vec[Piece],
+    // the pieces are one array argument, llvm puts them all in registers or none
+    together: bool,
+}
+
+pub func memory() -> Pass {
+    return Pass { in_memory: true, pieces: Vec.new(), together: false };
+}
+
+func words(size: int, align: int) -> Pass {
+    mut pieces: Vec[Piece] = Vec.new();
+    if align >= 16 {
+        pieces.push(Piece.Wide);
+    } else {
+        for i in 0..(size + 7) / 8 {
+            pieces.push(Piece.Word);
+        }
+    }
+    return Pass { in_memory: false, pieces: pieces, together: true };
+}
+
+// up to four floats of the same kind and nothing else
+func same_floats(s: &Shape) -> Option[Pass] {
+    if len(s.leaves) == 0 || !s.leaves[0].is_float {
+        return None;
+    }
+    each = s.leaves[0].size;
+    count = s.size / each;
+    if count > 4 || s.size % each != 0 {
+        return None;
+    }
+    mut there: Vec[bool] = Vec.new();
+    there.resize(count, false);
+    for leaf in s.leaves {
+        if !leaf.is_float || leaf.size != each || leaf.at % each != 0 {
+            return None;
+        }
+        there[leaf.at / each] = true;
+    }
+    if there.contains(false) {
+        return None;
+    }
+    mut pieces: Vec[Piece] = Vec.new();
+    pieces.resize(count, if each == 4 { Piece.Float } else { Piece.Double });
+    return Some(Pass { in_memory: false, pieces: pieces, together: true });
+}
+
+func sysv(s: &Shape) -> Pass {
+    if s.size > 16 {
+        return memory();
+    }
+    // what each 8 bytes hold: nothing, floats or something else
+    mut any = [false; 2];
+    mut whole = [false; 2];
+    for leaf in s.leaves {
+        if leaf.at % leaf.size != 0 {
+            return memory();
+        }
+        any[leaf.at / 8] = true;
+        whole[leaf.at / 8] = whole[leaf.at / 8] || !leaf.is_float;
+    }
+    mut pieces: Vec[Piece] = Vec.new();
+    for i in 0..(s.size + 7) / 8 {
+        // 8 bytes at the end that are only there for the alignment
+        if !any[i] && i > 0 {
+            break;
+        }
+        pieces.push(if whole[i] || !any[i] { Piece.Word } else if s.size == 4 { Piece.Float } else { Piece.Double });
+    }
+    return Pass { in_memory: false, pieces: pieces, together: false };
+}
+
+pub func pass(rules: Rules, s: &Shape) -> Pass {
+    match rules {
+        Rules.SysV => { return sysv(s); }
+        Rules.Win64 => {
+            return if s.size == 1 || s.size == 2 || s.size == 4 || s.size == 8 { words(8, 8) } else { memory() };
+        }
+        Rules.Arm | Rules.Apple => {
+            if let Some(floats) = same_floats(s) {
+                return floats;
+            }
+            align = if rules == Rules.Apple { s.align } else { s.natural };
+            return if s.size > 16 { memory() } else { words(s.size, align) };
+        }
+        Rules.Riscv => { return if s.size > 16 { memory() } else { words(s.size, s.align) }; }
+        Rules.Memory => { return memory(); }
+    }
+}
+
+// the registers for arguments that are left on x86-64. a struct never goes half into them
+pub struct Registers {
+    words: int,
+    floats: int,
+}
+
+impl Registers {
+    // false when p has to go through memory because it no longer fits
+    func take(mut self, p: &Pass) -> bool {
+        mut words = 0;
+        for piece in p.pieces {
+            words += int(piece == Piece.Word);
+        }
+        floats = len(p.pieces) - words;
+        if words > self.words || floats > self.floats {
+            return false;
+        }
+        self.words -= words;
+        self.floats -= floats;
+        return true;
+    }
+
+    func take_number(mut self, is_float: bool) {
+        if is_float {
+            self.floats = max(self.floats - 1, 0);
+        } else {
+            self.words = max(self.words - 1, 0);
+        }
+    }
+}

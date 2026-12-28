@@ -322,3 +322,7 @@ ikwid func seek_file(file: *u8, at: int, how: int) -> int {
 ikwid func path_facts(path: *u8, follow: bool, out: *int) -> i32 {
     return if nili_web_facts(path, out) == 0 { 0 } else { last_error() };
 }
+
+// there is one thread and it stays
+ikwid func when_thread_ends(run: *u8, data: *u8) {
+}

@@ -1,0 +1,1 @@
+struct V[T] union { x: T } func main() {}

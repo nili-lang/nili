@@ -1,0 +1,15 @@
+tests/errors/union_use.nili:5:11: error: cannot print Value
+ 5 |     print(Value { whole: 1 });
+   |           ^
+   = help: add impl Show for Value { func show(&self) -> String { ... } }
+tests/errors/union_use.nili:11:13: error: operator not supported for Value
+ 11 |     print(a == b);
+    |             ^
+tests/errors/union_use.nili:17:9: error: union Value cannot be a pattern, nothing says which field is there
+ 17 |         Value { whole, .. } => { print(whole); }
+    |         ^
+tests/errors/union_use.nili:22:15: error: Value cannot be a Map key
+ 22 |     mut seen: Map[Value, int] = Map.new();
+    |               ^
+    = help: keys are made of integers, char, bool, text, and structs, enums, tuples, arrays and Vecs of them, not Value
+exit 1

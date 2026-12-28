@@ -1510,6 +1510,13 @@ extern func nili_box_more(at: *u8, class: int) -> *u8 {
             if is_null(first) {
                 return first;
             }
+            // c may have started this thread, then nothing else gives its lists back in the end
+            lists = mine.offset(0 - class);
+            known: *uint = ptr_from(uint(lists.offset(BOX_CLASSES)));
+            if known.read() == 0 {
+                known.write(1);
+                when_thread_ends(ptr_from(uint(nili_box_leave)), ptr_from(uint(lists)));
+            }
         }
         rest: *uint = ptr_from(uint(first));
         mine.free.write(ptr_from(rest.read()));

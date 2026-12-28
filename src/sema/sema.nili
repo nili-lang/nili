@@ -360,6 +360,8 @@ pub enum Helper {
     Indirect,
     // a call through a &func, which may carry the variables a closure uses
     Closure,
+    // a call through the address of a c function
+    CPointer,
 }
 
 // func(...) { } values get names like func.12, a dot no written name has
@@ -1278,6 +1280,9 @@ impl Sema {
             return self.help(f1("make the variable a ", self.tname(self.elem(want)), f1(", or let the function take any type with [T: ",
                                 self.tname(self.elem(want)), "]")));
         }
+        if self.is_c_pointer(want) && self.kind(found) == type.Kind.Func {
+            return self.help(String.from("c calls functions its own way, declare this one as an extern func too"));
+        }
         if is_numeric(want) && is_numeric(found) {
             return self.help(f2("numbers never convert by themselves, write ", self.tname(want), "(...) around the ",
                                 self.tname(found), ""));
@@ -1892,6 +1897,9 @@ impl Sema {
             return type.UNKNOWN;
         }
         seen.push(t);
+        if self.types.is_union(t) {
+            return t;
+        }
         for i in 0..self.types.field_count(t) {
             bad = self.not_a_key(self.types.field_type(t, i), seen);
             if bad != type.UNKNOWN {
@@ -2037,9 +2045,31 @@ impl Sema {
                         return FAIL;
                     }
                 }
+                if let Some(rest) = self.tree.c_funcs.get(&t) {
+                    return self.c_func_type(t, params, back, rest);
+                }
                 return self.types.func_type(&params, back);
             }
         }
+    }
+
+    // extern func(str) takes a *u8 like every c function, a text is copied for the call. structs may not have their
+    // fields yet, those are checked where one is called
+    func c_func_type(mut self, t: int, given: Vec[int], result: int, rest: bool) -> int {
+        mut params = given;
+        params.push(result);
+        for i in 0..len(params) {
+            if params[i] == type.STR && i + 1 < len(params) {
+                params[i] = self.types.ptr(type.U8);
+            }
+            p = params[i];
+            if self.kind(p) != type.Kind.Struct && !self.c_type(p, false) && !(p == type.VOID && i + 1 == len(params)) {
+                self.fail_tok(self.type_name_tok(t), f1("c functions have no ", self.tname(p), ", use numbers, bool, char, structs or pointers"));
+                return FAIL;
+            }
+        }
+        params.pop();
+        return self.types.c_func_type(&params, result, rest);
     }
 
     // ---- declarations
@@ -2174,8 +2204,9 @@ impl Sema {
         if k == type.Kind.Ptr {
             return true;
         }
+        // its fields are known later, see loose_in_packed
         if k == type.Kind.Struct {
-            return self.types.infos[self.at(t)].is_packed;
+            return true;
         }
         return k == type.Kind.Basic && (is_numeric(t) || t == type.BOOL || t == type.CHAR);
     }
@@ -3740,18 +3771,104 @@ impl Sema {
             }
             return false;
         }
-        if self.tree.funcs[self.func_of(s.decl)].is_extern {
-            self.fail_tok(name, f1("extern function '", self.text(name), "' is not a value"));
-            return self.help(String.from("uint(f) is its address, for c or the cpu"));
-        }
         mut params: Vec[int] = Vec.new();
         for i in 0..s.param_count {
             params.push(self.pool[s.params + i]);
+        }
+        // an extern one is where it starts, for c to call or for a call through that address
+        f = self.func_of(s.decl);
+        if self.tree.funcs[f].is_extern {
+            for i in 0..len(params) {
+                if params[i] == type.STR {
+                    params[i] = self.types.ptr(type.U8);
+                }
+            }
+            self.notes[e].ty = self.types.c_func_type(&params, s.return_type, self.tree.c_rest.contains(self.tree.funcs[f].name));
+            self.notes[e].target = s.decl;
+            self.calls(s.decl, e);
+            return true;
         }
         self.notes[e].ty = self.types.func_type(&params, s.return_type);
         self.notes[e].target = s.decl;
         self.func_values.push(s.decl);
         self.calls(s.decl, e);
+        return true;
+    }
+
+    // whether t is extern func(...), where a c function starts
+    func is_c_pointer(&self, t: int) -> bool {
+        return self.kind(t) == type.Kind.Ptr && self.types.is_c_func(self.elem(t));
+    }
+
+    // an argument for a c function. a text can go where it wants a *u8, it gets a copy with a 0 at the end that is
+    // gone after the call
+    func check_c_arg(mut self, scope: int, arg: int, expected: int) -> bool {
+        if expected == type.STR {
+            return self.check_text(scope, arg, expected);
+        }
+        is_text = self.kind(expected) == type.Kind.Ptr && (self.elem(expected) == type.U8 || self.elem(expected) == type.I8);
+        if !self.check_expr(scope, arg, expected) {
+            return false;
+        }
+        t = self.ty(arg);
+        if is_text && self.kind(t) == type.Kind.Ref && (self.elem(t) == type.STR || self.elem(t) == type.STRING) {
+            self.auto_deref(arg);
+        }
+        if is_text && (self.ty(arg) == type.STR || self.ty(arg) == type.STRING) {
+            return true;
+        }
+        return self.fits(scope, arg, expected);
+    }
+
+    // one of the arguments for the ... of a c function
+    func check_c_rest(mut self, scope: int, arg: int) -> bool {
+        if !self.check_expr(scope, arg, type.UNKNOWN) || !self.deref_ref(arg) {
+            return false;
+        }
+        t = self.ty(arg);
+        if t == type.STR || t == type.STRING {
+            return true;
+        }
+        if !self.c_type(t, false) {
+            return self.fail_expr(arg, f1("cannot pass ", self.tname(t), " to c, use numbers, bool, char, str, structs or pointers"));
+        }
+        return self.take(scope, arg);
+    }
+
+    func check_c_args(mut self, scope: int, e: int, args: &Vec[int], params: &Vec[int], rest: bool) -> bool {
+        if len(args) < len(params) || (!rest && len(args) > len(params)) {
+            least = if rest { "at least " } else { "" };
+            return self.fail_expr(e, f"expected {least}{len(params)} arguments, got {len(args)}");
+        }
+        for i in 0..len(args) {
+            ok = if i < len(params) { self.check_c_arg(scope, args[i], params[i]) } else { self.check_c_rest(scope, args[i]) };
+            if !ok {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // f(args) where f is an extern func(...)
+    func check_c_pointer_call(mut self, scope: int, e: int, callee: int, args: &Vec[int]) -> bool {
+        t = self.elem(self.ty(callee));
+        a = self.at(t);
+        params = self.types.infos[a].field_types.clone();
+        for p in params {
+            if !self.c_type(p, false) {
+                return self.fail_expr(callee, f1("cannot pass ", self.tname(p), " to c, use numbers, bool, char, str, structs or pointers"));
+            }
+        }
+        if !self.unchecked(callee, "calling through a pointer") ||
+           !self.check_c_args(scope, e, args, &params, self.types.infos[a].rest) {
+            return false;
+        }
+        self.notes[e].helper = Helper.CPointer;
+        if !self.check_borrows(scope, e, false) {
+            return false;
+        }
+        self.notes[e].ty = self.elem(t);
+        self.mark_indirect(e);
         return true;
     }
 
@@ -4079,7 +4196,7 @@ impl Sema {
                 return true;
             }
             seen.push(t);
-            mut ok = true;
+            mut ok = !self.types.is_union(t);
             for i in 0..self.types.field_count(t) {
                 ok = ok && self.equatable_in(self.types.field_type(t, i), seen);
             }
@@ -4704,6 +4821,10 @@ impl Sema {
         name = self.field_name(callee);
         elem = self.elem(ptr);
         args = self.call_args(call);
+        if self.types.is_c_func(elem) {
+            self.fail_tok(name, f2("no method '", self.text(name), "' in ", self.tname(ptr), ""));
+            return self.help(String.from("it is where a c function starts, call it like one"));
+        }
         is_read = self.is_word(name, "read");
         is_write = self.is_word(name, "write");
 
@@ -5407,12 +5528,16 @@ impl Sema {
         }
         // b.on_click(x) calls what a field of a function type holds, when no method has that name
         if method < 0 && !is_static && k == type.Kind.Struct && self.find_field(owner, name) >= 0 &&
-           self.kind(self.types.field_type(owner, self.find_field(owner, name))) == type.Kind.Func {
-            if !self.sees_field(owner, self.find_field(owner, name), name) {
+           (self.kind(self.types.field_type(owner, self.find_field(owner, name))) == type.Kind.Func ||
+            self.is_c_pointer(self.types.field_type(owner, self.find_field(owner, name)))) {
+            if !self.sees_field(owner, self.find_field(owner, name), name) || !self.union_use(owner, callee) {
                 return FAIL;
             }
             self.notes[callee].ty = self.types.field_type(owner, self.find_field(owner, name));
             args = self.call_args(call);
+            if self.is_c_pointer(self.ty(callee)) {
+                return if self.check_c_pointer_call(scope, call, callee, &args) { DONE } else { FAIL };
+            }
             if self.check_indirect_call(scope, call, callee, &args) {
                 return DONE;
             }
@@ -6328,7 +6453,7 @@ impl Sema {
             return self.json_holds(at, self.elem(t), out, place, seen);
         }
         in_field = if place == "" { String.new() } else { f", in {place}" };
-        if k == type.Kind.Struct && g == type.Generic.NoGeneric {
+        if k == type.Kind.Struct && g == type.Generic.NoGeneric && !self.types.is_union(t) {
             for i in 0..self.types.field_count(t) {
                 field = self.types.infos[self.at(t)].field_names[i].clone();
                 if self.is_private(t, i) {
@@ -6978,6 +7103,9 @@ impl Sema {
             if self.kind(self.ty(callee)) == type.Kind.Func {
                 return self.check_indirect_call(scope, e, callee, &args);
             }
+            if self.is_c_pointer(self.ty(callee)) {
+                return self.check_c_pointer_call(scope, e, callee, &args);
+            }
             return self.fail_expr(callee, String.from("only functions can be called"));
         }
 
@@ -7175,6 +7303,22 @@ impl Sema {
             return false;
         }
         args = self.call_args(e);
+        if s.decl >= 0 && self.tree.funcs[self.func_of(s.decl)].is_extern && self.tree.funcs[self.func_of(s.decl)].body < 0 {
+            mut params: Vec[int] = Vec.new();
+            for i in 0..s.param_count {
+                params.push(self.pool[s.params + i]);
+            }
+            if !self.check_c_args(scope, e, &args, &params, self.tree.c_rest.contains(self.tree.funcs[self.func_of(s.decl)].name)) {
+                return false;
+            }
+            self.notes[e].target = s.decl;
+            if !self.check_borrows(scope, e, false) {
+                return false;
+            }
+            self.notes[e].ty = s.return_type;
+            self.calls(s.decl, e);
+            return true;
+        }
         if !s.is_variadic && len(args) != s.param_count {
             return self.fail_expr(e, f2("expected ", to_string(s.param_count), " arguments, got ", to_string(len(args)), ""));
         }
@@ -7630,6 +7774,13 @@ impl Sema {
                 missing.push(field);
             }
         }
+        if self.types.is_union(self.symbols[sym].ty) {
+            if rest >= 0 || len(items) > 2 {
+                self.fail_expr(e, f1("a union has one field at a time, like ", self.text(self.symbols[sym].name), " { field: value }"));
+                return None;
+            }
+            return Some(-1);
+        }
         if rest >= 0 && len(missing) == 0 {
             self.fail_expr(rest, String.from("every field is given, there is nothing left to take from this"));
             return None;
@@ -7843,7 +7994,7 @@ impl Sema {
 
         // every field was found once, so a short count means some are missing
         field_count = self.types.field_count(t);
-        if count < field_count {
+        if count < field_count && !self.types.is_union(t) {
             for f in 0..field_count {
                 mut given = false;
                 for i in 0..count {
@@ -8000,11 +8151,19 @@ impl Sema {
             self.fail_tok(name, String.from("a field behind a pointer only changes through write"));
             return self.help(f1("write it like `p.", self.text(name), ".write(value);`"));
         }
+        if !through && !self.union_use(t, e) {
+            return false;
+        }
         self.notes[e].ty = self.types.field_type(t, index);
         if through {
             self.notes[e].ty = self.types.ptr(self.types.field_type(t, index));
         }
         return true;
+    }
+
+    // a field of a union is whatever bytes the last one left there
+    func union_use(mut self, t: int, e: int) -> bool {
+        return !self.types.is_union(t) || self.unchecked(e, f1("a field of union ", self.tname(t), ""));
     }
 
     func check_deref(mut self, scope: int, e: int, operand: int, operand_checked: bool) -> bool {
@@ -10266,6 +10425,9 @@ impl Sema {
                 if self.kind(t) != type.Kind.Struct {
                     return self.fail_tok(at, f2("expected a ", self.tname(t), " pattern, found '", self.text(name), "'"));
                 }
+                if self.types.is_union(t) {
+                    return self.fail_tok(at, f1("union ", self.tname(t), " cannot be a pattern, nothing says which field is there"));
+                }
                 if self.is_paren(name) {
                     if self.types.field_count(t) != count {
                         return self.fail_tok(at, f2("expected a ", self.tname(t), " pattern, found a tuple of ",
@@ -12042,8 +12204,11 @@ impl Sema {
             if ft == FAIL {
                 return false;
             }
+            if self.types.is_union(t) && self.types.owned(ft) {
+                return self.fail_tok(name, f1("a union cannot hold ", self.tname(ft), ", nothing would know when to drop it"));
+            }
             if self.struct_packed(s) && !self.packable(ft) {
-                return self.fail_tok(name, f1("a packed struct holds numbers, bool, char, pointers, arrays of them and packed structs, not ",
+                return self.fail_tok(name, f1("a packed struct holds numbers, bool, char, pointers, arrays and structs of them, not ",
                                               self.tname(ft), ""));
             }
             if seen.contains(self.text(name)) {
@@ -12186,6 +12351,21 @@ impl Sema {
         return true;
     }
 
+    // structs in a packed one have to be plain ones, a String may not start on any byte
+    func loose_in_packed(mut self, s: int, t: int) -> bool {
+        if !self.struct_packed(s) {
+            return true;
+        }
+        for i in 0..self.types.field_count(t) {
+            ft = self.types.field_type(t, i);
+            if self.types.owned(ft) || self.dropped_in(ft, &mut Vec.new()) != type.UNKNOWN {
+                return self.fail_tok(self.types.infos[self.at(t)].field_toks[i],
+                                     f1("a packed struct cannot hold ", self.tname(ft), ", it owns memory"));
+            }
+        }
+        return true;
+    }
+
     func declare_structs(mut self) -> bool {
         mut struct_count = 0;
         for i in 0..len(self.prog) {
@@ -12218,6 +12398,27 @@ impl Sema {
                 }
                 if self.struct_packed(s) {
                     self.types.infos[self.at(sym.ty)].is_packed = true;
+                }
+                if self.tree.unions.contains(name) || self.tree.aligns.contains(name) {
+                    if self.is_template(s) {
+                        return self.fail_tok(name, String.from("a union or a struct with align(n) cannot be generic"));
+                    }
+                    info = self.at(sym.ty);
+                    self.types.infos[info].is_union = self.tree.unions.contains(name);
+                    if self.types.infos[info].is_union && self.drops(s) {
+                        return self.fail_tok(name, String.from("a union cannot have a Drop"));
+                    }
+                    if let Some(tok) = self.tree.aligns.get(&name) {
+                        n = int_value(self.tree.toks[tok].text).unwrap_or(0);
+                        if n != 1 && n != 2 && n != 4 && n != 8 && n != 16 {
+                            self.fail_tok(tok, String.from("a struct's align is 1, 2, 4, 8 or 16"));
+                            return self.help(String.from("a variable can have more, like `mut page: Page align(4096) = ...;`"));
+                        }
+                        if self.types.infos[info].is_packed {
+                            return self.fail_tok(tok, String.from("a packed struct has no align, its fields may sit on any byte"));
+                        }
+                        self.types.infos[info].align = int(n);
+                    }
                 }
                 if sym.ty != type.UNKNOWN {
                     self.types.infos[self.at(sym.ty)].drops = self.drops(s);
@@ -12253,6 +12454,9 @@ impl Sema {
                 name = self.type_decl_name(s);
                 self.module = self.prog_module[i];
                 t = self.symbols[self.lookup(self.module_scope(self.prog_module[i]), name)].ty;
+                if !self.loose_in_packed(s, t) {
+                    return false;
+                }
                 if self.holds_itself(t) {
                     mut what = "enum";
                     if self.is_struct_decl(s) {
@@ -12571,10 +12775,30 @@ impl Sema {
     // what c understands by value: numbers, bool, char and pointers. a str goes in as a nul ended copy
     func c_type(&self, t: int, is_param: bool) -> bool {
         return type.is_integer(t) || type.is_float(t) || t == type.BOOL || t == type.CHAR ||
-               self.kind(t) == type.Kind.Ptr || (is_param && t == type.STR);
+               self.kind(t) == type.Kind.Ptr || (is_param && t == type.STR) || self.c_struct(t);
+    }
+
+    // a struct that looks the same to c: numbers, pointers, arrays and more of them inside
+    func c_struct(&self, t: int) -> bool {
+        if self.kind(t) != type.Kind.Struct || self.types.infos[self.at(t)].drops || self.types.is_tuple(t) {
+            return false;
+        }
+        for i in 0..self.types.field_count(t) {
+            mut part = self.types.field_type(t, i);
+            while self.kind(part) == type.Kind.Array {
+                part = self.elem(part);
+            }
+            if !self.c_type(part, false) {
+                return false;
+            }
+        }
+        return self.types.field_count(t) > 0;
     }
 
     func c_signature(mut self, f: int, sym: int) -> bool {
+        if self.tree.funcs[f].body >= 0 && self.tree.c_rest.contains(self.tree.funcs[f].name) {
+            return self.fail_tok(self.tree.funcs[f].name, String.from("only a function written in c can take ..., nili has no way to read them"));
+        }
         // c hands over a bare char pointer, not a str with its length
         for i in 0..self.symbols[sym].param_count {
             if self.tree.funcs[f].body >= 0 && self.pool[self.symbols[sym].params + i] == type.STR {
@@ -12586,13 +12810,13 @@ impl Sema {
             pt = self.pool[self.symbols[sym].params + i];
             if !self.c_type(pt, true) {
                 return self.fail_tok(self.list(self.tree.funcs[f].params + 2 * i),
-                                     f1("cannot pass ", self.tname(pt), " to c, use numbers, bool, char, str or pointers"));
+                                     f1("cannot pass ", self.tname(pt), " to c, use numbers, bool, char, str, structs of them or pointers"));
             }
         }
         rt = self.symbols[sym].return_type;
         if rt != type.VOID && !self.c_type(rt, false) {
             return self.fail_tok(self.tree.funcs[f].name,
-                                 f1("cannot get ", self.tname(rt), " back from c, use numbers, bool, char or pointers"));
+                                 f1("cannot get ", self.tname(rt), " back from c, use numbers, bool, char, structs of them or pointers"));
         }
         return true;
     }
@@ -12608,6 +12832,10 @@ impl Sema {
         }
         if t == type.UINT {
             return type.INT;
+        }
+        // two files may each have their own struct for the same one of c
+        if self.kind(t) == type.Kind.Struct {
+            return type.FIRST_COMPOUND;
         }
         return t;
     }
@@ -12628,7 +12856,10 @@ impl Sema {
 
     func record_extern_proc(mut self, sym: int, f: int) -> bool {
         name = self.symbols[sym].name;
-        label = self.text(name);
+        mut label = self.text(name);
+        if let Some(tok) = self.tree.c_names.get(&name) {
+            label = ast.quoted(&self.tree, tok);
+        }
         mut define_here = self.tree.funcs[f].body >= 0;
         if self.extern_procs.contains(label) {
             prior = self.extern_procs[label];
@@ -12706,7 +12937,8 @@ impl Sema {
             match self.tree.types[self.list(self.tree.funcs[f].params + 2 * count - 1)] {
                 ast.Type.Rest(inner) => {
                     if self.tree.funcs[f].is_extern {
-                        return self.fail_tok(name, String.from("an extern function cannot take ...T, c passes the rest its own way"));
+                        self.fail_tok(name, String.from("an extern function cannot take ...T, c passes the rest its own way"));
+                        return self.help(String.from("a ... alone at the end is c's, like `extern func printf(format: str, ...) -> i32;`"));
                     }
                     self.symbols[sym].takes_rest = true;
                 }
@@ -13950,7 +14182,7 @@ impl Sema {
             return true;
         }
         seen.push(t);
-        mut ok = true;
+        mut ok = !self.types.is_union(t);
         if k == type.Kind.Struct || k == type.Kind.Enum {
             for i in 0..self.types.field_count(t) {
                 ok = ok && (self.is_private(t, i) || self.showable(self.types.field_type(t, i), e, seen));

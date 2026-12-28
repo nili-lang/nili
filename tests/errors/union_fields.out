@@ -1,0 +1,8 @@
+tests/errors/union_fields.nili:5:9: error: a union has one field at a time, like Value { field: value }
+ 5 |     a = Value { whole: 1, part: 2.0 };
+   |         ^
+tests/errors/union_fields.nili:8:12: error: a field of union Value needs ikwid { } or an ikwid func
+ 8 |     print(b.whole);
+   |            ^
+   = help: nili cannot check this, wrap it in ikwid { } once you know it is safe
+exit 1

@@ -1544,6 +1544,9 @@ impl Lowerer {
         if helper == sema.Helper.Closure {
             return self.lower_closure_call(e, callee, count);
         }
+        if helper == sema.Helper.CPointer {
+            return self.lower_indirect(e, callee, count);
+        }
         if helper == sema.Helper.Vec {
             return self.lower_vec(e);
         }
@@ -1788,39 +1791,12 @@ impl Lowerer {
             if panics {
                 break;
             }
-            arg = self.call_arg(e, i);
-            mut fresh = false;
-            match self.s.tree.exprs[arg] {
-                ast.Expr.Call(c, start, n) => {
-                    fresh = true;
-                }
-                ast.Expr.Format(start, n) => {
-                    fresh = true;
-                }
-                ast.Expr.Choice(s) => {
-                    fresh = true;
-                }
-                ast.Expr.Show(value) => {
-                    fresh = true;
-                }
-                ast.Expr.Unary(op, operand) => {
-                    fresh = op == token.Kind.Question;
-                }
-                _ => {}
-            }
-            if !fresh || self.ty(arg) != type.STRING {
+            // one that takes the String itself keeps it, c only ever gets a copy of the text
+            if f >= 0 && !(self.s.tree.funcs[f].is_extern && self.s.tree.funcs[f].body < 0) &&
+               self.s.pool[self.s.symbols[self.s.func_sym[f]].params + i] != type.STR {
                 continue;
             }
-            if f >= 0 {
-                sym = self.s.func_sym[f];
-                if self.s.pool[self.s.symbols[sym].params + i] != type.STR {
-                    continue;
-                }
-            }
-            slot = self.hidden_slot(self.ty(arg));
-            self.store(slot, args[i + shift]);
-            ptr = self.emit_addr(slot, self.ty(arg));
-            self.drop_at(ptr);
+            self.drop_lent(self.call_arg(e, i), args[i + shift]);
         }
 
         // nothing after a real panic runs, so the block ends here
@@ -2513,7 +2489,33 @@ impl Lowerer {
             call.dst = self.temp(self.ty(e));
         }
         self.emit_args(call, &args);
+        // c got a copy of the text of a fresh String
+        if self.kind(self.ty(callee)) == type.Kind.Ptr {
+            for i in 0..count {
+                self.drop_lent(self.call_arg(e, i), args[i]);
+            }
+        }
         return call.dst;
+    }
+
+    // lets go of a String that was made just to lend its text to a call
+    func drop_lent(mut self, arg: int, value: ir.Operand) {
+        mut fresh = false;
+        match self.s.tree.exprs[arg] {
+            ast.Expr.Call(_, _, _) | ast.Expr.Format(_, _) | ast.Expr.Choice(_) | ast.Expr.Show(_) => {
+                fresh = true;
+            }
+            ast.Expr.Unary(op, _) => {
+                fresh = op == token.Kind.Question;
+            }
+            _ => {}
+        }
+        if !fresh || self.ty(arg) != type.STRING {
+            return;
+        }
+        slot = self.hidden_slot(type.STRING);
+        self.store(slot, value);
+        self.drop_at(self.emit_addr(slot, type.STRING));
     }
 
     // a runtime function by its c name, the result in a new temp unless it is void
@@ -2897,6 +2899,7 @@ impl Lowerer {
             is_init: false,
             is_extern: false,
             is_export: false,
+            rest: false,
             return_type: type.VOID,
             line: 0,
             column: 0,
@@ -3204,6 +3207,7 @@ impl Lowerer {
             is_init: false,
             is_extern: false,
             is_export: false,
+            rest: false,
             return_type: result,
             line: 0,
             column: 0,
@@ -3412,6 +3416,7 @@ impl Lowerer {
             is_init: false,
             is_extern: false,
             is_export: false,
+            rest: false,
             return_type: type.BOOL,
             line: 0,
             column: 0,
@@ -3558,6 +3563,23 @@ impl Lowerer {
 
     // fields run in source order but land in declaration order
     func lower_struct(mut self, e: int, start: int, count: int) -> ir.Operand {
+        // the one field of a union goes over zeros
+        if self.s.types.is_union(self.ty(e)) {
+            t = self.ty(e);
+            slot = self.hidden_slot(t);
+            value = if count > 0 { self.lower_expr(self.list(start + 1)) } else { ir.none() };
+            self.store(slot, ir.zero(t));
+            if count > 0 {
+                field = self.temp(self.ptr(value.ty));
+                self.op2(ir.Op.Field, field, self.emit_addr(slot, t),
+                         ir.int_operand(type.INT, uint(self.field_index(t, self.list(start)))));
+                mut write = ir.instr(ir.Op.Write);
+                write.a = field;
+                write.b = value;
+                self.emit(write);
+            }
+            return self.load(slot, t);
+        }
         mut args: Vec[ir.Operand] = Vec.new();
         for i in 0..count {
             args.push(ir.none());
@@ -3646,7 +3668,7 @@ impl Lowerer {
                     return self.lower_variant(t, 0, 0, 0);
                 }
                 // a function used as a value is where it starts
-                if self.s.notes[e].target >= 0 && self.kind(t) == type.Kind.Func {
+                if self.s.notes[e].target >= 0 && (self.kind(t) == type.Kind.Func || self.s.is_c_pointer(t)) {
                     mut addr = ir.instr(ir.Op.FuncAddr);
                     addr.target = self.ids[self.s.notes[e].target];
                     addr.dst = self.temp(t);
@@ -3899,6 +3921,7 @@ impl Lowerer {
         slot = self.declare_slot(name, t);
         if slot.is_global && self.s.tree.extern_vars.contains(s) {
             self.m.globals[slot.index].is_extern = true;
+            self.m.globals[slot.index].name = self.c_name(name);
         }
         if align >= 0 {
             n = int(sema.int_value(self.s.tree.toks[align].text).unwrap_or(0));
@@ -3913,6 +3936,14 @@ impl Lowerer {
         }
         self.store(slot, v);
         self.own();
+    }
+
+    // the name c has for it, the same as here without an extern("name")
+    func c_name(&self, name: int) -> String {
+        if let Some(tok) = self.s.tree.c_names.get(&name) {
+            return ast.quoted(&self.s.tree, tok);
+        }
+        return self.s.tree.toks[name].text.clone();
     }
 
     func section_of(&self, s: int) -> String {
@@ -5212,7 +5243,7 @@ impl Lowerer {
         is_extern = self.s.tree.funcs[f].is_extern;
         has_body = self.s.tree.funcs[f].body >= 0;
 
-        mut name = self.s.tree.toks[self.s.tree.funcs[f].name].text.clone();
+        mut name = self.c_name(self.s.tree.funcs[f].name);
         if !is_extern && (owner != type.UNKNOWN || module > 0) {
             mut full = String.new();
             if owner != type.UNKNOWN {
@@ -5248,6 +5279,7 @@ impl Lowerer {
             is_init: false,
             is_extern: is_extern && !has_body,
             is_export: is_extern && has_body,
+            rest: self.s.tree.c_rest.contains(self.s.tree.funcs[f].name),
             return_type: self.s.symbols[sym].return_type,
             line: self.s.tree.toks[self.s.tree.funcs[f].name].line,
             column: self.s.tree.toks[self.s.tree.funcs[f].name].column,
@@ -5266,6 +5298,7 @@ impl Lowerer {
                 is_init: true,
                 is_extern: false,
                 is_export: false,
+                rest: false,
                 return_type: type.VOID,
                 line: 0,
                 column: 0,
@@ -5437,6 +5470,7 @@ impl Lowerer {
                 slot = self.declare_slot(name, self.s.stmt_ty[s]);
                 self.m.globals[slot.index].is_extern = true;
                 self.m.globals[slot.index].outside = true;
+                self.m.globals[slot.index].name = self.c_name(name);
                 self.m.globals[slot.index].section = self.section_of(s);
                 if align >= 0 {
                     self.m.globals[slot.index].align = int(sema.int_value(self.s.tree.toks[align].text).unwrap_or(0));

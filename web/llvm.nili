@@ -219,6 +219,7 @@ pub func LLVMInt8TypeInContext(context: *u8) -> *u8 { return known("i8", INTEGER
 pub func LLVMInt16TypeInContext(context: *u8) -> *u8 { return known("i16", INTEGER, 16, 2); }
 pub func LLVMInt32TypeInContext(context: *u8) -> *u8 { return known("i32", INTEGER, 32, 4); }
 pub func LLVMInt64TypeInContext(context: *u8) -> *u8 { return known("i64", INTEGER, 64, 8); }
+pub func LLVMInt128TypeInContext(context: *u8) -> *u8 { return known("i128", INTEGER, 128, 16); }
 pub func LLVMFloatTypeInContext(context: *u8) -> *u8 { return known("f32", FLOAT, 32, 4); }
 pub func LLVMDoubleTypeInContext(context: *u8) -> *u8 { return known("f64", DOUBLE, 64, 8); }
 pub func LLVMVoidTypeInContext(context: *u8) -> *u8 { return known("void", VOID, 0, 0); }
@@ -509,6 +510,7 @@ pub func LLVMGetNamedFunction(module: *u8, name: str) -> *u8 {
     }
     return give(0);
 }
+pub func LLVMSetValueName2(value: *u8, name: str, length: u64) {}
 pub func LLVMGetParam(function: *u8, index: u32) -> *u8 { return give(funcs[vals[id(function)].a].params[int(index)]); }
 pub func LLVMCountParams(function: *u8) -> u32 { return u32(len(funcs[vals[id(function)].a].params)); }
 pub func LLVMGetTypeKind(ty: *u8) -> i32 { return i32(types[id(ty)].kind); }
@@ -522,6 +524,7 @@ pub func LLVMIsDeclaration(global: *u8) -> i32 { return i32(int(len(funcs[vals[i
 pub func LLVMGetFirstUse(value: *u8) -> *u8 { return give(0); }
 pub func LLVMGetValueName2(value: *u8, length: *u64) -> *u8 { return give(0); }
 pub func LLVMGetEnumAttributeKindForName(name: str, length: u64) -> u32 { return 1; }
+pub func LLVMCreateTypeAttribute(context: *u8, kind: u32, ty: *u8) -> *u8 { return give(1); }
 pub func LLVMCreateEnumAttribute(context: *u8, kind: u32, value: u64) -> *u8 { return give(1); }
 pub func LLVMCreateStringAttribute(context: *u8, key: str, key_length: u32, value: str, value_length: u32) -> *u8 { return give(1); }
 pub func LLVMAddAttributeAtIndex(function: *u8, index: u32, attribute: *u8) {}

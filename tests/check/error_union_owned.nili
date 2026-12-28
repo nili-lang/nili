@@ -1,0 +1,1 @@
+struct V union { name: String, id: int } func main() {}
