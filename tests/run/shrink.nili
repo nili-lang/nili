@@ -1,0 +1,116 @@
+// shrink() gives back the room after the last item, what is in it stays as it is
+struct Point { x: int, y: int }
+struct Guard { id: int }
+impl Drop for Guard { func drop(mut self) { print("drop", self.id); } }
+
+func maps() {
+    mut numbers: Map[int, int] = Map.new();
+    numbers.shrink();
+    for i in 0..1000 { numbers.insert(i - 500, i); }
+    for i in 0..1000 { if i % 100 != 0 { numbers.remove(i - 500); } }
+    numbers.shrink();
+    print(len(numbers), numbers[0], numbers[-500], numbers.contains(1), numbers.contains(400));
+    mut sum = 0;
+    for k, v in numbers { sum += k * 1000 + v; }
+    print(sum);
+    numbers.remove(0);
+    numbers.shrink();
+    print(numbers.contains(0), len(numbers.keys()));
+    for i in 0..1000 { numbers.insert(i, -i); }
+    print(len(numbers), numbers[0], numbers[999], numbers[-400]);
+
+    mut words: Map[String, Vec[int]] = Map.new();
+    for i in 0..300 { words.insert(f"word number {i}", [i, i + 1]); }
+    for i in 3..300 { words.remove(f"word number {i}"); }
+    words.shrink();
+    print(len(words), words["word number 0"], words["word number 2"], words.contains("word number 3"));
+    mut spots: Map[Point, char] = Map.new();
+    for i in 0..50 { spots.insert(Point { x: i, y: -i }, 'p'); }
+    for i in 1..50 { spots.remove(Point { x: i, y: -i }); }
+    spots.shrink();
+    print(spots);
+    words.clear();
+    words.shrink();
+    words.insert(String.from("again"), [1]);
+    print(words);
+
+    // every size there is a step at
+    for n in 0..200 {
+        mut m: Map[u8, int] = Map.new();
+        mut s: Map[str, int] = Map.new();
+        names = Vec.from(["a", "b", "c"]);
+        for i in 0..n { m.insert(u8(i), i); }
+        for i in 0..min(n, 3) { s.insert(names[i], i); }
+        copy = m.clone();
+        m.shrink();
+        s.shrink();
+        if m != copy || len(s) != min(n, 3) { print("wrong", n); }
+        for i in 0..n { if m[u8(i)] != i { print("wrong at", n, i); } }
+    }
+}
+
+func fill(v: &mut Vec[int], m: &mut Map[int, String], s: &mut String, fails: bool) -> Result[int, String] {
+    undo {
+        v.shrink();
+        m.shrink();
+        s.shrink();
+        v.push(9);
+        m.insert(9, String.from("nine"));
+        s.push(" and more");
+        s.shrink();
+        v.clear();
+        v.shrink();
+        if fails { return Err(String.from("undone")); }
+    }
+    return Ok(1);
+}
+
+func main() {
+    mut v: Vec[int] = Vec.new();
+    v.shrink();
+    for i in 0..1000 { v.push(i); }
+    v.shrink();
+    print(len(v), v[999], v.sum());
+    v.push(5);
+    v.truncate(3);
+    v.shrink();
+    print(v, v.pop(), v);
+    v.clear();
+    v.shrink();
+    v.push(1);
+    print(v);
+
+    mut texts: Vec[String] = Vec.new();
+    for i in 0..9 { texts.push(f"text {i}"); }
+    texts.shrink();
+    texts.insert(0, String.from("first"));
+    print(texts);
+    mut guards: Vec[Guard] = [Guard { id: 1 }, Guard { id: 2 }, Guard { id: 3 }];
+    guards.pop();
+    guards.shrink();
+    print("two left");
+    guards.clear();
+    guards.shrink();
+    print("none left");
+
+    mut s = String.new();
+    s.shrink();
+    for i in 0..100 { s.push(f"{i},"); }
+    s.shrink();
+    print(len(s), s.ends_with("98,99,"));
+    s.truncate(5);
+    s.shrink();
+    s.push("!");
+    print(s);
+    s.clear();
+    s.shrink();
+    s.push("short");
+    s.shrink();
+    print(s);
+    maps();
+
+    mut m: Map[int, String] = Map.new();
+    m.insert(0, String.from("zero"));
+    print(fill(&mut v, &mut m, &mut s, true), v, m, s);
+    print(fill(&mut v, &mut m, &mut s, false), v, len(m), s);
+}

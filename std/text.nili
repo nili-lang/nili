@@ -234,6 +234,11 @@ pub func clear(s: &mut String) {
     ikwid { cut(s, 0); }
 }
 
+// gives back the room that is left from growing
+pub func shrink(s: &mut String) {
+    ikwid { c.nili_string_shrink(ptr_to(*s)); }
+}
+
 // keeps the first n bytes
 pub func truncate(s: &mut String, n: int) {
     if n < len(s) {

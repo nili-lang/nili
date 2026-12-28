@@ -103,7 +103,7 @@ It prints `tea, cake cost 75`. `main` returns nothing or an `int` exit code from
   ends_with(s) trim() split(sep) -> Vec[String] words() -> Vec[String] chars() bytes() replace(old, new) to_upper()
   to_lower() trim_start() trim_end() strip_prefix(s) -> Option[String] strip_suffix(s) split_once(sep) ->
   Option[(String, String)] find_last(s) lines() repeat(n) pad_left(n) pad_right(n)`, and on a `mut String` `pop() ->
-  Option[char] insert(at, s) remove(at) -> char truncate(n) clear()`. Positions are bytes. There is no `len()` method: use `len(s)`.
+  Option[char] insert(at, s) remove(at) -> char truncate(n) clear() shrink()`. Positions are bytes. There is no `len()` method: use `len(s)`.
 - `to_string(x)` turns a number, bool or char into a `String`. `parse_int(s)` and `parse_float(s)` give an
   `Option`.
 - `char`: `is_digit() is_letter() is_alnum() is_space() is_upper() is_lower() to_upper() to_lower() to_digit(base = 10) ->
@@ -113,8 +113,9 @@ It prints `tea, cake cost 75`. `main` returns nothing or an `int` exit code from
 ## Collections
 
 - `Vec[T]`: `v: Vec[int] = [1, 2, 3];`, `Vec.new()` or `Vec.from([1, 2, 3])`. `push(x) pop() -> Option[T] insert(i, x)
-  remove(i) -> T clear() swap(i, j) contains(x) reserve(extra)`. `reserve(extra)` makes room for `extra` more
-  items without changing the length, so pushes after it do not grow the Vec again. `len(v)`, `v[i]`, `v[i] = x`, `v[i].field += 1`.
+  remove(i) -> T clear() swap(i, j) contains(x) reserve(extra) shrink()`. `reserve(extra)` makes room for `extra` more
+  items without changing the length, so pushes after it do not grow the Vec again.
+  `shrink()` gives back the memory after the last item, `Map` and `String` have it too. `len(v)`, `v[i]`, `v[i] = x`, `v[i].field += 1`.
   Without an import: `last()`, `map(f) filter(f) any(f) all(f) count(f) find(f) fold(start, f) sum()` with a
   `func(x: &T) -> ...`, `sort() sort_by(less) reverse() retain(f) extend(other_vec) index_of(&x)`, and `join(sep)`
   on a `Vec[String]`. `v.map(f).filter(g)` works. Also `first() get(i) -> Option[T] max() min() -> Option[T] take(n)
@@ -128,7 +129,7 @@ It prints `tea, cake cost 75`. `main` returns nothing or an `int` exit code from
   get(&k) remove(&k) change(&k, f) first() last() pop_first() range(&a, &b) items() keys() len()`), from `std.deque`,
   `std.heap` and `std.sorted_map`.
 - `Map[K, V]` with keys that are integers, `char`, `bool`, text, or tuples, structs and enums of them, no floats: `insert(k, v) remove(k)
-  contains(k) keys() values() clear()`, `m[k]` (stops the program when k is missing), `get(k) -> Option[V]` and
+  contains(k) keys() values() clear() shrink()`, `m[k]` (stops the program when k is missing), `get(k) -> Option[V]` and
   `get_or(k, x)`, both a copy, and `Map.from([(k, v)])`. Loop with `for k, v in m { }`, in no order.
 - `Box[T]` for recursive types: `box(x)`.
 - Tuples: `(int, String)` is a type, `(1, s)` a value, `t.0` its first part. `func f() -> (int, int)`, then
