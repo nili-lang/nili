@@ -1690,7 +1690,7 @@ impl Codegen {
                     if is_null(self.glue_left) {
                         llvm.LLVMBuildCall2(bu, self.drop_type(), f, args.as_ptr(), 1, "");
                     } else {
-                        left = self.glue_place();
+                        left = self.glue_left;
                         later = llvm.LLVMBuildLoad2(bu, self.i64_type(), left, "");
                         llvm.LLVMBuildStore(bu, self.i64_const(0), left);
                         llvm.LLVMBuildCall2(bu, self.drop_type(), f, args.as_ptr(), 1, "");
@@ -2377,14 +2377,6 @@ impl Codegen {
         return false;
     }
 
-    // the Glue of this thread. windows has no thread locals here, see pools_boxes
-    func glue_place(mut self) -> *u8 {
-        if os.is_windows() {
-            return self.call_runtime("nili_glue_list", self.ptr_type(), &Vec.new());
-        }
-        return self.glue_left;
-    }
-
     // a list of a million boxes is a million calls deep. with little stack left the value is written down instead,
     // and the first call that found it so goes through what was
     func check_glue(mut self, t: int, what: int, f: *u8) {
@@ -2396,7 +2388,7 @@ impl Codegen {
             done = self.new_block("glue.done");
             limit = llvm.LLVMBuildAdd(bu, self.stack_end(), self.i64_const(GLUE_SPARE), "");
             self.branch(llvm.LLVMBuildICmp(bu, i32(llvm.INT_ULT), self.stack_now(), limit, ""), later, here);
-            mut args = three(self.glue_place(), self.i64_const(what), f);
+            mut args = three(self.glue_left, self.i64_const(what), f);
             args.push(at);
             args.push(if what == GLUE_PUT { llvm.LLVMGetParam(f, 1) } else { at });
             args.push(self.i64_const(if self.kind(t) == type.Kind.Box { 1 } else { 3 }));
@@ -2431,7 +2423,10 @@ impl Codegen {
             llvm.LLVMSetInitializer(global, llvm.LLVMConstNull(ty));
             llvm.LLVMSetLinkage(global, i32(llvm.INTERNAL_LINKAGE));
             llvm.LLVMSetThreadLocal(global, 1);
-            llvm.LLVMSetThreadLocalMode(global, llvm.LOCAL_EXEC_TLS_MODEL);
+            // on windows that would take for granted that the program is the first with thread locals
+            if !os.is_windows() {
+                llvm.LLVMSetThreadLocalMode(global, llvm.LOCAL_EXEC_TLS_MODEL);
+            }
             return global;
         }
     }
@@ -5559,8 +5554,7 @@ impl Codegen {
                 return false;
             }
             defer llvm.LLVMDisposeTargetMachine(machine);
-            // shortcut: malloc on windows, thread locals there need the startup code to know about them
-            self.pools_boxes = level > 0 && !self.freestanding && !os.is_windows();
+            self.pools_boxes = level > 0 && !self.freestanding;
             if self.parts_seed != 0 && !self.debug {
                 mut instrs = 0;
                 for i in 0..len(self.l.m.funcs) {

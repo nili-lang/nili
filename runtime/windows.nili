@@ -16,9 +16,8 @@ extern func AssignProcessToJobObject(job: *u8, process: *u8) -> i32;
 extern func GetCurrentProcess() -> *u8;
 extern func _wremove(path: *u16) -> i32;
 
-extern func FlsAlloc(at_end: *u8) -> u32;
-extern func FlsGetValue(index: u32) -> *u8;
-extern func FlsSetValue(index: u32, value: *u8) -> i32;
+extern func VirtualAlloc(at: *u8, size: uint, how: u32, access: u32) -> *u8;
+extern func VirtualFree(at: *u8, size: uint, how: u32) -> i32;
 
 extern func _wfopen(path: *u16, mode: *u16) -> *u8;
 extern func _errno() -> *i32;
@@ -37,39 +36,31 @@ extern func WideCharToMultiByte(page: u32, flags: u32, wide: *u16, size: i32, ou
 
 UTF8: u32 = 65001;
 
-// boxes come from malloc on windows, see pools_boxes in src/codegen/codegen.nili
 func chunks_go_back() -> bool {
-    return false;
+    return true;
 }
 
+// size bytes at a multiple of size, a power of two. twice as many addresses are kept to find one, but only the size
+// bytes take memory. windows wants the first of the addresses back, it goes into the last word of the chunk's head
 ikwid func chunk_memory(size: uint) -> *u8 {
-    return malloc(size);
+    none: *u8 = ptr_from(0);
+    wide = VirtualAlloc(none, size * 2, 0x2000, 4);
+    if is_null(wide) {
+        return none;
+    }
+    chunk = VirtualAlloc(ptr_from((uint(wide) + size - 1) / size * size), size, 0x1000, 4);
+    if is_null(chunk) {
+        VirtualFree(wide, 0, 0x8000);
+        return none;
+    }
+    first: *uint = ptr_from(uint(chunk.offset(BOX_HEAD - 8)));
+    first.write(uint(wide));
+    return chunk;
 }
 
 ikwid func chunk_back(chunk: *u8) {
-    free(chunk);
-}
-
-// one more than the index of what each thread has for nili_glue_later in os.nili
-mut glue_slot = 0;
-
-extern func nili_glue_list() -> *u8 {
-    ikwid {
-        if glue_slot == 0 {
-            lock(box_lock);
-            if glue_slot == 0 {
-                glue_slot = int(FlsAlloc(ptr_from(uint(free)))) + 1;
-            }
-            unlock(box_lock);
-        }
-        index = u32(glue_slot - 1);
-        mut list = FlsGetValue(index);
-        if is_null(list) {
-            list = calloc(1, size_of(Glue));
-            FlsSetValue(index, list);
-        }
-        return list;
-    }
+    first: *uint = ptr_from(uint(chunk.offset(BOX_HEAD - 8)));
+    VirtualFree(ptr_from(first.read()), 0, 0x8000);
 }
 
 ikwid func random_word() -> u64 {

@@ -112,6 +112,10 @@ pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out
         args.push(String.from("-entry:nili_start"));
         // llvm has main call this first, for c++ constructors that only the libraries of clang can run
         args.push(String.from("-alternatename:__main=nili_no_constructors"));
+        // the same for thread locals, the runtime has its own
+        args.push(String.from("-include:_tls_used"));
+        args.push(String.from("-alternatename:_tls_used=nili_tls_used"));
+        args.push(String.from("-alternatename:_tls_index=nili_tls_index"));
         // and only its start puts data of a dll in place
         args.push(String.from("-runtime-pseudo-reloc:no"));
     } else {
