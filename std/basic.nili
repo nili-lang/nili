@@ -144,7 +144,10 @@ pub func map_values[K, V](m: &Map[K, V]) -> Vec[V] {
 pub func map_from[K, V](pairs: Vec[(K, V)]) -> Map[K, V] {
     mut out: Map[K, V] = Map.new();
     mut left = pairs;
-    left.reverse();
+    // no reverse(), std.vec is not always there
+    for i in 0..len(left) / 2 {
+        left.swap(i, len(left) - 1 - i);
+    }
     while let Some((k, v)) = left.pop() {
         out.insert(k, v);
     }
