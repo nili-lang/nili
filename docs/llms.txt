@@ -253,6 +253,8 @@ An array length can be a global that never changes or a sum of those: `[u8; SIZE
 C: `extern func name(a: i32, s: str) -> i32;`, a `...` at the end for C's varargs, structs of numbers and pointers by
 value, `extern("match") func c_match(...)` for another name, `extern func(i32) -> i32` as the type of a callback and any
 `extern func` name as its value, `struct V union { ... }`, `c_long`. Calling needs `ikwid`.
+Don't write these by hand for a library: `nili bind sqlite3.h` makes `sqlite3.nili` with everything in the header (needs clang),
+`-o` `-I` `-D` like usual. Then `import sqlite3;` and `nili build app.nili -o app -lsqlite3`.
 Raw memory, all in `ikwid`: `p.read() write(v) copy_from(q, n)`, `slice_from(p, n) -> []T`, `str_from(p, n) -> str`,
 `p.atomic_load() atomic_store(v) atomic_swap(v) atomic_add(v) atomic_sub atomic_and atomic_or atomic_xor` (they give the old
 value) and `p.atomic_cas(old, new) -> bool`.

@@ -1,0 +1,111 @@
+import odd;
+
+extern func shout(name: *u8, data: *u8) -> i32 {
+    ikwid {
+        print(from_c(name));
+        total: *i32 = ptr_from(uint(data));
+        total.write(total.read() + 1);
+    }
+    return 10;
+}
+
+extern func triple(x: i32) -> i32 {
+    return x * 3;
+}
+
+ikwid func sizes() -> bool {
+    m = odd.mixed {};
+    at = uint(ptr_to(m));
+    w = odd.wide_one {};
+    b = odd.bits {};
+    mut here: Vec[uint] = Vec.new();
+    here.push(uint(size_of(odd.mixed)));
+    here.push(uint(ptr_to(m.inner)) - at);
+    here.push(uint(ptr_to(m.grid)) - at);
+    here.push(uint(size_of(odd.bits)));
+    here.push(uint(ptr_to(b.after)) - uint(ptr_to(b)));
+    here.push(uint(size_of(odd.tight)));
+    here.push(uint(size_of(odd.tight_union)));
+    here.push(uint(size_of(odd.tight_union)) - 1);
+    here.push(uint(size_of(odd.two)));
+    here.push(6);
+    here.push(uint(size_of(odd.lined)));
+    here.push(uint(align_of(odd.lined)));
+    here.push(uint(size_of(odd.far_lined)));
+    here.push(uint(size_of(odd.open_end)));
+    here.push(uint(size_of(odd.wide_one)));
+    here.push(uint(ptr_to(w.n)) - uint(ptr_to(w)));
+    here.push(uint(size_of(odd.part)));
+    here.push(uint(ptr_to(m.on)) - at);
+    mut same = true;
+    for i in 0..len(here) {
+        if odd.odd_size(i32(i)) != here[i] {
+            print(f"{i}: {odd.odd_size(i32(i))} in c, {here[i]} here");
+            same = false;
+        }
+    }
+    return same;
+}
+
+ikwid func main() {
+    print("sizes are the same:", sizes());
+    print(odd.WIDTH, odd.TWICE_WIDTH, odd.LOW, odd.MASK, odd.BIG_ONE, odd.RATIO, odd.SMALL, odd.LETTER, odd.PART_LIMIT);
+    print(odd.TITLE, len(odd.EMPTY_TEXT), odd.RED_ONE, odd.odd_pi, odd.odd_list, uint(odd.LAST_ONE) == uint.MAX);
+    print(odd.SLOWER, odd.SAD, odd.LOOSE, odd.TOP_BIT, odd.SQUARE_ONE);
+    print(odd.counter, from_c(odd.version), odd.sky);
+    word: odd.ODD_WORD = 65535;
+    print(word);
+
+    print(odd.add(2, 3), odd.add_alias(4, 5), odd.renamed(1), odd.old_style(), odd.as_long(41), odd.print_(1, 2, -3));
+    print(odd.mix(odd.RED_ONE, odd.color { g: 101 }), odd.scale(odd.vec { x: 1.5, y: -2.0 }, 2.0));
+    print(odd.twice(21), odd.flip(odd.size { x: 1.0, y: 2.0 }), odd.call_it(triple, 5), odd.use_plain(triple, 5));
+    print(odd.sum(4, 1, 2, 3, 4));
+
+    mut m = odd.mixed { grid: [[1, 2, 3], [4, 5, 6]] };
+    for i in 0..4 {
+        m.name[i] = "seal".bytes()[i];
+    }
+    m.anon0.whole = 5;
+    m.inner[1].y = 7;
+    m = odd.grow(m, 10);
+    print(m.anon0.whole, m.inner[1].y, m.grid, m.shape == odd.SQUARE_ONE, m.n, m.on);
+    m.anon0 = odd.mixed_anon0 { halves: odd.mixed_anon0_halves { low: 1, high: 1 } };
+    print(m.anon0.whole);
+
+    mut b = odd.bits { after: 7 };
+    b.set_small(-3);
+    b.set_rest(8191);
+    b.set_flag(true);
+    b.set_how(odd.FAST);
+    b.set_far(300000000000);
+    print(b.small(), b.rest(), b.flag(), b.how(), b.after, b.far());
+    b = odd.next_bits(b);
+    print(b.small(), b.rest(), b.flag(), b.how(), b.after, b.far());
+
+    t = odd.tighten(odd.tight { a: 1, b: 1 << 40, c: 2 });
+    print(t.a, t.b, t.c);
+    p = odd.pair(odd.two { a: 1, b: -8, c: 3 });
+    print(p.a, p.b, p.c);
+    l = odd.line_up(odd.lined { m: [1.0, 2.0, 3.0, 4.0], n: 5 });
+    print(l.m, l.n);
+
+    mut calls: i32 = 0;
+    print(odd.visit_all(shout, ptr_from(uint(ptr_to(calls)))), calls);
+    f = odd.pick(1);
+    print(f("four", ptr_from(0)), uint(odd.pick(0)));
+
+    o = odd.opaque_new(12);
+    print(odd.opaque_get(o));
+    odd.opaque_free(o);
+    odd.handle_free(odd.handle_new());
+
+    last = odd.struct_match { in_: 5 };
+    first = odd.struct_match { in_: 6, next: ptr_to(last) };
+    print(odd.match_(ptr_to(first)));
+
+    mut four: [i32; 4] = [0; 4];
+    odd.in_arrays(ptr_to(four[0]), ptr_to(m.grid[0]));
+    print(four);
+    mut open: [i32; 4] = [3, 10, 20, 30];
+    print(odd.is_open_end(ptr_from(uint(ptr_to(open)))));
+}

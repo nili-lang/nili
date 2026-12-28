@@ -12047,6 +12047,17 @@ impl Sema {
 impl Sema {
     // ---- declarations
 
+    // every name that means something without an import
+    func builtin_names(&self) -> Vec[String] {
+        mut out: Vec[String] = Vec.new();
+        for s in self.symbols {
+            if s.name >= 0 && !s.has_self && !self.text(s.name).contains(".") {
+                out.push(String.from(self.text(s.name)));
+            }
+        }
+        return out;
+    }
+
     func add_builtin(mut self, name: str, is_variadic: bool, params: &Vec[int], return_type: int) -> int {
         mut sym = symbol(self.add_tok(token.Kind.Identifier, name, 0, 0), type.FUNC);
         sym.is_variadic = is_variadic;
