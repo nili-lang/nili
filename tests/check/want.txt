@@ -1170,28 +1170,28 @@ tests/check/error_319.nili:1:38: error: expected &mut int, found &int
    |                                      ^
 exit 1
 == tests/check/error_320.nili
-tests/check/error_320.nili:2:16: error: references can only be passed to functions, cannot keep &int
+tests/check/error_320.nili:2:16: error: cannot keep &int here
  2 | func f() { r = &1; }
    |                ^
-   = help: a reference only lives for the call it is passed to, keep the value itself or where to find it
+   = help: a reference goes to a function or stays in a variable, keep the value itself or where to find it
 exit 1
 == tests/check/error_321.nili
-tests/check/error_321.nili:1:23: error: references can only be passed to functions, cannot keep &int
+tests/check/error_321.nili:1:19: warning: unused variable 'r'
  1 | func f() { x = 1; r = &x; }
-   |                       ^
-   = help: a reference only lives for the call it is passed to, keep the value itself or where to find it
-exit 1
+   |                   ^
+   = help: remove it, or name it _r to keep it
+exit 0
 == tests/check/error_322.nili
-tests/check/error_322.nili:1:23: error: references can only be passed to functions, cannot keep &int
+tests/check/error_322.nili:1:19: warning: unused variable 'm'
  1 | func f(n: &int) { m = n; }
-   |                       ^
-   = help: a reference only lives for the call it is passed to, keep the value itself or where to find it
-exit 1
+   |                   ^
+   = help: remove it, or name it _m to keep it
+exit 0
 == tests/check/error_323.nili
-tests/check/error_323.nili:1:27: error: references can only be passed to functions, cannot keep &int
+tests/check/error_323.nili:1:27: error: cannot keep &int here
  1 | func f() { x = 1; b = box(&x); }
    |                           ^
-   = help: a reference only lives for the call it is passed to, keep the value itself or where to find it
+   = help: a reference goes to a function or stays in a variable, keep the value itself or where to find it
 exit 1
 == tests/check/error_324.nili
 tests/check/error_324.nili:1:42: error: cannot borrow &int
@@ -1411,29 +1411,29 @@ tests/check/error_383.nili:1:48: error: expected &[int; 1], found [int; 1]
    = help: lend it with & in front, or &mut when the function changes it
 exit 1
 == tests/check/error_384.nili
-tests/check/error_384.nili:1:32: error: references can only be passed to functions, cannot keep [&int; 1]
+tests/check/error_384.nili:1:32: error: cannot keep [&int; 1] here
  1 | func f(x: &int) { v = Vec.from([x]); }
    |                                ^
-   = help: a reference only lives for the call it is passed to, keep the value itself or where to find it
+   = help: a reference goes to a function or stays in a variable, keep the value itself or where to find it
 exit 1
 == tests/check/error_385.nili
-tests/check/error_385.nili:1:36: error: slices can only be passed to functions, cannot keep []int
+tests/check/error_385.nili:1:31: warning: unused variable 's'
  1 | func f() { v = Vec.from([1]); s = v[..]; }
-   |                                    ^
-   = help: the array may be gone before the slice is, slice it where it is needed or copy the items into a Vec
-exit 1
-== tests/check/error_386.nili
-tests/check/error_386.nili:1:41: error: slices can only be passed to functions, cannot keep []int
- 1 | func f() { v = Vec.from([[1]]); s = v[0][..]; }
-   |                                         ^
-   = help: the array may be gone before the slice is, slice it where it is needed or copy the items into a Vec
-exit 1
-== tests/check/error_387.nili
-tests/check/error_387.nili:1:31: error: slices can only be passed to functions, cannot keep []int
- 1 | func f() { b = box([1]); s = b[..]; }
    |                               ^
-   = help: the array may be gone before the slice is, slice it where it is needed or copy the items into a Vec
-exit 1
+   = help: remove it, or name it _s to keep it
+exit 0
+== tests/check/error_386.nili
+tests/check/error_386.nili:1:33: warning: unused variable 's'
+ 1 | func f() { v = Vec.from([[1]]); s = v[0][..]; }
+   |                                 ^
+   = help: remove it, or name it _s to keep it
+exit 0
+== tests/check/error_387.nili
+tests/check/error_387.nili:1:26: warning: unused variable 's'
+ 1 | func f() { b = box([1]); s = b[..]; }
+   |                          ^
+   = help: remove it, or name it _s to keep it
+exit 0
 == tests/check/error_388.nili
 tests/check/error_388.nili:1:25: error: Vec.from needs an array or a slice, found int
  1 | func f() { v = Vec.from(1); }
@@ -1498,11 +1498,11 @@ tests/check/error_402.nili:2:21: error: cannot loop over int, only over arrays, 
    |                     ^
 exit 1
 == tests/check/error_403.nili
-tests/check/error_403.nili:1:43: error: references can only be passed to functions, cannot keep &String
+tests/check/error_403.nili:1:39: warning: unused variable 't'
  1 | func f(v: Vec[String]) { for s in v { t = s; } }
-   |                                           ^
-   = help: a reference only lives for the call it is passed to, keep the value itself or where to find it
-exit 1
+   |                                       ^
+   = help: remove it, or name it _t to keep it
+exit 0
 == tests/check/error_405.nili
 exit 0
 == tests/check/error_407.nili
@@ -1694,11 +1694,11 @@ tests/check/error_456.nili:1:44: error: cannot change or move 'v' while a for lo
    = help: the loop lends each item, note what to change and do it after the loop
 exit 1
 == tests/check/error_457.nili
-tests/check/error_457.nili:1:66: error: references can only be passed to functions, cannot keep &String
+tests/check/error_457.nili:1:62: warning: unused variable 'y'
  1 | func main() { v = Vec.from([String.from("a")]); for x in v { y = x; } }
-   |                                                                  ^
-   = help: a reference only lives for the call it is passed to, keep the value itself or where to find it
-exit 1
+   |                                                              ^
+   = help: remove it, or name it _y to keep it
+exit 0
 == tests/check/error_458.nili
 tests/check/error_458.nili:1:66: error: cannot assign to immutable 'x'
  1 | func main() { mut v = Vec.from([String.from("a")]); for x in v { x = String.new(); } }
@@ -1737,10 +1737,10 @@ tests/check/error_476.nili:1:43: error: an f string can't show P
    = help: add impl Show for P { func show(&self) -> String { ... } }
 exit 1
 == tests/check/error_477.nili
-tests/check/error_477.nili:1:16: error: references can only be passed to functions, cannot keep &int
+tests/check/error_477.nili:1:16: error: cannot keep &int here
  1 | func f() { r = &1; }
    |                ^
-   = help: a reference only lives for the call it is passed to, keep the value itself or where to find it
+   = help: a reference goes to a function or stays in a variable, keep the value itself or where to find it
 exit 1
 == tests/check/error_479.nili
 exit 0

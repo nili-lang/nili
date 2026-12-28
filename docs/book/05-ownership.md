@@ -87,26 +87,43 @@ banana banana 6
 
 Here is the whole idea:
 
-**a reference only lives for the call it is passed to.**
+**a reference never leaves the function it is in.**
 
-You can write `&x` only as an argument, and `&T` only as a parameter type. A reference can't be put in a
-variable, a struct or a list, and can't be returned:
+You can pass `&x` to a function, or keep it in a variable while you work with it:
+
+```nili
+struct Player { name: String, hp: int }
+
+func main() {
+    mut team = Vec.from([Player { name: String.from("ada"), hp: 5 }, Player { name: String.from("bo"), hp: 9 }]);
+
+    p = &mut team[1];
+    p.hp -= 2;
+    p.name.push("!");
+    print(p.name, p.hp);
+
+    team.pop();
+    print(len(team));
+}
+```
+
+```output
+bo! 7
+1
+```
+
+After `team.pop()` there is nothing left for `p` to look at. Using it below that line doesn't compile:
 
 ```
-s = String.from("hi");
-r = &s;
+own.nili:12:11: error: 'p' looks into 'team', which was used on line 11
+ 12 |     print(p.hp);
+    |           ^
+    = help: use 'p' before that, or make a new reference after it
 ```
 
-```
-own.nili:4:9: error: references can only be passed to functions, cannot keep &String
- 4 |     r = &s;
-   |         ^
-   = help: a reference only lives for the call it is passed to, keep the value itself or where to find it
-```
-
-Since no reference ever outlives a call, nothing can point at freed memory, and there are no lifetimes to write
-down. The only clash left is inside one call: a value can be lent to change once, or to look at many times, but
-not both at once:
+A reference can't be put in a struct or a list, and can't be returned. So the compiler always sees what it looks into,
+nothing can point at freed memory, and there are no lifetimes to write down. Inside one call, a value can be lent to change
+once, or to look at many times, but not both at once:
 
 ```
 both(&mut v, &v);

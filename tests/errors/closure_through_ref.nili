@@ -1,0 +1,24 @@
+// a func value that changes what a &mut looks at, while the line still looks into it
+func run(f: &func() -> int) -> int {
+    return f();
+}
+
+func push(names: &mut Vec[String]) {
+    names[0].push(f"{run(func() -> int { names.clear(); return 2; })}");
+}
+
+func show(names: &mut Vec[String]) {
+    print(names[0], run(func() -> int { *names = Vec.new(); return 2; }));
+}
+
+// only reading is fine
+func read(names: &mut Vec[String]) {
+    names[0].push(f"{run(func() -> int { return len(names); })}");
+}
+
+func main() {
+    mut names = Vec.from([String.from("a")]);
+    push(&mut names);
+    show(&mut names);
+    read(&mut names);
+}

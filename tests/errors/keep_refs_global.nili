@@ -1,0 +1,23 @@
+// a function may change a global while a reference looks into it
+struct Item { name: String, hp: int, tags: Vec[String] }
+
+mut shared: Vec[Item] = Vec.new();
+
+func items() -> Vec[Item] {
+    return Vec.from([Item { name: String.from("ada"), hp: 5, tags: Vec.new() }]);
+}
+
+func wipe() {
+    shared.clear();
+}
+
+func global_changes() {
+    shared = items();
+    p = &shared[0];
+    wipe();
+    print(p.hp);
+}
+
+func main() {
+    global_changes();
+}

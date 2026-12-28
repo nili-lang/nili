@@ -612,11 +612,11 @@ These are the rules from [why.md](why.md) in short:
 - Moving `p.field` out of a variable moves only that field. The other fields stay usable, but `p` as a whole
   can't be used until the field gets a new value with `p.field = ...`.
 - Values can't be moved out of an index, a box or a global. Use `remove` or `pop` instead.
-- `&x` and `&mut x` are only allowed as call arguments. A reference can't be kept in a variable, a struct, a
-  `Vec` or an `Option`.
+- `&x` and `&mut x` go to a function or into a variable, see [References in variables](#references-in-variables).
+  They can't be kept in a struct, a `Vec` or an `Option`.
 - `&` and `&mut` also lend a value made right there, like `total(&Vec.from([1, 2]))`. It lives until the
   statement ends, so what `&mut` changes in it is gone after that.
-- A slice `a[i..j]` follows the same rule, it can't outlive the array it looks at.
+- A slice `a[i..j]` follows the same rules, it can't outlive the array it looks at.
 - In one call, a variable can be lent as `&mut` once, or as `&` any number of times, but not both.
 - While a part of an expression is still looked at, the parts after it can't free it: `print(v[0], clear(&mut v))` is
   an error, and so is `v[0].push(grow(&mut v))`. Work the second part out first and keep it in a variable.
@@ -639,6 +639,32 @@ Wherever the body says `x` it means `items[i]`, so `items` can be used in the bo
 
 `for x in items` over items that own memory lends each item to `x`, like a `&` parameter: `x` can be read and
 lent on, but not kept or moved. Until the loop ends, the variable holding the items can't change or move.
+
+### References in variables
+
+```
+p = &mut players[i];
+p.hp -= 5;
+p.name.push("!");
+players.push(next);   // p is not used below, so this is fine
+```
+
+A reference or a slice in a variable is good as long as what it looks into stays as it is:
+
+- After `players` changes or moves, a reference into it can't be used anymore. After a `&mut` one was made, even reading
+  `players` ends it. Below its last use a reference is in nobody's way, there is nothing to give back.
+
+  ```
+  error: 'p' looks into 'players', which was used on line 3
+   4 |     p.hp = 1;
+     |     ^
+     = help: use 'p' before that, or make a new reference after it
+  ```
+- `players[i]` is worked out once, where the reference is made. Changing `i` later doesn't move it.
+- It counts for the whole variable. A reference into `game.players` is over when `game.score` changes too.
+- `q = &p.name` looks through `p`, so it ends with it. `q = p` is another reference to the same place.
+- The variable can't be `mut` or get another reference. In a loop, make a new one in the body.
+- Any function may change a global, so a reference into a mutable global that owns memory lends it until its block ends.
 
 ## Builtins
 

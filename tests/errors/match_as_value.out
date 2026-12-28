@@ -17,10 +17,10 @@ tests/errors/match_as_value.nili:8:82: error: cannot change 's' here, something 
  8 | func a5(x: int) { mut s = String.from("a"); f(s, match x { 1 => { s = String.from("b"); 1 } _ => 2 }); }
    |                                                                                  ^
    = help: work out the part that changes 's' first and keep it in a variable
-tests/errors/match_as_value.nili:9:51: error: slices can only be passed to functions, cannot keep []int
+tests/errors/match_as_value.nili:9:51: error: cannot keep []int here
  9 | func a7(x: int) { mut a = [1, 2]; y = if x > 1 { a[0..1] } else { a[1..2] }; print(y); }
    |                                                   ^
-   = help: the array may be gone before the slice is, slice it where it is needed or copy the items into a Vec
+   = help: the array may be gone before the slice is. a slice goes to a function or stays in a variable, or copy the items into a Vec
 tests/errors/match_as_value.nili:10:90: error: use of moved value 's'
  10 | func a8(x: int) { s = String.from("a"); t = match x { 1 => s, _ => String.new() }; print(s, t); }
     |                                                                                          ^

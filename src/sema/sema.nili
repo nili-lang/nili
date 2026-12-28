@@ -81,6 +81,9 @@ pub struct Symbol {
     is_param: bool,
     // a for loop is lending its items, so the variable can't change or move until the loop ends
     looped: int,
+    // a reference: the name whose change made it useless, -1 while it is fine, and when it was last used
+    spoiled: int,
+    last_use: int,
     // a defer so far uses it, so an undo after that has to put it back too
     in_defer: bool,
     // a local variable: its declaration and module, for the unused and needless mut warnings
@@ -123,6 +126,8 @@ func symbol(name: int, ty: int) -> Symbol {
         lent: false,
         is_param: false,
         looped: 0,
+        spoiled: -1,
+        last_use: 0,
         in_defer: false,
         var_stmt: -1,
         var_module: 0,
@@ -391,6 +396,8 @@ struct Moves {
     syms: Vec[int],
     moved: Vec[bool],
     parts: Vec[int],
+    // the time it was saved
+    clock: int,
 }
 
 // a loop being checked: what was moved where it starts, and what a break can leave moved behind it
@@ -399,6 +406,16 @@ struct Loop {
     label: int,
     start: Moves,
     after: Moves,
+    // references from outside that a round spoils
+    spoils: Vec[int],
+}
+
+// p = &v[0]: by is p, root v and place v[0]
+struct Look {
+    by: int,
+    root: int,
+    place: int,
+    is_mut: bool,
 }
 
 struct Use {
@@ -651,6 +668,11 @@ pub struct Sema {
     func_values: Vec[int],
     // what a loop or a match around here lends to its body
     body_loans: Vec[Loan],
+    // the references kept in variables, and those a func value spoiled in the scope around it
+    looks: Vec[Look],
+    spoils: Vec[int],
+    // goes up with every name that is read
+    clock: int,
     // every variable that was changed or moved, in the order it happened
     touched: Vec[int],
     // the variables made so far that hold the pieces of a text, see lend_pieces
@@ -777,6 +799,9 @@ pub func new(tree: ast.Tree) -> Sema {
         reach_stack: Vec.new(),
         func_values: Vec.new(),
         body_loans: Vec.new(),
+        looks: Vec.new(),
+        spoils: Vec.new(),
+        clock: 0,
         touched: Vec.new(),
         pieces: Vec.new(),
         item_name: -1,
@@ -1312,10 +1337,146 @@ impl Sema {
     func not_looped(mut self, sym: int, name: int) -> bool {
         self.touched.push(sym);
         if sym < 0 || self.symbols[sym].looped == 0 {
-            return true;
+            return self.spoil(sym, name, false);
         }
         self.fail_tok(name, f1("cannot change or move '", self.text(name), "' while a for loop goes over its items"));
         return self.help(String.from("the loop lends each item, note what to change and do it after the loop"));
+    }
+
+    // sym changes or moves, or is read, so what looks into it is not good for anything after this
+    func spoil(mut self, sym: int, name: int, reads: bool) -> bool {
+        for i in 0..len(self.looks) {
+            if self.looks[i].root == sym && (!reads || self.looks[i].is_mut) && !self.spoil_ref(self.looks[i].by, name) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    func looked_into(&self, sym: int) -> bool {
+        for l in self.looks {
+            if l.root == sym {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    func spoil_ref(mut self, by: int, name: int) -> bool {
+        mut busy = self.symbols[by].looped > 0 || self.symbols[by].in_defer;
+        for l in self.body_loans {
+            busy = busy || l.sym == by;
+        }
+        if busy {
+            return self.still_looks(by, name);
+        }
+        self.symbols[by].moved = true;
+        self.symbols[by].spoiled = name;
+        self.touched.push(by);
+        if len(self.lambda_stack) > 0 && by < self.lambdas[self.lambda_stack[len(self.lambda_stack) - 1]].mark {
+            self.spoils.push(by);
+        }
+        for i in 0..len(self.looks) {
+            if self.looks[i].root == by && !self.spoil_ref(self.looks[i].by, name) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    func still_looks(mut self, by: int, name: int) -> bool {
+        ref = self.text(self.symbols[by].name);
+        self.fail_tok(name, f1("cannot use '", self.text(name), f"' for this here, '{ref}' still looks into it"));
+        return self.help(f1("do it where '", ref, "' is not used anymore"));
+    }
+
+    // a func value may run again, so what it spoiled can't be something it uses. it is spoiled around it too
+    func spoiled_by_lambda(mut self, index: int, mark: int) -> bool {
+        mut gone: Vec[int] = Vec.new();
+        while len(self.spoils) > mark {
+            if let Some(by) = self.spoils.pop() {
+                gone.push(by);
+            }
+        }
+        for by in gone {
+            name = self.symbols[by].spoiled;
+            if self.lambdas[index].syms.contains(by) {
+                return self.still_looks(by, name);
+            }
+            if !self.spoil_ref(by, name) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    func gone(mut self, sym: int, name: int) -> bool {
+        by = self.symbols[sym].spoiled;
+        if by < 0 {
+            self.fail_tok(name, f1("use of moved value '", self.text(name), "'"));
+            return self.help(String.from("it was moved away before, give it a new value first or lend it with & where it moved"));
+        }
+        t = self.symbols[sym].ty;
+        how = if self.kind(t) == type.Kind.Ref && self.types.infos[self.at(t)].mutable { "was used" } else { "changed or moved" };
+        self.fail_tok(name, f2("'", self.text(name), "' looks into '", self.text(by), f"', which {how} on line {self.tok_line(by)}"));
+        return self.help(f1("use '", self.text(name), "' before that, or make a new reference after it"));
+    }
+
+    // what a value looks into: a & of a place, a slice of one, or another reference
+    func looked_at(&self, value: int) -> int {
+        match self.tree.exprs[value] {
+            ast.Expr.Ref(_, operand) => { return operand; }
+            ast.Expr.Slice(_, _, _) => { return self.sliced(value); }
+            ast.Expr.Ident(_) => { return value; }
+            _ => { return -1; }
+        }
+    }
+
+    func is_look(&self, t: int) -> bool {
+        k = self.kind(t);
+        return (k == type.Kind.Ref && self.kind(self.elem(t)) != type.Kind.Func) || k == type.Kind.Slice;
+    }
+
+    // by keeps the reference value in a variable
+    func keep_look(mut self, scope: int, by: int, value: int) {
+        place = self.looked_at(value);
+        root = self.root_sym(scope, place);
+        t = self.ty(value);
+        is_mut = self.kind(t) == type.Kind.Ref && self.types.infos[self.at(t)].mutable;
+        self.looks.push(Look { by: by, root: root, place: place, is_mut: is_mut });
+        // any function can change a global, so it is lent until the block ends
+        if self.symbols[root].is_global {
+            self.lend_body(Loan { sym: root, place: place, loose: true });
+        }
+    }
+
+    // what e looks into through a reference in a variable, and what that one looks into
+    func behind(&self, scope: int, e: int, by_address: bool) -> Vec[Loan] {
+        mut found: Vec[Loan] = Vec.new();
+        if e < 0 || len(self.looks) == 0 {
+            return found;
+        }
+        mut place = e;
+        if let ast.Expr.Ref(_, operand) = self.tree.exprs[e] {
+            place = operand;
+        } else if let ast.Expr.Slice(_, _, _) = self.tree.exprs[e] {
+            place = self.sliced(e);
+        } else if !by_address && !self.is_look(self.ty(e)) && (!self.types.owned(self.ty(e)) || self.notes[e].is_move) {
+            return found;
+        }
+        if self.place_root(place) >= 0 {
+            self.behind_sym(self.root_sym(scope, place), &mut found);
+        }
+        return found;
+    }
+
+    func behind_sym(&self, sym: int, found: &mut Vec[Loan]) {
+        for l in self.looks {
+            if l.by == sym {
+                found.push(Loan { sym: l.root, place: l.place, loose: true });
+                self.behind_sym(l.root, &mut *found);
+            }
+        }
     }
 
     // a variable that cannot change, and what to do instead
@@ -3914,6 +4075,18 @@ impl Sema {
     // a plain func value where a &func is wanted is lent as one, the same as writing &f
     func lend_func(mut self, value: int, expected: int) -> bool {
         t = self.ty(value);
+        // a &mut in a variable or parameter lends what it looks at to a &, like &*p
+        if self.kind(t) == type.Kind.Ref && self.types.infos[self.at(t)].mutable && self.is_ident(value) &&
+           self.kind(expected) == type.Kind.Ref && !self.types.infos[self.at(expected)].mutable && self.elem(t) == self.elem(expected) {
+            inner = self.add_expr(self.tree.exprs[value], self.tree.expr_at[value]);
+            self.notes[inner] = self.notes[value];
+            at = self.add_expr(ast.Expr.Deref(inner), self.tree.expr_at[value]);
+            self.notes[at].ty = self.elem(t);
+            self.tree.exprs[value] = ast.Expr.Ref(false, at);
+            self.notes[value] = note();
+            self.notes[value].ty = expected;
+            return true;
+        }
         if self.kind(t) != type.Kind.Func || self.kind(expected) != type.Kind.Ref || self.elem(expected) != t ||
            self.types.infos[self.at(expected)].mutable {
             return false;
@@ -3957,13 +4130,14 @@ impl Sema {
         mark = self.defer_mark;
         // a ? or return in there does not leave the function around it
         tries = self.tries;
+        spoils = len(self.spoils);
         ok = self.check_func_body(scope, decl, sym);
         self.tries = tries;
         self.loop_depth = loops;
         self.defer_depth = defers;
         self.defer_mark = mark;
         self.lambda_stack.pop();
-        if !ok {
+        if !ok || !self.spoiled_by_lambda(index, spoils) {
             return false;
         }
         // what a func value in a defer uses has to be there when the defer runs
@@ -5752,11 +5926,21 @@ impl Sema {
                 }
             }
         }
+        // whoever gets a reference from a variable gets into what that one looks at too
+        if len(self.looks) > 0 {
+            for i in 0..len(uses) {
+                mut found: Vec[Loan] = Vec.new();
+                self.behind_sym(uses[i].root, &mut found);
+                for l in found {
+                    uses.push(Use { root: l.sym, kind: if uses[i].kind == USE_MUT { USE_MUT } else { USE_SHARED }, at: uses[i].at });
+                }
+            }
+        }
         for i in 0..len(uses) {
             for j in i + 1..len(uses) {
                 a = uses[i];
                 b = uses[j];
-                if a.root >= 0 && a.root == b.root && !(a.kind == USE_SHARED && b.kind == USE_SHARED) {
+                if a.at != b.at && a.root >= 0 && a.root == b.root && !(a.kind == USE_SHARED && b.kind == USE_SHARED) {
                     name = self.text(self.symbols[a.root].name);
                     if a.kind == USE_MOVE || b.kind == USE_MOVE {
                         self.fail_expr(b.at, f1("cannot move '", name, "' while it is borrowed"));
@@ -5790,10 +5974,14 @@ impl Sema {
             loans.push(self.loan(scope, args[i], false));
         }
         for i in 0..len(parts) {
+            is_self = i == 0 && parts[i] == self.field_parts(callee);
             for j in i + 1..len(parts) {
-                if !self.check_loan(scope, loans[i], parts[j]) {
+                if !self.check_loan(scope, loans[i], parts[j]) || !self.check_behind(scope, parts[i], is_self, parts[j]) {
                     return false;
                 }
+            }
+            for l in self.behind(scope, parts[i], is_self) {
+                self.runs(l, e, self.gives_mut(parts[i]) || (receiver_mut && is_self));
             }
             if loans[i].sym >= 0 && (loans[i].loose || self.types.owned(self.ty(loans[i].place))) {
                 mutable = self.gives_mut(parts[i]) || (receiver_mut && parts[i] == self.field_parts(callee));
@@ -5917,6 +6105,16 @@ impl Sema {
             return true;
         }
         return self.fail_loan(l, at);
+    }
+
+    // the same for what a reference in first looks into
+    func check_behind(mut self, scope: int, first: int, by_address: bool, e: int) -> bool {
+        for l in self.behind(scope, first, by_address) {
+            if !self.check_loan(scope, l, e) {
+                return false;
+            }
+        }
+        return true;
     }
 
     func fail_loan(mut self, l: Loan, at: int) -> bool {
@@ -6065,6 +6263,10 @@ impl Sema {
             }
             ast.Expr.Lambda(decl) => {
                 f = self.notes[e].lambda;
+                // a &mut from outside isn't mutable itself, but what it looks at is
+                if f >= 0 && l.loose && self.lambdas[f].changes.contains(l.sym) {
+                    return e;
+                }
                 if f >= 0 && l.loose {
                     for i in 0..len(self.lambdas[f].syms) {
                         if self.lambdas[f].syms[i] == l.sym && self.symbols[l.sym].is_mutable {
@@ -6089,7 +6291,7 @@ impl Sema {
         if second < 0 {
             return true;
         }
-        return self.check_loan(scope, self.loan(scope, first, by_address), second);
+        return self.check_loan(scope, self.loan(scope, first, by_address), second) && self.check_behind(scope, first, by_address, second);
     }
 
     // a loop or a match lends to its body, so every function the body calls runs while that is lent
@@ -8214,8 +8416,12 @@ impl Sema {
             return self.fail_tok(name, f1("'", self.text(name), "' is a type, not a value"));
         }
         if self.symbols[sym].moved {
-            self.fail_tok(name, f1("use of moved value '", self.text(name), "'"));
-            return self.help(String.from("it was moved away before, give it a new value first or lend it with & where it moved"));
+            return self.gone(sym, name);
+        }
+        self.clock += 1;
+        self.symbols[sym].last_use = self.clock;
+        if !self.spoil(sym, name, true) {
+            return false;
         }
         if self.symbols[sym].is_global && self.symbols[sym].is_mutable {
             for i in 0..len(self.reach_stack) {
@@ -8679,18 +8885,17 @@ impl Sema {
             return true;
         }
         if self.kind(self.ty(value)) == type.Kind.Slice {
-            self.fail_expr(value, f1("slices can only be passed to functions, cannot keep ", self.tname(self.ty(value)), ""));
-            return self.help(String.from("the array may be gone before the slice is, slice it where it is needed or copy the items into a Vec"));
+            self.fail_expr(value, f1("cannot keep ", self.tname(self.ty(value)), " here"));
+            return self.help(String.from("the array may be gone before the slice is. a slice goes to a function or stays in a variable, or copy the items into a Vec"));
         }
-        self.fail_expr(value, f1("references can only be passed to functions, cannot keep ",
-                                        self.tname(self.ty(value)), ""));
+        self.fail_expr(value, f1("cannot keep ", self.tname(self.ty(value)), " here"));
         l = self.notes[value].lambda;
         if l >= 0 && len(self.lambdas[l].syms) > 0 {
             name = self.symbols[self.lambdas[l].syms[0]].name;
             return self.help(f1("this func uses '", self.text(name),
                                 "' from around it, so it is lent like a reference. pass it straight to a &func parameter"));
         }
-        return self.help(String.from("a reference only lives for the call it is passed to, keep the value itself or where to find it"));
+        return self.help(String.from("a reference goes to a function or stays in a variable, keep the value itself or where to find it"));
     }
 
     func check_ptr_to(mut self, scope: int, e: int, args: &Vec[int]) -> bool {
@@ -8852,7 +9057,7 @@ impl Sema {
     // ---- statements
 
     func save_moves(&self, scope: int) -> Moves {
-        mut moves = Moves { syms: Vec.new(), moved: Vec.new(), parts: Vec.new() };
+        mut moves = Moves { syms: Vec.new(), moved: Vec.new(), parts: Vec.new(), clock: self.clock };
         mut s = scope;
         // globals and functions, in the scopes of the files and the one around those, never move
         while s >= self.module_scope(len(self.tree.files)) {
@@ -8877,7 +9082,7 @@ impl Sema {
 
     // nothing moved yet, for the branches to add to
     func no_moves(&self, start: &Moves) -> Moves {
-        mut moves = Moves { syms: start.syms.clone(), moved: Vec.new(), parts: Vec.new() };
+        mut moves = Moves { syms: start.syms.clone(), moved: Vec.new(), parts: Vec.new(), clock: self.clock };
         for i in 0..len(start.syms) {
             moves.moved.push(false);
             moves.parts.push(0);
@@ -9059,6 +9264,10 @@ impl Sema {
             if existing >= 0 && !self.not_looped(existing, name) {
                 return false;
             }
+            // the defer drops what the variable has then, so it can't be moved away before
+            if existing >= 0 && self.defer_depth > 0 && existing < self.defer_mark {
+                self.symbols[existing].deferred = true;
+            }
             if existing >= 0 && self.symbols[existing].is_extern && len(self.undo_stack) > 0 {
                 self.fail_tok(name, f1("changing extern variable '", self.text(name), "' cannot be undone"));
                 return self.help(String.from("nili cannot see who else uses it, change it outside the undo"));
@@ -9105,7 +9314,13 @@ impl Sema {
         if self.ty(value) == type.VOID {
             return self.fail_expr(value, String.from("cannot assign void value"));
         }
-        if !lends && !self.not_kept_ref(value) {
+        looks = !lends && scope != 0 && self.scopes[scope].parent != 0 && self.is_look(self.ty(value)) &&
+                self.looked_at(value) >= 0 && self.root_sym(scope, self.looked_at(value)) >= 0;
+        if looks && is_mut {
+            self.fail_tok(name, f1("'", self.text(name), "' is a reference, it can't be mut"));
+            return self.help(String.from("it looks at the same thing all its life, &mut is what lets it change that"));
+        }
+        if !lends && !looks && !self.not_kept_ref(value) {
             return false;
         }
         if type_at < 0 {
@@ -9118,7 +9333,7 @@ impl Sema {
         self.stmt_ty[s] = t;
         mut sym = symbol(name, t);
         sym.is_mutable = is_mut;
-        sym.is_param = lends;
+        sym.is_param = lends || looks;
         sym.is_extern = self.tree.extern_vars.contains(s);
         sym.hides = self.lookup(scope, name) >= 0;
         added = self.scope_add_symbol(scope, sym);
@@ -9129,7 +9344,10 @@ impl Sema {
         global = scope != 0 && self.scopes[scope].parent == 0;
         self.symbols[added].is_global = global;
         self.symbols[added].is_pub = global && is_pub;
-        if !global && !lends && !is_mut {
+        if looks {
+            self.keep_look(scope, added, value);
+        }
+        if !global && !lends && !looks && !is_mut {
             self.pieces.push(Pieces { sym: added, value: value, mark: len(self.touched) });
         }
         if !global && !lends {
@@ -9148,6 +9366,11 @@ impl Sema {
         }
         if ref >= 0 && self.kind(self.symbols[ref].ty) == type.Kind.Ref {
             self.notes[base].ty = self.symbols[ref].ty;
+            if self.symbols[ref].moved {
+                return self.gone(ref, self.ident_tok(base));
+            }
+            self.clock += 1;
+            self.symbols[ref].last_use = self.clock;
             if !self.not_looped(ref, self.ident_tok(base)) {
                 return false;
             }
@@ -9285,6 +9508,9 @@ impl Sema {
             return true;
         }
         name = self.ident_tok(root);
+        if self.symbols[sym].moved && self.symbols[sym].spoiled >= 0 {
+            return self.gone(sym, name);
+        }
         if self.symbols[sym].moved {
             self.fail_expr(target, f1("cannot change a part of '", self.text(name), "', the value moved it"));
             return self.help(f1("lend '", self.text(name), "' with & in the value, or move a clone"));
@@ -9603,15 +9829,23 @@ impl Sema {
         if !forever {
             self.add_moves(&mut after);
         }
-        self.loops.push(Loop { stmt: loop, label: self.label_of(loop), start: start, after: after });
+        self.loops.push(Loop { stmt: loop, label: self.label_of(loop), start: start, after: after, spoils: Vec.new() });
         self.loop_depth += 1;
         self.repeats += 1;
-        ok = self.check_stmt(scope, body, current) && self.check_next_round(body, len(self.loops) - 1);
+        mut ok = self.check_stmt(scope, body, current) && self.check_next_round(body, len(self.loops) - 1);
         self.repeats -= 1;
         self.loop_depth -= 1;
         if let Some(done) = self.loops.pop() {
             if ok {
                 self.restore_moves(&done.after);
+            }
+            for id in done.spoils {
+                if ok && self.symbols[id].last_use > done.start.clock {
+                    ref = self.text(self.symbols[id].name);
+                    name = self.symbols[id].spoiled;
+                    self.fail_tok(name, f1("cannot use '", self.text(name), f"' for this in the loop, '{ref}' looks into it"));
+                    ok = self.help(f1("the next round uses '", ref, "' again, make the reference inside the loop"));
+                }
             }
         }
         return ok;
@@ -9621,6 +9855,13 @@ impl Sema {
     func check_next_round(mut self, s: int, n: int) -> bool {
         for i in 0..len(self.loops[n].start.syms) {
             id = self.loops[n].start.syms[i];
+            if self.symbols[id].spoiled >= 0 {
+                if self.symbols[id].moved && !self.loops[n].start.moved[i] {
+                    self.loops[n].spoils.push(id);
+                    self.loops[n].after.moved[i] = true;
+                }
+                continue;
+            }
             if (self.symbols[id].moved && !self.loops[n].start.moved[i]) ||
                (self.symbols[id].moved_parts & ~self.loops[n].start.parts[i]) != 0 {
                 self.fail_stmt(s, f1("'", self.text(self.symbols[id].name), "' is moved inside a loop"));
@@ -11001,6 +11242,9 @@ impl Sema {
         if by_ref {
             lent = self.loan(scope, value, false);
             lent.loose = true;
+            if lent.sym < 0 && self.is_look(vt) && self.place_root(value) >= 0 {
+                lent = Loan { sym: self.root_sym(scope, value), place: value, loose: true };
+            }
         }
         moves = self.save_moves(scope);
         mut moved = self.no_moves(&moves);
@@ -11375,8 +11619,11 @@ impl Sema {
         for i in 0..len(self.body_loans) {
             l = self.body_loans[i];
             if l.sym == sym && self.overlap(l.place, target) {
-                self.fail_expr(target, f1("cannot change this, the match around it lends a part of '",
+                self.fail_expr(target, f1(if self.looked_into(sym) { "cannot change this, a reference looks into '" } else { "cannot change this, the match around it lends a part of '" },
                                           self.text(self.symbols[sym].name), "'"));
+                if self.looked_into(sym) {
+                    return self.help(String.from("a reference into a global lends it until the block ends, put the two into a block of their own"));
+                }
                 return self.help(String.from("note what to change and do it after the match"));
             }
         }
@@ -11790,6 +12037,8 @@ impl Sema {
     func check_block(mut self, scope: int, start: int, count: int, current: int) -> bool {
         block = self.new_scope(scope);
         made = len(self.pieces);
+        looks = len(self.looks);
+        lent = len(self.body_loans);
         mut ok = true;
         for i in 0..count {
             inner = self.list(start + i);
@@ -11831,6 +12080,12 @@ impl Sema {
                     }
                 }
             }
+        }
+        while len(self.looks) > looks {
+            self.looks.pop();
+        }
+        while len(self.body_loans) > lent {
+            self.body_loans.pop();
         }
         while len(self.pieces) > made {
             last = self.pieces.pop().unwrap();

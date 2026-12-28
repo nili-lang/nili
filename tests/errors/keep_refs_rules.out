@@ -1,0 +1,24 @@
+tests/errors/keep_refs_rules.nili:17:36: error: this changes 'p', but thread.each runs the function on several threads at once
+ 17 |     thread.each(4, func(i: int) { p.hp += i; });
+    |                                    ^
+    = help: give back what each one works out with thread.map instead, and put it together after
+tests/errors/keep_refs_rules.nili:24:11: error: 's' looks into 'n', which changed or moved on line 23
+ 24 |     print(s);
+    |           ^
+    = help: use 's' before that, or make a new reference after it
+tests/errors/keep_refs_rules.nili:29:9: error: 'p' is a reference, it can't be mut
+ 29 |     mut p = &v[0];
+    |         ^
+    = help: it looks at the same thing all its life, &mut is what lets it change that
+tests/errors/keep_refs_rules.nili:36:5: error: cannot assign to immutable 'p'
+ 36 |     p = &v[0];
+    |     ^
+    = help: it cannot change, copy it into a mut variable first
+tests/errors/keep_refs_rules.nili:43:18: error: cannot keep [&Item; 1] here
+ 43 |     w = Vec.from([p]);
+    |                  ^
+    = help: a reference goes to a function or stays in a variable, keep the value itself or where to find it
+tests/errors/keep_refs_rules.nili:50:9: error: cannot move 'v', a defer still uses it
+ 50 |     eat(v);
+    |         ^
+exit 1

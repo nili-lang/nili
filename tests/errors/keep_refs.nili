@@ -1,0 +1,99 @@
+// a reference in a variable is over when what it looks into changes or moves
+struct Item { name: String, hp: int, tags: Vec[String] }
+
+func items() -> Vec[Item] {
+    return Vec.from([Item { name: String.from("ada"), hp: 5, tags: Vec.new() }]);
+}
+
+func clear(v: &mut Vec[Item]) -> int {
+    v.clear();
+    return 1;
+}
+
+func eat(v: Vec[Item]) {
+    print(len(v));
+}
+
+func both(a: &mut Item, b: &Item) {
+    a.tags.clear();
+    print(b.name);
+}
+
+func grown() {
+    mut v = items();
+    p = &mut v[0];
+    v.push(Item { name: String.from("bo"), hp: 1, tags: Vec.new() });
+    p.hp = 1;
+}
+
+func read_while_mut() {
+    mut v = items();
+    p = &mut v[0];
+    print(len(v));
+    p.hp = 1;
+}
+
+func moved() {
+    v = items();
+    p = &v[0];
+    eat(v);
+    print(p.hp);
+}
+
+func part_moved() {
+    v = items();
+    mut x = v[0].clone();
+    p = &x.name;
+    y = x.name;
+    print(p, y);
+}
+
+func through_another() {
+    mut v = items();
+    p = &v[0];
+    q = &p.name;
+    v = Vec.new();
+    print(q);
+}
+
+func same_line() {
+    mut v = items();
+    p = &v[0];
+    print(p.name, clear(&mut v));
+}
+
+func same_call() {
+    mut v = items();
+    p = &mut v[0];
+    both(p, &v[0]);
+}
+
+func in_branch() {
+    mut v = items();
+    p = &v[0];
+    if len(v) > 1 {
+        v.clear();
+    }
+    print(p.hp);
+}
+
+func next_round() {
+    mut v = items();
+    p = &v[0];
+    for i in 0..2 {
+        print(i, p.hp);
+        v.clear();
+    }
+}
+
+func after_loop() {
+    mut v = items();
+    p = &v[0];
+    for i in 0..2 {
+        v = items();
+        print(i);
+    }
+    print(p.hp);
+}
+
+func main() {}

@@ -97,8 +97,8 @@ The most memory each program had at once. All but the file hold a million of som
 
 ## Safe, without the ceremony
 
-Every value that owns memory has one owner, and passing it on moves it. A reference only lives for the call it is
-passed to. That is the whole rule, so there are no lifetimes to write, and the compiler can say what to do instead:
+Every value that owns memory has one owner, and passing it on moves it. A reference never leaves the
+function it is in. That is the whole rule, so there are no lifetimes to write, and the compiler can say what to do instead:
 
 ```
 moved.nili:4:11: error: use of moved value 's'

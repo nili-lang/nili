@@ -1,0 +1,9 @@
+tests/errors/closure_through_ref.nili:7:26: error: cannot change 'names' here, something before this still looks into it
+ 7 |     names[0].push(f"{run(func() -> int { names.clear(); return 2; })}");
+   |                          ^
+   = help: work out the part that changes 'names' first and keep it in a variable
+tests/errors/closure_through_ref.nili:11:25: error: cannot change 'names' here, something before this still looks into it
+ 11 |     print(names[0], run(func() -> int { *names = Vec.new(); return 2; }));
+    |                         ^
+    = help: work out the part that changes 'names' first and keep it in a variable
+exit 1
