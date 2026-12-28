@@ -118,6 +118,8 @@ pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out
         args.push(String.from("-alternatename:_tls_index=nili_tls_index"));
         // and only its start puts data of a dll in place
         args.push(String.from("-runtime-pseudo-reloc:no"));
+        // loaded by its first call, see __delayLoadHelper2 in the runtime
+        args.push(String.from("-delayload:ws2_32.dll"));
     } else {
         // what clang starts every program with
         args.push(String.from("-entry:mainCRTStartup"));
@@ -154,7 +156,7 @@ pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out
         args.push(f"{lib}\\crtend.o");
     }
     system = platform.system_dir();
-    for name in ["ucrtbase.dll", "kernel32.dll", "shell32.dll", "ws2_32.dll"] {
+    for name in ["ucrtbase.dll", "kernel32.dll", "ws2_32.dll"] {
         if lib != "" {
             break;
         }
