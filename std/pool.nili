@@ -1,0 +1,128 @@
+// a Pool[T] owns its items and gives a key for each. a key can be kept anywhere, and finds nothing once its item is gone,
+// also when something new took its place. good for things that point at each other, like graphs, trees and games
+
+pub struct Key {
+    private slot: u32,
+    private age: u32,
+}
+
+struct Slot {
+    // goes up when an item leaves and when one comes, so older keys do not fit. it is odd while the slot is empty, and
+    // no key is odd, so not even the key of another pool gets into an empty one
+    age: u32,
+    // where the item is now
+    at: u32,
+}
+
+pub struct Pool[T] {
+    // side by side with no holes, and the slot of each
+    private items: Vec[T],
+    private owners: Vec[u32],
+    private slots: Vec[Slot],
+    private free: Vec[u32],
+}
+
+pub func new[T]() -> Pool[T] {
+    return Pool { items: Vec.new(), owners: Vec.new(), slots: Vec.new(), free: Vec.new() };
+}
+
+impl Pool[T] {
+    func add(mut self, x: T) -> Key {
+        at = u32(len(self.items));
+        self.items.push(x);
+        if let Some(i) = self.free.pop() {
+            self.owners.push(i);
+            slot = &mut self.slots[int(i)];
+            slot.at = at;
+            slot.age += 1;
+            return Key { slot: i, age: slot.age };
+        }
+        i = u32(len(self.slots));
+        self.owners.push(i);
+        self.slots.push(Slot { age: 0, at: at });
+        return Key { slot: i, age: 0 };
+    }
+
+    // where the item of key is, -1 when it is gone
+    func place(&self, key: Key) -> int {
+        if int(key.slot) >= len(self.slots) {
+            return -1;
+        }
+        slot = &self.slots[int(key.slot)];
+        return if slot.age == key.age { int(slot.at) } else { -1 };
+    }
+
+    func contains(&self, key: Key) -> bool {
+        return self.place(key) >= 0;
+    }
+
+    func get(&self, key: Key) -> Option[&T] {
+        at = self.place(key);
+        if at < 0 {
+            return None;
+        }
+        return Some(&self.items[at]);
+    }
+
+    func get_mut(mut self, key: Key) -> Option[&mut T] {
+        at = self.place(key);
+        if at < 0 {
+            return None;
+        }
+        return Some(&mut self.items[at]);
+    }
+
+    func remove(mut self, key: Key) -> Option[T] {
+        at = self.place(key);
+        if at < 0 {
+            return None;
+        }
+        self.leave(key.slot);
+        // the last one fills the hole
+        last = len(self.items) - 1;
+        if at < last {
+            moved = self.owners[last];
+            self.owners[at] = moved;
+            self.slots[int(moved)].at = u32(at);
+            self.items.swap(at, last);
+        }
+        self.owners.pop();
+        return self.items.pop();
+    }
+
+    // a slot that ran out of ages is not used again
+    func leave(mut self, slot: u32) {
+        self.slots[int(slot)].age += 1;
+        if self.slots[int(slot)].age != u32.MAX {
+            self.free.push(slot);
+        }
+    }
+
+    // the items to go over, in no order. item i belongs to keys()[i]
+    func values(&self) -> []T {
+        return self.items[..];
+    }
+
+    func keys(&self) -> Vec[Key] {
+        mut out: Vec[Key] = Vec.new();
+        for slot in self.owners {
+            out.push(Key { slot: slot, age: self.slots[int(slot)].age });
+        }
+        return out;
+    }
+
+    func len(&self) -> int {
+        return len(self.items);
+    }
+
+    func is_empty(&self) -> bool {
+        return len(self.items) == 0;
+    }
+
+    func clear(mut self) {
+        while let Some(slot) = self.owners.pop() {
+            self.leave(slot);
+        }
+        self.items.clear();
+    }
+}

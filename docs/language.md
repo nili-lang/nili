@@ -849,6 +849,11 @@ own imports can use.
   `remove(&k)`, which give the old value, `get(&k)` and `contains(&k)`, `change(&k, func(v: &mut V) { })` in place,
   `first()`, `last()`, `pop_first()` and `pop_last()`, an `Option[(K, V)]`, `range(&from, &to)` without `to` itself,
   `items()`, `keys()`, `values()`, `len()`, `is_empty()` and `clear()`.
+- `std.pool`: a `pool.Pool[T]` owns its items and gives a `pool.Key` for each. A key is a small value that can be kept in
+  a struct, a `Vec` or a `Map`, and once its item is removed it finds nothing, also when a new item took the place.
+  `pool.new()`, then `add(x) -> Key`, `get(key) -> Option[&T]`, `get_mut(key) -> Option[&mut T]`,
+  `remove(key) -> Option[T]`, `contains(key)`, `values()`, a slice to loop over, `keys()`, `len()`, `is_empty()` and
+  `clear()`. For things that point at each other, where a reference in a struct would be needed.
 - `std.text`: `join(&parts, sep)`, `repeat(text, n)`, `pad_left(text, width)` and `pad_right(text, width)`,
   `lines(text)`, `from_bytes(&bytes) -> Result[String, String]`, `to_hex(&bytes)` and
   `from_hex(text) -> Result[Vec[u8], String]`.

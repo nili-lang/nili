@@ -254,6 +254,40 @@ Some(1) Some(5)
 [("orca", 1000), ("seal", 600)] Some(("orca", 1000))
 ```
 
+## Things that point at each other
+
+A struct can't hold a reference, so when items need to know each other, they live in a `std.pool` and keep keys:
+
+```nili
+import std.pool;
+
+struct Fish { name: String, friend: Option[pool.Key] }
+
+func main() {
+    mut sea: pool.Pool[Fish] = pool.new();
+    ada = sea.add(Fish { name: String.from("ada"), friend: None });
+    bo = sea.add(Fish { name: String.from("bo"), friend: Some(ada) });
+
+    if let Some(fish) = sea.get_mut(ada) {
+        fish.name.push(" the seal");
+    }
+    if let Some(fish) = sea.get(sea.get(bo).unwrap().friend.unwrap()) {
+        print(fish.name);
+    }
+
+    sea.remove(ada);
+    sea.add(Fish { name: String.from("cy"), friend: None });
+    print(sea.contains(ada), sea.len());
+}
+```
+
+```output
+ada the seal
+false 2
+```
+
+`cy` may sit where `ada` was, but the old key doesn't open the new item. It just finds nothing.
+
 ## Counting words
 
 Everything from this chapter together. `order` remembers the words in the order they first came, since the map

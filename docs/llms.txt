@@ -233,7 +233,10 @@ func main() {
   to change and do it after, or loop with an index: `for i in 0..len(v) { v[i].count += 1; }`.
 - In one call, a variable is lent `&mut` once, or `&` many times, not both.
 - A closure that uses variables around it is only passed to a `&func(...)` parameter, it can't be stored.
-- Mutable trees and graphs are kept as items in a `Vec` with `int` positions instead of references.
+- Mutable trees and graphs are kept in a `std.pool`: `mut nodes: pool.Pool[Node] = pool.new(); key = nodes.add(node);`, a
+  struct keeps `pool.Key`s instead of references, `if let Some(n) = nodes.get_mut(key) { n.hp += 1; }`. Also `get(key)
+  remove(key) contains(key) values() keys() len()`. The key of a removed item gives `None`. When nothing is ever removed,
+  a `Vec` with `int` positions is enough.
 
 ## Errors and panics
 

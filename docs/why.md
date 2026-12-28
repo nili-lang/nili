@@ -100,5 +100,5 @@ error: undefined name 'cuont'
 ## What it costs
 
 The one rule has a price. Some designs need a reference in a struct, like one pointing into another
-struct, or an iterator holding on to its collection. In Nili you write these with an index, a key or an owned
-value instead. In practice it often comes out simpler, and it stays safe without any extra rules.
+struct, or an iterator holding on to its collection. In Nili you write these with an index, an owned value or a key
+into a `std.pool`, where the key of something that was removed finds nothing. In practice it often comes out simpler, and it stays safe without any extra rules.

@@ -1,0 +1,103 @@
+// std.pool against a map that knows what every key should find
+import std.pool;
+import std.random;
+
+struct Node { name: String, next: Option[pool.Key], hp: int }
+
+func node(name: str, hp: int) -> Node {
+    return Node { name: String.from(name), next: None, hp: hp };
+}
+
+func walk(nodes: &pool.Pool[Node], start: pool.Key) {
+    mut at = Some(start);
+    while let Some(key) = at {
+        let Some(n) = nodes.get(key) else {
+            print("gone");
+            return;
+        };
+        print(n.name, n.hp);
+        at = n.next;
+    }
+    print("end");
+}
+
+func main() {
+    mut nodes: pool.Pool[Node] = pool.new();
+    a = nodes.add(node("a", 1));
+    b = nodes.add(node("b", 2));
+    c = nodes.add(node("c", 3));
+    if let Some(n) = nodes.get_mut(a) {
+        n.next = Some(b);
+        n.hp += 10;
+    }
+    if let Some(n) = nodes.get_mut(b) {
+        n.next = Some(c);
+    }
+    walk(&nodes, a);
+
+    print(nodes.remove(b).unwrap().name, nodes.remove(b).is_none(), nodes.len());
+    walk(&nodes, a);
+    // the place of b is used again, its old key still finds nothing
+    d = nodes.add(node("d", 4));
+    print(nodes.contains(b), nodes.get(b).is_none(), nodes.get(d).unwrap().name, b == d, a == a);
+    for n in nodes.values() {
+        print(n.name);
+    }
+    keys = nodes.keys();
+    for i in 0..len(keys) {
+        print(nodes.get(keys[i]).unwrap().name == nodes.values()[i].name);
+    }
+
+    // a key of another pool finds nothing it could break
+    mut other: pool.Pool[int] = pool.new();
+    print(other.get(d).is_none(), other.remove(a).is_none());
+    print(*other.get(other.add(5)).unwrap());
+    x = other.add(6);
+    other.clear();
+    print(other.contains(x), other.len(), other.is_empty());
+
+    mut texts: pool.Pool[String] = pool.new();
+    mut known: Vec[(pool.Key, String)] = Vec.new();
+    mut gone: Vec[pool.Key] = Vec.new();
+    mut r = random.new(7);
+    for i in 0..5000 {
+        what = r.below(10);
+        if what < 5 || len(known) == 0 {
+            known.push((texts.add(f"text number {i}"), f"text number {i}"));
+        } else if what < 9 {
+            let (key, text) = known.remove(r.below(len(known)));
+            if texts.remove(key) != Some(text) {
+                panic("removed another one");
+            }
+            gone.push(key);
+        } else if i % 700 == 0 {
+            texts.clear();
+            for pair in known {
+                gone.push(pair.0);
+            }
+            known.clear();
+        } else {
+            at = r.below(len(known));
+            if let Some(t) = texts.get_mut(known[at].0) {
+                t.push("!");
+            }
+            known[at].1.push("!");
+        }
+        if texts.len() != len(known) {
+            panic("wrong length");
+        }
+        if i % 50 == 0 {
+            for pair in known {
+                if *texts.get(pair.0).unwrap() != pair.1 {
+                    panic("found another one");
+                }
+            }
+            for key in gone {
+                if texts.contains(key) {
+                    panic("an old key fits");
+                }
+            }
+        }
+    }
+    print(len(gone) > 1000, "all right");
+}
