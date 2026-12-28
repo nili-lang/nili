@@ -65,7 +65,7 @@ An imported file only declares things: functions, structs, enums, impls, globals
 runs, other than giving globals their values, belongs to the main file. That way importing a file never does
 anything by itself.
 
-`nili build` is given only the main file. It finds the rest through the imports, so there is no project file to
+`nili build` is given only the main file. It finds the rest through the imports, so there is no list of files to
 keep up to date.
 
 ## What comes along

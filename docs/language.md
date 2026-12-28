@@ -132,12 +132,12 @@ Exceeding either limit is a source error. A run of comments does not count as ne
 | `str` | a read only view of text, like a string literal |
 | `String` | owned, growable text |
 | `[T; n]` | an array of `n` items |
-| `[]T` | a read only view into an array |
+| `[]T` | a read only view into an array or a `Vec` |
 | `Vec[T]` | an owned, growable list |
 | `Map[K, V]` | an owned hash map, see below for what can be a key |
 | `Box[T]` | an owned value on the heap, recursive types go through one |
 | `Option[T]`, `Result[T, E]` | `None`/`Some(x)` and `Ok(x)`/`Err(e)` |
-| `&T`, `&mut T` | a reference, written only as a parameter type, also in a function type |
+| `&T`, `&mut T` | a reference, written only as the type of a parameter or a result |
 | `(T, U)` | a tuple, two or more values together, also as a result: `-> (int, int)` |
 | `*T` | a raw pointer, only for talking to C |
 
@@ -389,9 +389,9 @@ is checked for each type that uses it.
 
 An impl can be for a type that comes with the language: `impl Double for int`, `impl Double for Vec[int]`, and
 `impl Size for Vec[T]` for every `Vec`. A name in the `[ ]` that no type has is a new one, like `T` here. When both
-`Vec[int]` and `Vec[T]` fit, the one for `Vec[int]` is used. The four traits below can't be written for these types.
+`Vec[int]` and `Vec[T]` fit, the one for `Vec[int]` is used. The traits below can't be written for these types.
 
-Four traits come with the language:
+Five traits come with the language, and those behind the [operators](#operators):
 
 - `Show`, with `func show(&self) -> String`. `print`, f strings and `to_string` show such a value through it.
   Without it they show it as it is written: `Point { x: 1, y: 2 }`, `Rect(2, 3)`, `Some(4)`, `[1, 2]` for arrays
@@ -494,7 +494,7 @@ From loosest to tightest:
   with equal values, in any order.
 - **Text.** `String` and `str` compare with each other in any mix, `<` and `>` included.
 - **Indexes.** An index is an `int` or a `uint`.
-- **Slices.** `a[i..j]`, `a[..j]` and `a[i..]` slice an array or a slice. A slice is lent like a
+- **Slices.** `a[i..j]`, `a[..j]` and `a[i..]` slice an array, a `Vec` or a slice. A slice is lent like a
   reference: it goes into a call, a `for` or a variable, not into a struct or a `Vec`.
 - **Copying items.** `a[i..j] = items;` copies an array or a slice over a part of a mutable array or `Vec`, like
   `line[..4] = line[4..8]`. Both sides have to have the same length, or the program stops. They may overlap. The items
@@ -612,10 +612,10 @@ These are the rules from [why.md](why.md) in short:
   can't be used until the field gets a new value with `p.field = ...`.
 - Values can't be moved out of an index, a box or a global. Use `remove` or `pop` instead.
 - `&x` and `&mut x` go to a function or into a variable, see [References in variables](#references-in-variables).
-  They can't be kept in a struct, a `Vec` or an `Option`.
+  They can't be kept in a struct, an enum of yours, a `Vec` or a `Map`.
 - `&` and `&mut` also lend a value made right there, like `total(&Vec.from([1, 2]))`. It lives until the
   statement ends, so what `&mut` changes in it is gone after that.
-- A slice `a[i..j]` follows the same rules, it can't outlive the array it looks at.
+- A slice `a[i..j]` follows the same rules, it can't outlive the array or `Vec` it looks at.
 - In one call, a variable can be lent as `&mut` once, or as `&` any number of times, but not both.
 - While a part of an expression is still looked at, the parts after it can't free it: `print(v[0], clear(&mut v))` is
   an error, and so is `v[0].push(grow(&mut v))`. Work the second part out first and keep it in a variable.
@@ -1250,8 +1250,8 @@ ikwid func clear_screen() {
 - `str_from(p, n)` is the `n` bytes at a `*u8` as a `str`. Nothing is copied, so it needs no heap, and the `str` changes
   when the bytes do. The bytes have to be UTF-8, `n` can't be negative, and they have to stay where they are for as
   long as the `str` is used. Nili checks none of it, so it needs `ikwid`. `String.from(...)` of it is a copy to keep.
-- `slice_from(p, n)` is the same for any `*T`, the `n` items there as a `[]T`. It goes where a slice goes, straight into a
-  call or a `for`, and its indexes are checked against `n`.
+- `slice_from(p, n)` is the same for any `*T`, the `n` items there as a `[]T`. It goes straight into a call or a `for`, not
+  into a variable, and its indexes are checked against `n`.
 - `p.copy_from(q, n)` copies `n` items from `q` to `p`, which may overlap. It needs `ikwid`, and it is a plain copy, not
   a volatile one.
 - The item can't own memory, because nothing would free it.
@@ -1407,7 +1407,7 @@ and kept in `$XDG_CACHE_HOME/nili` (or `~/.cache/nili`, and `%LOCALAPPDATA%` on 
 `nili run` only link it. Up to 256 built programs are kept there as well, so building one again that has not changed only
 links it too.
 
-Boxes of up to 256 bytes come from blocks the program keeps for reuse, except on Windows, in a kernel and at `-O0`.
+Boxes of up to 256 bytes come from blocks the program keeps for reuse, except in a kernel and at `-O0`.
 That memory serves later boxes of the same size and goes back to the system when the program ends. Tools that watch
 `malloc`, like valgrind, see every box in a program built with `-O0`.
 

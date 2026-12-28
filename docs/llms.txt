@@ -393,5 +393,5 @@ func test_double() {
 | `try`/`catch` | `Result` with `?` and `match` |
 | `x as float`, `1 + 2.5` | `float(x)`, `1.0 + 2.5` |
 | `s = v[0]` for owned items | `v[0].clone()` or `v.remove(0)` |
-| storing `&x` in a struct | store an index into a `Vec`, or own the value |
-| `for (i, x) in ...` | `for i in 0..len(v) { x = v[i]; }` for copied items |
+| storing `&x` in a struct | store a `pool.Key` or an index, or own the value |
+| `for (i, x) in ...` | `for i, x in v` |
