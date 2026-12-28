@@ -142,6 +142,13 @@ WORD_FREE = 0;
 WORD_INT = 1;
 WORD_PTR = 2;
 
+// 8 bytes of a type that some numbers never are in: the cap of a String, the length of a str, the address of a box. an enum
+// uses those for its other variants instead of a tag, see hidden. at is where they are, -1 for a type without
+struct Spare { at: int, is_ptr: bool, used: int }
+
+// main is the variant that lies there as it is, -1 when the enum has a tag. starts has where the values of each begin
+struct Hidden { main: int, spare: Spare, size: int, starts: Vec[int] }
+
 pub struct Codegen {
     l: lower.Lowerer,
     // the main file, panics name it
@@ -254,6 +261,8 @@ pub struct Codegen {
     unaligned: Vec[bool],
     // temps that are the address of an enum's tag have the enum here, the others -1
     tag_of: Vec[int],
+    // by type, once it was asked for
+    hiddens: Vec[Option[Hidden]],
     blocks: Vec[*u8],
 }
 
@@ -551,6 +560,7 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         temps: Vec.new(),
         unaligned: Vec.new(),
         tag_of: Vec.new(),
+        hiddens: Vec.new(),
         blocks: Vec.new(),
     };
     g.start();
@@ -679,6 +689,11 @@ impl Codegen {
             ty = llvm.LLVMStructCreateNamed(self.context, name);
             self.struct_types[a] = ty;
             mut fields: Vec[*u8] = Vec.new();
+            if self.is_hidden(t) {
+                self.hidden_words(t, &mut fields);
+                llvm.LLVMStructSetBody(ty, fields.as_ptr(), u32(len(fields)), 0);
+                return ty;
+            }
             if self.l.s.types.infos[a].kind == type.Kind.Enum {
                 fields.push(self.tag_type(t));
             }
@@ -837,8 +852,12 @@ impl Codegen {
     // which variant the enum at an address is, as an int
     func read_tag(mut self, t: int, at: *u8, unaligned: bool) -> *u8 {
         ikwid {
+            if self.is_hidden(t) {
+                return self.read_hidden(t, at, unaligned);
+            }
             if self.tag_niche(t) {
-                ty = self.tag_type(self.l.s.types.infos[self.at(t)].field_types[0]);
+                inside = self.l.s.types.infos[self.at(t)].field_types[0];
+                ty = if inside == type.CHAR { self.llvm_type(inside) } else { self.tag_type(inside) };
                 inner = llvm.LLVMBuildLoad2(self.builder, ty, at, "");
                 if unaligned {
                     llvm.LLVMSetAlignment(inner, 1);
@@ -911,6 +930,12 @@ impl Codegen {
 
     // where value f of an enum is
     func enum_part(mut self, t: int, at: *u8, f: int) -> *u8 {
+        if self.is_hidden(t) {
+            ikwid {
+                offset = one(self.i64_const(self.hidden_offset(t, f)));
+                return llvm.LLVMBuildGEP2(self.builder, llvm.LLVMInt8TypeInContext(self.context), at, offset.as_ptr(), 1, "");
+            }
+        }
         if self.count_niche(t) > 0 || self.tag_niche(t) {
             return at;
         }
@@ -3591,7 +3616,7 @@ impl Codegen {
     // an enum like that around another enum is that one alone, with a tag of -1 when it is the first. a big one is left as
     // it is, there the tag is a small part of it
     func tag_niche(mut self, t: int) -> bool {
-        if self.kind(t) != type.Kind.Enum || self.is_seen_raw(t) || self.niche(t) || self.count_niche(t) > 0 {
+        if self.kind(t) != type.Kind.Enum || self.is_seen_raw(t) || self.niche(t) || self.count_niche(t) > 0 || self.is_hidden(t) {
             return false;
         }
         a = self.at(t);
@@ -3600,11 +3625,245 @@ impl Codegen {
             return false;
         }
         inside = self.l.s.types.infos[a].field_types[0];
-        if self.kind(inside) != type.Kind.Enum || self.niche(inside) || self.count_niche(inside) > 0 || self.tag_niche(inside) {
+        // no letter is that high
+        if inside == type.CHAR {
+            return true;
+        }
+        if self.kind(inside) != type.Kind.Enum || self.niche(inside) || self.count_niche(inside) > 0 || self.tag_niche(inside) ||
+           self.is_hidden(inside) {
             return false;
         }
         i = self.at(inside);
         return !self.l.s.types.infos[i].is_packed && len(self.l.s.types.infos[i].variant_names) < 255 && self.bytes_of(inside) <= BIG;
+    }
+
+    // whether t has no tag, but one of its variants with numbers in it that this one never has for the others:
+    //   enum Token { Word(String), Number(int), End } is 24 bytes, a cap of -1 is a Number and -2 an End
+    // the others have to fit next to those 8 bytes, and zero is always the main variant with nothing in it, which is what
+    // a moved value leaves behind
+    func is_hidden(mut self, t: int) -> bool {
+        if self.kind(t) != type.Kind.Enum {
+            return false;
+        }
+        a = self.at(t);
+        while len(self.hiddens) <= a {
+            self.hiddens.push(None);
+        }
+        if self.hiddens[a].is_none() {
+            found = self.find_hidden(t);
+            self.hiddens[a] = Some(found);
+        }
+        match &self.hiddens[a] {
+            Some(h) => { return h.main >= 0; }
+            None => { return false; }
+        }
+    }
+
+    func hidden(mut self, t: int) -> Hidden {
+        self.is_hidden(t);
+        return self.hiddens[self.at(t)].clone().unwrap();
+    }
+
+    func find_hidden(mut self, t: int) -> Hidden {
+        mut h = Hidden { main: -1, spare: Spare { at: -1, is_ptr: false, used: 0 }, size: 0, starts: Vec.new() };
+        a = self.at(t);
+        count = len(self.l.s.types.infos[a].variant_sizes);
+        if self.is_seen_raw(t) || self.l.s.types.infos[a].is_packed || self.niche(t) || self.count_niche(t) > 0 || count < 2 || count > 200 {
+            return h;
+        }
+        mut sizes: Vec[int] = Vec.new();
+        for v in 0..count {
+            layout = self.abi_layout(self.bare_variant(t, v));
+            if layout.align > 8 {
+                return h;
+            }
+            sizes.push(layout.size);
+            h.size = max(h.size, (layout.size + 7) / 8 * 8);
+        }
+        // what is larger than this stays an array of words with a tag, see shared_words
+        if h.size > 256 {
+            return h;
+        }
+        for v in 0..count {
+            start = self.l.s.types.infos[a].variant_starts[v];
+            for f in start..start + self.l.s.types.infos[a].variant_sizes[v] {
+                field = self.l.s.types.infos[a].field_types[f];
+                mut spare = self.spare_of(field);
+                if spare.at < 0 || spare.used + count > 1000 || self.drops_inside(t, v) {
+                    continue;
+                }
+                spare.at += self.bare_offset(t, v, f);
+                h.starts.clear();
+                for other in 0..count {
+                    if other == v || sizes[other] <= spare.at {
+                        h.starts.push(0);
+                    } else if sizes[other] <= h.size - spare.at - 8 {
+                        h.starts.push(spare.at + 8);
+                    }
+                }
+                if len(h.starts) == count {
+                    h.main = v;
+                    h.spare = spare;
+                    return h;
+                }
+            }
+        }
+        return h;
+    }
+
+    // whether a variant has something with a drop of its own in it, which may not run for a moved value
+    func drops_inside(&self, t: int, v: int) -> bool {
+        a = self.at(t);
+        start = self.l.s.types.infos[a].variant_starts[v];
+        for f in start..start + self.l.s.types.infos[a].variant_sizes[v] {
+            if self.has_drop(self.l.s.types.infos[a].field_types[f]) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    func has_drop(&self, t: int) -> bool {
+        k = self.kind(t);
+        if k == type.Kind.Array {
+            return self.has_drop(self.elem(t));
+        }
+        if k != type.Kind.Struct && k != type.Kind.Enum {
+            return false;
+        }
+        if self.l.s.types.infos[self.at(t)].drops {
+            return true;
+        }
+        for i in 0..self.l.s.types.field_count(t) {
+            if self.has_drop(self.l.s.types.field_type(t, i)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    func spare_of(mut self, t: int) -> Spare {
+        k = self.kind(t);
+        if t == type.STRING || k == type.Kind.Vec || k == type.Kind.Map {
+            return Spare { at: 16, is_ptr: false, used: 0 };
+        }
+        if t == type.STR || k == type.Kind.Slice {
+            return Spare { at: 8, is_ptr: false, used: 0 };
+        }
+        // null is the None of an Option around it or a moved box, the numbers after it are free
+        if k == type.Kind.Box || self.niche(t) {
+            return Spare { at: 0, is_ptr: true, used: 0 };
+        }
+        if self.count_niche(t) > 0 {
+            return Spare { at: self.count_niche(t) * 8, is_ptr: false, used: 1 };
+        }
+        if self.is_hidden(t) {
+            h = self.hidden(t);
+            return Spare { at: h.spare.at, is_ptr: h.spare.is_ptr, used: h.spare.used + len(h.starts) - 1 };
+        }
+        if k == type.Kind.Struct && !self.is_seen_raw(t) && !self.l.s.types.infos[self.at(t)].is_packed {
+            ty = self.llvm_type(t);
+            for i in 0..self.l.s.types.field_count(t) {
+                mut spare = self.spare_of(self.l.s.types.field_type(t, i));
+                if spare.at >= 0 {
+                    ikwid {
+                        data = llvm.LLVMGetModuleDataLayout(self.module);
+                        spare.at += int(llvm.LLVMOffsetOfElement(data, ty, u32(self.place_of(t, i))));
+                    }
+                    return spare;
+                }
+            }
+        }
+        return Spare { at: -1, is_ptr: false, used: 0 };
+    }
+
+    // the values of variant v without a tag
+    func bare_variant(mut self, t: int, v: int) -> *u8 {
+        mut fields: Vec[*u8] = Vec.new();
+        start = self.l.s.types.infos[self.at(t)].variant_starts[v];
+        for f in start..start + self.l.s.types.infos[self.at(t)].variant_sizes[v] {
+            fields.push(self.llvm_type(self.l.s.types.field_type(t, f)));
+        }
+        ikwid {
+            return llvm.LLVMStructTypeInContext(self.context, fields.as_ptr(), u32(len(fields)), 0);
+        }
+    }
+
+    func bare_offset(mut self, t: int, v: int, f: int) -> int {
+        ty = self.bare_variant(t, v);
+        ikwid {
+            data = llvm.LLVMGetModuleDataLayout(self.module);
+            return int(llvm.LLVMOffsetOfElement(data, ty, u32(f - self.l.s.types.infos[self.at(t)].variant_starts[v])));
+        }
+    }
+
+    // where value f of a hidden enum is
+    func hidden_offset(mut self, t: int, f: int) -> int {
+        v = self.variant_of(t, f);
+        return self.hidden(t).starts[v] + self.bare_offset(t, v, f);
+    }
+
+    func hidden_words(mut self, t: int, fields: &mut Vec[*u8]) {
+        h = self.hidden(t);
+        mut words: Vec[int] = Vec.new();
+        for v in 0..len(h.starts) {
+            self.mark_words(self.bare_variant(t, v), h.starts[v], &mut words);
+        }
+        for i in 0..h.size / 8 {
+            fields.push(if i < len(words) && words[i] == WORD_PTR { self.ptr_type() } else { self.i64_type() });
+        }
+    }
+
+    // what the 8 bytes are for variant v, which is not the main one
+    func hidden_word(mut self, t: int, v: int) -> *u8 {
+        h = self.hidden(t);
+        number = h.spare.used + if v < h.main { v } else { v - 1 };
+        if !h.spare.is_ptr {
+            return self.i64_const(-1 - number);
+        }
+        ikwid {
+            return llvm.LLVMConstIntToPtr(self.i64_const(number + 1), self.ptr_type());
+        }
+    }
+
+    func read_hidden(mut self, t: int, at: *u8, unaligned: bool) -> *u8 {
+        h = self.hidden(t);
+        ikwid {
+            bu = self.builder;
+            t64 = self.i64_type();
+            word = llvm.LLVMBuildLoad2(bu, if h.spare.is_ptr { self.ptr_type() } else { t64 }, self.part(self.llvm_type(t), at, h.spare.at / 8), "");
+            if unaligned {
+                llvm.LLVMSetAlignment(word, 1);
+            }
+            main = self.i64_const(h.main);
+            others = len(h.starts) - 1;
+            if others == 1 {
+                is_other = llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), word, self.hidden_word(t, 1 - h.main), "");
+                return llvm.LLVMBuildSelect(bu, is_other, self.i64_const(1 - h.main), main, "");
+            }
+            // counted from the first number of this enum, everything that is none of them is far above
+            mut number = word;
+            if h.spare.is_ptr {
+                number = llvm.LLVMBuildSub(bu, llvm.LLVMBuildPtrToInt(bu, word, t64, ""), self.i64_const(1 + h.spare.used), "");
+            } else {
+                number = llvm.LLVMBuildSub(bu, self.i64_const(-1 - h.spare.used), word, "");
+            }
+            is_other = llvm.LLVMBuildICmp(bu, i32(llvm.INT_ULT), number, self.i64_const(others), "");
+            mut other = number;
+            if h.main == 0 {
+                other = llvm.LLVMBuildAdd(bu, number, self.i64_const(1), "");
+            } else if h.main < others {
+                after = llvm.LLVMBuildICmp(bu, i32(llvm.INT_UGE), number, main, "");
+                other = llvm.LLVMBuildAdd(bu, number, llvm.LLVMBuildZExt(bu, after, t64, ""), "");
+            }
+            return llvm.LLVMBuildSelect(bu, is_other, other, main, "");
+        }
+    }
+
+    // value with the 8 bytes of variant v in it
+    func with_hidden(mut self, t: int, value: *u8, v: int) -> *u8 {
+        h = self.hidden(t);
+        ikwid { return llvm.LLVMBuildInsertValue(self.builder, value, self.hidden_word(t, v), u32(h.spare.at / 8), ""); }
     }
 
     // None of option type t
@@ -3612,8 +3871,15 @@ impl Codegen {
         ikwid {
             count = self.count_niche(t);
             ty = self.llvm_type(t);
+            if self.is_hidden(t) {
+                return self.with_hidden(t, llvm.LLVMConstNull(ty), 0);
+            }
             if self.tag_niche(t) {
-                tag = self.const_int(self.tag_type(self.l.s.types.infos[self.at(t)].field_types[0]), u64(-1));
+                inside = self.l.s.types.infos[self.at(t)].field_types[0];
+                if inside == type.CHAR {
+                    return self.const_int(ty, u64(-1));
+                }
+                tag = self.const_int(self.tag_type(inside), u64(-1));
                 return llvm.LLVMBuildInsertValue(self.builder, llvm.LLVMConstNull(ty), tag, 0, "");
             }
             if count == 0 {
@@ -3635,6 +3901,11 @@ impl Codegen {
                 return inside;
             }
             bu = self.builder;
+            if self.is_hidden(t) {
+                slot = self.entry_alloca(self.llvm_type(t));
+                llvm.LLVMBuildStore(bu, inside, slot);
+                return llvm.LLVMBuildLoad2(bu, self.llvm_type(t), slot, "");
+            }
             tag = self.const_int(self.tag_type(t), 1);
             made = llvm.LLVMBuildInsertValue(bu, llvm.LLVMGetPoison(self.llvm_type(t)), tag, 0, "");
             return llvm.LLVMBuildInsertValue(bu, made, inside, 1, "");
@@ -3652,6 +3923,9 @@ impl Codegen {
                     return self.none(at.dst.ty);
                 }
                 return self.operand(self.l.m.args[at.args + 1]);
+            }
+            if self.is_hidden(at.dst.ty) {
+                return self.hidden_enum(at);
             }
             if self.shares(at.dst.ty) {
                 return self.shared_enum(at);
@@ -3721,6 +3995,27 @@ impl Codegen {
             }
         }
         return false;
+    }
+
+    func hidden_enum(mut self, at: ir.Instr) -> *u8 {
+        ikwid {
+            t = at.dst.ty;
+            whole = self.llvm_type(t);
+            v = int(self.l.m.args[at.args].bits);
+            start = self.l.s.types.infos[self.at(t)].variant_starts[v];
+            size = self.l.s.types.infos[self.at(t)].variant_sizes[v];
+            mut value = llvm.LLVMConstNull(whole);
+            if size > 0 {
+                slot = self.entry_alloca(whole);
+                llvm.LLVMBuildStore(self.builder, value, slot);
+                for f in start..start + size {
+                    part = self.l.m.args[at.args + 1 + f];
+                    self.put(part.ty, self.operand(part), self.enum_part(t, slot, f));
+                }
+                value = llvm.LLVMBuildLoad2(self.builder, whole, slot, "");
+            }
+            return if v == self.hidden(t).main { value } else { self.with_hidden(t, value, v) };
+        }
     }
 
     // written as the variant it is and read back as the whole enum. the args have a zero for every other variant's values
@@ -3961,8 +4256,9 @@ impl Codegen {
 
             mut args = three(self.source_name, self.line_const(at.line), self.i32_const(at.column));
             mut out = self.nothing;
-            // the runtime writes an option as an int tag and the value
-            plain_option = makes_string && (self.count_niche(dst) > 0 || self.tag_niche(dst));
+            // the runtime writes an option or a result as an int tag and the value
+            hidden = makes_string && self.is_hidden(dst);
+            plain_option = makes_string && (hidden || self.count_niche(dst) > 0 || self.tag_niche(dst));
             mut out_type = self.nothing;
             if makes_string {
                 out_type = self.llvm_type(dst);
@@ -4007,6 +4303,12 @@ impl Codegen {
             if plain_option {
                 tag = llvm.LLVMBuildLoad2(bu, t64, out, "");
                 inside = llvm.LLVMBuildLoad2(bu, self.llvm_type(dst), self.part(out_type, out, 1), "");
+                if hidden {
+                    main = self.hidden(dst).main;
+                    is_main = llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), tag, self.i64_const(main), "");
+                    self.temps[at.dst.index] = llvm.LLVMBuildSelect(bu, is_main, inside, self.with_hidden(dst, inside, 1 - main), "");
+                    return true;
+                }
                 has = llvm.LLVMBuildICmp(bu, i32(llvm.INT_NE), tag, self.i64_const(0), "");
                 result = llvm.LLVMBuildSelect(bu, has, inside, self.none(dst), "");
             } else if makes_string {
@@ -5137,7 +5439,9 @@ impl Codegen {
                 field = self.llvm_type(members[i].ty);
                 l = self.abi_layout(field);
                 mut offset: u64 = 0;
-                if i == 0 || !self.shares(t) {
+                if self.is_hidden(t) {
+                    offset = u64(self.hidden_offset(t, i));
+                } else if i == 0 || !self.shares(t) {
                     offset = llvm.LLVMOffsetOfElement(data, aggregate, u32(self.place_of(t, i)));
                 } else {
                     v = self.variant_of(t, i - 1);
@@ -5247,7 +5551,9 @@ impl Codegen {
             if (k == type.Kind.Struct || k == type.Kind.Enum) && !self.niche(t) {
                 mut members: Vec[Member] = Vec.new();
                 if k == type.Kind.Enum {
-                    members.push(Member { name: String.from("tag"), ty: self.tag_kind(t) });
+                    if !self.is_hidden(t) {
+                        members.push(Member { name: String.from("tag"), ty: self.tag_kind(t) });
+                    }
                     for v in 0..len(self.l.s.types.infos[a].variant_names) {
                         for i in 0..self.l.s.types.infos[a].variant_sizes[v] {
                             mut name = self.l.s.types.infos[a].variant_names[v].clone();

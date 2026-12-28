@@ -1,0 +1,32 @@
+4 8
+[Some('a'), None, Some('0'), Some('􏿿'), Some('ş')] true true true false
+Some(Some('ş')) Some(Some('􏿿')) 3
+Some(Some('n')) Some(None) Some(None) None
+Some('q') None h y
+[None, Some(None), Some(Some('z'))]
+24 16 16 24 24 32 32 56 56
+24 24 56 24 40
+[Word(""), Word("short"), Word("a text longer than sixteen"), Number(-1), Number(0), Number(-9223372036854775808), Pair(-7, 255), End] true
+Err("no") true
+Ok(8) [Number(0), Number(5), Number(26), Word("was -1"), Word("was 0"), Word("was -9223372036854775808"), End, Pair(1, 2)]
+Short("ab") Id(-1) false true
+Cons(3, Cons(2, Cons(1, Cons(0, Nil)))) true
+3060
+[First, Second(9), Items([1, 2]), Fourth(0.5, true), Fifth, Items([])] A("a") B("b") C
+Some2(None) Some2(Some("")) Tok(End) Tok(Word("w")) Off
+[None, Some(None), Some(Some(End)), Some(Some(Number(5))), Some(Some(Word("in")))]
+word in
+token Number(5)
+token End
+inner none
+none
+Some(One(User { age: 1, name: "user 1", tags: ["t1", "x"] })) Some(Closed) Some(Missing(3, "gone")) None
+true 17
+Ok(4) Err("odd 5") Ok("even") Err("odd 3") Some(12) None
+Word("mine") Some(User { age: 7, name: "user 7", tags: ["t7", "x"] }) Cons(1, Nil)
+drop 1
+open two
+drop 2
+[None, Some(End), Some(Word("thread 2")), Some(Word("thread 3"))]
+Err("cannot open /there/is/none: No such file or directory") true
+exit 0
