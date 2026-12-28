@@ -1,0 +1,70 @@
+// the same with loops, closures, defers, globals and threads
+struct Item { name: String, hp: int, tags: Vec[String] }
+
+mut shared: Vec[Item] = Vec.new();
+
+func items() -> Vec[Item] {
+    return Vec.from([Item { name: String.from("ada"), hp: 5, tags: Vec.new() }]);
+}
+
+func run(f: &func()) {
+    f();
+    f();
+}
+
+func over_a_part() {
+    mut v = items();
+    p = &v[0];
+    for t in p.tags {
+        v.clear();
+        print(t);
+    }
+}
+
+func in_closure() {
+    mut v = items();
+    p = &v[0];
+    run(func() {
+        print(p.name);
+        v.clear();
+    });
+}
+
+func after_closure() {
+    mut v = items();
+    p = &v[0];
+    run(func() {
+        v.clear();
+    });
+    print(p.name);
+}
+
+func in_defer() {
+    mut v = items();
+    p = &v[0];
+    defer {
+        print(p.hp);
+    }
+    v.clear();
+}
+
+func in_match() {
+    mut v = Vec.from([Some(items())]);
+    p = &v[0];
+    match p {
+        Some(x) => {
+            v.clear();
+            print(len(x));
+        }
+        None => {}
+    }
+}
+
+func global_direct() {
+    shared = items();
+    p = &shared[0];
+    shared.clear();
+    print(p.hp);
+}
+
+func main() {}

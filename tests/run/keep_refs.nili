@@ -1,0 +1,153 @@
+// references and slices kept in variables
+import std.thread;
+
+struct Item { name: String, hp: int, tags: Vec[String] }
+struct Team { all: Vec[Item], best: Option[Item] }
+
+mut shared: Vec[Item] = Vec.new();
+
+func item(name: str, hp: int) -> Item {
+    return Item { name: String.from(name), hp: hp, tags: Vec.from([String.from("new")]) };
+}
+
+func items() -> Vec[Item] {
+    return Vec.from([item("ada", 5), item("bo", 9)]);
+}
+
+func hit(p: &mut Item, by: int) {
+    p.hp -= by;
+}
+
+func show(p: &Item) {
+    print(p.name, p.hp, p.tags);
+}
+
+func twice(f: &func()) {
+    f();
+    f();
+}
+
+func risky(team: &mut Vec[Item]) -> Result[int, str] {
+    before = &mut team[0];
+    undo {
+        before.hp = 100;
+        inside = &mut team[1];
+        inside.name.push(" gone");
+        inside.tags.clear();
+        return Err("no");
+    }
+    return Ok(1);
+}
+
+func first_or(team: &mut Vec[Item]) -> int {
+    p = &team[0];
+    if p.hp > 3 {
+        team.clear();
+        return 1;
+    }
+    return p.hp;
+}
+
+func main() {
+    mut team = items();
+    p = &mut team[1];
+    p.hp -= 2;
+    p.name.push("!");
+    hit(p, 1);
+    show(p);
+    q = &p.name;
+    r = q;
+    print(q, len(r));
+
+    // p is done, so the list is free again
+    team.push(item("cy", 1));
+    a = &team[0];
+    b = &team[2];
+    print(a.name, b.name, len(team), team[1].hp);
+
+    // the place is worked out once
+    mut i = 0;
+    here = &mut team[i];
+    i = 2;
+    here.hp = 50;
+    print(team[0].hp, team[2].hp);
+
+    // a new one in every round
+    for k in 0..len(team) {
+        x = &mut team[k];
+        x.hp += k;
+    }
+    for mut x in team {
+        tags = &mut x.tags;
+        tags.push(String.from("seen"));
+    }
+    print(team);
+
+    // only a branch that leaves changes the list
+    c = &team[0];
+    if len(team) > 10 {
+        team.clear();
+        return;
+    }
+    print(c.name);
+
+    // slices
+    mut n = Vec.from([1, 2, 3, 4]);
+    s = n[1..];
+    t = s[..2];
+    print(s, t, len(t), t[1]);
+    n.push(5);
+    print(n);
+
+    // numbers, boxes, maps, options
+    mut count = 1;
+    more = &mut count;
+    *more += 4;
+    print(count);
+    boxed = box(item("dee", 3));
+    in_box = &boxed.name;
+    print(in_box);
+    mut m: Map[String, Vec[int]] = Map.new();
+    m.insert(String.from("a"), Vec.from([1]));
+    list = &mut m["a"];
+    list.push(2);
+    print(m);
+    mut full = Team { all: items(), best: Some(item("eve", 7)) };
+    best = &full.best;
+    match best {
+        Some(e) => print(e.name),
+        None => print("nobody"),
+    }
+    full.best = None;
+    print(full.best.is_none());
+
+    // closures, threads and defers
+    who = &mut team[1];
+    twice(func() { who.hp += 1; });
+    look = &team[1];
+    print(thread.map(3, func(k: int) -> int { return look.hp * k; }));
+    defer {
+        print("last", look.name);
+    }
+
+    // a global is lent until the block ends
+    shared = items();
+    {
+        g = &mut shared[0];
+        g.hp = 77;
+        show(g);
+    }
+    shared.clear();
+    print(len(shared));
+
+    mut other = items();
+    print(risky(&mut other), other);
+    print(first_or(&mut other), len(other));
+
+    // text pieces that look into a text behind a reference
+    mut text = String.from("one,two");
+    w = &mut text;
+    parts = w.split(",");
+    w.push(",three and a lot more so that it has to move somewhere else");
+    print(parts, len(text));
+}

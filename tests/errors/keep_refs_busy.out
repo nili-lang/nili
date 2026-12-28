@@ -1,0 +1,29 @@
+tests/errors/keep_refs_busy.nili:19:9: error: cannot use 'v' for this here, 'p' still looks into it
+ 19 |         v.clear();
+    |         ^
+    = help: do it where 'p' is not used anymore
+tests/errors/keep_refs_busy.nili:29:9: error: cannot use 'v' for this here, 'p' still looks into it
+ 29 |         v.clear();
+    |         ^
+    = help: do it where 'p' is not used anymore
+tests/errors/keep_refs_busy.nili:39:11: error: 'p' looks into 'v', which changed or moved on line 37
+ 39 |     print(p.name);
+    |           ^
+    = help: use 'p' before that, or make a new reference after it
+tests/errors/keep_refs_busy.nili:48:5: error: cannot use 'v' for this here, 'p' still looks into it
+ 48 |     v.clear();
+    |     ^
+    = help: do it where 'p' is not used anymore
+tests/errors/keep_refs_busy.nili:56:13: error: cannot use 'v' for this here, 'p' still looks into it
+ 56 |             v.clear();
+    |             ^
+    = help: do it where 'p' is not used anymore
+tests/errors/keep_refs_busy.nili:66:5: error: cannot change this, a reference looks into 'shared'
+ 66 |     shared.clear();
+    |     ^
+    = help: a reference into a global lends it until the block ends, put the two into a block of their own
+tests/errors/keep_refs_busy.nili:67:11: error: 'p' looks into 'shared', which changed or moved on line 66
+ 67 |     print(p.hp);
+    |           ^
+    = help: use 'p' before that, or make a new reference after it
+exit 1

@@ -1,4 +1,4 @@
-tests/errors/anonymous_capture.nili:4:9: error: references can only be passed to functions, cannot keep &func() -> int
+tests/errors/anonymous_capture.nili:4:9: error: cannot keep &func() -> int here
  4 |     f = func() -> int { return n; };
    |         ^
    = help: this func uses 'n' from around it, so it is lent like a reference. pass it straight to a &func parameter

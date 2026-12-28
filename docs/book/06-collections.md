@@ -65,8 +65,8 @@ ada was born in 1815, 211 years ago
 ## Arrays
 
 An array has a fixed number of items, written in its type: `[int; 3]`. A slice `a[i..j]` looks at part of it,
-and has the type `[]int`. Like a reference it is only lent: pass it to a function or loop over it, it can't be kept
-in a variable:
+and has the type `[]int`. Like a reference it is only lent: pass it to a function, loop over it or keep it in a
+variable while the array stays as it is:
 
 ```nili
 func sum(items: []int) -> int {

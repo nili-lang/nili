@@ -1,0 +1,21 @@
+bo! 6 ["new"]
+bo! 3
+ada cy 3 6
+50 1
+[Item { name: "ada", hp: 50, tags: ["new", "seen"] }, Item { name: "bo!", hp: 7, tags: ["new", "seen"] }, Item { name: "cy", hp: 3, tags: ["new", "seen"] }]
+ada
+[2, 3, 4] [2, 3] 2 3
+[1, 2, 3, 4, 5]
+5
+dee
+{"a": [1, 2]}
+eve
+true
+[0, 9, 18]
+ada 77 ["new"]
+0
+Err("no") [Item { name: "ada", hp: 5, tags: ["new"] }, Item { name: "bo", hp: 9, tags: ["new"] }]
+1 0
+["one", "two"] 66
+last bo!
+exit 0

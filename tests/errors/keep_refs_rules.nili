@@ -1,0 +1,53 @@
+// what a reference in a variable can't do
+import std.thread;
+
+struct Item { name: String, hp: int, tags: Vec[String] }
+
+func items() -> Vec[Item] {
+    return Vec.from([Item { name: String.from("ada"), hp: 5, tags: Vec.new() }]);
+}
+
+func eat(v: Vec[Item]) {
+    print(len(v));
+}
+
+func on_threads() {
+    mut v = items();
+    p = &mut v[0];
+    thread.each(4, func(i: int) { p.hp += i; });
+}
+
+func slices() {
+    mut n = Vec.from([1, 2, 3]);
+    s = n[..2];
+    n.push(4);
+    print(s);
+}
+
+func never_mut() {
+    v = items();
+    mut p = &v[0];
+    print(p.hp);
+}
+
+func not_again() {
+    v = items();
+    p = &v[0];
+    p = &v[0];
+    print(p.hp);
+}
+
+func in_a_list() {
+    v = items();
+    p = &v[0];
+    w = Vec.from([p]);
+}
+
+// the defer drops what the list holds when it runs, so it has to be there
+func deferred_change() {
+    mut v = items();
+    defer v = items();
+    eat(v);
+}
+
+func main() {}

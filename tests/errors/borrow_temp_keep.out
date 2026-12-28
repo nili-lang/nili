@@ -1,5 +1,5 @@
-tests/errors/borrow_temp_keep.nili:3:9: error: references can only be passed to functions, cannot keep &Vec[int]
+tests/errors/borrow_temp_keep.nili:3:9: error: cannot keep &Vec[int] here
  3 |     r = &Vec.from([1]);
    |         ^
-   = help: a reference only lives for the call it is passed to, keep the value itself or where to find it
+   = help: a reference goes to a function or stays in a variable, keep the value itself or where to find it
 exit 1

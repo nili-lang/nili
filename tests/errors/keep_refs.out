@@ -1,0 +1,41 @@
+tests/errors/keep_refs.nili:26:5: error: 'p' looks into 'v', which was used on line 25
+ 26 |     p.hp = 1;
+    |     ^
+    = help: use 'p' before that, or make a new reference after it
+tests/errors/keep_refs.nili:33:5: error: 'p' looks into 'v', which was used on line 32
+ 33 |     p.hp = 1;
+    |     ^
+    = help: use 'p' before that, or make a new reference after it
+tests/errors/keep_refs.nili:40:11: error: 'p' looks into 'v', which changed or moved on line 39
+ 40 |     print(p.hp);
+    |           ^
+    = help: use 'p' before that, or make a new reference after it
+tests/errors/keep_refs.nili:48:11: error: 'p' looks into 'x', which changed or moved on line 47
+ 48 |     print(p, y);
+    |           ^
+    = help: use 'p' before that, or make a new reference after it
+tests/errors/keep_refs.nili:56:11: error: 'q' looks into 'v', which changed or moved on line 55
+ 56 |     print(q);
+    |           ^
+    = help: use 'q' before that, or make a new reference after it
+tests/errors/keep_refs.nili:62:25: error: cannot change 'v' here, something before this still looks into it
+ 62 |     print(p.name, clear(&mut v));
+    |                         ^
+    = help: work out the part that changes 'v' first and keep it in a variable
+tests/errors/keep_refs.nili:68:10: error: cannot borrow 'v' as mutable while it is also borrowed
+ 68 |     both(p, &v[0]);
+    |          ^
+    = help: one call can change 'v' or look at it, not both, copy what it reads into a variable first
+tests/errors/keep_refs.nili:77:11: error: 'p' looks into 'v', which changed or moved on line 75
+ 77 |     print(p.hp);
+    |           ^
+    = help: use 'p' before that, or make a new reference after it
+tests/errors/keep_refs.nili:85:9: error: cannot use 'v' for this in the loop, 'p' looks into it
+ 85 |         v.clear();
+    |         ^
+    = help: the next round uses 'p' again, make the reference inside the loop
+tests/errors/keep_refs.nili:96:11: error: 'p' looks into 'v', which changed or moved on line 93
+ 96 |     print(p.hp);
+    |           ^
+    = help: use 'p' before that, or make a new reference after it
+exit 1
