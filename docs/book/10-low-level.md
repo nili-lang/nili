@@ -65,6 +65,16 @@ Divided { whole: 3, rest: 2 }
 [10, 20, 30, 40]
 ```
 
+Nobody has to write that down for a whole library. `nili bind` reads its headers and makes a module of them:
+
+```
+nili bind sqlite3.h
+nili build app.nili -o app -lsqlite3
+```
+
+The first line writes `sqlite3.nili`, and `import sqlite3;` brings in every function, struct and constant of SQLite. It uses
+`clang` to read C, which only has to be there for that one step.
+
 ## Raw pointers
 
 A `*T` is an address. Nili does not know what lives there, so reading and writing through it need `ikwid`.

@@ -1080,7 +1080,8 @@ A C name that is a word of Nili, or that you want to call something else, goes i
 an `int` elsewhere.
 
 Libraries are linked with `nili build app.nili -o app -lname`. Only link inputs can be given: `-L` and `-l` flags,
-`-Wl,` linker options, `-static`, and `.a` or `.o` files. nili links most programs itself, and leaves what it can't do
+`-Wl,` linker options, `-static`, and `.a`, `.o` or `.c` files. A `.c` file is compiled by the system's C compiler first,
+with the `-I` and `-D` flags that are given. nili links most programs itself, and leaves what it can't do
 to the system's C compiler, `cc` or `clang` on Windows.
 
 An `extern func` with a body goes the other way: it is Nili code that C, or assembly, calls by its own name.
@@ -1128,6 +1129,36 @@ changing one needs `ikwid`, like calling an extern function.
 extern mut limine_base_revision: [u64; 3] = [0xf9562b2d5c95a6c8, 0x6a7b384944536bdc, 3];
 extern mut kernel_end: u8;
 ```
+
+### nili bind
+
+`nili bind` writes all of that by itself, from the headers of a library:
+
+```
+nili bind raylib.h
+```
+
+It makes `raylib.nili` with the functions, structs, unions, enums, constants and variables of the header, ready for
+`import raylib;`. A header that is no file here is looked for where C looks, `-I` and `-D` work like for a C compiler, `-o`
+gives the module another name, and several headers go into one module. It needs `clang`, but only for this: a program
+that uses the module doesn't.
+
+The module has what the named headers declare, with the headers below their directory and the ones they include in
+quotes, and every type those need. Names stay as they are in C, and get a `_` behind them when Nili has the word already.
+What has no name in C is named after its place: the first union without a name in `struct event` is the field `anon0`, of the
+type `event_anon0`.
+
+- A `char *` or `void *` is a `*u8`, so a text can go there. A struct whose fields the header doesn't show is an empty one, for
+  pointers to it.
+- The fields of a struct are zero when a literal leaves them out, like in C: `raylib.Vector3 { y: 1.0 }`.
+- A bit field `ready` is read with `x.ready()` and written with `x.set_ready(true)`.
+- `#define` constants have the type they have in C, numbers, texts and structs.
+- `static inline` functions are in no library. They go into a second file, `raylib_inline.c`, which is a link input like
+  any other. Without such functions there is no such file.
+
+What Nili has no way to say is listed at the end of the module, with the reason: macros with arguments, and functions that take
+a `long double` or other numbers Nili doesn't have. C++ headers can't be read. The module fits the system it was made on. Most
+are the same everywhere, but a header can say something else on each, so make one there when in doubt.
 
 ## Raw pointers
 
