@@ -1,0 +1,148 @@
+// an enum hides which variant it is in the text, list or box of its largest one, as long as the others fit next to that
+import std.thread;
+
+enum Token { Word(String), Number(int), Pair(i32, u8), End }
+enum Name { Short(str), Id(int) }
+enum List { Nil, Cons(int, Box[List]) }
+enum Tree { Leaf(int), Node(Box[Tree], int, Box[Tree]) }
+enum Late { First, Second(u8), Items(Vec[int]), Fourth(float, bool), Fifth }
+enum Two { A(String), B(String), C }
+enum Deep { Some2(Option[String]), Tok(Token), Off }
+struct User { age: u8, name: String, tags: Vec[String] }
+enum Found { Missing(int, str), One(User), Closed }
+
+struct File { id: int, path: String }
+impl Drop for File {
+    func drop(mut self) { print("drop", self.id); }
+}
+enum Source { Empty, Open(File), Text(int) }
+struct Holder { source: Source, token: Token, user: Option[User], list: List }
+
+func user(n: int) -> User { return User { age: u8(n), name: f"user {n}", tags: Vec.from([f"t{n}", String.from("x")]) }; }
+
+func tokens() -> Vec[Token] {
+    return Vec.from([Token.Word(String.new()), Token.Word(String.from("short")), Token.Word(String.from("a text longer than sixteen")),
+                     Token.Number(-1), Token.Number(0), Token.Number(int.MIN), Token.Pair(-7, 255), Token.End]);
+}
+
+func change(all: &mut Vec[Token], fails: bool) -> Result[int, String] {
+    undo {
+        for i in 0..len(all) {
+            all[i] = match &all[i] {
+                Token.Word(w) => Token.Number(len(w)),
+                Token.Number(n) => Token.Word(f"was {n}"),
+                Token.Pair(a, b) => Token.End,
+                Token.End => Token.Pair(1, 2),
+            };
+        }
+        if fails { return Err(String.from("no")); }
+    }
+    return Ok(len(all));
+}
+
+func build(depth: int) -> Tree {
+    if depth == 0 { return Tree.Leaf(1); }
+    return Tree.Node(box(build(depth - 1)), depth, box(build(depth - 1)));
+}
+
+func sum(t: &Tree) -> int {
+    match t {
+        Tree.Leaf(n) => { return n; }
+        Tree.Node(a, n, b) => { return sum(a) + n + sum(b); }
+    }
+}
+
+func pick(n: int) -> Result[int, String] { return if n % 2 == 0 { Ok(n) } else { Err(f"odd {n}") }; }
+
+func twice(n: int) -> Result[str, String] {
+    pick(n)?;
+    return Ok("even");
+}
+
+func letter(s: str, at: int) -> Option[char] {
+    if at >= len(s) { return None; }
+    return Some(char(s.bytes()[at]));
+}
+
+func letters() {
+    print(size_of(Option[char]), size_of(Option[Option[char]]));
+    mut all: Vec[Option[char]] = Vec.from([letter("ab", 0), letter("ab", 5), Some('0'), Some('\u{10ffff}'), Some('ş')]);
+    print(all, all[0] == Some('a'), all[1] == None, all[2].is_some(), Some('\0') == None);
+    print(all.pop(), all.pop(), len(all));
+    mut m: Map[Option[char], Option[char]] = Map.new();
+    m.insert(None, Some('n'));
+    m.insert(Some('x'), None);
+    print(m.get(None), m.get(Some('x')), m.remove(Some('x')), m.remove(Some('y')));
+    mut cs: Map[int, char] = Map.new();
+    cs.insert(1, 'q');
+    hey = "hey".chars();
+    print(cs.remove(1), cs.remove(1), hey.first(), hey.last());
+    nested: Vec[Option[Option[char]]] = Vec.from([None, Some(None), Some(Some('z'))]);
+    print(nested);
+}
+
+func main() {
+    letters();
+    print(size_of(Token), size_of(Name), size_of(List), size_of(Tree), size_of(Late), size_of(Two), size_of(Deep), size_of(Found), size_of(User));
+    print(size_of(Option[Token]), size_of(Option[Option[Token]]), size_of(Option[User]), size_of(Result[int, String]), size_of(Source));
+
+    mut all = tokens();
+    print(all, all == tokens());
+    print(change(&mut all, true), all == tokens());
+    print(change(&mut all, false), all);
+    print(Name.Short("ab"), Name.Id(-1), Name.Short("") == Name.Id(0), Name.Id(3) == Name.Id(3));
+
+    mut list = List.Nil;
+    for i in 0..4 { list = List.Cons(i, box(list)); }
+    copy = list.clone();
+    print(list, copy == list);
+    print(sum(&build(10)));
+
+    late = [Late.First, Late.Second(9), Late.Items(Vec.from([1, 2])), Late.Fourth(0.5, true), Late.Fifth, Late.Items(Vec.new())];
+    print(late, Two.A(String.from("a")), Two.B(String.from("b")), Two.C);
+    print(Deep.Some2(None), Deep.Some2(Some(String.new())), Deep.Tok(Token.End), Deep.Tok(Token.Word(String.from("w"))), Deep.Off);
+
+    mut options: Vec[Option[Option[Token]]] = Vec.new();
+    options.push(None);
+    options.push(Some(None));
+    options.push(Some(Some(Token.End)));
+    options.push(Some(Some(Token.Number(5))));
+    options.push(Some(Some(Token.Word(String.from("in")))));
+    print(options);
+    while let Some(o) = options.pop() {
+        match o {
+            Some(Some(Token.Word(w))) => { print("word", w); }
+            Some(Some(t)) => { print("token", t); }
+            Some(None) => { print("inner none"); }
+            None => { print("none"); }
+        }
+    }
+
+    mut found: Map[int, Found] = Map.new();
+    for i in 0..20 { found.insert(i, match i % 3 { 0 => Found.Missing(i, "gone"), 1 => Found.One(user(i)), _ => Found.Closed }); }
+    print(found.remove(1), found.remove(2), found.remove(3), found.remove(99));
+    print(found.get(4).is_some(), len(found));
+    print(pick(4), pick(5), twice(2), twice(3), parse_int("12"), parse_int("x"));
+
+    mut h = Holder { source: Source.Open(File { id: 1, path: String.from("one") }), token: Token.Word(String.from("mine")),
+                     user: Some(user(7)), list: List.Cons(1, box(List.Nil)) };
+    token = h.token;
+    who = h.user;
+    rest = h.list;
+    print(token, who, rest);
+    h.token = Token.End;
+    h.user = None;
+    h.source = Source.Text(3);
+    h.source = Source.Open(File { id: 2, path: String.from("two") });
+    source = h.source;
+    match source {
+        Source.Open(f) => { print("open", f.path); }
+        _ => { print("wrong"); }
+    }
+
+    made = thread.map(4, func(i: int) -> Option[Token] {
+        return if i == 0 { None } else if i == 1 { Some(Token.End) } else { Some(Token.Word(f"thread {i}")) };
+    });
+    print(made);
+    print(write_file("/there/is/none", "x"), read_file("/there/is/none").is_err());
+}
