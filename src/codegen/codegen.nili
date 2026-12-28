@@ -77,6 +77,16 @@ ikwid func init_targets() {
     llvm.LLVMInitializeRISCVAsmParser();
 }
 
+// the innermost loops of a program on x86 start at a multiple of 32 bytes. where the 16 of llvm put one was luck, and the
+// same loop took up to twice as long. the short loops of the runtime only got slower from it. llvm has no other way
+// to ask for this, and stops with an error should a later version drop the option
+ikwid func align_loops(wide: bool) {
+    name = "nili\0";
+    option = if wide { "-x86-experimental-pref-innermost-loop-alignment=5\0" } else { "-x86-experimental-pref-innermost-loop-alignment=4\0" };
+    words = [name.as_ptr(), option.as_ptr()];
+    llvm.LLVMParseCommandLineOptions(2, ptr_to(words[0]), "");
+}
+
 struct Target {
     machine: *u8,
     triple: String,
@@ -5461,6 +5471,7 @@ impl Codegen {
     func prepare_target(mut self, arch: str, level: int) -> Target {
         ikwid {
             init_targets();
+            align_loops(!self.is_runtime && !self.freestanding);
             mut triple = host_triple();
             mut features = String.new();
             if self.freestanding {
