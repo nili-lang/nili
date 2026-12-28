@@ -32,7 +32,15 @@ for level in -O0 -O3; do
     ./main.exe 2>&1 | tr -d '\r' > got
     diff want.txt got || fail "main $level"
 done
-for name in SQUARE HERE ODD_OPEN no_way no_way_too; do
+# a long double is a plain double on some systems, macos on arm is one. there these two can be called
+wide="no_way no_way_too"
+if [ "$(echo __SIZEOF_LONG_DOUBLE__ | clang -E -P -x c -)" = 8 ]; then
+    for name in $wide; do
+        grep -q "func $name(" odd.nili || fail "$name is missing"
+    done
+    wide=
+fi
+for name in SQUARE HERE ODD_OPEN $wide; do
     grep -q "^// .*\b$name\b" odd.nili || fail "$name is not in the list of what is missing"
 done
 
