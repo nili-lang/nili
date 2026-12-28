@@ -343,6 +343,9 @@ impl Parser {
             }
             return Ok(made);
         }
+        if self.check(token.Kind.Amp) {
+            return Err(self.fail("a type with & is only for parameters and results, keep the value, an index or a pool.Key here"));
+        }
         if !is_type_token(self.cur()) {
             return Err(self.fail("expected type name"));
         }
