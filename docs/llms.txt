@@ -121,8 +121,8 @@ It prints `tea, cake cost 75`. `main` returns nothing or an `int` exit code from
   on a `Vec[String]`. `v.map(f).filter(g)` works. Also `first() get(i) -> Option[T] max() min() -> Option[T] take(n)
   skip(n) chunks(n) windows(n) zip(&w) flat_map(f) filter_map(f) group_by(key) -> Map[K, Vec[T]] sort_by_key(key)
   binary_search(&x) -> Result[int, int] dedup() truncate(n) resize(n, x) fill(x)`.
-- `f(v[1..3])` lends a slice of a `Vec` or an array as a `[]T`. A slice only goes straight into a call or a `for`,
-  it can't be stored or returned. `Vec.from(v[1..3])` copies it.
+- `f(v[1..3])` lends a slice of a `Vec` or an array as a `[]T`. A slice is lent like a reference, `Vec.from(v[1..3])`
+  copies it.
 - `import std.set;`, then `mut s: set.Set[int] = set.new();`: `insert(x) contains(&x) remove(&x) len() values()`.
 - The same way `deque.Deque[T]` (`push_back push_front pop_back pop_front first last get(i) len`), `heap.Heap[T]`
   (`push(x) pop() first() len()`, smallest first, `heap.largest_first()`) and `sorted_map.SortedMap[K, V]` (`insert(k, v)
