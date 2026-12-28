@@ -131,3 +131,10 @@ pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out
         return ok;
     }
 }
+
+extern func malloc_trim(keep: uint) -> i32;
+
+// glibc keeps what is free on this thread, where the others can't use it
+pub func give_back() {
+    ikwid { malloc_trim(0); }
+}

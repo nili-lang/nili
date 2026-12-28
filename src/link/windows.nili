@@ -197,3 +197,6 @@ extern func xmlReadMemory() { }
 extern func xmlSetGenericErrorFunc() { }
 extern func xmlStrdup() { }
 extern func xmlUnlinkNode() { }
+
+// malloc gives back what is free by itself
+pub func give_back() { }

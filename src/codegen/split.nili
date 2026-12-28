@@ -4,6 +4,7 @@
 // the cache
 import cache;
 import codegen.llvm;
+import link.host;
 import std.thread;
 
 extern func LLVMWriteBitcodeToMemoryBuffer(module: *u8) -> *u8;
@@ -582,7 +583,7 @@ ikwid func make_part(bitcode: *u8, p: int, own: &Vec[int], copied: &Vec[int], pl
     return part;
 }
 
-// the objects of the module, which is of no use afterwards
+// the objects of the module, which is gone afterwards
 pub ikwid func build(module: *u8, machine: *u8, plan: &Plan) -> Vec[Part] {
     passes = f"default<O{plan.level}>";
     if plan.level > 0 {
@@ -631,6 +632,10 @@ pub ikwid func build(module: *u8, machine: *u8, plan: &Plan) -> Vec[Part] {
     copied = copies(&funcs, &own, if plan.level > 0 { COPY_SIZE } else { 0 });
     open_up(module, &funcs, &own, &copied);
     bitcode = LLVMWriteBitcodeToMemoryBuffer(module);
+
+    // every part reads its own copy
+    llvm.LLVMDisposeModule(module);
+    host.give_back();
 
     // the big ones first, so that nobody waits for one at the end
     order.sort_by_key(func(p: &int) -> int { return -sizes[*p]; });

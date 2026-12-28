@@ -1,5 +1,7 @@
 // turns the ir into llvm through its c api
 import lexer.token;
+import parser.ast;
+import sema.sema;
 import sema.type;
 import ir.ir;
 import ir.lower;
@@ -579,7 +581,9 @@ impl Codegen {
     func dispose(mut self) {
         ikwid {
             llvm.LLVMDisposeBuilder(self.builder);
-            llvm.LLVMDisposeModule(self.module);
+            if !is_null(self.module) {
+                llvm.LLVMDisposeModule(self.module);
+            }
             llvm.LLVMContextDispose(self.context);
         }
     }
@@ -5892,7 +5896,10 @@ impl Codegen {
             if ok && in_parts {
                 plan = split.Plan { triple: target.triple.clone(), cpu: target.cpu.clone(), features: target.features.clone(),
                                     level: level, seed: self.parts_seed, on_diagnostic: ptr_from(uint(nili_on_diagnostic)) };
+                // what the module was made from is a third of all the memory
+                self.l = lower.new(sema.new(ast.new_tree()));
                 self.parts = split.build(self.module, machine, &plan);
+                self.module = self.nothing;
                 if llvm_failed {
                     self.take_llvm_error();
                     return false;
