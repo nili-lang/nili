@@ -54,6 +54,8 @@ pub struct Parser {
     pos: int,
     // in an if, while or for header `name {` starts the body, not a struct literal
     no_struct: bool,
+    // inside the type a function gives back
+    gives_refs: bool,
     // the ? after the next operand is not for it but for the await in front
     no_try: bool,
     // whether the statement read next may give a value, and where the last one that did is
@@ -88,7 +90,7 @@ pub struct Parser {
 }
 
 pub func new() -> Parser {
-    return Parser { tree: ast.new_tree(), file: -1, pos: 0, no_struct: false, no_try: false, gives: false, given: -1, looped: -1, depth: 0, expr_depth: Vec.new(),
+    return Parser { tree: ast.new_tree(), file: -1, pos: 0, no_struct: false, gives_refs: false, no_try: false, gives: false, given: -1, looped: -1, depth: 0, expr_depth: Vec.new(),
                     bad: -1, fails: Vec.new(), end: 0, spans: Vec.new(), macros: Vec.new(), aliases: Vec.new(),
                     tops: Map.new(), uses: Vec.new(), owner: Map.new(), made: 0, keep: -1, in_lambda: false, alone: false };
 }
@@ -364,7 +366,8 @@ impl Parser {
 
         if self.kind_at(name) == token.Kind.Identifier && self.eat(token.Kind.LeftBracket) {
             mut args: Vec[int] = Vec.new();
-            args.push(self.parse_type()?);
+            is_ref = self.gives_refs && self.check(token.Kind.Amp) && self.tree.toks[name].text == "Option";
+            args.push(if is_ref { self.param_type()? } else { self.parse_type()? });
             while self.eat(token.Kind.Comma) {
                 args.push(self.parse_type()?);
             }
@@ -1080,6 +1083,17 @@ impl Parser {
         return Ok(self.add_type(ast.Type.Ref(is_mut, elem)));
     }
 
+    // a function can give back a reference, or an Option of one
+    func return_type(mut self) -> Result[int, Fail] {
+        if self.check(token.Kind.Amp) {
+            return self.param_type();
+        }
+        self.gives_refs = true;
+        made = self.parse_type();
+        self.gives_refs = false;
+        return made;
+    }
+
     func param(mut self, items: &mut Vec[int]) -> Result[int, Fail] {
         mut name = self.expect(token.Kind.Identifier, "expected parameter name")?;
         if self.in_lambda {
@@ -1212,7 +1226,7 @@ impl Parser {
             params = self.params(-1)?;
             mut ret = -1;
             if self.eat(token.Kind.Arrow) {
-                ret = self.parse_type()?;
+                ret = self.return_type()?;
             }
             mut body = -1;
             if self.eat(token.Kind.LeftBrace) {
@@ -1295,7 +1309,7 @@ impl Parser {
         params = self.params(if is_extern { name } else { -1 })?;
         mut ret = -1;
         if self.eat(token.Kind.Arrow) {
-            ret = self.parse_type()?;
+            ret = if is_extern { self.parse_type()? } else { self.return_type()? };
         }
 
         // a c function ends at its signature, one with a body is nili code that c can call

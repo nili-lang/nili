@@ -1,13 +1,13 @@
-// a generic function can't hand a slice back either
+// a slice of a local can't get out through a generic function either
 func through[T](x: T) -> T {
     return x;
 }
 
-func from_generic() -> int {
-    a = [1, 2, 3];
-    return through(a[..])[0];
+func from_generic(n: []int) -> []int {
+    a = [1, 2, n[0]];
+    return through(a[..]);
 }
 
 func main() {
-    print(from_generic());
+    print(from_generic([1]));
 }

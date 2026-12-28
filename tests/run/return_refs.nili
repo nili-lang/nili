@@ -1,0 +1,181 @@
+// functions that give back references, slices and options of them
+struct Item { name: String, hp: int, tags: Vec[String] }
+struct Team { all: Vec[Item], best: Option[Item] }
+struct Node { value: int, next: Option[Box[Node]] }
+
+trait Named {
+    func called(&self) -> &String;
+}
+
+impl Named for Item {
+    func called(&self) -> &String {
+        return &self.name;
+    }
+}
+
+impl Team {
+    func top(&self) -> &Item {
+        return &self.all[0];
+    }
+
+    func top_mut(mut self) -> &mut Item {
+        return &mut self.all[0];
+    }
+
+    func hero(&self) -> Option[&Item] {
+        if let Some(x) = &self.best {
+            return Some(x);
+        }
+        return None;
+    }
+}
+
+func item(name: str, hp: int) -> Item {
+    return Item { name: String.from(name), hp: hp, tags: Vec.from([String.from("new")]) };
+}
+
+func items() -> Vec[Item] {
+    return Vec.from([item("ada", 5), item("bo", 9), item("cy", 2)]);
+}
+
+func strongest(v: &mut Vec[Item]) -> &mut Item {
+    mut at = 0;
+    for i, x in v {
+        if x.hp > v[at].hp {
+            at = i;
+        }
+    }
+    return &mut v[at];
+}
+
+func heal(p: &mut Item) {
+    p.hp += 10;
+}
+
+func show(p: &Item) {
+    print(p.name, p.hp);
+}
+
+func find(v: &Vec[Item], name: str) -> Option[&Item] {
+    for x in v {
+        if x.name == name {
+            return Some(x);
+        }
+    }
+    return None;
+}
+
+func find_mut(v: &mut Vec[Item], name: str) -> Option[&mut Item] {
+    for i in 0..len(v) {
+        if v[i].name == name {
+            return Some(&mut v[i]);
+        }
+    }
+    return None;
+}
+
+func tags_of(v: &Vec[Item], name: str) -> Option[&Vec[String]] {
+    x = find(v, name)?;
+    return Some(&x.tags);
+}
+
+func longer(a: &String, b: &String) -> &String {
+    if len(a) > len(b) {
+        return a;
+    }
+    return b;
+}
+
+func last[T](v: &Vec[T]) -> &T {
+    return &v[len(v) - 1];
+}
+
+func rest(v: []int) -> []int {
+    return v[1..];
+}
+
+func end(n: &Node) -> &Node {
+    if let Some(x) = &n.next {
+        return end(x);
+    }
+    return n;
+}
+
+func at(m: &Map[String, Item], key: str) -> Option[&Item] {
+    if m.contains(key) {
+        return Some(&m[key]);
+    }
+    return None;
+}
+
+func risky(v: &mut Vec[Item]) -> Result[int, str] {
+    undo {
+        strongest(v).hp = 0;
+        x = strongest(v);
+        x.tags.clear();
+        return Err("no");
+    }
+    return Ok(1);
+}
+
+func main() {
+    mut team = items();
+    p = strongest(&mut team);
+    p.hp += 1;
+    p.name.push("!");
+    show(p);
+    heal(strongest(&mut team));
+    show(strongest(&mut team));
+    strongest(&mut team).hp -= 15;
+    strongest(&mut team).tags.push(String.from("x"));
+    print(team);
+
+    // options
+    if let Some(x) = find(&team, "cy") {
+        show(x);
+    }
+    print(find(&team, "eve").is_none(), find(&team, "ada").unwrap().hp);
+    if let Some(x) = find_mut(&mut team, "cy") {
+        x.hp = 70;
+        x.name.push("rus");
+    }
+    let Some(c) = find(&team, "cyrus") else {
+        return;
+    };
+    print(c.name, c.hp, tags_of(&team, "ada"), tags_of(&team, "eve"));
+    o = find(&team, "ada");
+    match o {
+        Some(x) => show(x),
+        None => print("nobody"),
+    }
+
+    // methods, traits, generics
+    numbers = Vec.from([1, 2]);
+    mut t = Team { all: items(), best: Some(item("dee", 3)) };
+    t.top_mut().hp = 44;
+    show(t.top());
+    if let Some(x) = t.hero() {
+        print(x.called());
+    }
+    print(last(&t.all).called(), *last(&numbers) + 1);
+
+    // text, slices, boxes, maps
+    a = String.from("long text");
+    b = String.from("short");
+    print(find(&team, "eve").unwrap_or(&team[0]).name);
+    print(longer(&a, &b), longer(&b, longer(&a, &b)));
+    n = Vec.from([1, 2, 3, 4]);
+    for x in rest(rest(n[..])) {
+        print(x);
+    }
+    list = Node { value: 1, next: Some(box(Node { value: 2, next: None })) };
+    print(end(&list).value);
+    mut m: Map[String, Item] = Map.new();
+    m.insert(String.from("k"), item("fay", 8));
+    print(at(&m, "k").is_some(), at(&m, "z").is_some());
+
+    // a function in a variable
+    pick = strongest;
+    print(pick(&mut team).name);
+    print(risky(&mut team), team);
+}

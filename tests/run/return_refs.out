@@ -1,0 +1,19 @@
+bo! 10
+bo! 20
+[Item { name: "ada", hp: 5, tags: ["new", "x"] }, Item { name: "bo!", hp: 5, tags: ["new"] }, Item { name: "cy", hp: 2, tags: ["new"] }]
+cy 2
+true 5
+cyrus 70 Some(["new", "x"]) None
+ada 5
+ada 44
+dee
+cy 3
+ada
+long text long text
+3
+4
+2
+true false
+cyrus
+Err("no") [Item { name: "ada", hp: 5, tags: ["new", "x"] }, Item { name: "bo!", hp: 5, tags: ["new"] }, Item { name: "cyrus", hp: 70, tags: ["new"] }]
+exit 0
