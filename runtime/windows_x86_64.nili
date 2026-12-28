@@ -19,6 +19,28 @@ nili_start:
 nili_no_constructors:
     ret
 
+    # where windows finds the thread locals of the program, each thread gets a copy of what lies between first and last.
+    # the libraries of clang have the same under _tls_used, so these two take no room, they would move the ones of clang
+    .section .tls,\"dw\"
+    .balign 16
+nili_tls_first:
+    .section .tls$ZZZ,\"dw\"
+nili_tls_last:
+    .section .rdata,\"dr\"
+    .balign 8
+    .globl nili_tls_used
+nili_tls_used:
+    .quad nili_tls_first, nili_tls_last, nili_tls_index, nili_tls_none
+    .long 0, 0
+nili_tls_none:
+    .quad 0
+    .data
+    .balign 4
+    .globl nili_tls_index
+nili_tls_index:
+    .long 0
+    .text
+
     .globl ___chkstk_ms
 ___chkstk_ms:
     pushq %rcx
