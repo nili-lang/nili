@@ -1,0 +1,64 @@
+// what a function gives back has to look into what the caller lent
+struct Item { name: String, hp: int }
+struct Team { all: Vec[Item] }
+
+mut shared: Vec[Item] = Vec.new();
+
+func items() -> Vec[Item] {
+    return Vec.from([Item { name: String.from("ada"), hp: 5 }]);
+}
+
+func run(f: &func()) {
+    f();
+}
+
+func local(v: &Vec[Item]) -> &Item {
+    w = v.clone();
+    return &w[0];
+}
+
+func through_a_name(v: &Vec[Item]) -> &Item {
+    w = v.clone();
+    p = &w[0];
+    return p;
+}
+
+func own_param(p: Item, q: &Item) -> &Item {
+    print(q.hp);
+    return &p;
+}
+
+func in_a_loop(v: &Vec[int]) -> &int {
+    for x in v {
+        return &x;
+    }
+    panic("empty");
+}
+
+func global(v: &Vec[Item]) -> &Item {
+    print(len(v));
+    return &shared[0];
+}
+
+func rest(xs: ...int) -> &int {
+    return &xs[0];
+}
+
+func after_defer(v: &mut Vec[Item]) -> &Item {
+    defer v.clear();
+    return &v[0];
+}
+
+func after_func(v: &mut Vec[Item]) -> Option[&Item] {
+    defer run(func() { v.clear(); });
+    return Some(&v[0]);
+}
+
+impl Team {
+    func other(&self, p: &Item) -> &Item {
+        print(len(self.all));
+        return p;
+    }
+}
+
+func main() {}

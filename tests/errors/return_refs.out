@@ -1,0 +1,37 @@
+tests/errors/return_refs.nili:17:12: error: cannot return a reference to something that ends with this function
+ 17 |     return &w[0];
+    |            ^
+    = help: only what a & parameter looks at can be given back, or return the value itself
+tests/errors/return_refs.nili:23:12: error: cannot return a reference to something that ends with this function
+ 23 |     return p;
+    |            ^
+    = help: only what a & parameter looks at can be given back, or return the value itself
+tests/errors/return_refs.nili:28:12: error: cannot return a reference to something that ends with this function
+ 28 |     return &p;
+    |            ^
+    = help: only what a & parameter looks at can be given back, or return the value itself
+tests/errors/return_refs.nili:33:16: error: cannot return a reference to something that ends with this function
+ 33 |         return &x;
+    |                ^
+    = help: only what a & parameter looks at can be given back, or return the value itself
+tests/errors/return_refs.nili:40:12: error: cannot return a reference into the global 'shared'
+ 40 |     return &shared[0];
+    |            ^
+    = help: any function may change it, pass it along as a & parameter
+tests/errors/return_refs.nili:44:12: error: cannot return a reference to something that ends with this function
+ 44 |     return &xs[0];
+    |            ^
+    = help: only what a & parameter looks at can be given back, or return the value itself
+tests/errors/return_refs.nili:49:12: error: cannot return this, a defer changes 'v' after it
+ 49 |     return &v[0];
+    |            ^
+    = help: the defer runs before the caller sees it, change it before the return
+tests/errors/return_refs.nili:54:16: error: cannot return this, a defer changes 'v' after it
+ 54 |     return Some(&v[0]);
+    |                ^
+    = help: the defer runs before the caller sees it, change it before the return
+tests/errors/return_refs.nili:60:16: error: cannot return a reference to something that ends with this function
+ 60 |         return p;
+    |                ^
+    = help: a method can only give back what is in self
+exit 1

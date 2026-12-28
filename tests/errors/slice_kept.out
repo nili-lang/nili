@@ -1,7 +1,7 @@
-tests/errors/slice_kept.nili:17:13: error: cannot keep []int here
+tests/errors/slice_kept.nili:17:13: error: cannot return a reference to something that ends with this function
  17 |     return a[..];
     |             ^
-    = help: the array may be gone before the slice is. a slice goes to a function or stays in a variable, or copy the items into a Vec
+    = help: only what a & parameter looks at can be given back, or return the value itself
 tests/errors/slice_kept.nili:27:26: error: cannot keep []int here
  27 |     print(View { items: a[..] }.items[0]);
     |                          ^

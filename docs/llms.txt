@@ -1,9 +1,9 @@
 # Nili, a guide for coding agents
 
 Nili is a small statically typed language that compiles to machine code through LLVM. It has no garbage collector
-and no lifetimes: owned values are freed when their variable goes away, and a reference never leaves the function it
-is in. This guide is what you need to write Nili that compiles on the first or second try. The full rules
-are in docs/language.md, and `nili docs` prints this file.
+and no lifetimes: owned values are freed when their variable goes away, and a reference can't outlive what it
+looks at. This guide is what you need to write Nili that compiles on the first or second try. The full rules are in
+docs/language.md, and `nili docs` prints this file.
 
 ## Work like this
 
@@ -216,10 +216,14 @@ func main() {
   them moves them. A moved variable can't be used until it gets a new value. Numbers, bool, char, `str` and plain
   structs are copied.
 - To keep using a value after giving it away, pass a copy: `f(name.clone())`, or lend it: `f(&name)`.
-- `&x` and `&mut x` go into a call or a variable. A reference can't be stored in a field, a `Vec` or an `Option`, and a
-  function can't return one. Write `func f(v: &Vec[int])` and call `f(&v)`.
+- `&x` and `&mut x` go into a call or a variable. A reference can't be stored in a field or a `Vec`. Write
+  `func f(v: &Vec[int])` and call `f(&v)`.
 - `p = &mut v[i]; p.hp -= 5;` works, and so does `s = v[1..3];`. `p` is over once `v` is changed, moved or, after a `&mut`,
   only read. Use `p` first and `v` after that, or make a new `p`. `p` can't be `mut` or reassigned.
+- A function can return `&T`, `&mut T`, `[]T` or `Option[&T]`: `func find(v: &Vec[P], id: int) -> Option[&P]`. There are no
+  lifetimes. The result looks into `self` for a method, else into every reference argument, and those can't change while it
+  is used. Only what a reference parameter looks at can be returned, not a local or a global. The argument needs a name:
+  `v = make(); first(&v)`, not `first(&make())`.
 - Nothing can be moved out of an index, a field of a non variable, or a box. `s = v[0];` is an error for a
   `Vec[String]`: use `v[0].clone()`, `v.remove(0)` or `v.pop()`. A field of a call result can't be moved
   either: `r = make(); x = r.field;`. Moving `r.field` out of a variable leaves the other fields usable; `r`

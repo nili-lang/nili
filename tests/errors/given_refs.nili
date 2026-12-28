@@ -1,0 +1,96 @@
+// a reference a call gives back looks into what the call got
+struct Item { name: String, hp: int }
+struct Team { all: Vec[Item] }
+
+mut shared: Vec[Item] = Vec.new();
+
+func items() -> Vec[Item] {
+    return Vec.from([Item { name: String.from("ada"), hp: 5 }]);
+}
+
+func clear(v: &mut Vec[Item]) -> int {
+    v.clear();
+    return 1;
+}
+
+func first(v: &Vec[Item]) -> &Item {
+    return &v[0];
+}
+
+func change(v: &mut Vec[Item]) -> &mut Item {
+    return &mut v[0];
+}
+
+func find(v: &Vec[Item]) -> Option[&Item] {
+    return Some(&v[0]);
+}
+
+func either(a: &Item, b: &Item) -> &Item {
+    if a.hp > b.hp {
+        return a;
+    }
+    return b;
+}
+
+func kept() {
+    mut v = items();
+    p = first(&v);
+    v.clear();
+    print(p.hp);
+}
+
+func in_option() {
+    mut v = items();
+    if let Some(p) = find(&v) {
+        v.clear();
+        print(p.hp);
+    }
+}
+
+func same_line() {
+    mut v = items();
+    print(first(&v).name, clear(&mut v));
+}
+
+func both_args() {
+    mut v = items();
+    mut w = items();
+    p = either(&v[0], &w[0]);
+    w.clear();
+    print(p.hp);
+}
+
+func in_loop() {
+    mut v = items();
+    p = first(&v);
+    while p.hp > 1 {
+        v = items();
+    }
+}
+
+func only_read() {
+    v = items();
+    first(&v).hp = 2;
+}
+
+func moved_out() {
+    v = items();
+    n = first(&v).name;
+    print(n);
+}
+
+func from_a_temp() {
+    p = first(&items());
+    print(p.hp);
+}
+
+func put_away() {
+    v = items();
+    w = Vec.from([find(&v)]);
+    print(len(w));
+}
+
+func main() {
+    mut v = items();
+    print(change(&mut v).hp);
+}

@@ -416,6 +416,15 @@ struct Look {
     root: int,
     place: int,
     is_mut: bool,
+    own: bool,
+    // a name of a match or a for, what it looks into can't change until that ends
+    guarded: bool,
+}
+
+// a place a value looks into, own when that is the memory of the variable itself and not behind a reference in it
+struct Origin {
+    place: int,
+    own: bool,
 }
 
 struct Use {
@@ -670,6 +679,11 @@ pub struct Sema {
     body_loans: Vec[Loan],
     // the references kept in variables, and those a func value spoiled in the scope around it
     looks: Vec[Look],
+    // the parameters of the function being checked, and what a defer in it changes
+    params: Vec[int],
+    // its self, or -1
+    own_self: int,
+    defer_changes: Vec[int],
     spoils: Vec[int],
     // goes up with every name that is read
     clock: int,
@@ -800,6 +814,9 @@ pub func new(tree: ast.Tree) -> Sema {
         func_values: Vec.new(),
         body_loans: Vec.new(),
         looks: Vec.new(),
+        params: Vec.new(),
+        own_self: -1,
+        defer_changes: Vec.new(),
         spoils: Vec.new(),
         clock: 0,
         touched: Vec.new(),
@@ -1346,7 +1363,7 @@ impl Sema {
     // sym changes or moves, or is read, so what looks into it is not good for anything after this
     func spoil(mut self, sym: int, name: int, reads: bool) -> bool {
         for i in 0..len(self.looks) {
-            if self.looks[i].root == sym && (!reads || self.looks[i].is_mut) && !self.spoil_ref(self.looks[i].by, name) {
+            if self.looks[i].root == sym && !self.looks[i].guarded && (!reads || self.looks[i].is_mut) && !self.spoil_ref(self.looks[i].by, name) {
                 return false;
             }
         }
@@ -1355,7 +1372,7 @@ impl Sema {
 
     func looked_into(&self, sym: int) -> bool {
         for l in self.looks {
-            if l.root == sym {
+            if l.root == sym && !l.guarded {
                 return true;
             }
         }
@@ -1422,38 +1439,258 @@ impl Sema {
         return self.help(f1("use '", self.text(name), "' before that, or make a new reference after it"));
     }
 
-    // what a value looks into: a & of a place, a slice of one, or another reference
-    func looked_at(&self, value: int) -> int {
-        match self.tree.exprs[value] {
-            ast.Expr.Ref(_, operand) => { return operand; }
-            ast.Expr.Slice(_, _, _) => { return self.sliced(value); }
-            ast.Expr.Ident(_) => { return value; }
-            _ => { return -1; }
-        }
-    }
-
+    // a reference, a slice or an Option of one
     func is_look(&self, t: int) -> bool {
         k = self.kind(t);
-        return (k == type.Kind.Ref && self.kind(self.elem(t)) != type.Kind.Func) || k == type.Kind.Slice;
+        return (k == type.Kind.Ref && self.kind(self.elem(t)) != type.Kind.Func) || k == type.Kind.Slice ||
+               (self.is_option(t) && self.is_look(self.elem(t)));
     }
 
-    // by keeps the reference value in a variable
-    func keep_look(mut self, scope: int, by: int, value: int) {
-        place = self.looked_at(value);
-        root = self.root_sym(scope, place);
-        t = self.ty(value);
-        is_mut = self.kind(t) == type.Kind.Ref && self.types.infos[self.at(t)].mutable;
-        self.looks.push(Look { by: by, root: root, place: place, is_mut: is_mut });
-        // any function can change a global, so it is lent until the block ends
-        if self.symbols[root].is_global {
-            self.lend_body(Loan { sym: root, place: place, loose: true });
+    func is_option(&self, t: int) -> bool {
+        return self.kind(t) == type.Kind.Enum && self.types.infos[self.at(t)].generic == type.Generic.Option;
+    }
+
+    func look_mut(&self, t: int) -> bool {
+        if self.is_option(t) {
+            return self.look_mut(self.elem(t));
+        }
+        return self.kind(t) == type.Kind.Ref && self.types.infos[self.at(t)].mutable;
+    }
+
+    // the variable or call a place starts at
+    func place_base(&self, e: int) -> int {
+        match self.tree.exprs[e] {
+            ast.Expr.Field(base, _) => { return if self.notes[e].is_variant { e } else { self.place_base(base) }; }
+            ast.Expr.Index(base, _) => { return self.place_base(base); }
+            ast.Expr.Deref(operand) => { return self.place_base(operand); }
+            _ => { return e; }
         }
     }
 
-    // what e looks into through a reference in a variable, and what that one looks into
+    // whether a place is in the memory of its variable, without going through a reference
+    func is_own(&self, scope: int, place: int) -> bool {
+        match self.tree.exprs[place] {
+            ast.Expr.Field(base, _) => { return !self.is_view(self.ty(base)) && self.is_own(scope, base); }
+            ast.Expr.Index(base, _) => { return !self.is_view(self.ty(base)) && self.is_own(scope, base); }
+            ast.Expr.Deref(operand) => { return !self.is_view(self.ty(operand)) && self.is_own(scope, operand); }
+            _ => {
+                sym = self.root_sym(scope, place);
+                return sym < 0 || !self.symbols[sym].lent;
+            }
+        }
+    }
+
+    func is_view(&self, t: int) -> bool {
+        return self.kind(t) == type.Kind.Ref || self.kind(t) == type.Kind.Slice;
+    }
+
+    // what a value looks into, false when that is gone after the line
+    func origins(&self, scope: int, value: int, found: &mut Vec[Origin]) -> bool {
+        match self.tree.exprs[value] {
+            ast.Expr.Ref(_, operand) => { return self.place_origins(scope, operand, &mut *found); }
+            ast.Expr.Slice(_, _, _) => {
+                base = self.sliced(value);
+                if self.is_view(self.ty(base)) {
+                    return self.origins(scope, base, &mut *found);
+                }
+                return self.place_origins(scope, base, &mut *found);
+            }
+            ast.Expr.Unary(op, operand) => { return op == token.Kind.Question && self.origins(scope, operand, &mut *found); }
+            ast.Expr.Call(callee, start, count) => {
+                t = self.ty(value);
+                if !self.notes[value].is_variant && self.field_parts(callee) >= 0 && self.ty(callee) == type.FUNC &&
+                   self.takes_self(self.notes[value].target) {
+                    base = self.field_parts(callee);
+                    fine = if self.is_look(self.ty(base)) { self.origins(scope, base, &mut *found) } else { self.place_origins(scope, base, &mut *found) };
+                    // unwrap_or can also give back what it was given
+                    if !fine || self.notes[value].target >= 0 {
+                        return fine;
+                    }
+                }
+                for i in 0..count {
+                    arg = self.list(start + i);
+                    mut seen: Vec[int] = Vec.new();
+                    // an array goes where a slice is wanted
+                    if self.notes[arg].to_slice {
+                        if !self.place_origins(scope, arg, &mut *found) {
+                            return false;
+                        }
+                    } else if self.is_look(self.ty(arg)) && self.can_hold(self.ty(arg), self.looks_at(t), &mut seen) &&
+                       !self.origins(scope, arg, &mut *found) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            _ => {
+                if self.is_option(self.ty(value)) && self.place_root(value) < 0 && self.place_base(value) == value {
+                    // None
+                    return self.is_ident(value) || self.notes[value].is_variant;
+                }
+                if self.place_root(value) < 0 {
+                    return self.place_origins(scope, value, &mut *found);
+                }
+                found.push(Origin { place: value, own: false });
+                return true;
+            }
+        }
+    }
+
+    func place_origins(&self, scope: int, place: int, found: &mut Vec[Origin]) -> bool {
+        base = self.place_base(place);
+        if let ast.Expr.Call(_, _, _) = self.tree.exprs[base] {
+            return self.is_look(self.ty(base)) && self.origins(scope, base, &mut *found);
+        }
+        if self.place_root(place) < 0 {
+            return false;
+        }
+        found.push(Origin { place: place, own: self.is_own(scope, place) });
+        return true;
+    }
+
+    // a method called on a value gives back what is in that value. the ones without a decl are built in
+    func takes_self(&self, decl: int) -> bool {
+        if decl < 0 {
+            return true;
+        }
+        if let ast.Stmt.Func(f) = self.tree.stmts[decl] {
+            return self.tree.funcs[f].self_kind != ast.SelfKind.NoSelf;
+        }
+        return true;
+    }
+
+    // what is behind a reference, a slice or an Option of one
+    func looks_at(&self, t: int) -> int {
+        return if self.is_option(t) { self.looks_at(self.elem(t)) } else { self.elem(t) };
+    }
+
+    // whether a want can be somewhere in a t
+    func can_hold(&self, t: int, want: int, seen: &mut Vec[int]) -> bool {
+        if t == want {
+            return true;
+        }
+        if !self.types.is_compound(t) || seen.contains(t) {
+            return t == type.STRING && !self.types.is_compound(want);
+        }
+        seen.push(t);
+        k = self.kind(t);
+        if k == type.Kind.Ptr || k == type.Kind.Func {
+            return k == type.Kind.Ptr;
+        }
+        a = self.at(t);
+        for f in self.types.infos[a].field_types {
+            if self.can_hold(f, want, &mut *seen) {
+                return true;
+            }
+        }
+        if k == type.Kind.Struct {
+            return false;
+        }
+        return self.can_hold(self.types.infos[a].elem, want, &mut *seen) ||
+               self.can_hold(self.types.infos[a].key, want, &mut *seen) ||
+               self.can_hold(self.types.infos[a].error, want, &mut *seen);
+    }
+
+    // by keeps the reference value in a variable, false when what it looks into has no name
+    func keep_look(mut self, scope: int, by: int, value: int, guarded: bool) -> bool {
+        mut found: Vec[Origin] = Vec.new();
+        if !self.origins(scope, value, &mut found) {
+            return false;
+        }
+        for o in found {
+            root = self.root_sym(scope, o.place);
+            if root < 0 {
+                return false;
+            }
+            self.looks.push(Look { by: by, root: root, place: o.place, is_mut: self.look_mut(self.symbols[by].ty), own: o.own, guarded: guarded });
+            // any function can change a global, so it is lent until the block ends
+            if self.symbols[root].is_global && !guarded {
+                self.lend_body(Loan { sym: root, place: o.place, loose: true });
+            }
+        }
+        return true;
+    }
+
+    func can_keep(&self, value: int) -> bool {
+        match self.tree.exprs[value] {
+            ast.Expr.Ref(_, operand) => {
+                base = self.place_base(operand);
+                return self.place_root(operand) >= 0 || (base != operand && self.is_look(self.ty(base)));
+            }
+            ast.Expr.Choice(_) => { return false; }
+            _ => { return !self.is_raw_slice(value); }
+        }
+    }
+
+    // the names a pattern made look into the value too
+    func keep_names(mut self, scope: int, from: int, value: int, guarded: bool) -> bool {
+        for by in from..len(self.symbols) {
+            if self.is_look(self.symbols[by].ty) && !self.keep_look(scope, by, value, guarded) {
+                return self.gone_soon(value);
+            }
+        }
+        return true;
+    }
+
+    func gone_soon(mut self, value: int) -> bool {
+        self.fail_expr(value, String.from("this looks into a value that is gone after the line"));
+        return self.help(String.from("keep that value in a variable first, and look into the variable"));
+    }
+
+    // a returned reference has to look into what the caller lent, in a method that is self
+    func outside(&self, sym: int, own: bool) -> bool {
+        if own || self.defer_changes.contains(sym) {
+            return false;
+        }
+        mut any = false;
+        for l in self.looks {
+            if l.by == sym {
+                any = true;
+                if !self.outside(l.root, l.own) {
+                    return false;
+                }
+            }
+        }
+        if any {
+            return true;
+        }
+        if self.own_self >= 0 {
+            return sym == self.own_self;
+        }
+        return self.params.contains(sym) && self.is_look(self.symbols[sym].ty);
+    }
+
+    func check_returned_look(mut self, scope: int, value: int) -> bool {
+        mut found: Vec[Origin] = Vec.new();
+        if !self.origins(scope, value, &mut found) {
+            return self.gone_soon(value);
+        }
+        for o in found {
+            sym = self.root_sym(scope, o.place);
+            if sym >= 0 && self.outside(sym, o.own) {
+                continue;
+            }
+            if sym >= 0 && self.defer_changes.contains(sym) {
+                self.fail_expr(value, f1("cannot return this, a defer changes '", self.text(self.symbols[sym].name), "' after it"));
+                return self.help(String.from("the defer runs before the caller sees it, change it before the return"));
+            }
+            if sym >= 0 && self.symbols[sym].is_global {
+                self.fail_expr(value, f1("cannot return a reference into the global '", self.text(self.symbols[sym].name), "'"));
+                return self.help(String.from("any function may change it, pass it along as a & parameter"));
+            }
+            self.fail_expr(value, String.from("cannot return a reference to something that ends with this function"));
+            if self.own_self >= 0 {
+                return self.help(String.from("a method can only give back what is in self"));
+            }
+            return self.help(String.from("only what a & parameter looks at can be given back, or return the value itself"));
+        }
+        return true;
+    }
+
+    // what e looks into through a reference in a variable or one a call gives back, and what those look into
     func behind(&self, scope: int, e: int, by_address: bool) -> Vec[Loan] {
         mut found: Vec[Loan] = Vec.new();
-        if e < 0 || len(self.looks) == 0 {
+        if e < 0 {
             return found;
         }
         mut place = e;
@@ -1464,7 +1701,16 @@ impl Sema {
         } else if !by_address && !self.is_look(self.ty(e)) && (!self.types.owned(self.ty(e)) || self.notes[e].is_move) {
             return found;
         }
-        if self.place_root(place) >= 0 {
+        base = self.place_base(place);
+        if self.is_look(self.ty(base)) && !self.is_ident(base) {
+            mut from: Vec[Origin] = Vec.new();
+            self.origins(scope, base, &mut from);
+            for o in from {
+                sym = self.root_sym(scope, o.place);
+                found.push(Loan { sym: sym, place: o.place, loose: true });
+                self.behind_sym(sym, &mut found);
+            }
+        } else if len(self.looks) > 0 && self.place_root(place) >= 0 {
             self.behind_sym(self.root_sym(scope, place), &mut found);
         }
         return found;
@@ -4075,9 +4321,9 @@ impl Sema {
     // a plain func value where a &func is wanted is lent as one, the same as writing &f
     func lend_func(mut self, value: int, expected: int) -> bool {
         t = self.ty(value);
-        // a &mut in a variable or parameter lends what it looks at to a &, like &*p
-        if self.kind(t) == type.Kind.Ref && self.types.infos[self.at(t)].mutable && self.is_ident(value) &&
-           self.kind(expected) == type.Kind.Ref && !self.types.infos[self.at(expected)].mutable && self.elem(t) == self.elem(expected) {
+        // a &mut in a variable or parameter, or one a call gives back, lends what it looks at to a &, like &*p
+        if self.kind(t) == type.Kind.Ref && self.types.infos[self.at(t)].mutable &&
+           (self.is_ident(value) || self.call_callee(value) >= 0) && self.kind(expected) == type.Kind.Ref && !self.types.infos[self.at(expected)].mutable && self.elem(t) == self.elem(expected) {
             inner = self.add_expr(self.tree.exprs[value], self.tree.expr_at[value]);
             self.notes[inner] = self.notes[value];
             at = self.add_expr(ast.Expr.Deref(inner), self.tree.expr_at[value]);
@@ -4145,6 +4391,9 @@ impl Sema {
             for i in 0..len(self.lambdas[index].syms) {
                 self.symbols[self.lambdas[index].syms[i]].deferred = true;
                 self.symbols[self.lambdas[index].syms[i]].in_defer = true;
+            }
+            for i in 0..len(self.lambdas[index].changes) {
+                self.defer_changes.push(self.lambdas[index].changes[i]);
             }
         }
         // one that uses what is around it with nothing to say what is wanted, like a generic parameter not
@@ -4731,7 +4980,7 @@ impl Sema {
             } else if !self.check_value(scope, args[i], field) {
                 return false;
             }
-            if !self.not_kept_ref(args[i]) {
+            if !(self.is_option(t) && self.is_look(field)) && !self.not_kept_ref(args[i]) {
                 return false;
             }
         }
@@ -5927,6 +6176,15 @@ impl Sema {
             }
         }
         // whoever gets a reference from a variable gets into what that one looks at too
+        for i in 0..len(uses) {
+            base = self.place_base(self.lent_place(uses[i].at));
+            if !self.is_ident(base) && self.is_look(self.ty(base)) {
+                kind = if uses[i].kind == USE_MUT || self.look_mut(self.ty(uses[i].at)) { USE_MUT } else { USE_SHARED };
+                for l in self.behind(scope, uses[i].at, true) {
+                    uses.push(Use { root: l.sym, kind: kind, at: uses[i].at });
+                }
+            }
+        }
         if len(self.looks) > 0 {
             for i in 0..len(uses) {
                 mut found: Vec[Loan] = Vec.new();
@@ -5999,6 +6257,15 @@ impl Sema {
             }
         }
         return true;
+    }
+
+    // the place a & or a slice is of
+    func lent_place(&self, e: int) -> int {
+        match self.tree.exprs[e] {
+            ast.Expr.Ref(_, operand) => { return operand; }
+            ast.Expr.Slice(_, _, _) => { return self.sliced(e); }
+            _ => { return e; }
+        }
     }
 
     // &mut x, or a variable that is a &mut
@@ -8487,6 +8754,12 @@ impl Sema {
         if ok {
             self.drops_in_body(e);
         }
+        if ok && self.call_callee(e) >= 0 && self.is_look(self.ty(e)) && !self.is_raw_slice(e) {
+            mut found: Vec[Origin] = Vec.new();
+            if !self.origins(scope, e, &mut found) {
+                return self.gone_soon(e);
+            }
+        }
         return ok;
     }
 
@@ -9318,8 +9591,8 @@ impl Sema {
         if self.ty(value) == type.VOID {
             return self.fail_expr(value, String.from("cannot assign void value"));
         }
-        looks = !lends && scope != 0 && self.scopes[scope].parent != 0 && self.is_look(self.ty(value)) &&
-                self.looked_at(value) >= 0 && self.root_sym(scope, self.looked_at(value)) >= 0;
+        // slice_from in ikwid and the func values have rules of their own
+        looks = !lends && scope != 0 && self.scopes[scope].parent != 0 && self.is_look(self.ty(value)) && self.can_keep(value);
         if looks && is_mut {
             self.fail_tok(name, f1("'", self.text(name), "' is a reference, it can't be mut"));
             return self.help(String.from("it looks at the same thing all its life, &mut is what lets it change that"));
@@ -9348,8 +9621,8 @@ impl Sema {
         global = scope != 0 && self.scopes[scope].parent == 0;
         self.symbols[added].is_global = global;
         self.symbols[added].is_pub = global && is_pub;
-        if looks {
-            self.keep_look(scope, added, value);
+        if (looks || lends) && !self.keep_look(scope, added, value, lends) {
+            return self.gone_soon(value);
         }
         if !global && !lends && !looks && !is_mut {
             self.pieces.push(Pieces { sym: added, value: value, mark: len(self.touched) });
@@ -9363,6 +9636,16 @@ impl Sema {
 
     // assigning a whole moved variable gives it a value again, but a part of it needs the rest to be there
     func inner_place(mut self, scope: int, base: int, use: int) -> bool {
+        // what a call gives back is changed through a &mut
+        if let ast.Expr.Call(_, _, _) = self.tree.exprs[base] {
+            if !self.check_expr(scope, base, type.UNKNOWN) {
+                return false;
+            }
+            if self.kind(self.ty(base)) == type.Kind.Ref {
+                return self.look_mut(self.ty(base)) ||
+                       self.fail_expr(base, String.from("cannot change anything through this, it is not a &mut reference"));
+            }
+        }
         // a reference is changed through, not reassigned, so it only has to be &mut
         mut ref = -1;
         if self.is_ident(base) {
@@ -9672,6 +9955,8 @@ impl Sema {
         return_type = self.symbols[sym].return_type;
         params = self.new_scope(scope);
         kind = self.tree.funcs[f].self_kind;
+        mut mine: Vec[int] = Vec.new();
+        mut me_sym = -1;
 
         // &self is a reference like a & parameter, so reading it never moves the caller's value
         if kind != ast.SelfKind.NoSelf {
@@ -9682,9 +9967,11 @@ impl Sema {
             mut me = symbol(self.add_tok(token.Kind.Identifier, "self", 0, 0), self_type);
             me.is_mutable = kind == ast.SelfKind.Mut;
             me.lent = kind == ast.SelfKind.Mut;
-            if self.scope_add_symbol(params, me) < 0 {
+            added = self.scope_add_symbol(params, me);
+            if added < 0 {
                 return false;
             }
+            me_sym = added;
         }
         for i in 0..self.tree.funcs[f].param_count {
             slot = self.tree.funcs[f].params + 2 * i;
@@ -9696,11 +9983,23 @@ impl Sema {
             if p.ty == type.STR || self.is_text_ref(p.ty) {
                 p.kept = slot;
             }
-            if self.scope_add_symbol(params, p) < 0 {
+            added = self.scope_add_symbol(params, p);
+            if added < 0 {
                 return false;
             }
+            // the values for a ...T are only there for the call
+            if let ast.Type.Rest(_) = self.tree.types[self.list(slot + 1)] {
+                continue;
+            }
+            mine.push(added);
         }
 
+        outer_params = self.params.clone();
+        outer_self = self.own_self;
+        outer_changes = self.defer_changes.clone();
+        self.params = mine;
+        self.own_self = me_sym;
+        self.defer_changes.clear();
         outer = self.return_type;
         outer_ikwid = self.ikwid_depth;
         outer_anonymous = self.in_anonymous;
@@ -9715,6 +10014,9 @@ impl Sema {
         }
         ok = self.check_stmt(params, self.tree.funcs[f].body, return_type);
         self.reach_stack.pop();
+        self.params = outer_params;
+        self.own_self = outer_self;
+        self.defer_changes = outer_changes;
         self.return_type = outer;
         self.ikwid_depth = outer_ikwid;
         self.in_anonymous = outer_anonymous;
@@ -9749,7 +10051,8 @@ impl Sema {
         if value < 0 {
             return self.fail_stmt(s, String.from("expected return value"));
         }
-        if !self.check_value(scope, value, current) || !self.not_kept_ref(value) {
+        if !self.check_value(scope, value, current) ||
+           !(if self.is_look(self.ty(value)) { self.check_returned_look(scope, value) } else { self.not_kept_ref(value) }) {
             return false;
         }
         if self.failing(value) != 0 {
@@ -11135,7 +11438,8 @@ impl Sema {
             }
             self.restore_moves(&moves);
         }
-        if !self.check_pat(scope, pat, t, by_ref, false) {
+        names = len(self.symbols);
+        if !self.check_pat(scope, pat, t, by_ref, false) || (!by_ref && self.is_look(t) && !self.keep_names(scope, names, value, false)) {
             return false;
         }
         if by_ref && self.pat_binds(pat, t, true) {
@@ -11182,7 +11486,7 @@ impl Sema {
         }
         self.stmt_flag[s] = by_ref;
         self.matched_text = self.text_param(scope, value);
-        if !by_ref && self.matched_text < 0 && (!self.take(scope, value) || !self.not_kept_ref(value)) {
+        if !by_ref && self.matched_text < 0 && (!self.take(scope, value) || !(self.is_look(vt) || self.not_kept_ref(value))) {
             return FAIL;
         }
         return t;
@@ -11271,9 +11575,11 @@ impl Sema {
             self.restore_moves(&moves);
             arm_scope = self.new_scope(scope);
             self.matched_text = text;
+            names = len(self.symbols);
+            looks = len(self.looks);
             fits = self.check_pat(arm_scope, arm.pat, t, by_ref, false);
             self.matched_text = -1;
-            if !fits {
+            if !fits || (self.is_look(vt) && !self.keep_names(arm_scope, names, value, lent.sym >= 0)) {
                 return false;
             }
             mut row: Vec[int] = Vec.new();
@@ -11316,6 +11622,9 @@ impl Sema {
             }
             if !self.goes_away(arm.body) {
                 self.add_moves(&mut moved);
+            }
+            while len(self.looks) > looks {
+                self.looks.pop();
             }
         }
 
@@ -11615,6 +11924,9 @@ impl Sema {
         root = self.place_root(target);
         if root >= 0 && len(self.lambda_stack) > 0 {
             self.lambda_changes(scope, root, target);
+        }
+        if root >= 0 && self.defer_depth > 0 {
+            self.defer_changes.push(self.lookup_ident(scope, root));
         }
         // a &mut handed on as it is changes what a loop around it goes over, like &mut v does
         if root >= 0 && !self.not_looped(self.lookup_ident(scope, root), self.ident_tok(root)) {

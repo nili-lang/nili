@@ -2,15 +2,17 @@
 
 Nili is memory safe without a garbage collector and without lifetimes. It does this with one rule:
 
-**a reference never leaves the function it is in.**
+**a reference can't outlive what it looks at.**
 
-You can pass `&x` or `&mut x` to a function, or keep it in a variable while you work with it. It can't be stored in a
-struct, a `Vec` or a `Box`, and it can't be returned.
+You can pass `&x` or `&mut x` to a function, keep it in a variable while you work with it, or give one back. It can't be
+stored in a struct, a `Vec` or a `Box`.
 
 That one rule removes a whole layer of the language.
 
-- **No lifetimes.** What a reference looks into is always in the same function, where the compiler can see it. Rust
-  needs `'a` to say how long a reference may live. Nili never has to say it.
+- **No lifetimes.** What a reference looks into is always in the same function, or came in through a reference
+  parameter. A method gives back what is in `self`, other functions what is in their arguments, so there is nothing
+  to say with an `'a`. The price: with two reference parameters the caller has to leave both alone, even when only one of
+  them is given back.
 - **A small borrow checker.** It looks at one function at a time, and its errors point at the exact place:
 
   ```

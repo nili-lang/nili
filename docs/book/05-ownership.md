@@ -87,7 +87,7 @@ banana banana 6
 
 Here is the whole idea:
 
-**a reference never leaves the function it is in.**
+**a reference can't outlive what it looks at.**
 
 You can pass `&x` to a function, or keep it in a variable while you work with it:
 
@@ -121,9 +121,50 @@ own.nili:12:11: error: 'p' looks into 'team', which was used on line 11
     = help: use 'p' before that, or make a new reference after it
 ```
 
-A reference can't be put in a struct or a list, and can't be returned. So the compiler always sees what it looks into,
-nothing can point at freed memory, and there are no lifetimes to write down. Inside one call, a value can be lent to change
-once, or to look at many times, but not both at once:
+A function can give back a reference too, or an `Option` of one:
+
+```nili
+struct Player { name: String, hp: int }
+
+func find(team: &Vec[Player], name: str) -> Option[&Player] {
+    for p in team {
+        if p.name == name {
+            return Some(p);
+        }
+    }
+    return None;
+}
+
+func weakest(team: &mut Vec[Player]) -> &mut Player {
+    mut at = 0;
+    for i, p in team {
+        if p.hp < team[at].hp {
+            at = i;
+        }
+    }
+    return &mut team[at];
+}
+
+func main() {
+    mut team = Vec.from([Player { name: String.from("ada"), hp: 5 }, Player { name: String.from("bo"), hp: 9 }]);
+
+    weakest(&mut team).hp += 10;
+    if let Some(p) = find(&team, "ada") {
+        print(p.name, p.hp);
+    }
+}
+```
+
+```output
+ada 15
+```
+
+What comes back looks into what went in, so `team` can't change while it is used. In a method it looks into `self`. A
+reference to a local variable can't be given back, that variable is gone when the function ends.
+
+A reference can't be put in a struct or a list. So the compiler always sees what it looks into, nothing can point at freed
+memory, and there are no lifetimes to write down. Inside one call, a value can be lent to change once, or to look at many
+times, but not both at once:
 
 ```
 both(&mut v, &v);

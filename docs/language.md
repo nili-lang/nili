@@ -495,8 +495,7 @@ From loosest to tightest:
 - **Text.** `String` and `str` compare with each other in any mix, `<` and `>` included.
 - **Indexes.** An index is an `int` or a `uint`.
 - **Slices.** `a[i..j]`, `a[..j]` and `a[i..]` slice an array or a slice. A slice is lent like a
-  reference: it goes straight into a call or a `for`, and can't be kept in a variable or a struct or returned. It
-  can't be made inside a `Box`, a `Vec` or a `Map`, because what they hold can move.
+  reference: it goes into a call, a `for` or a variable, not into a struct or a `Vec`.
 - **Copying items.** `a[i..j] = items;` copies an array or a slice over a part of a mutable array or `Vec`, like
   `line[..4] = line[4..8]`. Both sides have to have the same length, or the program stops. They may overlap. The items
   can't own memory.
@@ -558,7 +557,7 @@ size = match shape {
 ```
 
 Every side gives the same type or leaves with `return`, `break`, `continue` or a panic. So `else` can't be left
-out, and a `match` on numbers or text needs a `_`. A reference or slice can't be given, like it can't be returned.
+out, and a `match` on numbers or text needs a `_`. A reference or slice can't be given.
 
 `if let` and `while let` are a `match` with one pattern and `_`, so they take, lend and drop the value the
 same way.
@@ -665,6 +664,40 @@ A reference or a slice in a variable is good as long as what it looks into stays
 - `q = &p.name` looks through `p`, so it ends with it. `q = p` is another reference to the same place.
 - The variable can't be `mut` or get another reference. In a loop, make a new one in the body.
 - Any function may change a global, so a reference into a mutable global that owns memory lends it until its block ends.
+
+### Returning references
+
+A function can give back a `&T`, a `&mut T`, a slice, or an `Option` of one:
+
+```
+func strongest(team: &mut Vec[Player]) -> &mut Player { ... }
+
+func find(team: &Vec[Player], name: str) -> Option[&Player] {
+    for p in team {
+        if p.name == name {
+            return Some(p);
+        }
+    }
+    return None;
+}
+
+heal(strongest(&mut team));
+strongest(&mut team).hp += 1;
+if let Some(p) = find(&team, "ada") {
+    print(p.hp);
+}
+```
+
+There is nothing to annotate, the rule is always the same:
+
+- What a method gives back looks into `self`. What another function gives back looks into all of its reference
+  arguments that could hold such a value. Those are lent for as long as the result is used.
+- The function has to give back something that a reference parameter looks at, in a method something in `self`. A local, a
+  parameter passed by value, a `...T` or a global doesn't compile.
+- A `defer` that changes what is given back doesn't compile either, it would run before the caller sees it.
+- The arguments need a name: `first(&make())` looks into a value that is gone after the line.
+- A func value, an `async func` and an `extern func` can't give back a reference.
+- An `Option[&T]` follows the rules of a reference: it goes to a function or into a variable, not into a struct or a `Vec`.
 
 ## Builtins
 
