@@ -1,5 +1,5 @@
 # drives nili lsp like an editor would: open a file with an error, fix it, hover, jump, format, shut down
-import json, os, pathlib, subprocess, sys, tempfile
+import json, os, pathlib, subprocess, sys, tempfile, urllib.parse
 
 nili = sys.argv[1]
 d = tempfile.TemporaryDirectory()
@@ -173,7 +173,8 @@ utf16_col = len(emoji_line[:emoji_line.index('helper')].encode('utf-16-le')) // 
 ov_hover = ask2(2, 'textDocument/hover', {'textDocument': {'uri': app_uri}, 'position': {'line': 2, 'character': utf16_col}})
 assert ov_hover and 'helper(x: int, y: int) -> int' in ov_hover['contents']['value'], ov_hover
 ov_def = ask2(3, 'textDocument/definition', {'textDocument': {'uri': app_uri}, 'position': {'line': 2, 'character': utf16_col}})
-assert ov_def and ov_def['uri'] == util_uri and ov_def['range']['start'] == {'line': 0, 'character': 9}, ov_def
+# the : of a windows drive may be written as %3A or as it is
+assert ov_def and urllib.parse.unquote(ov_def['uri']) == urllib.parse.unquote(util_uri) and ov_def['range']['start'] == {'line': 0, 'character': 9}, ov_def
 
 # Closing util.nili without saving reverts app.nili back to the on-disk 1-arg signature.
 send2({'jsonrpc': '2.0', 'method': 'textDocument/didClose',
