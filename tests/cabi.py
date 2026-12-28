@@ -280,6 +280,8 @@ def main():
                         for name, body in [("one.nili", text), ("one.c", c)]:
                             with open(os.path.join(keep, name), "w") as f:
                                 f.write(body)
+        # windows can't delete the directory a program is in
+        os.chdir(os.path.dirname(nili))
     print("cabi: all the same" if not failed else f"cabi: {failed} failed")
     return min(failed, 1)
 
