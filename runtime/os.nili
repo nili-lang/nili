@@ -545,10 +545,17 @@ extern func nili_read_file(file: *u8, line: u32, column: u32, out: *OptionText, 
             return;
         }
 
-        // straight into the room the text has left, which doubles as it grows
+        // straight into the text, with room for all of it when the file knows its size. pipes do not, and a directory says
+        // it has more than there is. the one more byte is for finding the end
+        start = seek_file(f, 0, 1);
+        size = seek_file(f, 0, 2) - start;
+        seek_file(f, start, 0);
+        reserve(file, line, column, ok, if size > 0 && size < 1 << 32 { size + 1 } else { 4096 });
         mut got: uint = 1;
         while got > 0 {
-            reserve(file, line, column, ok, 4096);
+            if ok.len.read() == ok.cap.read() {
+                reserve(file, line, column, ok, 4096);
+            }
             length = ok.len.read();
             got = fread(ok.ptr.read().offset(length), 1, uint(ok.cap.read() - length), f);
             ok.len.write(length + int(got));
