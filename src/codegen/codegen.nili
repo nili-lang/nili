@@ -2774,6 +2774,12 @@ impl Codegen {
                 self.call_runtime("nili_vec_reserve", void, &args);
                 return self.nothing;
             }
+            if at.op == ir.Op.VecShrink {
+                mut args = one(a);
+                args.push(size);
+                self.call_runtime("nili_vec_shrink", void, &args);
+                return self.nothing;
+            }
             if at.op == ir.Op.VecClear {
                 parts = self.vec_parts(a);
                 if self.owned(elem) {
@@ -3576,6 +3582,12 @@ impl Codegen {
             if at.op == ir.Op.MapClear {
                 self.drop_map(map, a);
                 llvm.LLVMBuildStore(bu, llvm.LLVMConstNull(self.vec_type), a);
+                return self.nothing;
+            }
+            if at.op == ir.Op.MapShrink {
+                mut args = three(a, size, kind);
+                args.push(key_size);
+                self.call_runtime("nili_map_shrink", self.void_type(), &args);
                 return self.nothing;
             }
             self.fail("not a map op");
@@ -4705,7 +4717,7 @@ impl Codegen {
                 self.emit_cut(self.elem(at.a.ty), a, b);
             } else if op == ir.Op.VecPush || op == ir.Op.VecPop || op == ir.Op.VecInsert || op == ir.Op.VecRemove ||
                       op == ir.Op.VecClear || op == ir.Op.VecContains || op == ir.Op.VecFrom || op == ir.Op.VecClone ||
-                      op == ir.Op.VecSwap || op == ir.Op.VecReserve {
+                      op == ir.Op.VecSwap || op == ir.Op.VecReserve || op == ir.Op.VecShrink {
                 result = self.emit_vec(at, a, b);
             } else if op == ir.Op.StrFrom {
                 result = llvm.LLVMBuildInsertValue(bu, llvm.LLVMGetPoison(self.str_type), a, 0, "");
@@ -4714,7 +4726,7 @@ impl Codegen {
                 // a Vec, a String and a str all start with their pointer
                 result = self.vec_parts(a).ptr;
             } else if op == ir.Op.MapInsert || op == ir.Op.MapGet || op == ir.Op.MapContains || op == ir.Op.MapRemove ||
-                      op == ir.Op.MapKeys || op == ir.Op.MapEntries || op == ir.Op.MapClear || op == ir.Op.MapAt ||
+                      op == ir.Op.MapKeys || op == ir.Op.MapEntries || op == ir.Op.MapClear || op == ir.Op.MapShrink || op == ir.Op.MapAt ||
                       op == ir.Op.MapZero {
                 result = self.emit_map(at, a, b);
             } else if op == ir.Op.Call {

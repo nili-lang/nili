@@ -62,12 +62,12 @@ pub enum Op {
     Eq, Ne, Lt, Le, Gt, Ge,
     Addr, Index, Read, Write, Field,
     Array, Struct, Fill, Slice, Len, Box, Drop,
-    VecPush, VecPop, VecInsert, VecRemove, VecClear, VecContains, VecFrom, VecClone, VecPtr, VecReserve, StrFrom,
+    VecPush, VecPop, VecInsert, VecRemove, VecClear, VecContains, VecFrom, VecClone, VecPtr, VecReserve, VecShrink, StrFrom,
     PtrRead, PtrWrite, PtrOffset, PtrCopy, SliceFrom, CopyItems,
     AtomicLoad, AtomicStore, AtomicSwap, AtomicAdd, AtomicSub, AtomicAnd, AtomicOr, AtomicXor, AtomicCas,
     CountOnes, LeadingZeros, TrailingZeros, RotateLeft, RotateRight, SwapBytes,
     FuncAddr, SizeOf, AlignOf, Asm,
-    MapInsert, MapGet, MapContains, MapRemove, MapKeys, MapClear, MapAt, MapEntries, MapZero,
+    MapInsert, MapGet, MapContains, MapRemove, MapKeys, MapClear, MapShrink, MapAt, MapEntries, MapZero,
     Call, Ret, Jmp, Br, Unreachable,
     VecSwap,
     // for undo: *a = a copy of *b that shares nothing with it, *a = *b taking b's value, only the first b items of *a stay
@@ -307,6 +307,7 @@ func op_name(op: Op) -> str {
         Op.VecRemove => { return "vec.remove"; }
         Op.VecClear => { return "vec.clear"; }
         Op.VecReserve => { return "vec.reserve"; }
+        Op.VecShrink => { return "vec.shrink"; }
         Op.VecContains => { return "vec.contains"; }
         Op.VecFrom => { return "vec.from"; }
         Op.VecClone => { return "vec.clone"; }
@@ -345,6 +346,7 @@ func op_name(op: Op) -> str {
         Op.MapEntries => { return "map.entries"; }
         Op.MapZero => { return "map.zero"; }
         Op.MapClear => { return "map.clear"; }
+        Op.MapShrink => { return "map.shrink"; }
         Op.MapAt => { return "map.at"; }
         Op.Call => { return "call"; }
         Op.Ret => { return "ret"; }

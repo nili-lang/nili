@@ -74,6 +74,12 @@ ikwid func free_text(s: *Text) {
     }
 }
 
+// malloc hands out steps of 16 bytes less what it keeps for itself, and what is left of the last step is room too
+func text_room(cap: int) -> int {
+    head = malloc_head();
+    return max((cap + head + 15) / 16 * 16 - head, 32 - head);
+}
+
 ikwid func reserve(file: *u8, line: u32, column: u32, s: *Text, extra: int) {
     length = s.len.read();
     current = s.cap.read();
@@ -85,15 +91,13 @@ ikwid func reserve(file: *u8, line: u32, column: u32, s: *Text, extra: int) {
         tiny_text(file, line, column, s);
         return;
     }
-    // the first room is for what comes in, after that it doubles. malloc hands out steps of 16 bytes less what it keeps
-    // for itself, and what is left of the last step is room too
-    head = malloc_head();
+    // the first room is for what comes in, after that it doubles
     mut cap = needed;
     if current > 0 {
         cap = next_capacity(current, needed, 16, max_capacity());
     }
     if cap < max_capacity() - 32 {
-        cap = max((cap + head + 15) / 16 * 16 - head, 32 - head);
+        cap = text_room(cap);
     }
     old = s.ptr.read();
     grown = realloc(if current == tiny() { ptr_from(0) } else { old }, uint(cap));
@@ -645,6 +649,30 @@ extern func nili_vec_reserve(file: *u8, line: u32, column: u32, v: *Text, size: 
     }
 }
 
+// gives back the room after the last item
+extern func nili_vec_shrink(v: *Text, size: int) {
+    ikwid {
+        length = v.len.read();
+        if v.cap.read() > length && size > 0 {
+            shrink_to(v, length, length * size);
+        }
+    }
+}
+
+// a block that can't get smaller stays
+ikwid func shrink_to(v: *Text, cap: int, bytes: int) {
+    if bytes == 0 {
+        free(v.ptr.read());
+        empty(v);
+        return;
+    }
+    smaller = realloc(v.ptr.read(), uint(bytes));
+    if !is_null(smaller) {
+        v.ptr.write(smaller);
+        v.cap.write(cap);
+    }
+}
+
 // makes room at the end and returns where the new item goes
 extern func nili_vec_push(file: *u8, line: u32, column: u32, v: *Text, size: int) -> *u8 {
     ikwid {
@@ -920,6 +948,19 @@ extern func nili_char_lower(c: u32) -> u32 {
 // s keeps its first count bytes
 extern func nili_string_cut(s: *Text, count: int) {
     ikwid { s.len.write(count); }
+}
+
+extern func nili_string_shrink(s: *Text) {
+    ikwid {
+        length = s.len.read();
+        if s.cap.read() == tiny() {
+            return;
+        }
+        cap = if length == 0 { 0 } else { text_room(length) };
+        if cap < s.cap.read() {
+            shrink_to(s, cap, cap);
+        }
+    }
 }
 
 ikwid func change_case(file: *u8, line: u32, column: u32, out: *Text, bytes: *u8, count: int, upper: bool) {
@@ -1329,13 +1370,14 @@ ikwid func map_probe(m: *Text, size: int, kind: int, key_size: int, data: *u8, c
 }
 
 // puts an entry that is not in the table yet into the first empty place from its own on
-ikwid func map_settle(m: *Text, size: int, kind: int, key_size: int, entry: *u8) {
+ikwid func map_settle(m: *Text, size: int, kind: int, key_size: int, entry: *u8) -> u64 {
     mask = wrapping_sub(u64(m.cap.read()), 1);
     mut at = entry_hash(entry, kind, key_size) & mask;
     while word_at(entry_at(m.ptr.read(), at, size)) != 0 {
         at = wrapping_add(at, 1) & mask;
     }
     memcpy(entry_at(m.ptr.read(), at, size), entry, uint(size));
+    return at;
 }
 
 // the table doubles where it is, so there are never two of them. an entry belongs into its old place or that many
@@ -1396,17 +1438,54 @@ ikwid func map_grow(file: *u8, line: u32, column: u32, m: *Text, size: int, kind
         zero_place(m, size).write(-1);
         if zero >= 0 {
             // the last one in, its key does not mark a place as used
-            entry = outside.offset(min(zero, waiting) * size);
-            mask = wrapping_sub(u64(cap), 1);
-            mut at = entry_hash(entry, kind, key_size) & mask;
-            while word_at(entry_at(entries, at, size)) != 0 {
-                at = wrapping_add(at, 1) & mask;
-            }
-            memcpy(entry_at(entries, at, size), entry, uint(size));
-            zero_place(m, size).write(int(at));
+            zero_place(m, size).write(int(map_settle(m, size, kind, key_size, outside.offset(min(zero, waiting) * size))));
         }
     }
     free(outside);
+}
+
+// the smallest table that holds what is in it. without memory for that the map stays as it is
+extern func nili_map_shrink(m: *Text, size: int, kind: int, key_size: int) {
+    ikwid {
+        count = m.len.read();
+        old_cap = m.cap.read();
+        mut cap = 4;
+        while count > cap - cap / 4 {
+            cap *= 2;
+        }
+        if count > 0 && cap >= old_cap {
+            return;
+        }
+        old = Text { ptr: m.ptr.read(), len: count, cap: old_cap };
+        if count == 0 {
+            free(old.ptr);
+            empty(m);
+            return;
+        }
+        bytes = uint(cap * size + 8);
+        entries = malloc(bytes);
+        if is_null(entries) {
+            return;
+        }
+        memset(entries, 0, bytes);
+        mut zero = -1;
+        if kind < 0 {
+            zero = zero_place(m, size).read();
+        }
+        m.ptr.write(entries);
+        m.cap.write(cap);
+        for i in 0..old_cap {
+            entry = old.ptr.offset(i * size);
+            if word_at(entry) != 0 {
+                map_settle(m, size, kind, key_size, entry);
+            }
+        }
+        if kind < 0 {
+            // the last one in, like above
+            zero_place(m, size).write(if zero < 0 { -1 } else { int(map_settle(m, size, kind, key_size, old.ptr.offset(zero * size))) });
+        }
+        free(old.ptr);
+    }
 }
 
 // the entry for a key, made when it is not there yet. fresh says which, a fresh entry has no key or value

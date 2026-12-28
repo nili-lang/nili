@@ -30,6 +30,7 @@ pub extern func system(command: str) -> i32;
 pub extern func nili_eprint(text: str);
 pub extern func nili_eprint_text(bytes: *u8, count: int);
 pub extern func nili_string_cut(s: *String, count: int);
+pub extern func nili_string_shrink(s: *String);
 pub extern func nili_char_upper(c: u32) -> u32;
 pub extern func nili_char_lower(c: u32) -> u32;
 pub extern func nili_now_ms() -> i64;

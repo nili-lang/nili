@@ -1390,6 +1390,7 @@ impl Lowerer {
         if self.named(name, "remove") { op = ir.Op.VecRemove; }
         if self.named(name, "clear") { op = ir.Op.VecClear; }
         if self.named(name, "reserve") { op = ir.Op.VecReserve; }
+        if self.named(name, "shrink") { op = ir.Op.VecShrink; }
         if self.named(name, "contains") { op = ir.Op.VecContains; }
         if self.named(name, "clone") { op = ir.Op.VecClone; }
         if self.named(name, "as_ptr") { op = ir.Op.VecPtr; }
@@ -1502,7 +1503,8 @@ impl Lowerer {
         if self.named(name, "for.entries") { op = ir.Op.MapEntries; }
         if self.named(name, "for.zero") { op = ir.Op.MapZero; }
         if self.named(name, "clear") { op = ir.Op.MapClear; }
-        changes = op == ir.Op.MapInsert || op == ir.Op.MapRemove || op == ir.Op.MapClear;
+        if self.named(name, "shrink") { op = ir.Op.MapShrink; }
+        changes = op == ir.Op.MapInsert || op == ir.Op.MapRemove || op == ir.Op.MapClear || op == ir.Op.MapShrink;
         i = self.receiver_op(e, op, changes);
         // only insert keeps its key
         if op != ir.Op.MapInsert && self.call_count(e) > 0 {

@@ -705,7 +705,8 @@ Methods of the builtin types:
     Armenian letters. Each letter becomes one letter, so `ß` stays, and `i` becomes `I` in every language
   - `chars() -> Vec[char]`, `bytes() -> Vec[u8]`
   - `as_ptr() -> *u8`, the bytes in place, needs `ikwid`
-  - `pop() -> Option[char]`, `insert(at, s)`, `remove(at) -> char`, `truncate(n)`, `clear()`. A place is counted in
+  - `pop() -> Option[char]`, `insert(at, s)`, `remove(at) -> char`, `truncate(n)`, `clear()`,
+    `shrink()`. A place is counted in
     bytes, as in `slice`, and one in the middle of a char panics
 
   A `str` has the methods that only read.
@@ -714,12 +715,13 @@ Methods of the builtin types:
   - `push(x)`, `pop() -> Option[T]`, `insert(i, x)`, `remove(i) -> T`, `clear()`, `swap(i, j)`
   - `contains(x)`
   - `reserve(extra)`, room for `extra` more items, the length does not change
+  - `shrink()`, gives back the memory after the last item, for one that is done growing. A `Map` and a `String` have it too
   - `as_ptr() -> *T`, needs `ikwid`
 - **`Map[K, V]`.**
   - Keys are integers, `char`, `bool`, `str`, `String`, and tuples, structs, enums, arrays, `Vec`s and boxes of them:
     `Map[(int, int), Tile]`. No floats, and no type with an `impl Eq`. Looking for a key only lends it, `insert` keeps it.
   - `Map.new()`
-  - `insert(k, v)`, `remove(k) -> Option[V]`, `clear()`
+  - `insert(k, v)`, `remove(k) -> Option[V]`, `clear()`, `shrink()`
   - `Map.from([(k, v), ...])`
   - `contains(k)`, `keys() -> Vec[K]`, `values() -> Vec[V]`
   - `get(k) -> Option[V]`, a copy of the value, and `get_or(k, x)`, which is `x` when the key is missing

@@ -162,8 +162,8 @@ BIT_METHODS = "count_ones leading_zeros trailing_zeros rotate_left rotate_right 
 ATOMIC_METHODS = "atomic_load atomic_store atomic_swap atomic_add atomic_sub atomic_and atomic_or atomic_xor atomic_cas";
 // how deep an array length may go through other globals
 MAX_FIXED = 1000;
-VEC_METHODS = "push pop insert remove clear contains clone as_ptr swap reserve";
-MAP_METHODS = "insert get contains remove keys clear";
+VEC_METHODS = "push pop insert remove clear contains clone as_ptr swap reserve shrink";
+MAP_METHODS = "insert get contains remove keys clear shrink";
 MAP_HELPERS = "values get_or";
 // a name that is looked up in the module of module_index, whatever is imported
 STD_NAME = -2;
@@ -176,7 +176,7 @@ OPTION_HELPERS = "map and_then or unwrap_or_else take";
 RESULT_HELPERS = "map map_err and_then or unwrap_or_else ok err";
 TEXT_HELPERS = "trim_start trim_end strip_prefix strip_suffix split_once find_last lines repeat pad_left pad_right";
 // these need a String
-TEXT_CHANGING = "clear pop insert remove truncate";
+TEXT_CHANGING = "clear pop insert remove truncate shrink";
 LETTER_HELPERS = "is_letter is_alnum";
 CHAR_HELPERS = "is_digit is_space is_upper is_lower to_upper to_lower to_digit";
 NUMBER_HELPERS = "clamp sign";
@@ -4634,6 +4634,8 @@ impl Sema {
         counts.push(2);
         names.push("reserve");
         counts.push(1);
+        names.push("shrink");
+        counts.push(0);
         wanted = self.method_args(name, &names, &counts);
         if wanted < 0 {
             self.fail_tok(name, f2("no method '", self.text(name), "' in ", self.tname(vec), ""));
@@ -4645,7 +4647,7 @@ impl Sema {
 
         changes = self.is_word(name, "push") || self.is_word(name, "pop") || self.is_word(name, "insert") ||
                   self.is_word(name, "remove") || self.is_word(name, "clear") || self.is_word(name, "swap") ||
-                  self.is_word(name, "reserve");
+                  self.is_word(name, "reserve") || self.is_word(name, "shrink");
         // a fresh vec that is only read goes away after the call, so only as_ptr, which points into it, needs a name
         if changes {
             if !self.place(scope, base, PLACE_METHOD) {
@@ -4857,6 +4859,8 @@ impl Sema {
         counts.push(0);
         names.push("clear");
         counts.push(0);
+        names.push("shrink");
+        counts.push(0);
         // only the compiler writes these two, for a loop over a map
         names.push("for.entries");
         counts.push(0);
@@ -4871,7 +4875,8 @@ impl Sema {
             return self.fail_expr(call, f2("expected ", to_string(wanted), " arguments, got ", to_string(len(args)), ""));
         }
 
-        changes = self.is_word(name, "insert") || self.is_word(name, "remove") || self.is_word(name, "clear");
+        changes = self.is_word(name, "insert") || self.is_word(name, "remove") || self.is_word(name, "clear") ||
+                  self.is_word(name, "shrink");
         if changes && !self.check_place(scope, base, PLACE_METHOD) {
             return false;
         }

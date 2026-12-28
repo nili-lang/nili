@@ -1,0 +1,22 @@
+1000 999 499500
+[0, 1, 2] Some(2) [0, 1]
+[1]
+["first", "text 0", "text 1", "text 2", "text 3", "text 4", "text 5", "text 6", "text 7", "text 8"]
+drop 3
+two left
+drop 1
+drop 2
+none left
+290 true
+0,1,2!
+short
+10 500 0 false true
+-495500
+false 9
+1005 0 -999 100
+3 [0, 1] [2, 3] false
+{Point { x: 0, y: 0 }: 'p'}
+{"again": [1]}
+Err("undone") [1] {0: "zero"} short
+Ok(1) [] 2 short and more
+exit 0
