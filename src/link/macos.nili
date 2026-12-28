@@ -139,3 +139,6 @@ func link_with(sdk: str, objects: &Vec[String], runtime: &String, inputs: &Vec[S
     platform.delete(&library);
     return ok;
 }
+
+// malloc gives back what is free by itself
+pub func give_back() {}

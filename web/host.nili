@@ -25,3 +25,6 @@ pub ikwid func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String
     os.exit(1);
     return false;
 }
+
+// malloc gives back what is free by itself
+pub func give_back() {}
