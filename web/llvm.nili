@@ -830,6 +830,7 @@ pub func LLVMInitializeX86Target() {}
 pub func LLVMInitializeX86TargetMC() {}
 pub func LLVMInitializeX86AsmPrinter() {}
 pub func LLVMInitializeX86AsmParser() {}
+pub func LLVMParseCommandLineOptions(count: i32, args: **u8, about: str) {}
 pub func LLVMInitializeAArch64TargetInfo() {}
 pub func LLVMInitializeAArch64Target() {}
 pub func LLVMInitializeAArch64TargetMC() {}

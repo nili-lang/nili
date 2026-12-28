@@ -209,6 +209,7 @@ pub extern func LLVMBuildCondBr(builder: *u8, cond: *u8, then_block: *u8, else_b
 pub extern func LLVMBuildRet(builder: *u8, value: *u8) -> *u8;
 pub extern func LLVMBuildRetVoid(builder: *u8) -> *u8;
 pub extern func LLVMBuildUnreachable(builder: *u8) -> *u8;
+pub extern func LLVMParseCommandLineOptions(count: i32, args: **u8, about: str);
 
 // targets, the cpus a program or a kernel can be built for from any machine
 pub extern func LLVMInitializeX86TargetInfo();
