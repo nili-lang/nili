@@ -26,8 +26,8 @@ extern func _setmode(fd: i32, mode: i32) -> i32;
 extern func SetConsoleOutputCP(page: u32) -> i32;
 extern func SetConsoleCP(page: u32) -> i32;
 extern func GetCommandLineW() -> *u16;
-extern func CommandLineToArgvW(line: *u16, count: *i32) -> *uint;
-extern func LocalFree(memory: *uint) -> *u8;
+extern func strlen(text: *u8) -> uint;
+extern func abort();
 extern func rand_s(out: *u32) -> i32;
 extern func GetSystemTimeAsFileTime(out: *u64);
 extern func MultiByteToWideChar(page: u32, flags: u32, text: *u8, size: i32, out: *u16, room: i32) -> i32;
@@ -136,25 +136,85 @@ ikwid func platform_args(given: Args) -> Args {
     SetConsoleOutputCP(UTF8);
     SetConsoleCP(UTF8);
 
-    mut count: i32 = 0;
-    wide = CommandLineToArgvW(GetCommandLineW(), ptr_to(count));
-    if is_null(wide) {
+    line = utf8_from_wide(GetCommandLineW());
+    if is_null(line) {
         return given;
     }
-    values: *uint = ptr_from(uint(malloc(uint(count) * 8 + 8)));
-    mut ok = !is_null(values);
-    mut i = 0;
-    while ok && i < int(count) {
-        text = utf8_from_wide(ptr_from(wide.offset(i).read()));
-        values.offset(i).write(uint(text));
-        ok = !is_null(text);
-        i += 1;
-    }
-    LocalFree(wide);
-    if !ok {
+    values: *uint = ptr_from(uint(malloc((strlen(line) / 2 + 2) * 8)));
+    if is_null(values) {
         return given;
     }
-    return Args { count: count, values: values };
+    return Args { count: i32(split_command(line, values)), values: values };
+}
+
+// cuts a command line into its arguments where it is, by the rules of CommandLineToArgvW. that one is in shell32, which
+// takes 3 MB and a few ms to load
+ikwid func split_command(line: *u8, values: *uint) -> int {
+    mut from = line;
+    mut to = line;
+    values.write(uint(line));
+    // the program itself has no escapes
+    end: u8 = if from.read() == 34 { 34 } else { 32 };
+    if end == 34 {
+        from = from.offset(1);
+    }
+    while from.read() != 0 && from.read() != end && (end == 34 || from.read() != 9) {
+        to.write(from.read());
+        to = to.offset(1);
+        from = from.offset(1);
+    }
+    if from.read() != 0 {
+        from = from.offset(1);
+    }
+    to.write(0);
+    to = to.offset(1);
+    mut count = 1;
+    while true {
+        while from.read() == 32 || from.read() == 9 {
+            from = from.offset(1);
+        }
+        if from.read() == 0 {
+            return count;
+        }
+        values.offset(count).write(uint(to));
+        count += 1;
+        mut quoted = false;
+        mut slashes = 0;
+        while from.read() != 0 && (quoted || (from.read() != 32 && from.read() != 9)) {
+            byte = from.read();
+            from = from.offset(1);
+            to.write(byte);
+            to = to.offset(1);
+            if byte == 92 {
+                slashes += 1;
+                continue;
+            }
+            // two slashes before a quote are one, and a slash that is left makes it a letter
+            if byte == 34 {
+                to = to.offset(-1 - (slashes + 1) / 2);
+                if slashes % 2 == 1 {
+                    to.write(34);
+                    to = to.offset(1);
+                } else if quoted && from.read() == 34 {
+                    // two in a quoted part are one and end it
+                    to.write(34);
+                    to = to.offset(1);
+                    from = from.offset(1);
+                    quoted = false;
+                } else {
+                    quoted = !quoted;
+                }
+            }
+            slashes = 0;
+        }
+        more = from.read() != 0;
+        to.write(0);
+        to = to.offset(1);
+        if !more {
+            return count;
+        }
+        from = from.offset(1);
+    }
 }
 
 // milliseconds since 1970, windows counts 100 nanoseconds from 1601
@@ -678,6 +738,28 @@ extern func freeaddrinfo(list: *u8);
 extern func getnameinfo(address: *u8, size: u32, host: *u8, room: u32, service: *u8, service_room: u32, flags: i32) -> i32;
 
 TIMED_OUT = 138;
+
+extern func LoadLibraryA(name: *u8) -> *u8;
+extern func GetProcAddress(library: *u8, name: *u8) -> uint;
+extern func GetModuleHandleW(name: *u16) -> *u8;
+
+// the first call of a function in winsock comes here, so a program without sockets starts without it. about has the
+// places of its name, its handle, the addresses of its functions and their names, counted from the start of the program.
+// a name begins with a number of two bytes
+extern func __delayLoadHelper2(about: *u32, slot: *uint) -> uint {
+    ikwid {
+        start = GetModuleHandleW(ptr_from(0));
+        library = LoadLibraryA(start.offset(int(about.offset(1).read())));
+        which = (int(uint(slot)) - int(uint(start)) - int(about.offset(3).read())) / 8;
+        names: *u32 = ptr_from(uint(start.offset(int(about.offset(4).read()))));
+        found = GetProcAddress(library, start.offset(int(names.offset(which * 2).read()) + 2));
+        if found == 0 {
+            abort();
+        }
+        slot.write(found);
+        return found;
+    }
+}
 
 ikwid func start_sockets() {
     // a second time only counts, and WSADATA is 408 bytes
