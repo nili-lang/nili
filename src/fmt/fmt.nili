@@ -182,7 +182,7 @@ func spaced(before: token.Kind, a: token.Kind, b: token.Kind) -> bool {
     }
     if b == token.Kind.LeftParen {
         return !(a == token.Kind.Identifier || a == token.Kind.RightParen || a == token.Kind.RightBracket ||
-                 a == token.Kind.KwFunc || is_type_word(a));
+                 a == token.Kind.KwFunc || a == token.Kind.KwExtern || is_type_word(a));
     }
     if b == token.Kind.LeftBracket {
         return !(a == token.Kind.Identifier || a == token.Kind.RightParen || a == token.Kind.RightBracket ||

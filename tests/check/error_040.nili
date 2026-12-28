@@ -1,1 +1,1 @@
-struct P { x: u8 } struct A packed { p: P }
+struct P { x: String } struct A packed { p: P }

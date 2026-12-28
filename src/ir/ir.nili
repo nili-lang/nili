@@ -160,6 +160,8 @@ pub struct Function {
     is_extern: bool,
     // nili code that c calls by its own name
     is_export: bool,
+    // ends with c's ..., the arguments for it come after the params
+    rest: bool,
     return_type: int,
     line: int,
     column: int,

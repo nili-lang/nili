@@ -1,4 +1,6 @@
 extern func system(command: *u8) -> i32;
+extern func FlsAlloc(run: *u8) -> u32;
+extern func FlsSetValue(index: u32, value: *u8) -> i32;
 extern func CreateFileW(path: *u16, access: u32, share: u32, security: *u64, how: u32, flags: u32, template: *u8) -> *u8;
 extern func CreateProcessW(program: *u16, line: *u16, process_security: *u8, thread_security: *u8, inherit: i32,
                            flags: u32, environment: *u8, directory: *u16, startup: *u64, info: *u64) -> i32;
@@ -862,4 +864,18 @@ ikwid func address_at() -> uint {
 
 ikwid func numeric_host() -> i32 {
     return 2;
+}
+
+// the slot whose value goes to a function when a thread ends, one more than its number
+mut end_slot: u32 = 0;
+
+ikwid func when_thread_ends(run: *u8, data: *u8) {
+    lock(box_lock);
+    if end_slot == 0 {
+        end_slot = FlsAlloc(run) + 1;
+    }
+    unlock(box_lock);
+    if end_slot != 0 {
+        FlsSetValue(end_slot - 1, data);
+    }
 }

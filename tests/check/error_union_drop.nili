@@ -1,0 +1,1 @@
+struct V union { x: int } impl Drop for V { func drop(mut self) {} } func main() {}

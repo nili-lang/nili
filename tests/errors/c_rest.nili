@@ -1,0 +1,5 @@
+// the ... of a c function takes what c knows
+extern func printf(format: str, ...) -> i32;
+extern func mine(count: i32, ...) -> i32 { return count; }
+
+func main() {}

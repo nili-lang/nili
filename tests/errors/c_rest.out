@@ -1,0 +1,4 @@
+tests/errors/c_rest.nili:3:13: error: only a function written in c can take ..., nili has no way to read them
+ 3 | extern func mine(count: i32, ...) -> i32 { return count; }
+   |             ^
+exit 1

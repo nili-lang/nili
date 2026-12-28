@@ -123,6 +123,7 @@ jobs:
             mingw-w64-clang-x86_64-lld
             mingw-w64-clang-x86_64-llvm
             mingw-w64-clang-x86_64-llvm-tools
+            mingw-w64-clang-x86_64-python
 
       - name: test
         run: make test

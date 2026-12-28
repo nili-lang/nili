@@ -1,0 +1,25 @@
+tests/errors/c_pointer.nili:9:12: error: calling through a pointer needs ikwid { } or an ikwid func
+ 9 |     print(o.add(1, 2));
+   |            ^
+   = help: nili cannot check this, wrap it in ikwid { } once you know it is safe
+tests/errors/c_pointer.nili:11:20: error: expected 2 arguments, got 1
+ 11 |         print(o.add(1));
+    |                    ^
+tests/errors/c_pointer.nili:12:21: error: expected i32, found str
+ 12 |         print(o.add("a", 2));
+    |                     ^
+tests/errors/c_pointer.nili:13:15: error: no method 'read' in extern func(i32, i32) -> i32
+ 13 |         o.add.read();
+    |               ^
+    = help: it is where a c function starts, call it like one
+tests/errors/c_pointer.nili:19:20: error: expected extern func(i32, i32) -> i32, found func(i32, i32) -> i32
+ 19 |     b = Ops { add: minus };
+    |                    ^
+    = help: c calls functions its own way, declare this one as an extern func too
+tests/errors/c_pointer.nili:20:20: error: c functions have no String, use numbers, bool, char, structs or pointers
+ 20 |     f: extern func(String) = plus;
+    |                    ^
+tests/errors/c_pointer.nili:21:34: error: expected extern func(i32) -> i32, found extern func(i32, i32) -> i32
+ 21 |     g: extern func(i32) -> i32 = plus;
+    |                                  ^
+exit 1

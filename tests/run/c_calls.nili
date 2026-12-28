@@ -1,0 +1,71 @@
+// what c functions take and give back: structs, unions, texts and functions to call. tests/cabi.py tries many more
+struct Divided { whole: i32, rest: i32 }
+
+struct Value union { bits: u32, part: f32, bytes: [u8; 5] }
+
+struct Event { kind: u8, value: Value }
+
+struct Wide align(16) { x: i32 }
+
+struct Mixed { a: u8, wide: Wide }
+
+struct Packed packed { a: u8, event: Event }
+
+struct Ops { size: extern func(str) -> uint, twice: extern func(Divided) -> Divided }
+
+extern func div(a: i32, b: i32) -> Divided;
+extern func strlen(text: str) -> uint;
+extern("strlen") func long_name(text: *u8) -> uint;
+extern func qsort(items: *u8, count: uint, size: uint, compare: extern func(*u8, *u8) -> i32);
+
+mut calls = 0;
+
+extern func compare_ints(a: *u8, b: *u8) -> i32 {
+    calls += 1;
+    left: *i32 = ptr_from(uint(a));
+    right: *i32 = ptr_from(uint(b));
+    ikwid {
+        return left.read() - right.read();
+    }
+}
+
+extern func twice(d: Divided) -> Divided {
+    return Divided { whole: d.whole * 2, rest: d.rest * 2 };
+}
+
+ikwid func main() {
+    d = div(47, 10);
+    print(d);
+    print(twice(d));
+    mut items: [i32; 6] = [5, 3, 9, 1, 7, 2];
+    qsort(ptr_from(uint(ptr_to(items[0]))), 6, 4, compare_ints);
+    print(f"{items} {calls > 4}");
+
+    // a text goes as it is, a pointer can be null too
+    print(strlen("seal"));
+    print(long_name(f"{40 + 2} seals"));
+    name = String.from("nili");
+    print(f"{long_name(name)} {name}");
+
+    ops = Ops { size: strlen, twice: twice };
+    print(ops.size("four"));
+    print((ops.twice)(d));
+    f = ops.size;
+    print(f(f"a new text {calls > 0}"));
+    print(ops.size == strlen);
+
+    mut v = Value { part: 1.0 };
+    print(v.bits);
+    v.bytes[4] = 9;
+    v.bits = 0x40490fdb;
+    print(f"{v.part:.4} {v.bytes}");
+    e = Event { kind: 1, value: v };
+    copy = e;
+    print(f"{copy.kind} {copy.value.bytes[4]}");
+    packed = Packed { a: 7, event: e };
+    print(packed.event.value.bits);
+
+    print(f"{size_of(Value)} {size_of(Event)} {size_of(Wide)} {align_of(Mixed)} {size_of(Mixed)} {size_of(Packed)}");
+    long: c_long = -1;
+    print(size_of(c_long) == size_of(c_ulong) && c_ulong(5) == 5 && long < 0);
+}

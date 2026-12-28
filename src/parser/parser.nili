@@ -310,11 +310,20 @@ impl Parser {
             count = len(items);
             return Ok(self.add_type(ast.Type.Tuple(self.list(items), count)));
         }
-        // func(int, str) -> bool is a function that takes those and gives that back
+        // func(int, str) -> bool is a function that takes those and gives that back, extern func(i32) is one of c
+        is_c = self.eat(token.Kind.KwExtern);
+        if is_c && !self.check(token.Kind.KwFunc) {
+            return Err(self.fail("expected func after extern in a type"));
+        }
         if self.eat(token.Kind.KwFunc) {
             self.expect(token.Kind.LeftParen, "expected '(' after func in a type")?;
             mut params: Vec[int] = Vec.new();
+            mut rest = false;
             while !self.check(token.Kind.RightParen) {
+                if is_c && self.dots() {
+                    rest = true;
+                    break;
+                }
                 params.push(self.param_type()?);
                 if !self.eat(token.Kind.Comma) {
                     break;
@@ -326,7 +335,11 @@ impl Parser {
                 result = self.parse_type()?;
             }
             count = len(params);
-            return Ok(self.add_type(ast.Type.Func(self.list(params), count, result)));
+            made = self.add_type(ast.Type.Func(self.list(params), count, result));
+            if is_c {
+                self.tree.c_funcs.insert(made, rest);
+            }
+            return Ok(made);
         }
         if !is_type_token(self.cur()) {
             return Err(self.fail("expected type name"));
@@ -1099,13 +1112,29 @@ impl Parser {
         return self.nested();
     }
 
+    // the ... at the end of what a c function takes
+    func dots(mut self) -> bool {
+        if self.check(token.Kind.DotDot) && self.next_kind() == token.Kind.Dot &&
+           self.kind_at(self.pos + 2) == token.Kind.RightParen {
+            self.pos += 2;
+            return true;
+        }
+        return false;
+    }
+
     // name and type pairs up to and including the closing paren
-    func params(mut self) -> Result[Vec[int], Fail] {
+    func params(mut self, c_func: int) -> Result[Vec[int], Fail] {
         mut items: Vec[int] = Vec.new();
         if !self.check(token.Kind.RightParen) {
-            self.param(&mut items)?;
-            while self.eat(token.Kind.Comma) {
+            while true {
+                if c_func >= 0 && self.dots() {
+                    self.tree.c_rest.insert(c_func, true);
+                    break;
+                }
                 self.param(&mut items)?;
+                if !self.eat(token.Kind.Comma) {
+                    break;
+                }
             }
         }
         self.expect(token.Kind.RightParen, "expected ')' after parameters")?;
@@ -1180,7 +1209,7 @@ impl Parser {
             m = self.expect(token.Kind.Identifier, "expected method name")?;
             self.expect(token.Kind.LeftParen, "expected '(' after method name")?;
             self_kind = self.self_param()?;
-            params = self.params()?;
+            params = self.params(-1)?;
             mut ret = -1;
             if self.eat(token.Kind.Arrow) {
                 ret = self.parse_type()?;
@@ -1208,9 +1237,24 @@ impl Parser {
     func struct_decl(mut self, start: int) -> Result[int, Fail] {
         name = self.expect(token.Kind.Identifier, "expected struct name")?;
         tps = self.type_params()?;
-        // struct Gdtr packed { }, for layouts the hardware fixes
-        is_packed = self.check(token.Kind.Identifier) && self.tree.toks[self.pos].text == "packed";
-        if is_packed {
+        // struct Gdtr packed { }, for layouts the hardware fixes. a union has all its fields in one place, like c's
+        mut is_packed = false;
+        while self.check(token.Kind.Identifier) {
+            word = self.tree.toks[self.pos].text.clone();
+            if word == "packed" && !is_packed {
+                is_packed = true;
+            } else if word == "union" && !self.tree.unions.contains(name) {
+                self.tree.unions.insert(name, true);
+            } else if word == "align" && !self.tree.aligns.contains(name) {
+                self.advance();
+                self.expect(token.Kind.LeftParen, "expected '(' after align")?;
+                self.tree.aligns.insert(name, self.expect(token.Kind.Integer, "expected a number in align(...)")?);
+                if !self.check(token.Kind.RightParen) {
+                    return Err(self.fail("expected ')' after the alignment"));
+                }
+            } else {
+                break;
+            }
             self.advance();
         }
         self.expect(token.Kind.LeftBrace, "expected '{' after struct name")?;
@@ -1248,7 +1292,7 @@ impl Parser {
         if is_method {
             self_kind = self.self_param()?;
         }
-        params = self.params()?;
+        params = self.params(if is_extern { name } else { -1 })?;
         mut ret = -1;
         if self.eat(token.Kind.Arrow) {
             ret = self.parse_type()?;
@@ -2057,13 +2101,30 @@ impl Parser {
     // extern func name(...) -> T; or extern mut name: T = value;
     func extern_func(mut self) -> Result[int, Fail] {
         start = self.pos - 1;
+        // extern("match") func c_match() for a c name that can't be written here
+        mut c_name = -1;
+        if self.eat(token.Kind.LeftParen) {
+            c_name = self.expect(token.Kind.String, "expected the name c has for it, in quotes")?;
+            self.expect(token.Kind.RightParen, "expected ')' after the name")?;
+        }
         if self.eat(token.Kind.KwMut) {
             s = self.var_decl_in(true, true, start)?;
             self.tree.extern_vars.push(s);
+            if let ast.Stmt.Var(_, _, name, _, _, _) = self.tree.stmts[s] {
+                if c_name >= 0 {
+                    self.tree.c_names.insert(name, c_name);
+                }
+            }
             return Ok(s);
         }
         self.expect(token.Kind.KwFunc, "expected 'func' or 'mut' after 'extern'")?;
-        return self.func_decl(false, false, start);
+        s = self.func_decl(false, false, start)?;
+        if let ast.Stmt.Func(f) = self.tree.stmts[s] {
+            if c_name >= 0 {
+                self.tree.c_names.insert(self.tree.funcs[f].name, c_name);
+            }
+        }
+        return Ok(s);
     }
 
     // type Name = T; where type is only a word, so it still names the type module in the compiler
@@ -2154,7 +2215,7 @@ impl Parser {
         self.advance();
         self.expect(token.Kind.LeftParen, "expected '(' after func")?;
         self.in_lambda = true;
-        read = self.params();
+        read = self.params(-1);
         self.in_lambda = false;
         params = read?;
         for i in 0..len(params) / 2 {

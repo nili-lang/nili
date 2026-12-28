@@ -1,0 +1,22 @@
+// an extern func is where a c function starts
+struct Ops { add: extern func(i32, i32) -> i32 }
+
+extern func plus(a: i32, b: i32) -> i32 { return a + b; }
+
+func minus(a: i32, b: i32) -> i32 { return a - b; }
+
+func use(o: &Ops) {
+    print(o.add(1, 2));
+    ikwid {
+        print(o.add(1));
+        print(o.add("a", 2));
+        o.add.read();
+    }
+}
+
+func main() {
+    a = Ops { add: plus };
+    b = Ops { add: minus };
+    f: extern func(String) = plus;
+    g: extern func(i32) -> i32 = plus;
+}

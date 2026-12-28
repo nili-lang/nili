@@ -1,0 +1,10 @@
+extern func printf(format: str, ...) -> i32;
+struct Pair { name: String, x: int }
+
+ikwid func main() {
+    printf();
+    printf(1);
+    printf("%d\n", Vec.from([1]));
+    printf("%d\n", Pair { name: String.from("a"), x: 1 });
+    printf("%s\n", &1);
+}
