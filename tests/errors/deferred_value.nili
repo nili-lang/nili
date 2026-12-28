@@ -1,0 +1,54 @@
+// what was moved away is not back because of a defer that runs later, or a func value that may never run
+struct Item { name: String, hp: int }
+
+func item() -> Item {
+    return Item { name: String.from("ada"), hp: 1 };
+}
+
+func eat(v: Item) {
+    print(v.hp);
+}
+
+func run(f: &func()) {
+    f();
+}
+
+func whole() {
+    mut v = item();
+    eat(v);
+    defer v = item();
+    v.name = String.from("bo");
+}
+
+func part() {
+    mut v = item();
+    n = v.name;
+    defer v.name = String.from("bo");
+    print(v.name, n);
+}
+
+func in_func() {
+    mut v = item();
+    n = v.name;
+    run(func() { v.name = String.from("bo"); });
+    print(v.name, n);
+}
+
+// the defer drops what v holds then, so it can't go anywhere
+func moved_later() {
+    mut v = item();
+    defer v = item();
+    eat(v);
+}
+
+func fine() {
+    mut v = item();
+    eat(v);
+    v = item();
+    defer v.name = String.from("bo");
+    print(v.name);
+}
+
+func main() {
+    fine();
+}

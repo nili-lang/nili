@@ -1,0 +1,28 @@
+tests/errors/deferred_value.nili:19:11: error: use of moved value 'v'
+ 19 |     defer v = item();
+    |           ^
+    = help: the defer runs later, give it a new value before the defer
+tests/errors/deferred_value.nili:20:5: error: use of moved value 'v'
+ 20 |     v.name = String.from("bo");
+    |     ^
+    = help: it was moved away before, give it a new value first or lend it with & where it moved
+tests/errors/deferred_value.nili:26:12: error: this was moved away, and it only gets a value again later or never
+ 26 |     defer v.name = String.from("bo");
+    |            ^
+    = help: give it a new value before the defer or the func value
+tests/errors/deferred_value.nili:27:11: error: use of moved value 'v.name'
+ 27 |     print(v.name, n);
+    |           ^
+    = help: it was moved away before, give v.name a new value first
+tests/errors/deferred_value.nili:33:19: error: this was moved away, and it only gets a value again later or never
+ 33 |     run(func() { v.name = String.from("bo"); });
+    |                   ^
+    = help: give it a new value before the defer or the func value
+tests/errors/deferred_value.nili:34:11: error: use of moved value 'v.name'
+ 34 |     print(v.name, n);
+    |           ^
+    = help: it was moved away before, give v.name a new value first
+tests/errors/deferred_value.nili:41:9: error: cannot move 'v', a defer still uses it
+ 41 |     eat(v);
+    |         ^
+exit 1
