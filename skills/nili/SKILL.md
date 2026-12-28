@@ -24,11 +24,11 @@ name at line 12, column 5.
 
 ## What goes wrong most
 
-- `&x` and `&mut x` only go straight into a call. They can't be kept in a variable, a struct or a `Vec`, and
-  can't be returned. Keep an index, or own the value.
+- `&x` and `&mut x` go into a call, a variable or a result, never into a struct or a `Vec`. Keep a `pool.Key` or an
+  index there, or own the value. Once what a reference looks into changes or moves, the reference is over.
 - `x = 1;` declares a variable that can't change, `mut x = 1;` one that can. It is never `let x = 1;`.
 - It is `len(v)` and not `v.len()`, and `f"{a}{b}"` and not `a + b` for text.
-- Every arm of a `match` has braces, and patterns do not nest.
+- A name in a `match` pattern is always a new one. To compare with a variable write `n if n == limit =>`.
 - Don't reach for `ikwid { }` to get past an error. It is for C and raw memory only.
 
 ## When it is about
