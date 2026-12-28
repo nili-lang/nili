@@ -1,0 +1,62 @@
+// holds one million of something at once, named by the first argument
+import std.set;
+
+struct User { name: String, mail: String, age: u8, admin: bool }
+
+func main() {
+    n = 1000000;
+    match arg(1) {
+        "ints" => {
+            mut all: Vec[int] = Vec.new();
+            for i in 0..n { all.push(i); }
+            print(len(all));
+        }
+        "texts" => {
+            mut all: Vec[String] = Vec.new();
+            for i in 0..n { all.push(f"u{i}"); }
+            print(len(all));
+        }
+        "users" => {
+            mut all: Vec[User] = Vec.new();
+            for i in 0..n { all.push(User { name: f"u{i}", mail: f"u{i}@mail.example", age: 3, admin: false }); }
+            print(len(all));
+        }
+        "map" => {
+            mut all: Map[int, int] = Map.new();
+            for i in 0..n { all.insert(i * 7, i); }
+            print(len(all));
+        }
+        "textmap" => {
+            mut all: Map[String, int] = Map.new();
+            for i in 0..n { all.insert(f"u{i}", i); }
+            print(len(all));
+        }
+        "set" => {
+            mut all: set.Set[int] = set.new();
+            for i in 0..n { all.insert(i); }
+            print(all.len());
+        }
+        "smallmaps" => {
+            mut all: Vec[Map[String, int]] = Vec.new();
+            for i in 0..n / 5 {
+                mut one: Map[String, int] = Map.new();
+                one.insert(String.from("a"), i);
+                one.insert(String.from("b"), i);
+                all.push(one);
+            }
+            print(len(all));
+        }
+        "boxes" => {
+            mut all: Vec[Box[int]] = Vec.new();
+            for i in 0..n { all.push(box(i)); }
+            print(len(all));
+        }
+        "file" => {
+            text = read_file(arg(2)).unwrap_or(String.new());
+            mut bytes = 0;
+            for line in text.lines() { bytes += len(line); }
+            print(bytes);
+        }
+        _ => { print("which one?"); }
+    }
+}
