@@ -58,7 +58,7 @@ exit 1
 nili.toml:1: the name is in letters, digits, _ and -
 exit 1
 > nili run
-nili.toml: -x in link is no -L, -l, -Wl, -static, .a or .o
+nili.toml: -x in link is no -L, -l, -Wl, -static, .a, .o or .c
 exit 1
 > nili run
 nili.toml:1: the text has no closing quote

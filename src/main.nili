@@ -17,6 +17,7 @@ import std.vec;
 import platform;
 import cache;
 import pkg;
+import bind;
 import project;
 
 extern func write(fd: i32, data: *u8, size: u64) -> i64;
@@ -505,8 +506,8 @@ func runtime_source() -> String {
 
 // a link input of a nili.toml as it is from here, the paths in it start at the project
 func from_project(root: &String, flag: &String) -> String {
-    if flag.starts_with("-L") {
-        return f"-L{project.join(root, flag.slice(2, len(flag)))}";
+    if flag.starts_with("-L") || flag.starts_with("-I") {
+        return f"{flag.slice(0, 2)}{project.join(root, flag.slice(2, len(flag)))}";
     }
     if flag.starts_with("-") {
         return flag.clone();
@@ -610,7 +611,7 @@ func load(path: str, builds: bool) -> Result[ast.Tree, int] {
                     root = dir_of(project.join(found, p.main));
                     for flag in p.link {
                         if !is_link_input(flag) {
-                            complain(path, f"{project.join(found, "nili.toml")}: {flag} in link is no -L, -l, -Wl, -static, .a or .o");
+                            complain(path, f"{project.join(found, "nili.toml")}: {flag} in link is no -L, -l, -Wl, -static, .a, .o or .c");
                             return Err(1);
                         }
                         project_flags.push(from_project(&found, flag));
@@ -687,13 +688,62 @@ func link_object(objects: &Vec[String], runtime_path: &String, out_path: str) ->
     for flag in link_flags {
         inputs.push(flag.clone());
     }
+    mut made: Vec[String] = Vec.new();
+    if !compile_c(&mut inputs, &mut made) {
+        delete_all(&made);
+        return 1;
+    }
+    status = link_inputs(objects, runtime_path, &inputs, &program);
+    delete_all(&made);
+    return status;
+}
+
+// puts objects in the place of .c files, and takes out the -I and -D that are only for those
+func compile_c(inputs: &mut Vec[String], made: &mut Vec[String]) -> bool {
+    mut flags: Vec[String] = Vec.new();
+    mut others: Vec[String] = Vec.new();
+    for input in inputs {
+        if input.starts_with("-I") || input.starts_with("-D") {
+            flags.push(input.clone());
+        } else {
+            others.push(input.clone());
+        }
+    }
+    for i in 0..len(others) {
+        if !others[i].ends_with(".c") || others[i].starts_with("-") {
+            continue;
+        }
+        if !platform.has_cc() {
+            put(2, f"error: {others[i]} needs a c compiler, and there is none here\n");
+            return false;
+        }
+        path = temp_file(".o");
+        if path == "" {
+            return false;
+        }
+        made.push(path.clone());
+        mut argv: Vec[String] = Vec.from([platform.link_command()[0].clone(), String.from("-O2"), String.from("-fPIC"), String.from("-c"),
+                                          others[i].clone(), String.from("-o"), path.clone()]);
+        for flag in flags {
+            argv.push(flag.clone());
+        }
+        if platform.run(&argv) != 0 {
+            return false;
+        }
+        others[i] = path;
+    }
+    * inputs = others;
+    return true;
+}
+
+func link_inputs(objects: &Vec[String], runtime_path: &String, inputs: &Vec[String], program: &String) -> int {
     triple = codegen.host_triple();
-    if host.link(objects, runtime_path, &inputs, &program, &triple, false, debug_info) {
+    if host.link(objects, runtime_path, inputs, program, &triple, false, debug_info) {
         return 0;
     }
     if !platform.has_cc() {
         // No C link driver can report the error, so show the built-in linker's diagnostics.
-        if host.link(objects, runtime_path, &inputs, &program, &triple, true, debug_info) {
+        if host.link(objects, runtime_path, inputs, program, &triple, true, debug_info) {
             return 0;
         }
         put(2, "error: cannot link the program; no C link driver was found\n");
@@ -705,7 +755,7 @@ func link_object(objects: &Vec[String], runtime_path: &String, out_path: str) ->
     }
     argv.push(runtime_path.clone());
     argv.push(String.from("-o"));
-    argv.push(program);
+    argv.push(program.clone());
     for flag in inputs {
         argv.push(flag.clone());
     }
@@ -1179,13 +1229,14 @@ func starts_with(text: &String, prefix: str) -> bool {
     return len(text) >= len(prefix) && text.slice(0, len(prefix)) == prefix;
 }
 
-// what build passes on to cc: -L and -l, -Wl, linker options, -static, and .a or .o files.
+// what build passes on to the linker: -L and -l, -Wl, linker options, -static, and .a, .o or .c files. -I and -D are for
+// the .c files.
 // nothing else, so a typo never turns into some other cc option
 func is_link_input(arg: &String) -> bool {
     n = len(arg);
-    named = n > 2 && (starts_with(arg, "-l") || starts_with(arg, "-L"));
+    named = n > 2 && (starts_with(arg, "-l") || starts_with(arg, "-L") || starts_with(arg, "-I") || starts_with(arg, "-D"));
     linker = n > 4 && starts_with(arg, "-Wl,");
-    file = !starts_with(arg, "-") && n > 2 && (arg.slice(n - 2, n) == ".a" || arg.slice(n - 2, n) == ".o");
+    file = !starts_with(arg, "-") && n > 2 && (arg.slice(n - 2, n) == ".a" || arg.slice(n - 2, n) == ".o" || arg.slice(n - 2, n) == ".c");
     // llvm-config can name system libraries by path, like /usr/lib/libz3.so
     shared = !starts_with(arg, "-") && ((n > 3 && arg.slice(n - 3, n) == ".so") || (n > 6 && arg.slice(n - 6, n) == ".dylib"));
     return named || linker || file || shared || arg == "-static";
@@ -3604,6 +3655,107 @@ func mcp_session(catalog: &json.Json) -> int {
     return 0;
 }
 
+// nili bind header.h... [-o out.nili] [-Idir] [-Dname]: a module that calls what the headers declare
+func bind_headers(count: int) -> int {
+    mut headers: Vec[String] = Vec.new();
+    mut flags: Vec[String] = Vec.new();
+    mut out = String.new();
+    mut i = 2;
+    while i < count {
+        word = arg(i);
+        if word == "-o" && i + 1 < count {
+            i += 1;
+            out = arg(i);
+        } else if len(word) > 2 && (word.starts_with("-I") || word.starts_with("-D")) {
+            flags.push(word);
+        } else if word.starts_with("-") {
+            put(2, f"error: nili bind has no {word}\n  = help: nili bind header.h... [-o out.nili] [-Idir] [-Dname]\n");
+            return 1;
+        } else {
+            headers.push(word);
+        }
+        i += 1;
+    }
+    if len(headers) == 0 {
+        put(2, "error: which header?\n  = help: nili bind header.h... [-o out.nili] [-Idir] [-Dname]\n");
+        return 1;
+    }
+    if out == "" {
+        name = os.path_base(headers[0]);
+        out = f"{if name.ends_with(".h") { name.slice(0, len(name) - 2) } else { name }}.nili";
+    }
+    if !out.ends_with(".nili") {
+        put(2, f"error: {out} is no .nili file\n");
+        return 1;
+    }
+    inline_path = f"{out.slice(0, len(out) - 5)}_inline.c";
+    for path in [out.clone(), inline_path.clone()] {
+        if platform.exists(path) && !read_file(path).unwrap_or(String.new()).starts_with("// made by nili bind") {
+            put(2, f"error: {path} is there already, and not made by nili bind\n  = help: give another name with -o\n");
+            return 1;
+        }
+    }
+
+    // the names that mean something in nili without an import
+    mut reserved: Vec[String] = Vec.new();
+    mut nothing = sema.new(ast.new_tree());
+    nothing.check();
+    for name in nothing.builtin_names() {
+        reserved.push(name.clone());
+    }
+    match bind.bind(&headers, &flags, &reserved) {
+        Ok(made) => {
+            text = fmt.format(made.text).unwrap_or(made.text.clone());
+            if let Err(e) = write_file(out, f"{text}{skipped_list(&made.skipped)}") {
+                put(2, f"error: {e}\n");
+                return 1;
+            }
+            print(f"{out}: {made.funcs} functions, {made.types} types, {made.values} constants");
+            if len(made.skipped) > 0 {
+                print(f"{len(made.skipped)} names have no place in nili, they are listed at the end of the file");
+            }
+            if made.inline != "" {
+                if let Err(e) = write_file(inline_path, made.inline) {
+                    put(2, f"error: {e}\n");
+                    return 1;
+                }
+                print(f"{inline_path}: the inline functions, give it to nili build or put it into link in nili.toml");
+            }
+            return check(out, "c", "");
+        }
+        Err(e) => {
+            put(2, f"error: {e}\n");
+            return 1;
+        }
+    }
+}
+
+// what the headers have and the module doesn't, under the reason
+func skipped_list(skipped: &Vec[bind.Skipped]) -> String {
+    mut out = String.new();
+    mut reasons: Vec[String] = Vec.new();
+    for s in skipped {
+        if !reasons.contains(s.why) {
+            reasons.push(s.why.clone());
+        }
+    }
+    for why in reasons {
+        out.push(f"\n// not here, {why}:\n");
+        mut line = String.from("//");
+        for s in skipped {
+            if s.why == why {
+                if len(line) + len(s.name) > 110 {
+                    out.push(f"{line}\n");
+                    line = String.from("//");
+                }
+                line.push(f" {s.name}");
+            }
+        }
+        out.push(f"{line}\n");
+    }
+    return out;
+}
+
 // the options from first on, leaving out the two at skip
 func build_options(count: int, first: int, skip: int) -> bool {
     if first == 5 && count > 5 && arg(5) == "--freestanding" {
@@ -3785,6 +3937,9 @@ func main() -> int {
             }
         }
     }
+    if count >= 2 && mode == "bind" {
+        return bind_headers(count);
+    }
     if count == 4 && mode == "replay" {
         return replay(&arg(2), &arg(3));
     }
@@ -3874,12 +4029,12 @@ func main() -> int {
     put(2, "usage: nili check [--json] <file>, the errors without building\n");
     put(2, "       nili test [--json] <file> [name], runs every func test_name() in it, or those with name in theirs\n");
     put(2, "       nili -t|-p|-c|-i|-l <file>\n");
-    put(2, "       nili build <file> -o <out> [-O0..-O3] [-g] [--march=native] [-Ldir -lname -Wl,opt -static lib.a...]\n");
+    put(2, "       nili build <file> -o <out> [-O0..-O3] [-g] [--march=native] [-Ldir -lname -Wl,opt -static lib.a part.c...]\n");
     put(2, "       nili build <file> -o <out.o> --freestanding [--target x86_64|aarch64|riscv64]\n");
     put(2, "       nili run <file> [args...]\n");
     put(2, "       nili run|build|test|check, without a file they work on the project: main in nili.toml, or main.nili\n");
     put(2, "       nili run -- <args...>, the project with arguments. nili build puts it into build/, or -o <out>\n");
-    put(2, "       nili fmt [--check] <file>...\n");
+    put(2, "       nili fmt [--check] <file>...\n       nili bind <header.h>... [-o out.nili] [-Idir] [-Dname], a module that calls a c library, needs clang\n");
     put(2, "       nili lsp, a language server on stdin and stdout\n");
     put(2, "       nili mcp, a model context protocol server on stdin and stdout, for coding agents\n");
     put(2, "       nili docs [std.name], the language guide for agents, or what a std module has\n");

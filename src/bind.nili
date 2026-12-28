@@ -1,0 +1,2254 @@
+// nili bind: a module of extern funcs, structs and constants from c headers. clang reads the headers, three times: its
+// syntax tree says what they declare and in which file, the preprocessor gives the macros, and the debug info of a file
+// that uses every name once has all types with the places of their fields, and the values of the constants
+import std.os;
+import std.fs;
+import platform;
+import lexer.lexer;
+
+pub struct Bound {
+    text: String,
+    // c functions for the static inline ones, which no library has. empty without any
+    inline: String,
+    funcs: int,
+    types: int,
+    values: int,
+    skipped: Vec[Skipped],
+}
+
+pub struct Skipped {
+    name: String,
+    why: String,
+}
+
+// ---- what the headers declare
+
+struct Decl {
+    // FunctionDecl, VarDecl, TypedefDecl, RecordDecl or EnumDecl
+    kind: String,
+    name: String,
+    symbol: String,
+    file: String,
+    // struct, union or enum
+    tag: String,
+    params: Vec[String],
+    param_types: Vec[String],
+    // the names in an enum
+    constants: Vec[String],
+    has_body: bool,
+    is_static: bool,
+    is_thread: bool,
+    // only there to make a compiler complain about a call
+    is_warning: bool,
+}
+
+// goes over clang's tree as json. a place only names its file when the one before it was in another, so all of them
+// have to be looked at
+struct Tree {
+    text: String,
+    at: int,
+    file: String,
+}
+
+impl Tree {
+    func space(mut self) {
+        while self.at < len(self.text) && (char_at(self.text, self.at) == ' ' || char_at(self.text, self.at) == '\n' || char_at(self.text, self.at) == '\r') {
+            self.at += 1;
+        }
+    }
+
+    // the next char when it is c, which is passed then
+    func take(mut self, c: char) -> bool {
+        self.space();
+        if self.at < len(self.text) && char_at(self.text, self.at) == c {
+            self.at += 1;
+            return true;
+        }
+        return false;
+    }
+
+    // passes a string and gives where it ends, it starts at the quote
+    func string_end(mut self) -> int {
+        self.at += 1;
+        while self.at < len(self.text) && char_at(self.text, self.at) != '"' {
+            self.at += if char_at(self.text, self.at) == '\\' { 2 } else { 1 };
+        }
+        self.at += 1;
+        return self.at - 1;
+    }
+
+    func string(mut self) -> String {
+        self.space();
+        start = self.at + 1;
+        end = self.string_end();
+        return unescaped(self.text.slice(start, min(end, len(self.text))));
+    }
+
+    // the next key of an object, empty behind the last one
+    func key(mut self) -> String {
+        self.take(',');
+        if self.take('}') || self.at >= len(self.text) {
+            return String.new();
+        }
+        name = self.string();
+        self.take(':');
+        return name;
+    }
+
+    func skip(mut self) {
+        self.space();
+        if self.at >= len(self.text) {
+            return;
+        }
+        if char_at(self.text, self.at) == '"' {
+            self.string_end();
+        } else if self.take('[') {
+            while !self.take(']') && self.at < len(self.text) {
+                self.skip();
+                self.take(',');
+            }
+        } else if self.take('{') {
+            while self.at < len(self.text) {
+                self.take(',');
+                if self.take('}') {
+                    return;
+                }
+                start = self.at + 1;
+                end = self.string_end();
+                self.take(':');
+                if end - start == 4 && self.text.slice(start, end) == "file" {
+                    self.file = self.string();
+                } else if end - start == 12 && self.text.slice(start, end) == "includedFrom" {
+                    file = self.file.clone();
+                    self.skip();
+                    self.file = file;
+                } else {
+                    self.skip();
+                }
+            }
+        } else {
+            while self.at < len(self.text) && char_at(self.text, self.at) != ',' && char_at(self.text, self.at) != '}' && char_at(self.text, self.at) != ']' {
+                self.at += 1;
+            }
+        }
+    }
+
+    // the type a "type" key has, as c writes it
+    func type_text(mut self) -> String {
+        mut out = String.new();
+        if self.take('{') {
+            mut key = self.key();
+            while key != "" {
+                if key == "qualType" {
+                    out = self.string();
+                } else {
+                    self.skip();
+                }
+                key = self.key();
+            }
+        }
+        return out;
+    }
+
+    // a declaration, or something inside one
+    func decl(mut self) -> Decl {
+        mut d = Decl { kind: String.new(), name: String.new(), symbol: String.new(), file: String.new(), tag: String.new(),
+                       params: Vec.new(), param_types: Vec.new(), constants: Vec.new(), has_body: false, is_static: false,
+                       is_thread: false, is_warning: false };
+        self.take('{');
+        mut key = self.key();
+        while key != "" {
+            match key {
+                "kind" => { d.kind = self.string(); }
+                "name" => { d.name = self.string(); }
+                "mangledName" => { d.symbol = self.string(); }
+                "tagUsed" => { d.tag = self.string(); }
+                "storageClass" => { d.is_static = self.string() == "static"; }
+                "tls" => {
+                    d.is_thread = true;
+                    self.skip();
+                }
+                "type" => { d.param_types.push(self.type_text()); }
+                "loc" => {
+                    // nothing in it for what clang has built in
+                    start = self.at;
+                    self.skip();
+                    if self.at - start > 3 {
+                        d.file = clean_path(self.file);
+                    }
+                }
+                "inner" => {
+                    if d.kind != "FunctionDecl" && d.kind != "EnumDecl" {
+                        self.skip();
+                    } else if self.take('[') {
+                        // the type of the function itself is no param
+                        d.param_types.clear();
+                        while !self.take(']') && self.at < len(self.text) {
+                            part = self.decl();
+                            match part.kind {
+                                "ParmVarDecl" => {
+                                    d.params.push(part.name.clone());
+                                    d.param_types.push(if len(part.param_types) > 0 { part.param_types[0].clone() } else { String.new() });
+                                }
+                                "EnumConstantDecl" => { d.constants.push(part.name.clone()); }
+                                "CompoundStmt" => { d.has_body = true; }
+                                "ErrorAttr" => { d.is_warning = true; }
+                                _ => {}
+                            }
+                            self.take(',');
+                        }
+                    }
+                }
+                _ => { self.skip(); }
+            }
+            key = self.key();
+        }
+        return d;
+    }
+}
+
+// the byte there, which is a char of its own in everything looked for here
+func char_at(text: str, i: int) -> char {
+    if i < 0 || i >= len(text) {
+        return '\0';
+    }
+    ikwid {
+        return char(text.as_ptr().offset(i).read());
+    }
+}
+
+func unescaped(text: str) -> String {
+    if !text.contains("\\") {
+        return String.from(text);
+    }
+    mut out = String.new();
+    mut start = 0;
+    mut i = 0;
+    while i < len(text) {
+        if char_at(text, i) == '\\' {
+            out.push(text.slice(start, i));
+            i += 1;
+            // the others stand for themselves, and clang has no \u for what goes into a name or a path
+            start = i;
+        }
+        i += 1;
+    }
+    out.push(text.slice(start, len(text)));
+    return out;
+}
+
+// with / between the parts, and no . or .. that can go
+func clean_path(path: str) -> String {
+    mut parts: Vec[String] = Vec.new();
+    for part in path.replace("\\", "/").split("/") {
+        if part == "." {
+            continue;
+        }
+        if part == ".." && len(parts) > 0 && parts[len(parts) - 1] != ".." && parts[len(parts) - 1] != "" {
+            parts.pop();
+        } else if part != "" || len(parts) == 0 {
+            parts.push(part.clone());
+        }
+    }
+    mut out = String.new();
+    for i in 0..len(parts) {
+        if i > 0 {
+            out.push("/");
+        }
+        out.push(parts[i]);
+    }
+    return out;
+}
+
+// ---- the debug info
+
+struct Node {
+    // pointer_type, structure_type and so on. basic, func, enumerator, subrange, list and var have no DW_TAG
+    tag: String,
+    name: String,
+    // -1 is void
+    base: int,
+    size: int,
+    at: int,
+    align: int,
+    elements: int,
+    is_vector: bool,
+    is_bits: bool,
+    is_opaque: bool,
+    encoding: String,
+    // of an enumerator, or how many a subrange has
+    value: String,
+    list: Vec[int],
+}
+
+func empty_node() -> Node {
+    return Node { tag: String.new(), name: String.new(), base: -1, size: 0, at: 0, align: 0, elements: -1, is_vector: false,
+                  is_bits: false, is_opaque: false, encoding: String.new(), value: String.new(), list: Vec.new() };
+}
+
+// what comes after key in a line of metadata, up to the next comma
+func after(line: str, key: str) -> String {
+    match line.find(key) {
+        Some(found) => {
+            start = found + len(key);
+            mut end = start;
+            while end < len(line) && char_at(line, end) != ',' && char_at(line, end) != ')' {
+                end += 1;
+            }
+            return line.slice(start, end);
+        }
+        None => { return String.new(); }
+    }
+}
+
+func number(text: str) -> int {
+    return parse_int(text).unwrap_or(0);
+}
+
+// !12 is 12, and null -1
+func reference(text: str) -> int {
+    return if text.starts_with("!") { parse_int(text.slice(1, len(text))).unwrap_or(-1) } else { -1 };
+}
+
+func read_node(line: str) -> Node {
+    mut n = empty_node();
+    if line.starts_with("!{") {
+        n.tag = String.from("list");
+        for part in line.slice(2, max(len(line) - 1, 2)).split(",") {
+            if part.trim() != "" {
+                n.list.push(reference(part.trim()));
+            }
+        }
+        return n;
+    }
+    n.tag = if line.starts_with("!DIBasicType(") { String.from("basic") }
+    else if line.starts_with("!DISubroutineType(") { String.from("func") }
+    else if line.starts_with("!DIEnumerator(") { String.from("enumerator") }
+    else if line.starts_with("!DISubrange(") { String.from("subrange") }
+    else if line.contains("!DIGlobalVariable(") { String.from("var") }
+    else { after(line, "tag: DW_TAG_") };
+    if n.tag == "" {
+        return n;
+    }
+    name = after(line, "name: \"");
+    if len(name) > 0 {
+        n.name = name.slice(0, len(name) - 1);
+    }
+    n.base = reference(after(line, if n.tag == "var" { " type: " } else { "baseType: " }));
+    n.size = number(after(line, " size: "));
+    n.at = number(after(line, " offset: "));
+    n.align = number(after(line, " align: "));
+    n.elements = reference(after(line, if n.tag == "func" { "types: " } else { "elements: " }));
+    flags = after(line, "flags: ");
+    n.is_vector = flags.contains("DIFlagVector");
+    n.is_bits = flags.contains("DIFlagBitField");
+    n.is_opaque = flags.contains("DIFlagFwdDecl");
+    n.encoding = after(line, "encoding: DW_ATE_");
+    n.value = after(line, if n.tag == "subrange" { "count: " } else { "value: " });
+    return n;
+}
+
+// ---- constants, as llvm writes them
+
+struct IrType {
+    size: int,
+    align: int,
+    // what an array has, -1 for others
+    item: int,
+    count: int,
+    fields: Vec[int],
+    places: Vec[int],
+    // i, f, p or a for a number, a float, a pointer and what has parts
+    kind: char,
+}
+
+// a value as the bytes it has in memory. an address in it is only good on its own
+struct Value {
+    bytes: Vec[u8],
+    // where a name was, with the name
+    names: Vec[(int, String)],
+    ok: bool,
+}
+
+struct Ir {
+    text: String,
+    at: int,
+    types: Vec[IrType],
+}
+
+impl Ir {
+    func take(mut self, word: str) -> bool {
+        while char_at(self.text, self.at) == ' ' {
+            self.at += 1;
+        }
+        if self.at + len(word) <= len(self.text) && self.text.slice(self.at, self.at + len(word)) == word {
+            self.at += len(word);
+            return true;
+        }
+        return false;
+    }
+
+    // up to a space or what ends a value
+    func word(mut self) -> String {
+        self.take("");
+        start = self.at;
+        while self.at < len(self.text) && !" ,]}>)".contains(self.text.slice(self.at, self.at + 1)) {
+            self.at += 1;
+        }
+        return self.text.slice(start, self.at);
+    }
+
+    func add(mut self, kind: char, size: int, align: int) -> int {
+        self.types.push(IrType { size: size, align: align, item: -1, count: 0, fields: Vec.new(), places: Vec.new(), kind: kind });
+        return len(self.types) - 1;
+    }
+
+    func read_type(mut self, named: &Map[String, String]) -> int {
+        if self.take("[") {
+            count = number(self.word());
+            self.take("x");
+            item = self.read_type(named);
+            self.take("]");
+            out = self.add('a', self.types[item].size * count, self.types[item].align);
+            self.types[out].item = item;
+            self.types[out].count = count;
+            return out;
+        }
+        packed = self.take("<{");
+        if packed || self.take("{") {
+            mut fields: Vec[int] = Vec.new();
+            mut places: Vec[int] = Vec.new();
+            mut end = 0;
+            mut align = 1;
+            while !self.take("}") && self.at < len(self.text) {
+                field = self.read_type(named);
+                if !packed {
+                    align = max(align, self.types[field].align);
+                    end = (end + self.types[field].align - 1) / self.types[field].align * self.types[field].align;
+                }
+                fields.push(field);
+                places.push(end);
+                end += self.types[field].size;
+                self.take(",");
+            }
+            self.take(">");
+            out = self.add('a', (end + align - 1) / align * align, align);
+            self.types[out].fields = fields;
+            self.types[out].places = places;
+            return out;
+        }
+        word = self.word();
+        if word.starts_with("%") && named.contains(word) {
+            // read where its own text is, then back here
+            here = self.text.clone();
+            at = self.at;
+            self.text = named[word].clone();
+            self.at = 0;
+            out = self.read_type(named);
+            self.text = here;
+            self.at = at;
+            return out;
+        }
+        match word {
+            "ptr" => { return self.add('p', 8, 8); }
+            "float" => { return self.add('f', 4, 4); }
+            "double" => { return self.add('f', 8, 8); }
+            _ => {
+                bits = if word.starts_with("i") { number(word.slice(1, len(word))) } else { 0 };
+                size = (bits + 7) / 8;
+                return if bits > 0 && bits <= 64 { self.add('i', size, size) } else { self.add('?', 0, 1) };
+            }
+        }
+    }
+
+    func read_value(mut self, named: &Map[String, String], ty: int, at: int, out: &mut Value) {
+        size = self.types[ty].size;
+        kind = self.types[ty].kind;
+        if self.take("zeroinitializer") || self.take("undef") || self.take("poison") {
+            return;
+        }
+        if kind == 'a' {
+            if self.take("c\"") {
+                mut to = at;
+                while self.at < len(self.text) && char_at(self.text, self.at) != '"' {
+                    if char_at(self.text, self.at) == '\\' {
+                        out.bytes[to] = u8(parse_int(self.text.slice(self.at + 1, self.at + 3), 16).unwrap_or(0));
+                        self.at += 3;
+                    } else {
+                        out.bytes[to] = u8(char_at(self.text, self.at));
+                        self.at += 1;
+                    }
+                    to += 1;
+                }
+                self.at += 1;
+                return;
+            }
+            self.take("<");
+            if !self.take("[") && !self.take("{") {
+                out.ok = false;
+                return;
+            }
+            count = if self.types[ty].item >= 0 { self.types[ty].count } else { len(self.types[ty].fields) };
+            for i in 0..count {
+                // every part comes with its type
+                part = self.read_type(named);
+                place = if self.types[ty].item >= 0 { i * self.types[part].size } else { self.types[ty].places[i] };
+                self.read_value(named, part, at + place, out);
+                self.take(",");
+            }
+            _ = self.take("]") || self.take("}");
+            self.take(">");
+            return;
+        }
+        if kind == 'p' && self.take("inttoptr (i64 ") {
+            put_bytes(&mut out.bytes, at, 8, number(self.word()));
+            self.take("to ptr)");
+            return;
+        }
+        word = self.word();
+        if word == "null" || word == "false" {
+            return;
+        }
+        if kind == 'i' && (word == "true" || parse_int(word).is_some()) {
+            put_bytes(&mut out.bytes, at, size, if word == "true" { 1 } else { number(word) });
+            return;
+        }
+        if kind == 'f' {
+            mut value = 0.0;
+            if word == "+inf" || word == "-inf" {
+                value = 1.0 / 0.0;
+            } else if word.contains("nan") {
+                value = float.NAN;
+            } else {
+                // hex digits are the bits of a double, or of the number itself after f0x
+                for start in ["f0x", "0x"] {
+                    if word.starts_with(start) {
+                        put_hex(&mut out.bytes, at, size, word.slice(len(start), len(word)), start == "f0x");
+                        return;
+                    }
+                }
+                match parse_float(word) {
+                    Some(n) => { value = n; }
+                    None => {
+                        out.ok = false;
+                        return;
+                    }
+                }
+            }
+            put_float(&mut out.bytes, at, size, if word == "-inf" { 0.0 - value } else { value });
+            return;
+        }
+        out.ok = false;
+    }
+}
+
+func put_bytes(bytes: &mut Vec[u8], at: int, size: int, value: int) {
+    for i in 0..size {
+        bytes[at + i] = u8(value >> (i * 8) & 255);
+    }
+}
+
+func put_float(bytes: &mut Vec[u8], at: int, size: int, value: float) {
+    ikwid {
+        if size == 4 {
+            small: *f32 = ptr_from(uint(bytes.as_ptr()) + uint(at));
+            small.write(f32(value));
+        } else {
+            big: *float = ptr_from(uint(bytes.as_ptr()) + uint(at));
+            big.write(value);
+        }
+    }
+}
+
+func put_hex(bytes: &mut Vec[u8], at: int, size: int, digits: str, as_it_is: bool) {
+    mut all: Vec[u8] = Vec.new();
+    all.resize(8, 0);
+    n = len(digits) / 2;
+    for i in 0..min(n, 8) {
+        all[n - 1 - i] = u8(parse_int(digits.slice(i * 2, i * 2 + 2), 16).unwrap_or(0));
+    }
+    if as_it_is || size == 8 {
+        for i in 0..size {
+            bytes[at + i] = all[i];
+        }
+        return;
+    }
+    ikwid {
+        big: *float = ptr_from(uint(all.as_ptr()));
+        put_float(bytes, at, size, big.read());
+    }
+}
+
+// ---- the binding
+
+struct Member {
+    name: String,
+    // what it is in the debug info, -1 for the bytes of bit fields and gaps
+    id: int,
+    ty: String,
+    start: String,
+    size: int,
+    align: int,
+    at: int,
+}
+
+struct Bit {
+    name: String,
+    ty: String,
+    at: int,
+    width: int,
+    is_signed: bool,
+}
+
+struct Plan {
+    name: String,
+    size: int,
+    align: int,
+    is_union: bool,
+    // has something in it that nili can't hand over by value
+    odd: String,
+    members: Vec[Member],
+}
+
+struct Probe {
+    // f a function or a variable, t a type, a how a struct is aligned, m a value, x a macro that is a type, p the
+    // address of a static variable
+    kind: char,
+    name: String,
+    text: String,
+    dropped: String,
+}
+
+struct Binder {
+    headers: String,
+    flags: Vec[String],
+    reserved: Map[String, bool],
+    decls: Vec[Decl],
+    // macros of the headers with their texts
+    macros: Vec[(String, String)],
+    // files that were included from the command line, and everything that was read
+    tops: Vec[String],
+    files: Map[String, bool],
+    probes: Vec[Probe],
+    nodes: Vec[Node],
+    // what a variable of the probe file has as its value, and its type
+    values: Map[String, String],
+    types: Map[String, int],
+    ir_types: Map[String, String],
+    // the nili names of c names, and what is taken
+    names: Map[String, String],
+    taken: Map[String, bool],
+    // c names that are not tags
+    ordinary: Map[String, bool],
+    our_tags: Map[String, bool],
+    // names for structs, unions and enums, by their node
+    type_names: Map[int, String],
+    ours: Map[int, bool],
+    plans: Map[int, Plan],
+    waiting: Vec[int],
+    done_enums: Map[int, bool],
+    out_types: String,
+    out_values: String,
+    out_funcs: String,
+    inline: String,
+    has_bits: bool,
+    out: Bound,
+    why: String,
+    // the name for a type that has none in c, from where it is used
+    hint: String,
+}
+
+// what a name in the module can't be
+WORDS = "func ikwid mut if else return true false while break continue for in struct impl enum match defer import pub extern int uint float str bool char i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 c_long c_ulong self Self as type trait async await let private const packed union align asm null move spawn where";
+
+// c names whose type is the same on every system, though the c type behind them is not
+func fixed_type(name: str) -> str {
+    match name {
+        "int8_t" | "__int8_t" | "int_least8_t" | "int_fast8_t" => { return "i8"; }
+        "uint8_t" | "__uint8_t" | "uint_least8_t" | "uint_fast8_t" => { return "u8"; }
+        "int16_t" | "__int16_t" | "int_least16_t" => { return "i16"; }
+        "uint16_t" | "__uint16_t" | "uint_least16_t" => { return "u16"; }
+        "int32_t" | "__int32_t" | "int_least32_t" => { return "i32"; }
+        "uint32_t" | "__uint32_t" | "uint_least32_t" => { return "u32"; }
+        "int64_t" | "__int64_t" | "int_least64_t" | "int_fast64_t" | "ssize_t" | "__ssize_t" | "ptrdiff_t" | "intptr_t" | "intmax_t" => { return "int"; }
+        "uint64_t" | "__uint64_t" | "uint_least64_t" | "uint_fast64_t" | "size_t" | "uintptr_t" | "uintmax_t" => { return "uint"; }
+        "va_list" | "__va_list" | "__builtin_va_list" | "__gnuc_va_list" | "__darwin_va_list" => { return "*u8"; }
+        _ => { return ""; }
+    }
+}
+
+func is_name(text: str) -> bool {
+    for i in 0..len(text) {
+        c = char_at(text, i);
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || (i > 0 && c >= '0' && c <= '9')) {
+            return false;
+        }
+    }
+    return len(text) > 0;
+}
+
+// brackets that close, so a macro can't change what comes after it
+func is_balanced(text: str) -> bool {
+    mut open: Vec[char] = Vec.new();
+    mut i = 0;
+    while i < len(text) {
+        c = char_at(text, i);
+        if c == '"' || c == '\'' {
+            i += 1;
+            while i < len(text) && char_at(text, i) != c {
+                i += if char_at(text, i) == '\\' { 2 } else { 1 };
+            }
+            if i >= len(text) {
+                return false;
+            }
+        } else if c == '(' || c == '[' || c == '{' {
+            open.push(if c == '(' { ')' } else if c == '[' { ']' } else { '}' });
+        } else if c == ')' || c == ']' || c == '}' {
+            match open.pop() {
+                Some(want) => {
+                    if want != c {
+                        return false;
+                    }
+                }
+                None => { return false; }
+            }
+        } else if c == ';' {
+            return false;
+        }
+        i += 1;
+    }
+    return len(open) == 0;
+}
+
+impl Binder {
+    // runs clang on text with the headers in front, and gives what it wrote
+    func clang(mut self, options: str, text: str) -> Result[os.Output, String] {
+        mut args: Vec[String] = Vec.new();
+        for flag in self.flags {
+            args.push(flag.clone());
+        }
+        for option in options.words() {
+            args.push(option.clone());
+        }
+        for option in ["-x", "c", "-w", "-ferror-limit=0", "-fno-color-diagnostics", "-fno-caret-diagnostics", "-o", "-", "-"] {
+            args.push(String.from(option));
+        }
+        out = os.run("clang", &args, f"{self.headers}{text}")?;
+        if out.code == 127 || out.err.starts_with("cannot start") {
+            return Err(String.from("nili bind reads headers with clang, and there is none here\n  = help: install clang, a program that uses the result doesn't need it"));
+        }
+        return Ok(out);
+    }
+
+    func skip(mut self, name: str, why: str) {
+        self.out.skipped.push(Skipped { name: String.from(name), why: String.from(why) });
+    }
+
+    // ---- what is there
+
+    func read_decls(mut self) -> Result[bool, String] {
+        out = self.clang("-Xclang -ast-dump=json -fsyntax-only", "")?;
+        if out.code != 0 {
+            return Err(f"clang can't read this\n{out.err.trim()}");
+        }
+        mut tree = Tree { text: out.out, at: 0, file: String.new() };
+        tree.take('{');
+        mut key = tree.key();
+        while key != "" {
+            if key == "inner" && tree.take('[') {
+                while !tree.take(']') && tree.at < len(tree.text) {
+                    d = tree.decl();
+                    if d.file != "" {
+                        self.decls.push(d);
+                    }
+                    tree.take(',');
+                }
+            } else {
+                tree.skip();
+            }
+            key = tree.key();
+        }
+        return Ok(true);
+    }
+
+    // the macros that are left at the end, and which files there are
+    func read_macros(mut self) -> Result[bool, String] {
+        out = self.clang("-E -dD", "")?;
+        mut file = String.new();
+        mut at: Map[String, int] = Map.new();
+        mut found: Vec[(String, String, String)] = Vec.new();
+        for line in out.out.split("\n") {
+            if line.starts_with("# ") {
+                match line.find("\"") {
+                    Some(quote) => {
+                        mut place = Tree { text: line.clone(), at: quote, file: String.new() };
+                        name = place.string();
+                        entered = line.slice(min(place.at, len(line)), len(line)).starts_with(" 1");
+                        if !name.starts_with("<") {
+                            path = clean_path(name);
+                            if entered && file.starts_with("<stdin>") {
+                                self.tops.push(path.clone());
+                            }
+                            self.files.insert(path.clone(), false);
+                            file = path;
+                        } else {
+                            file = name;
+                        }
+                    }
+                    None => {}
+                }
+            } else if line.starts_with("#undef ") {
+                at.remove(line.slice(7, len(line)).trim());
+            } else if line.starts_with("#define ") {
+                rest = line.slice(8, len(line));
+                mut end = 0;
+                while end < len(rest) && char_at(rest, end) != ' ' && char_at(rest, end) != '(' {
+                    end += 1;
+                }
+                name = rest.slice(0, end);
+                // a ( right after the name, the text begins with it then
+                body = if end < len(rest) && char_at(rest, end) == '(' { rest.slice(end, len(rest)) } else { rest.slice(end, len(rest)).trim() };
+                takes_args = end < len(rest) && char_at(rest, end) == '(';
+                at.insert(name.clone(), len(found));
+                found.push((name, if takes_args { String.from("(") } else { body }, file.clone()));
+            }
+        }
+        self.find_ours();
+        for i in 0..len(found) {
+            name = found[i].0.clone();
+            if at.contains(name) && at[name] == i && self.is_ours(&found[i].2) && found[i].1 != "" && found[i].1 != name {
+                self.macros.push((name, found[i].1.clone()));
+            }
+        }
+        return Ok(true);
+    }
+
+    func is_ours(&self, file: &String) -> bool {
+        return self.files.contains(file) && self.files[file];
+    }
+
+    // the headers that were asked for, the ones below their directory, and what they include with quotes. a directory
+    // that all libraries share says nothing
+    func find_ours(mut self) {
+        mut todo: Vec[String] = Vec.new();
+        here = clean_path(os.current_dir().unwrap_or(String.new()));
+        for top in self.tops {
+            todo.push(top.clone());
+            mut dir = String.new();
+            if let Some(slash) = last_slash(top) {
+                dir = top.slice(0, slash + 1);
+            }
+            local = !is_absolute(top) || (here != "" && top.starts_with(f"{here}/"));
+            if !local && is_shared(&dir) {
+                continue;
+            }
+            for file in self.files.keys() {
+                if (dir != "" && file.starts_with(dir)) || (dir == "" && !is_absolute(file) && !file.starts_with("..")) {
+                    todo.push(file.clone());
+                }
+            }
+        }
+        while let Some(file) = todo.pop() {
+            if self.is_ours(&file) || !self.files.contains(file) {
+                continue;
+            }
+            self.files.insert(file.clone(), true);
+            mut dir = String.new();
+            if let Some(slash) = last_slash(&file) {
+                dir = file.slice(0, slash + 1);
+            }
+            for line in read_file(file).unwrap_or(String.new()).split("\n") {
+                text = line.trim();
+                if text.starts_with("#") && text.slice(1, len(text)).trim().starts_with("include") {
+                    parts = text.split("\"");
+                    if len(parts) > 2 {
+                        todo.push(clean_path(f"{dir}{parts[1]}"));
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- the probe file
+
+    func add_probe(mut self, kind: char, name: str, text: String) {
+        self.probes.push(Probe { kind: kind, name: String.from(name), text: text, dropped: String.new() });
+    }
+
+    func make_probes(mut self) {
+        mut seen: Map[String, bool] = Map.new();
+        for i in 0..len(self.decls) {
+            name = self.decls[i].name.clone();
+            if !self.is_ours(&self.decls[i].file) {
+                continue;
+            }
+            for c in self.decls[i].constants.clone() {
+                self.ordinary.insert(c.clone(), true);
+                self.add_probe('m', c, f"({c})");
+            }
+            if name == "" || self.decls[i].is_warning {
+                continue;
+            }
+            kind = self.decls[i].kind.clone();
+            tag = if kind == "EnumDecl" { String.from("enum") } else { self.decls[i].tag.clone() };
+            c_name = if tag != "" { f"{tag} {name}" } else { name.clone() };
+            if tag == "" {
+                self.ordinary.insert(name.clone(), true);
+            } else {
+                self.our_tags.insert(c_name.clone(), true);
+            }
+            if seen.contains(c_name) {
+                continue;
+            }
+            seen.insert(c_name.clone(), true);
+            match kind {
+                "FunctionDecl" => { self.add_probe('f', name, String.new()); }
+                "VarDecl" => {
+                    self.add_probe('f', name, String.new());
+                    if self.decls[i].is_static {
+                        self.add_probe('p', name, String.new());
+                    }
+                }
+                "TypedefDecl" | "RecordDecl" | "EnumDecl" => {
+                    self.add_probe('t', c_name, String.new());
+                    if kind != "EnumDecl" {
+                        self.add_probe('a', c_name, String.new());
+                    }
+                }
+                _ => {}
+            }
+        }
+        for i in 0..len(self.macros) {
+            name = self.macros[i].0.clone();
+            if self.macros[i].1.starts_with("(") && self.macros[i].1 == "(" {
+                self.skip(name, "a macro with arguments");
+            } else if self.macros[i].1.contains("__LINE__") || self.macros[i].1.contains("__FILE") || self.macros[i].1.contains("__func__") ||
+                      self.macros[i].1.contains("_FUNCTION__") || self.macros[i].1.contains("__COUNTER__") {
+                self.skip(name, "a macro about the place it stands in");
+            } else if !is_balanced(self.macros[i].1) || !is_name(name) {
+                self.skip(name, "a macro that is no value");
+            } else if !self.ordinary.contains(name) {
+                self.add_probe('m', name, String.new());
+            }
+        }
+    }
+
+    // compiles the probes without the ones that make no sense to c, and reads the debug info
+    func run_probes(mut self) -> Result[bool, String] {
+        first = len(self.headers.split("\n"));
+        for round in 0..100 {
+            mut text = String.new();
+            for i in 0..len(self.probes) {
+                if self.probes[i].dropped == "" {
+                    name = self.probes[i].name.clone();
+                    match self.probes[i].kind {
+                        'f' | 't' => { text.push(f"__typeof__({name}) *nili_{i};"); }
+                        'a' => { text.push(f"unsigned long long nili_{i} = _Alignof({name});"); }
+                        'p' => { text.push(f"const void *nili_{i} = &{name};"); }
+                        'x' => { text.push(f"{name} *nili_{i};"); }
+                        _ => { text.push(f"__auto_type nili_{i} = ({name});"); }
+                    }
+                }
+                text.push("\n");
+            }
+            out = self.clang("-g -fstandalone-debug -O0 -S -emit-llvm -Werror=implicit-int -Werror=int-conversion", text)?;
+            if out.code == 0 {
+                self.read_ir(&out.out);
+                return Ok(true);
+            }
+            mut dropped = false;
+            for line in out.err.split("\n") {
+                parts = line.split(":");
+                if len(parts) < 5 || !parts[3].contains("error") {
+                    continue;
+                }
+                at = number(parts[1]) - first;
+                if parts[0] != "<stdin>" || at < 0 || at >= len(self.probes) {
+                    continue;
+                }
+                if self.probes[at].dropped != "" {
+                    continue;
+                }
+                dropped = true;
+                name = self.probes[at].name.clone();
+                if self.probes[at].kind == 'm' {
+                    // no value, but maybe a type
+                    self.probes[at].kind = 'x';
+                    if line.contains("constant") {
+                        self.probes[at].dropped = String.from("a macro whose value is only known while the program runs");
+                        self.skip(name, "a macro whose value is only known while the program runs");
+                    }
+                } else {
+                    self.probes[at].dropped = String.from("no");
+                    if self.probes[at].kind == 'x' {
+                        self.skip(name, "a macro that is no value");
+                    } else if self.probes[at].kind == 'f' {
+                        self.skip(name, "clang can't use it here");
+                    }
+                }
+            }
+            if !dropped {
+                return Err(f"clang can't read this\n{out.err.trim()}");
+            }
+        }
+        return Err(String.from("clang doesn't get through the macros of this"));
+    }
+
+    func read_ir(mut self, text: &String) {
+        for line in text.split("\n") {
+            if line.starts_with("!") && len(line) > 1 && char_at(line, 1) >= '0' && char_at(line, 1) <= '9' {
+                match line.find(" = ") {
+                    Some(equals) => {
+                        id = number(line.slice(1, equals));
+                        while len(self.nodes) <= id {
+                            self.nodes.push(empty_node());
+                        }
+                        rest = line.slice(equals + 3, len(line));
+                        self.nodes[id] = read_node(rest.slice(if rest.starts_with("distinct ") { 9 } else { 0 }, len(rest)));
+                        if self.nodes[id].tag == "var" {
+                            self.types.insert(self.nodes[id].name.clone(), self.nodes[id].base);
+                        }
+                    }
+                    None => {}
+                }
+            } else if line.starts_with("%") {
+                if let Some(equals) = line.find(" = type ") {
+                    self.ir_types.insert(line.slice(0, equals), line.slice(equals + 8, len(line)));
+                }
+            } else if line.starts_with("@") {
+                if let Some(equals) = line.find(" = ") {
+                    mut start = -1;
+                    for word in [" global ", " constant "] {
+                        if let Some(at) = line.find(word) {
+                            if start < 0 {
+                                start = at + len(word);
+                            }
+                        }
+                    }
+                    if start >= 0 {
+                        self.values.insert(line.slice(1, equals), line.slice(start, len(line)));
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- names
+
+    // the nili name of a c name that is not a tag
+    func name(mut self, c: str) -> String {
+        if !self.names.contains(c) {
+            made = self.new_name(c);
+            self.names.insert(String.from(c), made);
+        }
+        return self.names[c].clone();
+    }
+
+    // one that nothing has yet
+    func new_name(mut self, wanted: str) -> String {
+        mut out = String.from(wanted);
+        while self.reserved.contains(out) || self.taken.contains(out) || is_word(out) {
+            out.push("_");
+        }
+        self.taken.insert(out.clone(), true);
+        return out;
+    }
+
+    // without typedefs, const and the like
+    func plain(&self, id: int) -> int {
+        mut at = id;
+        while at >= 0 && (self.nodes[at].tag == "typedef" || is_qualifier(self.nodes[at].tag)) {
+            at = self.nodes[at].base;
+        }
+        return at;
+    }
+
+    func is_record(&self, id: int) -> bool {
+        return id >= 0 && (self.nodes[id].tag == "structure_type" || self.nodes[id].tag == "union_type");
+    }
+
+    // gives the structs and enums without a tag the name of their typedef
+    func name_types(mut self) {
+        for i in 0..len(self.probes) {
+            if self.probes[i].dropped != "" || (self.probes[i].kind != 't' && self.probes[i].kind != 'a') {
+                continue;
+            }
+            // how a struct is aligned comes right after the struct
+            name = self.probes[i].name.clone();
+            id = self.probe_type(i - int(self.probes[i].kind == 'a'));
+            to = self.plain(id);
+            if to < 0 || !(self.is_record(to) || self.nodes[to].tag == "enumeration_type") {
+                continue;
+            }
+            if self.probes[i].kind == 'a' {
+                // a typedef can have an alignment of its own, so only one without a tag is asked by it
+                if name.contains(" ") || self.nodes[to].name == "" {
+                    self.nodes[to].align = self.aligned(i) * 8;
+                }
+                continue;
+            }
+            self.ours.insert(to, true);
+            if !self.type_names.contains(to) && !name.contains(" ") && id >= 0 && self.nodes[id].tag == "typedef" {
+                // a name that the tag has too stands for both
+                base = self.nodes[id].base;
+                if base == to && (self.nodes[to].name == "" || self.nodes[to].name == name) {
+                    made = self.name(name);
+                    self.type_names.insert(to, made);
+                }
+            }
+        }
+    }
+
+    func aligned(&self, i: int) -> int {
+        key = f"nili_{i}";
+        return if self.values.contains(key) { number(after(self.values[key], "i64 ")) } else { 0 };
+    }
+
+    // what the name of a t or f probe is, the probe is a pointer to it
+    func probe_type(&self, i: int) -> int {
+        key = f"nili_{i}";
+        return if self.types.contains(key) && self.types[key] >= 0 { self.nodes[self.types[key]].base } else { -1 };
+    }
+
+    func type_name(mut self, id: int) -> String {
+        if !self.type_names.contains(id) {
+            tag = self.nodes[id].name.clone();
+            wanted = if self.hint == "" { String.from("Unnamed") } else { self.hint.clone() };
+            made = if tag == "" { self.new_name(wanted) }
+            else if self.ordinary.contains(tag) { self.new_name(f"{if self.nodes[id].tag == "enumeration_type" { "enum" } else { "struct" }}_{tag}") }
+            else { self.name(tag) };
+            if tag == "" {
+                self.ours.insert(id, true);
+            }
+            self.type_names.insert(id, made);
+        }
+        return self.type_names[id].clone();
+    }
+
+    // ---- types
+
+    func no(mut self, why: str) -> String {
+        self.why = String.from(why);
+        return String.new();
+    }
+
+    // empty for what nili has no type for, why says what it is
+    func type_of(mut self, id: int) -> String {
+        if id < 0 {
+            return self.no("void as a value");
+        }
+        base = self.nodes[id].base;
+        name = self.nodes[id].name.clone();
+        size = self.nodes[id].size;
+        tag = self.nodes[id].tag.clone();
+        if is_qualifier(tag) {
+            return self.type_of(base);
+        }
+        match tag {
+            "basic" => { return self.basic(name, size, self.nodes[id].encoding.clone()); }
+            "unspecified_type" => { return String.from("*u8"); }
+            "pointer_type" => {
+                return self.pointer_to(base);
+            }
+            "typedef" => {
+                fixed = fixed_type(name);
+                if fixed != "" {
+                    return String.from(fixed);
+                }
+                made = self.type_of(base);
+                // the headers' own names stay, for others the type behind them says more
+                return if made != "" && self.ordinary.contains(name) && self.names.contains(name) { self.name(name) } else { made };
+            }
+            "structure_type" | "union_type" => {
+                if name == "__va_list" {
+                    return String.from("*u8");
+                }
+                made = self.type_name(id);
+                self.waiting.push(id);
+                return made;
+            }
+            "enumeration_type" => {
+                made = self.type_name(id);
+                self.write_enum(id);
+                return made;
+            }
+            "array_type" => {
+                if self.nodes[id].is_vector {
+                    return self.no("a vector");
+                }
+                mut out = self.type_of(base);
+                if out != "" {
+                    counts = self.counts(id);
+                    for i in 0..len(counts) {
+                        out = f"[{out}; {counts[len(counts) - 1 - i]}]";
+                    }
+                }
+                return out;
+            }
+            "subroutine_type" | "func" => { return self.no("a function as a value"); }
+            _ => { return self.no("a type nili doesn't know"); }
+        }
+    }
+
+    // how long an array is, one number for each []
+    func counts(&self, id: int) -> Vec[int] {
+        mut out: Vec[int] = Vec.new();
+        if self.nodes[id].elements >= 0 {
+            for part in self.nodes[self.nodes[id].elements].list {
+                // no number for one without an end
+                out.push(max(number(self.nodes[part].value), 0));
+            }
+        }
+        return out;
+    }
+
+    func basic(mut self, name: str, size: int, encoding: String) -> String {
+        match encoding {
+            "boolean" => { return String.from("bool"); }
+            "signed_char" | "unsigned_char" => {
+                return String.from(if name == "signed char" { "i8" } else { "u8" });
+            }
+            "float" => {
+                return if size == 32 { String.from("f32") } else if size == 64 { String.from("float") } else { self.no(name) };
+            }
+            "signed" | "unsigned" | "UTF" => {
+                signed = encoding == "signed";
+                if name == "long" || name == "long int" {
+                    return String.from("c_long");
+                }
+                if name == "unsigned long" || name == "long unsigned int" {
+                    return String.from("c_ulong");
+                }
+                match size {
+                    8 => { return String.from(if signed { "i8" } else { "u8" }); }
+                    16 => { return String.from(if signed { "i16" } else { "u16" }); }
+                    32 => { return String.from(if signed { "i32" } else { "u32" }); }
+                    64 => { return String.from(if signed { "int" } else { "uint" }); }
+                    _ => { return self.no(name); }
+                }
+            }
+            _ => { return self.no(f"{name} numbers"); }
+        }
+    }
+
+    func pointer_to(mut self, id: int) -> String {
+        to = self.plain(id);
+        if to < 0 {
+            // a typedef of void is a handle with a name
+            mut at = id;
+            while at >= 0 && self.nodes[at].tag != "typedef" {
+                at = self.nodes[at].base;
+            }
+            if at >= 0 && self.ordinary.contains(self.nodes[at].name) && self.names.contains(self.nodes[at].name) {
+                return f"*{self.name(self.nodes[at].name.clone())}";
+            }
+            return String.from("*u8");
+        }
+        if self.nodes[to].tag == "func" {
+            made = self.func_type(to, &Vec.new());
+            return if made == "" { String.from("*u8") } else { f"extern func{made}" };
+        }
+        if self.nodes[to].name == "__va_list_tag" {
+            return String.from("*u8");
+        }
+        made = self.type_of(id);
+        // c only wants the address, so what is there may be anything
+        return if made == "" { String.from("*u8") } else { f"*{made}" };
+    }
+
+    // something that goes to a function or comes back from it
+    func passed(mut self, id: int) -> String {
+        made = self.type_of(id);
+        to = self.plain(id);
+        if to < 0 || made == "" {
+            return made;
+        }
+        if self.nodes[to].tag == "basic" && self.nodes[to].encoding == "signed_char" {
+            return String.from("i8");
+        }
+        if self.is_record(to) && !made.starts_with("*") {
+            odd = self.plan(to);
+            if odd != "" {
+                return self.no(odd);
+            }
+        }
+        return made;
+    }
+
+    // (a: i32, ...) -> i32, without the names when there are none
+    func func_type(mut self, id: int, params: &Vec[String]) -> String {
+        if self.nodes[id].elements < 0 {
+            return String.from("()");
+        }
+        parts = self.nodes[self.nodes[id].elements].list.clone();
+        mut out = String.from("(");
+        mut used: Vec[String] = Vec.new();
+        for i in 1..len(parts) {
+            // f() of old c takes anything, which nobody means
+            if parts[i] < 0 && len(parts) == 2 {
+                break;
+            }
+            if i > 1 {
+                out.push(", ");
+            }
+            if parts[i] < 0 {
+                out.push("...");
+                break;
+            }
+            made = self.passed(parts[i]);
+            if made == "" {
+                return made;
+            }
+            if len(params) > 0 {
+                mut name = if i <= len(params) { params[i - 1].clone() } else { String.new() };
+                if name == "" {
+                    name = f"a{i}";
+                }
+                while is_word(name) || used.contains(name) {
+                    name.push("_");
+                }
+                out.push(f"{name}: ");
+                used.push(name);
+            }
+            out.push(made);
+        }
+        out.push(")");
+        if len(parts) > 0 && parts[0] >= 0 && self.plain(parts[0]) >= 0 {
+            made = self.passed(parts[0]);
+            if made == "" {
+                return made;
+            }
+            out.push(f" -> {made}");
+        }
+        return out;
+    }
+
+    // what a field has when a literal leaves it out, zero like in c
+    func start_of(mut self, id: int) -> String {
+        to = self.plain(id);
+        if to < 0 {
+            return String.from("ptr_from(0)");
+        }
+        tag = self.nodes[to].tag.clone();
+        match tag {
+            "basic" => {
+                if self.nodes[to].encoding == "boolean" {
+                    return String.from("false");
+                }
+                return String.from(if self.nodes[to].encoding == "float" { "0.0" } else { "0" });
+            }
+            "enumeration_type" => { return String.from("0"); }
+            "array_type" => {
+                mut out = self.start_of(self.nodes[to].base);
+                counts = self.counts(to);
+                for i in 0..len(counts) {
+                    out = if counts[len(counts) - 1 - i] == 0 { String.from("[]") } else { f"[{out}; {counts[len(counts) - 1 - i]}]" };
+                }
+                return out;
+            }
+            "structure_type" | "union_type" => {
+                name = self.type_name(to);
+                if tag == "union_type" && self.plans.contains(to) && len(self.plans[to].members) > 0 {
+                    big = self.biggest(to);
+                    return f"{name} {{ {self.plans[to].members[big].name}: {self.plans[to].members[big].start} }}";
+                }
+                return f"{name} {{}}";
+            }
+            _ => { return String.from("ptr_from(0)"); }
+        }
+    }
+
+    func biggest(&self, id: int) -> int {
+        mut best = 0;
+        for i in 0..len(self.plans[id].members) {
+            if self.plans[id].members[i].size > self.plans[id].members[best].size {
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    // size and alignment of a type as nili has it. a struct in it is planned on the way
+    func measure(mut self, id: int) -> (int, int) {
+        to = self.plain(id);
+        if to < 0 {
+            return (8, 8);
+        }
+        tag = self.nodes[to].tag.clone();
+        if self.is_record(to) {
+            self.plan(to);
+            return (self.plans[to].size, self.plans[to].align);
+        }
+        if tag == "array_type" {
+            one = self.measure(self.nodes[to].base);
+            mut all = one.0;
+            for n in self.counts(to) {
+                all *= n;
+            }
+            return (all, one.1);
+        }
+        if tag == "pointer_type" || tag == "unspecified_type" {
+            return (8, 8);
+        }
+        size = max(self.nodes[to].size / 8, 1);
+        return (size, size);
+    }
+
+    // decides how a struct or union looks in nili and writes it. gives what keeps it from being passed by value
+    func plan(mut self, id: int) -> String {
+        if self.plans.contains(id) {
+            return self.plans[id].odd.clone();
+        }
+        name = self.type_name(id);
+        is_union = self.nodes[id].tag == "union_type";
+        size = self.nodes[id].size / 8;
+        mut odd = String.from(if size == 0 { "a struct with nothing in it, by value" } else { "" });
+        mut members: Vec[Member] = Vec.new();
+        mut c_align = 1;
+        mut bits: Vec[Bit] = Vec.new();
+        parts = if self.nodes[id].elements >= 0 { self.nodes[self.nodes[id].elements].list.clone() } else { Vec.new() };
+        mut unnamed = 0;
+        mut used: Vec[String] = Vec.new();
+        for part in parts {
+            if self.nodes[part].tag != "member" {
+                continue;
+            }
+            mut field = self.nodes[part].name.clone();
+            if field == "" {
+                field = f"anon{unnamed}";
+                unnamed += 1;
+            }
+            while is_word(field) || used.contains(field) {
+                field.push("_");
+            }
+            used.push(field.clone());
+            base = self.nodes[part].base;
+            at = self.nodes[part].at;
+            self.hint = f"{name}_{field}";
+            mut ty = self.type_of(base);
+            if self.nodes[part].is_bits {
+                c_align = max(c_align, self.measure(base).1);
+                width = self.nodes[part].size;
+                bits.push(Bit { name: field, ty: ty, at: at, width: width, is_signed: self.is_signed(base) });
+                // the bytes it is in, together with those of its neighbors
+                first = at / 8;
+                end = (at + width + 7) / 8;
+                last = len(members) - 1;
+                if last >= 0 && members[last].id == -1 && (is_union || first <= members[last].at + members[last].size) {
+                    members[last].size = max(end - members[last].at, members[last].size);
+                } else {
+                    members.push(Member { name: f"_bits{first}", id: -1, ty: String.new(), start: String.new(), size: end - first, align: 1, at: first });
+                }
+                continue;
+            }
+            mut start = String.new();
+            mut wide = 0;
+            mut align = 1;
+            if ty == "" {
+                // only its room, like for a long double
+                odd = f"a struct with {self.why} in it, by value";
+                wide = self.nodes[self.plain(base)].size / 8;
+                ty = f"[u8; {wide}]";
+                start = f"[0; {wide}]";
+                c_align = max(c_align, min(wide, 16));
+                members.push(Member { name: field, id: -2, ty: ty, start: start, size: wide, align: 1, at: at / 8 });
+                continue;
+            }
+            room = self.measure(base);
+            wide = room.0;
+            align = room.1;
+            to = self.element(base);
+            if self.is_record(to) && self.plans[to].odd != "" {
+                odd = self.plans[to].odd.clone();
+            }
+            start = self.start_of(base);
+            c_align = max(c_align, if self.is_record(to) && self.nodes[to].align > 0 { self.nodes[to].align / 8 } else { align });
+            members.push(Member { name: field, id: base, ty: ty, start: start, size: wide, align: align, at: at / 8 });
+        }
+        self.hint = String.new();
+        for m in 0..len(members) {
+            if members[m].id == -1 {
+                // with the rest of its word, so that is zero too
+                next = if m + 1 < len(members) && !is_union { members[m + 1].at } else { size };
+                members[m].size = min(next, (members[m].at + members[m].size + 7) / 8 * 8) - members[m].at;
+                members[m].ty = f"[u8; {members[m].size}]";
+                members[m].start = f"[0; {members[m].size}]";
+            }
+        }
+        if self.nodes[id].align > 0 {
+            c_align = self.nodes[id].align / 8;
+        } else {
+            // nothing says so when one without a name is packed, but then its size gives it away
+            while size % c_align != 0 {
+                c_align /= 2;
+            }
+            // for the structs around it
+            self.nodes[id].align = c_align * 8;
+        }
+        if c_align > 16 {
+            odd = String.from("a struct aligned to more than 16 bytes, by value");
+        }
+
+        // like c lays it out by itself, then with align(n) and the gaps written down, then packed
+        mut words = String.new();
+        mut align = 1;
+        mut fits = false;
+        for forced in [1, c_align] {
+            if fits || forced > 16 {
+                continue;
+            }
+            align = forced;
+            mut end = 0;
+            mut filled: Vec[Member] = Vec.new();
+            fits = true;
+            for m in members {
+                align = max(align, m.align);
+                mut place = if is_union { 0 } else { (end + m.align - 1) / m.align * m.align };
+                if forced > 1 && place < m.at && m.at % m.align == 0 {
+                    filled.push(gap(end, m.at));
+                    place = m.at;
+                }
+                fits = fits && place == m.at;
+                end = max(end, place + m.size);
+                filled.push(m.clone());
+            }
+            if forced > 1 && !is_union && end < size && (end + align - 1) / align * align < size {
+                filled.push(gap(end, size));
+                end = size;
+            }
+            fits = fits && (end + align - 1) / align * align == size && (align == c_align || c_align > 16);
+            if fits && forced > 1 {
+                words = f" align({forced})";
+                members = filled;
+            }
+        }
+        if !fits && !is_union {
+            words = String.from(" packed");
+            align = 1;
+            mut filled: Vec[Member] = Vec.new();
+            mut end = 0;
+            for m in members {
+                if m.at > end {
+                    filled.push(gap(end, m.at));
+                }
+                end = m.at + m.size;
+                filled.push(m.clone());
+            }
+            if size > end {
+                filled.push(gap(end, size));
+            }
+            members = filled;
+        } else if !fits {
+            // a union can't be packed, but the structs in it can
+            align = min(c_align, 16);
+            words = if align > 1 { f" align({align})" } else { String.new() };
+            mut widest = 0;
+            for m in 0..len(members) {
+                if members[m].align > align {
+                    inner = self.new_name(f"{name}_{members[m].name}");
+                    self.out_types.push(f"pub struct {inner} packed {{\n    value: {members[m].ty} = {members[m].start},\n}}\n\n");
+                    self.out.types += 1;
+                    members[m].ty = inner.clone();
+                    members[m].start = f"{inner} {{}}";
+                    members[m].id = -2;
+                    members[m].align = 1;
+                }
+                widest = max(widest, members[m].size);
+            }
+            if (widest + align - 1) / align * align != size {
+                members.push(Member { name: String.from("_room"), id: -1, ty: f"[u8; {size}]", start: f"[0; {size}]", size: size, align: 1, at: 0 });
+            }
+        }
+
+        mut text = f"pub struct {name}{if is_union { " union" } else { "" }}{words} {{\n";
+        if c_align > 16 {
+            text = f"// c wants it at a multiple of {c_align}, a variable of it needs align({c_align})\n{text}";
+        }
+        for m in members {
+            text.push(f"    {m.name}: {m.ty}");
+            if !is_union {
+                text.push(f" = {m.start}");
+            }
+            text.push(",\n");
+        }
+        text.push("}\n\n");
+        if len(bits) > 0 {
+            self.has_bits = true;
+            text.push(f"impl {name} {{\n");
+            for b in bits {
+                text.push(bit_methods(b, &members, is_union));
+            }
+            text = f"{text.slice(0, len(text) - 1)}}}\n\n";
+        }
+        self.out_types.push(text);
+        self.out.types += 1;
+        self.plans.insert(id, Plan { name: name, size: size, align: align, is_union: is_union, odd: odd.clone(), members: members });
+        return odd;
+    }
+
+    func is_signed(&self, id: int) -> bool {
+        mut to = self.plain(id);
+        if to >= 0 && self.nodes[to].tag == "enumeration_type" {
+            to = self.plain(self.nodes[to].base);
+        }
+        return to >= 0 && (self.nodes[to].encoding == "signed" || (self.nodes[to].encoding == "signed_char" && self.nodes[to].name == "signed char"));
+    }
+
+    // what an array is made of
+    func element(&self, id: int) -> int {
+        mut at = self.plain(id);
+        while at >= 0 && self.nodes[at].tag == "array_type" {
+            at = self.plain(self.nodes[at].base);
+        }
+        return at;
+    }
+
+    func write_enum(mut self, id: int) {
+        if self.done_enums.contains(id) {
+            return;
+        }
+        self.done_enums.insert(id, true);
+        name = self.type_name(id);
+        base = self.plain(self.nodes[id].base);
+        mut ty = if base < 0 { String.from("i32") } else { self.type_of(base) };
+        // the constants are ints to c, unless one is too big for that
+        if ty == "u32" {
+            mut fits = true;
+            if self.nodes[id].elements >= 0 {
+                for part in self.nodes[self.nodes[id].elements].list {
+                    fits = fits && number(self.nodes[part].value) < 1 << 31;
+                }
+            }
+            if fits {
+                ty = String.from("i32");
+            }
+        }
+        self.out_types.push(f"pub type {name} = {ty};\n");
+        self.out.types += 1;
+        if self.nodes[id].elements >= 0 {
+            for part in self.nodes[self.nodes[id].elements].list.clone() {
+                self.write_value(self.nodes[part].name.clone(), name, self.nodes[part].value.clone());
+            }
+        }
+        self.out_types.push("\n");
+    }
+
+    func write_value(mut self, c_name: str, ty: str, value: str) {
+        if self.names.contains(f"value {c_name}") {
+            return;
+        }
+        name = self.name(c_name);
+        self.names.insert(f"value {c_name}", String.new());
+        self.out_values.push(f"pub {name}: {ty} = {value};\n");
+        self.out.values += 1;
+    }
+
+    // ---- values
+
+    // the nili text of what a probe or a static variable holds, empty when there is no way to write it
+    func value_text(mut self, id: int, text: &String) -> String {
+        if text.starts_with("ptr ") {
+            rest = text.slice(4, len(text));
+            to = self.plain(id);
+            if rest.starts_with("@.str") {
+                key = after(f"{rest},", "@");
+                held = if self.values.contains(key) { self.values[key].clone() } else { String.new() };
+                return c_text(&held);
+            }
+            if rest.starts_with("null") {
+                return String.from("ptr_from(0)");
+            }
+            if rest.starts_with("inttoptr (i64 ") && to >= 0 {
+                return f"ptr_from({unsigned(number(rest.slice(14, len(rest)).split(" ")[0]), 64)})";
+            }
+            return String.new();
+        }
+        mut ir = Ir { text: text.clone(), at: 0, types: Vec.new() };
+        mut value = Value { bytes: Vec.new(), names: Vec.new(), ok: true };
+        ty = ir.read_type(&self.ir_types);
+        value.bytes.resize(ir.types[ty].size, 0);
+        ir.read_value(&self.ir_types, ty, 0, &mut value);
+        if !value.ok || len(value.names) > 0 {
+            return String.new();
+        }
+        return self.literal(id, &value.bytes, 0);
+    }
+
+    func literal(mut self, id: int, bytes: &Vec[u8], at: int) -> String {
+        to = self.plain(id);
+        if to < 0 || at + self.nodes[to].size / 8 > len(bytes) {
+            return String.new();
+        }
+        size = self.nodes[to].size / 8;
+        tag = self.nodes[to].tag.clone();
+        match tag {
+            "basic" => { return number_text(bytes, at, size, self.nodes[to].encoding.clone(), self.nodes[to].name.clone()); }
+            "enumeration_type" => {
+                base = self.plain(self.nodes[to].base);
+                return number_text(bytes, at, size, if base < 0 { String.from("signed") } else { self.nodes[base].encoding.clone() }, "");
+            }
+            "pointer_type" => { return f"ptr_from({unsigned(whole(bytes, at, 8), 64)})"; }
+            "array_type" => {
+                counts = self.counts(to);
+                each = self.measure(self.nodes[to].base).0;
+                return self.array_text(self.nodes[to].base, each, &counts, 0, bytes, at);
+            }
+            "structure_type" | "union_type" => {
+                self.plan(to);
+                members = self.plans[to].members.clone();
+                mut out = f"{self.plans[to].name} {{";
+                biggest = if len(members) > 0 { self.biggest(to) } else { 0 };
+                mut first = true;
+                for i in 0..len(members) {
+                    if tag == "union_type" && i != biggest {
+                        continue;
+                    }
+                    mut text = String.new();
+                    if members[i].id >= 0 {
+                        text = self.literal(members[i].id, bytes, at + members[i].at);
+                        if text == "" {
+                            return text;
+                        }
+                    } else if members[i].id < -1 {
+                        return text;
+                    } else {
+                        mut items = String.new();
+                        for b in 0..members[i].size {
+                            items.push(f"{if b > 0 { ", " } else { "" }}{bytes[at + members[i].at + b]}");
+                        }
+                        text = f"[{items}]";
+                    }
+                    if text == members[i].start && tag != "union_type" {
+                        continue;
+                    }
+                    out.push(f"{if first { " " } else { ", " }}{members[i].name}: {text}");
+                    first = false;
+                }
+                out.push(if first { "}" } else { " }" });
+                return out;
+            }
+            _ => { return String.new(); }
+        }
+    }
+
+    func array_text(mut self, id: int, each: int, counts: &Vec[int], level: int, bytes: &Vec[u8], at: int) -> String {
+        if level == len(counts) {
+            return self.literal(id, bytes, at);
+        }
+        mut step = each;
+        for i in level + 1..len(counts) {
+            step *= counts[i];
+        }
+        mut out = String.from("[");
+        for i in 0..counts[level] {
+            text = self.array_text(id, each, counts, level + 1, bytes, at + i * step);
+            if text == "" {
+                return text;
+            }
+            if i > 0 {
+                out.push(", ");
+            }
+            out.push(text);
+        }
+        out.push("]");
+        return out;
+    }
+
+    // ---- writing it all
+
+    func write_types(mut self) {
+        // names first, so a type that uses another finds it
+        for i in 0..len(self.probes) {
+            if self.probes[i].dropped == "" && self.probes[i].kind == 't' && !self.probes[i].name.contains(" ") {
+                id = self.probe_type(i);
+                name = self.probes[i].name.clone();
+                to = self.plain(id);
+                if fixed_type(name) != "" || (to >= 0 && self.nodes[to].tag == "func") {
+                    continue;
+                }
+                self.name(name);
+            }
+        }
+        for i in 0..len(self.probes) {
+            if self.probes[i].dropped != "" || (self.probes[i].kind != 't' && self.probes[i].kind != 'x') {
+                continue;
+            }
+            id = self.probe_type(i);
+            c_name = self.probes[i].name.clone();
+            if self.probes[i].kind == 'x' {
+                made = self.type_of(id);
+                if made == "" {
+                    self.skip(c_name, self.why.clone());
+                } else {
+                    self.out_types.push(f"pub type {self.name(c_name)} = {made};\n\n");
+                }
+                continue;
+            }
+            if c_name.contains(" ") {
+                self.type_of(id);
+                continue;
+            }
+            if id < 0 || !self.names.contains(c_name) {
+                continue;
+            }
+            name = self.name(c_name);
+            base = self.nodes[id].base;
+            if self.plain(base) < 0 {
+                self.out_types.push(f"pub struct {name} {{}}\n\n");
+                self.out.types += 1;
+                continue;
+            }
+            self.hint = name.clone();
+            made = self.type_of(base);
+            self.hint = String.new();
+            if made == "" {
+                self.skip(c_name, self.why.clone());
+                self.names.remove(c_name);
+            } else if made != name {
+                self.out_types.push(f"pub type {name} = {made};\n\n");
+                self.out.types += 1;
+            }
+        }
+    }
+
+    // the structs that something points to. the ones from other headers stay closed unless they are used by value
+    func write_waiting(mut self) {
+        mut closed: Vec[int] = Vec.new();
+        mut i = 0;
+        while i < len(self.waiting) {
+            id = self.waiting[i];
+            i += 1;
+            if self.plans.contains(id) {
+                continue;
+            }
+            tag = f"{if self.nodes[id].tag == "union_type" { "union" } else { "struct" }} {self.nodes[id].name}";
+            if self.nodes[id].is_opaque || !(self.ours.contains(id) || self.our_tags.contains(tag)) {
+                closed.push(id);
+            } else {
+                self.plan(id);
+            }
+        }
+        // one that is first named between the params of a function is another type to c each time
+        mut done: Map[String, bool] = Map.new();
+        for id in self.plans.keys() {
+            done.insert(self.plans[id].name.clone(), true);
+        }
+        for id in closed {
+            name = self.type_name(id);
+            if !done.contains(name) {
+                self.out_types.push(f"pub struct {name} {{}}\n\n");
+                done.insert(name, true);
+                self.out.types += 1;
+            }
+        }
+    }
+
+    func write_funcs(mut self) {
+        mut last: Map[String, int] = Map.new();
+        mut bodies: Map[String, bool] = Map.new();
+        for i in 0..len(self.decls) {
+            name = self.decls[i].name.clone();
+            // the names of the params are in the first one that has them
+            if !last.contains(name) || len(self.decls[last[name]].params) == 0 || self.decls[last[name]].params[0] == "" {
+                last.insert(name.clone(), i);
+            }
+            if self.decls[i].has_body {
+                bodies.insert(name, true);
+            }
+        }
+        for i in 0..len(self.probes) {
+            if self.probes[i].dropped != "" || self.probes[i].kind != 'f' {
+                continue;
+            }
+            c_name = self.probes[i].name.clone();
+            id = self.probe_type(i);
+            d = last[c_name];
+            if self.decls[d].kind == "VarDecl" {
+                self.write_var(d, id, c_name);
+                continue;
+            }
+            to = self.plain(id);
+            mut params = self.decls[d].params.clone();
+            if len(params) == 0 {
+                params.push(String.new());
+            }
+            made = if to < 0 { self.no("no type") } else { self.func_type(to, &params) };
+            if made == "" {
+                self.skip(c_name, f"takes or gives {self.why}");
+                continue;
+            }
+            mut symbol = self.symbol(d);
+            if bodies.contains(c_name) {
+                if made.contains("...") {
+                    self.skip(c_name, "an inline function with ...");
+                    continue;
+                }
+                symbol = f"nili_{c_name}";
+                if !self.write_inline(c_name, d) {
+                    self.skip(c_name, "an inline function with a param that has no name in c");
+                    continue;
+                }
+            }
+            name = self.name(c_name);
+            self.write_func(name, symbol, made);
+        }
+    }
+
+    func write_func(mut self, name: str, symbol: str, made: str) {
+        self.out_funcs.push(f"pub extern{named_in_c(name, symbol)} func {name}{made};\n");
+        self.out.funcs += 1;
+    }
+
+    // the name the library has it under. macs put a _ in front, and nili does it by itself there
+    func symbol(&self, d: int) -> String {
+        name = self.decls[d].name.clone();
+        mut symbol = self.decls[d].symbol.clone();
+        if symbol == "" || symbol == f"_{name}" {
+            return name;
+        }
+        if symbol != name && symbol.starts_with("_") && codegen_is_mac() {
+            symbol = symbol.slice(1, len(symbol));
+        }
+        return symbol;
+    }
+
+    func write_inline(mut self, name: str, d: int) -> bool {
+        mut params = String.new();
+        mut given = String.new();
+        mut tried = String.new();
+        for i in 0..len(self.decls[d].param_types) {
+            ty = self.decls[d].param_types[i].clone();
+            if ty.contains("(unnamed") || ty.contains("(anonymous") || ty.contains("__va_list") {
+                return false;
+            }
+            comma = if i > 0 { ", " } else { "" };
+            params.push(f"{comma}__typeof__({ty}) a{i}");
+            given.push(f"{comma}a{i}");
+            tried.push(f"{comma}*(__typeof__({ty}) *)0");
+        }
+        if params == "" {
+            params.push("void");
+        }
+        self.inline.push(f"__typeof__({name}({tried})) nili_{name}({params}) {{ return {name}({given}); }}\n");
+        return true;
+    }
+
+    func write_var(mut self, d: int, id: int, c_name: str) {
+        if self.decls[d].is_static {
+            made = self.type_of(id);
+            text = if made != "" && self.values.contains(c_name) { self.value_text(id, &self.values[c_name].clone()) } else { String.new() };
+            if text == "" {
+                self.skip(c_name, "a static variable, every c file has its own");
+            } else {
+                self.write_value(c_name, made, text);
+            }
+            return;
+        }
+        if self.decls[d].is_thread {
+            self.skip(c_name, "a variable that every thread has for itself");
+            return;
+        }
+        made = self.type_of(id);
+        if made == "" {
+            self.skip(c_name, self.why.clone());
+            return;
+        }
+        // its room has to be known, a pointer to it is not enough
+        self.measure(id);
+        name = self.name(c_name);
+        symbol = self.symbol(d);
+        self.out_funcs.push(f"pub extern{named_in_c(name, symbol)} mut {name}: {made};\n");
+    }
+
+    func write_macros(mut self) {
+        for i in 0..len(self.probes) {
+            if self.probes[i].dropped != "" || self.probes[i].kind != 'm' {
+                continue;
+            }
+            c_name = self.probes[i].name.clone();
+            key = f"nili_{i}";
+            if self.names.contains(f"value {c_name}") || !self.values.contains(key) || !self.types.contains(key) {
+                continue;
+            }
+            id = self.types[key];
+            held = self.values[key].clone();
+            to = self.plain(id);
+            if held.starts_with("ptr @") && !held.starts_with("ptr @.str") {
+                // another name for a function
+                target = after(f"{held},", "ptr @");
+                if to >= 0 && self.nodes[to].tag == "pointer_type" && self.plain(self.nodes[to].base) >= 0 && self.nodes[self.plain(self.nodes[to].base)].tag == "func" {
+                    made = self.func_type(self.plain(self.nodes[to].base), &Vec.from([String.new()]));
+                    if made != "" && is_name(target) {
+                        name = self.name(c_name);
+                        self.write_func(name, target, made);
+                        continue;
+                    }
+                }
+                self.skip(c_name, "a macro with an address");
+                continue;
+            }
+            text = self.value_text(id, &held);
+            made = if text.starts_with("\"") { String.from("str") } else { self.type_of(id) };
+            if text == "" || made == "" {
+                self.skip(c_name, "a macro whose value nili can't write");
+                continue;
+            }
+            self.write_value(c_name, made, text);
+        }
+    }
+}
+
+func named_in_c(name: str, symbol: str) -> String {
+    return if name == symbol { String.new() } else { f"(\"{symbol}\")" };
+}
+
+func codegen_is_mac() -> bool {
+    return fs.exists("/System/Library/CoreServices");
+}
+
+func is_qualifier(tag: str) -> bool {
+    return tag == "const_type" || tag == "volatile_type" || tag == "restrict_type" || tag == "atomic_type";
+}
+
+func is_word(name: str) -> bool {
+    return WORDS.words().contains(name);
+}
+
+func last_slash(path: &String) -> Option[int] {
+    for i in 0..len(path) {
+        if char_at(path, len(path) - 1 - i) == '/' {
+            return Some(len(path) - 1 - i);
+        }
+    }
+    return None;
+}
+
+func is_absolute(path: &String) -> bool {
+    return path.starts_with("/") || (len(path) > 1 && char_at(path, 1) == ':');
+}
+
+// include/ itself, or the one for this kind of machine in it like on debian
+func is_shared(dir: &String) -> bool {
+    parts = dir.split("/");
+    n = len(parts);
+    return (n > 1 && parts[n - 2] == "include") || (n > 2 && parts[n - 3] == "include" && parts[n - 2].contains("-linux-"));
+}
+
+func gap(from: int, to: int) -> Member {
+    return Member { name: f"_pad{from}", id: -1, ty: f"[u8; {to - from}]", start: f"[0; {to - from}]", size: to - from, align: 1, at: from };
+}
+
+// reads and writes a bit field in the bytes it is in. the names in it are ones that no header has, its types may be
+// called like anything
+func bit_methods(b: &Bit, members: &Vec[Member], is_union: bool) -> String {
+    ty = b.ty.clone();
+    width = b.width;
+    mut place = String.new();
+    mut first = 0;
+    for m in members {
+        if m.id == -1 && m.name.starts_with("_bits") && b.at / 8 >= m.at && (b.at + width - 1) / 8 < m.at + m.size {
+            place = m.name.clone();
+            first = b.at - m.at * 8;
+        }
+    }
+    back = if ty == "bool" { String.from("nili_got != 0") }
+    else if b.is_signed { f"{ty}(int(nili_got) - (int(nili_got >> {width - 1}) << {width}))" }
+    else { f"{ty}(nili_got)" };
+    given = if ty == "bool" { String.from("uint(int(nili_to))") }
+    else if b.is_signed { f"uint(int(nili_to) & {(1 << width) - 1})" }
+    else { String.from("uint(nili_to)") };
+    get = f"""nili_bytes = self.{place};
+        nili_got = nili_bits(nili_bytes[..], {first}, {width});
+        return {back};
+""";
+    put = f"""nili_given = {given};
+        for nili_i in 0..{width} {{
+            nili_at = {first} + nili_i;
+            nili_bit = u8(nili_given >> uint(nili_i) & 1) << u8(nili_at % 8);
+            self.{place}[nili_at / 8] = self.{place}[nili_at / 8] & (255 - (u8(1) << u8(nili_at % 8))) | nili_bit;
+        }}
+""";
+    // a field of a union needs ikwid
+    open = if is_union { "ikwid { " } else { "" };
+    close = if is_union { "}\n" } else { "" };
+    return f"    func {b.name}(&self) -> {ty} {{\n        {open}{get}{close}    }}\n\n    func set_{b.name}(mut self, nili_to: {ty}) {{\n        {open}{put}{close}    }}\n\n";
+}
+
+// ---- numbers
+
+func whole(bytes: &Vec[u8], at: int, size: int) -> int {
+    mut value: uint = 0;
+    for i in 0..size {
+        value |= uint(bytes[at + i]) << uint(i * 8);
+    }
+    ikwid {
+        view: *int = ptr_from(uint(ptr_to(value)));
+        return view.read();
+    }
+}
+
+func unsigned(value: int, bits: int) -> String {
+    ikwid {
+        view: *uint = ptr_from(uint(ptr_to(value)));
+        all = view.read();
+        return if bits == 64 { f"{all}" } else { f"{all & ((1 << uint(bits)) - 1)}" };
+    }
+}
+
+func number_text(bytes: &Vec[u8], at: int, size: int, encoding: String, name: str) -> String {
+    match encoding {
+        "boolean" => { return String.from(if bytes[at] == 0 { "false" } else { "true" }); }
+        "float" => {
+            ikwid {
+                mut value = 0.0;
+                if size == 4 {
+                    small: *f32 = ptr_from(uint(bytes.as_ptr()) + uint(at));
+                    if small.read() == small.read() && float(small.read()) - float(small.read()) == 0.0 {
+                        return with_point(f"{small.read()}");
+                    }
+                    value = float(small.read());
+                } else {
+                    big: *float = ptr_from(uint(bytes.as_ptr()) + uint(at));
+                    value = big.read();
+                }
+                ty = if size == 4 { "f32" } else { "float" };
+                if value != value {
+                    return f"{ty}.NAN";
+                }
+                if value - value != 0.0 {
+                    return f"{if value < 0.0 { "-" } else { "" }}{ty}.INFINITY";
+                }
+                return with_point(f"{value}");
+            }
+        }
+        _ => {
+            mut value = whole(bytes, at, size);
+            // chars are u8 in nili whatever they are in c
+            signed = encoding == "signed" || (encoding == "signed_char" && name == "signed char");
+            if !signed || size == 8 {
+                return if signed { f"{value}" } else { unsigned(value, size * 8) };
+            }
+            if value >= 1 << (size * 8 - 1) {
+                value -= 1 << (size * 8);
+            }
+            return f"{value}";
+        }
+    }
+}
+
+func with_point(text: String) -> String {
+    return if text.contains(".") || text.contains("e") { text } else { f"{text}.0" };
+}
+
+// None when the bytes are no utf-8
+func plain_text(bytes: &Vec[u8]) -> Option[String] {
+    ikwid {
+        held = str_from(bytes.as_ptr(), len(bytes));
+        broken = lexer.not_utf8(held);
+        return if broken.0 == 0 { Some(String.from(held)) } else { None };
+    }
+}
+
+// "..." from a c"...\00" of llvm, empty when nili can't have it as a text
+func c_text(held: &String) -> String {
+    match held.find(" c\"") {
+        Some(found) => {
+            mut bytes: Vec[u8] = Vec.new();
+            mut i = found + 3;
+            while i < len(held) && char_at(held, i) != '"' {
+                if char_at(held, i) == '\\' && i + 2 < len(held) {
+                    bytes.push(u8(parse_int(held.slice(i + 1, i + 3), 16).unwrap_or(0)));
+                    i += 3;
+                } else {
+                    bytes.push(u8(char_at(held, i)));
+                    i += 1;
+                }
+            }
+            // the nul at the end
+            bytes.pop();
+            match plain_text(&bytes) {
+                Some(plain) => {
+                    mut out = String.from("\"");
+                    for c in plain.chars() {
+                        if c == '"' || c == '\\' {
+                            out.push("\\");
+                            out.push_char(c);
+                        } else if c == '\n' {
+                            out.push("\\n");
+                        } else if c == '\t' {
+                            out.push("\\t");
+                        } else if int(c) < 32 || int(c) == 127 {
+                            out.push("\\u{");
+                            out.push(f"{int(c):x}");
+                            out.push("}");
+                        } else {
+                            out.push_char(c);
+                        }
+                    }
+                    out.push("\"");
+                    return out;
+                }
+                None => { return String.new(); }
+            }
+        }
+        // a text without chars
+        None => { return String.from(if held.starts_with("[1 x i8] zeroinitializer") { "\"\"" } else { "" }); }
+    }
+}
+
+// the bytes of a bit field, as a number
+BITS = """func nili_bits(nili_bytes: []u8, nili_from: int, nili_width: int) -> uint {
+    mut nili_out: uint = 0;
+    for nili_i in 0..nili_width {
+        nili_at = nili_from + nili_i;
+        nili_out |= uint(nili_bytes[nili_at / 8] >> u8(nili_at % 8) & 1) << uint(nili_i);
+    }
+    return nili_out;
+}
+
+""";
+
+// headers are paths, or names that clang looks for like #include <...> does. flags are the -I and -D it gets
+pub func bind(headers: &Vec[String], flags: &Vec[String], reserved: &Vec[String]) -> Result[Bound, String] {
+    mut includes = String.new();
+    for h in headers {
+        if platform.exists(h) {
+            includes.push(f"#include \"{h}\"\n");
+        } else {
+            includes.push(f"#include <{h}>\n");
+        }
+    }
+    mut b = Binder { headers: includes.clone(), flags: flags.clone(), reserved: Map.new(), decls: Vec.new(), macros: Vec.new(),
+                     tops: Vec.new(), files: Map.new(), probes: Vec.new(), nodes: Vec.new(), values: Map.new(),
+                     types: Map.new(), ir_types: Map.new(), names: Map.new(), taken: Map.new(), ordinary: Map.new(),
+                     our_tags: Map.new(), type_names: Map.new(), ours: Map.new(), plans: Map.new(), waiting: Vec.new(),
+                     done_enums: Map.new(), out_types: String.new(), out_values: String.new(), out_funcs: String.new(),
+                     inline: String.new(), has_bits: false,
+                     out: Bound { text: String.new(), inline: String.new(), funcs: 0, types: 0, values: 0, skipped: Vec.new() },
+                     why: String.new(), hint: String.new() };
+    for word in reserved {
+        b.reserved.insert(word.clone(), true);
+    }
+    b.read_decls()?;
+    b.read_macros()?;
+    b.make_probes();
+    b.run_probes()?;
+    b.name_types();
+    b.write_types();
+    b.write_funcs();
+    b.write_macros();
+    b.write_waiting();
+
+    mut line = String.from("// made by nili bind");
+    for h in headers {
+        line.push(f" {h}");
+    }
+    b.out.text.push(f"{line}\n\n{b.out_types}{b.out_values}\n{b.out_funcs}");
+    if b.has_bits {
+        b.out.text.push(f"\n{BITS}");
+    }
+    if len(b.inline) > 0 {
+        b.out.inline = f"{line}, the inline functions of the headers\n{includes}\n{b.inline}";
+    }
+    return Ok(b.out.clone());
+}
