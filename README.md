@@ -160,6 +160,8 @@ and no files, programs, environment, unchecked
 It is one file and needs no C compiler. There are releases for Linux on x86_64 and ARM, Windows on x86_64 and Macs with
 Apple silicon. The install command also updates it, and the [install page](https://www.nili-lang.org/install) has the rest.
 
+For programs with windows, buttons and charts there is [sealkit](https://github.com/nili-lang/sealkit), a package on SDL3.
+
 ## Build it yourself
 
 With clang, LLVM 23 and LLD 23, `make` builds the compiler with the last release of itself, and `make test` checks it.

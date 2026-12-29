@@ -275,6 +275,8 @@ Projects: `nili.toml` has `name = "x"`, `version`, `main = "main.nili"`, `link =
 Packages: `nili search [word]` shows the listed ones, `nili add name` or `nili add url` puts one into `nili.toml` and
 fetches its newest version, then `import name.module;` uses `module.nili` of it. `nili get` fetches what is already in
 `nili.toml`. Older projects list them in `nili.pkg`, a line `name url tag` each.
+For a program with windows use the package `sealkit` (SDL3): `nili add sealkit`, and `link = ["-lSDL3", "-lSDL3_ttf"]` in your
+own `nili.toml`, the `link` of a package isn't passed on. Its README has the widgets and how to test without a window.
 
 ## Standard library, `import std.name;` and call `name.function`
 
