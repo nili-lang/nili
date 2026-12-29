@@ -1,6 +1,7 @@
 // the syntax tree. every node lives in a Vec of the Tree and points at others by their index, -1 is nothing.
 // tokens are indexes into toks, lists of children are runs in lists: a start and a count
 import lexer.token;
+import record;
 
 pub enum Expr {
     // int, float, string, char or bool, the token tells which
@@ -180,6 +181,17 @@ pub struct Func {
     body: int,
 }
 
+// the body of a func declaration: the statement, what its text hashes to, 0 when it can't be kept, and the tokens of its
+// braces. a skipped one was not read, there is a record of it
+pub struct Body {
+    decl: int,
+    hash: u64,
+    skipped: bool,
+    file: int,
+    open: int,
+    close: int,
+}
+
 pub struct Variant {
     name: int,
     types: int,
@@ -331,6 +343,10 @@ pub struct Tree {
     let_types: Map[int, int],
     // where a macro was used, with the token of its name
     made: Map[int, int],
+    // of every func declaration in the order they were read, only for a program big enough to keep records of
+    keeps: bool,
+    bodies: Vec[Body],
+    records: record.Store,
 }
 
 // one number for a place in a file
@@ -390,6 +406,9 @@ pub func new_tree() -> Tree {
         impl_types: Map.new(),
         let_types: Map.new(),
         made: Map.new(),
+        keeps: false,
+        bodies: Vec.new(),
+        records: record.no_store(),
     };
 }
 

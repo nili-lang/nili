@@ -5,6 +5,7 @@ import sema.sema;
 import sema.type;
 import ir.ir;
 import ir.number;
+import record;
 import std.thread;
 import std.vec;
 
@@ -88,6 +89,8 @@ struct Made {
     slots: Vec[ir.Slot],
     temp_count: int,
     code: ir.Closed,
+    // the helpers it asked for itself, only for a record
+    asked: Vec[(str, int)],
 }
 
 // some of the functions, one after the other, as one core made them. what is new is numbered on from what the program had,
@@ -123,6 +126,8 @@ pub struct Lowerer {
     lambda_at: Map[int, int],
     // the pointer to each type there was before lowering
     pointers: Vec[int],
+    // the place in s.redone of a func stmt that is made from its record
+    redone_at: Map[int, int],
     // what is above this all cores look at while the functions are lowered, and nobody changes it. the rest each has
     // for itself
     lent_end: int,
@@ -136,6 +141,7 @@ pub struct Lowerer {
     first_helper: int,
     texts: Vec[String],
     first_text: int,
+    asked: Vec[(str, int)],
     names: Vec[str],
     // the one that packs them, out of here while it does
     packers: Vec[ir.Packer],
@@ -169,6 +175,10 @@ pub struct Lowerer {
     whole: int,
     // a token that says self, the ast keeps no name for it
     self_tok: int,
+    // what each function asked for, by its number, and what is to be written down of this build
+    all_asked: Map[int, Vec[(str, int)]],
+    decl_of: Map[int, int],
+    fresh: Vec[record.Fresh],
 }
 
 pub func new(s: sema.Sema) -> Lowerer {
@@ -181,6 +191,7 @@ pub func new(s: sema.Sema) -> Lowerer {
         ids: Vec.new(),
         lambda_at: Map.new(),
         pointers: Vec.new(),
+        redone_at: Map.new(),
         lent_end: 0,
         open: Vec.new(),
         cur: 0,
@@ -189,6 +200,7 @@ pub func new(s: sema.Sema) -> Lowerer {
         first_helper: 0,
         texts: Vec.new(),
         first_text: 0,
+        asked: Vec.new(),
         names: Vec.new(),
         packers: Vec.new(),
         file: 0,
@@ -210,6 +222,9 @@ pub func new(s: sema.Sema) -> Lowerer {
         failing: false,
         whole: -1,
         self_tok: 0,
+        all_asked: Map.new(),
+        decl_of: Map.new(),
+        fresh: Vec.new(),
     };
     for i in 0..len(l.s.tree.stmts) {
         l.ids.push(-1);
@@ -560,6 +575,10 @@ impl Lowerer {
     // an instruction at where expr e is written, which is where a panic from it points
     func at_expr(&self, op: ir.Op, e: int) -> ir.Instr {
         mut i = ir.instr(op);
+        // a function for a type that a record asks for
+        if e < 0 {
+            return i;
+        }
         tok = self.s.tree.expr_at[e];
         i.line = self.s.tree.toks[tok].line;
         i.column = self.s.tree.toks[tok].column;
@@ -2965,6 +2984,7 @@ impl Lowerer {
 
     // a function of its own for each struct and enum, so one that holds itself through a box can be shown
     func show_func(mut self, e: int, t: int) -> int {
+        self.ask("show", t);
         if let Some(known) = self.helper_at.get(&("show", t)) {
             return known;
         }
@@ -3268,6 +3288,12 @@ impl Lowerer {
         return f;
     }
 
+    func ask(mut self, kind: str, t: int) {
+        if self.s.tree.keeps && len(self.open) > 0 && self.open[self.cur].index < self.first_helper && !self.asked.contains(&(kind, t)) {
+            self.asked.push((kind, t));
+        }
+    }
+
     func begin(mut self, f: ir.Open) {
         self.open.push(f);
         self.cur = len(self.open) - 1;
@@ -3286,7 +3312,8 @@ impl Lowerer {
         mut to = self.packers.pop().unwrap_or(ir.new_packer());
         code = self.m.close(&self.s.types, &name, &f, limits, &self.names, &mut to);
         self.packers.push(to);
-        self.made.push(Made { index: f.index, slots: f.slots, temp_count: f.temp_count, code: code });
+        self.made.push(Made { index: f.index, slots: f.slots, temp_count: f.temp_count, code: code,
+                              asked: if helper < 0 { all_of(&mut self.asked) } else { Vec.new() } });
     }
 
     func param(&self, i: int, t: int) -> ir.Operand {
@@ -3300,6 +3327,7 @@ impl Lowerer {
         if self.kind(t) == type.Kind.Basic {
             return 0;
         }
+        self.ask("key", t);
         if let Some(known) = self.helper_at.get(&("key", t)) {
             return known;
         }
@@ -3408,6 +3436,7 @@ impl Lowerer {
 
     // hash(h, a) for a struct or an enum, made once per type
     func hash_func(mut self, e: int, t: int) -> int {
+        self.ask("hash", t);
         if let Some(known) = self.helper_at.get(&("hash", t)) {
             return known;
         }
@@ -3465,6 +3494,7 @@ impl Lowerer {
 
     // eq(a, b) for a struct or an enum, made once per type
     func eq_func(mut self, e: int, t: int) -> int {
+        self.ask("eq", t);
         if let Some(known) = self.helper_at.get(&("eq", t)) {
             return known;
         }
@@ -5277,6 +5307,12 @@ impl Lowerer {
             self.m.funcs[f].code = code.code;
             self.m.funcs[f].refs = code.refs;
             self.m.funcs[f].ends = code.ends;
+            if len(made.asked) > 0 && self.s.tree.keeps {
+                for i in 0..len(made.asked) {
+                    made.asked[i].1 = moved.ty(made.asked[i].1);
+                }
+                self.all_asked.insert(f, made.asked);
+            }
         }
     }
 
@@ -5364,6 +5400,10 @@ impl Lowerer {
     func lower_func(mut self, s: int) {
         f = self.func_of(s);
         id = self.ids[s];
+        if let Some(r) = self.redone_at.get(&s) {
+            self.redo(id, r);
+            return;
+        }
         self.begin(ir.Open { index: id, params: self.m.funcs[id].params.clone(), return_type: self.m.funcs[id].return_type,
                              line: self.m.funcs[id].line });
         mark = len(self.bindings);
@@ -5548,6 +5588,9 @@ impl Lowerer {
         for i in 0..len(self.s.lambdas) {
             self.lambda_at.insert(self.s.lambdas[i].decl, i);
         }
+        for i in 0..len(self.s.redone) {
+            self.redone_at.insert(self.s.tree.bodies[self.s.redone[i].order].decl, i);
+        }
         // nearly all types that code asks for are pointers to those of the program
         for t in 0..type.FIRST_COMPOUND + len(self.s.types.infos) {
             self.pointers.push(self.s.types.ptr(t));
@@ -5640,7 +5683,143 @@ impl Lowerer {
             self.close();
             self.take_own();
         }
+        if self.s.tree.keeps {
+            self.write_records();
+        }
         self.s.forget();
+    }
+
+    // ---- records, see record.nili
+
+    // a function from its record. everything has the number it would have if its body had been lowered here
+    func redo(mut self, id: int, r: int) {
+        mut from = self.s.tree.records.reader(self.s.redone[r].order);
+        from.at = self.s.redone[r].at;
+        found = self.s.redone[r].types.clone();
+        mut own: Vec[int] = Vec.new();
+        for i in 0..from.number() {
+            own.push(self.s.types.again(from.number(), &mut from, &found, &own));
+        }
+        mut helpers: Vec[int] = Vec.new();
+        for i in 0..from.number() {
+            kind = from.number();
+            t = self.s.types.recorded(from.number(), &found, &own);
+            helpers.push(if kind == 0 { self.key_func(-1, t) } else if kind == 1 { self.hash_func(-1, t) } else if kind == 2 { self.eq_func(-1, t) } else { self.show_func(-1, t) });
+        }
+        mut slots: Vec[ir.Slot] = Vec.new();
+        for i in 0..from.number() {
+            name = String.from(from.text());
+            version = from.number();
+            t = self.s.types.recorded(from.number(), &found, &own);
+            slots.push(ir.Slot { name: name, version: version, ty: t, align: from.number(), section: String.new(), is_extern: false, outside: false });
+        }
+        temp_count = from.number();
+        mut out = ir.Closed { looked: ir.no_look(), code: from.bytes(), refs: Vec.new(), ends: [0, 0, 0, 0, 0, 0] };
+        for i in 0..from.number() {
+            out.refs.push(i32(self.s.types.recorded(from.number(), &found, &own)));
+        }
+        out.ends[ir.TYPES] = len(out.refs);
+        for i in 0..from.number() {
+            n = from.number();
+            out.refs.push(i32(if n % 2 == 1 { helpers[n / 2] } else { self.ids[self.s.recorded_func(n / 2, &self.s.redone[r].copies)] }));
+        }
+        out.ends[ir.FUNCS] = len(out.refs);
+        for kind in ir.GLOBALS..ir.TEXTS {
+            for i in 0..from.number() {
+                out.refs.push(i32(from.number()));
+            }
+            out.ends[kind] = len(out.refs);
+        }
+        for i in 0..from.number() {
+            self.texts.push(String.from(from.text()));
+            out.refs.push(i32(self.first_text + len(self.texts) - 1));
+        }
+        out.ends[ir.TEXTS] = len(out.refs);
+        for i in 0..from.number() {
+            out.refs.push(i32(ir.name_id(&mut self.names, from.text())));
+        }
+        out.ends[ir.NAMES] = len(out.refs);
+
+        for i in 0..from.number() {
+            out.looked.files.push(from.number());
+        }
+        out.looked.size = from.number();
+        for i in 0..from.number() {
+            op = ir.OPS[from.number()];
+            is_builtin = from.number() == 1;
+            target = from.number();
+            none = if target == 0 { from.number() - 1 } else { 0 };
+            t = self.s.types.recorded(from.number(), &found, &own);
+            args = from.number();
+            out.looked.calls.push(ir.Called { op: op, is_builtin: is_builtin,
+                                              target: if target == 0 { i32(none) } else { out.refs[out.ends[ir.TYPES] + target - 1] }, ty: i32(t),
+                                              args: i32(args), arg_count: i32(from.number()) });
+        }
+        for i in 0..from.number() {
+            kind = from.number();
+            t = self.s.types.recorded(from.number(), &found, &own);
+            payload = from.word();
+            out.looked.given.push(ir.SmallOperand { payload: if kind / 2 == int(ir.OperandKind.Str) { u64(out.refs[out.ends[ir.FILES] + int(payload)]) } else { payload },
+                                                    ty: i32(t), kind: ir.KINDS[kind / 2], flag: kind % 2 == 1 });
+        }
+        for i in 0..from.number() {
+            op = ir.OPS[from.number()];
+            slot = from.number();
+            out.looked.globals.push(ir.Touched { op: op, slot: i32(slot), file: i32(from.number()) });
+        }
+        for i in 0..from.number() {
+            out.looked.raw.push(self.s.types.recorded(from.number(), &found, &own));
+        }
+        out.looked.has_asm = from.number() == 1;
+        out.looked.file = from.number();
+        out.looked.line_file = from.number() - 1;
+        self.made.push(Made { index: id, slots: slots, temp_count: temp_count, code: out, asked: Vec.new() });
+    }
+
+    // the records of the functions that were lowered from their bodies. one with a warning is left out, so that it is said
+    // in every build, and one with code from somewhere else, as its lines move on their own
+    func write_records(mut self) {
+        mut warned: Map[int, bool] = Map.new();
+        for w in self.s.warnings {
+            for i in 0..len(self.s.tree.bodies) {
+                b = self.s.tree.bodies[i];
+                if b.open >= 0 && b.file == w.module && w.line >= self.s.tree.toks[b.open].line && w.line <= self.s.tree.toks[b.close].line {
+                    warned.insert(i, true);
+                }
+            }
+        }
+        for s in 0..len(self.ids) {
+            if self.ids[s] >= 0 {
+                self.decl_of.insert(self.ids[s], s);
+            }
+        }
+        mut fresh: Vec[record.Fresh] = Vec.new();
+        for rec in self.s.recs {
+            f = self.ids[rec.decl];
+            b = self.s.tree.bodies[rec.order];
+            looked = &self.m.funcs[f].looked;
+            if warned.contains(rec.order) || len(looked.files) != 1 || looked.files[0] != b.file || looked.file != b.file ||
+               looked.first_line < self.m.funcs[f].line || looked.last_line > self.s.tree.toks[b.close].line {
+                continue;
+            }
+            mut to = Recorder { found: Vec.new(), copies: Vec.new(), own: Vec.new(), events: 0, head: record.new_writer(),
+                                made: record.new_writer(), ok: true };
+            mut middle = record.new_writer();
+            mut end = record.new_writer();
+            to.checked(&self.s, rec, &mut middle);
+            to.lowered(&self, f, &mut end);
+            if to.ok {
+                mut out = record.new_writer();
+                out.number(to.events);
+                out.add(&to.head.out);
+                out.add(&middle.out);
+                out.number(len(to.own));
+                out.add(&to.made.out);
+                out.add(&end.out);
+                fresh.push(record.Fresh { order: rec.order, hash: b.hash, bytes: out.out });
+            }
+        }
+        self.fresh = fresh;
     }
 
     func is_outside_var(&self, s: int) -> bool {
@@ -5695,6 +5874,268 @@ impl Lowerer {
         mut printer = ir.Printer { out: String.new() };
         printer.module(&self.m, &self.s.types);
         return printer.out;
+    }
+}
+
+// writes one record. ok turns false when something in it has no number that stays
+struct Recorder {
+    // the types, generic copies and types of its own by the number they have in the record
+    found: Vec[int],
+    copies: Vec[int],
+    own: Vec[int],
+    events: int,
+    // how found and copies are made, and how own is
+    head: record.Writer,
+    made: record.Writer,
+    ok: bool,
+}
+
+impl Recorder {
+    // a type for what sema did
+    func ty(mut self, s: &sema.Sema, t: int) -> int {
+        if t < s.types.early {
+            return 3 * (t + 1);
+        }
+        if let Some(i) = self.found.index_of(&t) {
+            return 3 * i + 1;
+        }
+        mut one = record.new_writer();
+        a = t - type.FIRST_COMPOUND;
+        if s.types.infos[a].origin >= 0 {
+            one.number(record.MADE);
+            place = -2 - s.order_of[s.types.infos[a].origin];
+            self.ok = self.ok && place >= 0;
+            one.number(max(place, 0));
+            one.number(len(s.types.infos[a].args));
+            for arg in s.types.infos[a].args {
+                one.number(self.ty(s, arg));
+            }
+        } else {
+            // the types in it are written before it
+            mut parts: Map[int, int] = Map.new();
+            for part in s.types.parts(t) {
+                parts.insert(part, self.ty(s, part));
+            }
+            if !s.types.write(t, func(part: int) -> int { return parts[part]; }, &mut one) {
+                self.ok = false;
+                return 0;
+            }
+        }
+        self.head.add(&one.out);
+        self.events += 1;
+        self.found.push(t);
+        return 3 * len(self.found) - 2;
+    }
+
+    // one for its code, which may be the first to need it
+    func code_ty(mut self, s: &sema.Sema, t: int) -> int {
+        if t < s.types.early || self.found.contains(t) || s.types.infos[t - type.FIRST_COMPOUND].origin >= 0 {
+            return self.ty(s, t);
+        }
+        if let Some(i) = self.own.index_of(&t) {
+            return 3 * i + 2;
+        }
+        mut parts: Map[int, int] = Map.new();
+        for part in s.types.parts(t) {
+            parts.insert(part, self.code_ty(s, part));
+        }
+        mut one = record.new_writer();
+        if !s.types.write(t, func(part: int) -> int { return parts[part]; }, &mut one) {
+            self.ok = false;
+            return 0;
+        }
+        self.made.add(&one.out);
+        self.own.push(t);
+        return 3 * len(self.own) - 1;
+    }
+
+    func func_number(mut self, s: &sema.Sema, decl: int) -> int {
+        if decl >= 0 && decl < len(s.order_of) && s.order_of[decl] >= 0 {
+            return 2 * s.order_of[decl];
+        }
+        let Some(i) = s.copy_at.get(&decl) else {
+            self.ok = false;
+            return 0;
+        }
+        return self.copy(s, i);
+    }
+
+    func copy(mut self, s: &sema.Sema, i: int) -> int {
+        if let Some(k) = self.copies.index_of(&i) {
+            return 2 * k + 1;
+        }
+        origin = s.instances[i].origin;
+        own_names = s.tree.funcs[s.func_of(origin)].type_param_count;
+        // shortcut: default methods of traits and generic methods of generic types have no number yet, who calls one is
+        // checked in every build
+        if origin >= len(s.order_of) || s.order_of[origin] < 0 || s.copy_names.contains(origin) == (own_names > 0) ||
+           (own_names > 0 && own_names != s.instances[i].arg_count) {
+            self.ok = false;
+            return 0;
+        }
+        mut one = record.new_writer();
+        one.number(record.COPY);
+        one.number(s.order_of[origin]);
+        one.number(s.instances[i].arg_count);
+        for k in 0..s.instances[i].arg_count {
+            one.number(self.ty(s, s.pool[s.instances[i].args + k]));
+        }
+        one.number(self.ty(s, s.func_owner[s.func_of(s.instances[i].decl)]));
+        self.head.add(&one.out);
+        self.events += 1;
+        self.copies.push(i);
+        return 2 * len(self.copies) - 1;
+    }
+
+    func checked(mut self, s: &sema.Sema, rec: &sema.Rec, to: &mut record.Writer) {
+        for n in rec.log {
+            if n >= 0 {
+                self.ty(s, n);
+            } else if n % 2 != 0 {
+                self.copy(s, (-1 - n) / 2);
+            } else {
+                t = self.ty(s, (-2 - n) / 2);
+                self.head.number(record.SHOWN);
+                self.head.number(t);
+                self.events += 1;
+            }
+        }
+        for one in rec.kept {
+            to.number(int(one));
+        }
+        first = s.tree.funcs[s.func_of(rec.decl)].params;
+        to.number(len(rec.lends));
+        for one in rec.lends {
+            mut callee = -1;
+            mut place = 0;
+            for decl in rec.calls {
+                f = s.func_of(decl);
+                if one.param >= s.tree.funcs[f].params && one.param < s.tree.funcs[f].params + 2 * s.tree.funcs[f].param_count {
+                    callee = decl;
+                    place = (one.param - s.tree.funcs[f].params) / 2;
+                    break;
+                }
+            }
+            to.number(self.func_number(s, callee));
+            to.number(place);
+            to.number(if one.by < 0 { 0 } else { (one.by - first) / 2 + 1 });
+        }
+        to.number(len(rec.calls));
+        for decl in rec.calls {
+            to.number(self.func_number(s, decl));
+        }
+        to.number(len(rec.values));
+        for decl in rec.values {
+            to.number(self.func_number(s, decl));
+        }
+        to.number(len(rec.reads));
+        for g in rec.reads {
+            self.ok = self.ok && g >= 0;
+            to.number(max(g, 0));
+        }
+        to.number(int(rec.indirect));
+    }
+
+    func lowered(mut self, l: &Lowerer, f: int, to: &mut record.Writer) {
+        asked = l.all_asked.get(&f).unwrap_or(Vec.new());
+        s = &l.s;
+        code = &l.m.funcs[f];
+        looked = &code.looked;
+        mut helpers: Vec[int] = Vec.new();
+        to.number(len(asked));
+        for one in asked {
+            to.number(if one.0 == "key" { 0 } else if one.0 == "hash" { 1 } else if one.0 == "eq" { 2 } else { 3 });
+            to.number(self.code_ty(s, one.1));
+            helpers.push(l.helper_at.get(&(one.0, one.1)).unwrap_or(-1));
+        }
+        to.number(len(code.slots));
+        for slot in code.slots {
+            to.text(slot.name);
+            to.number(slot.version);
+            to.number(self.code_ty(s, slot.ty));
+            to.number(slot.align);
+        }
+        to.number(code.temp_count);
+        to.bytes(&code.code);
+        to.number(code.ends[ir.TYPES]);
+        for i in 0..code.ends[ir.TYPES] {
+            to.number(self.code_ty(s, int(code.refs[i])));
+        }
+        to.number(code.ends[ir.FUNCS] - code.ends[ir.TYPES]);
+        for i in code.ends[ir.TYPES]..code.ends[ir.FUNCS] {
+            called = int(code.refs[i]);
+            to.number(if let Some(k) = helpers.index_of(&called) { 2 * k + 1 } else { 2 * self.func_number(s, l.decl_of.get(&called).unwrap_or(-1)) });
+        }
+        for kind in ir.GLOBALS..ir.TEXTS {
+            to.number(code.ends[kind] - code.ends[kind - 1]);
+            for i in code.ends[kind - 1]..code.ends[kind] {
+                to.number(int(code.refs[i]));
+            }
+        }
+        to.number(code.ends[ir.TEXTS] - code.ends[ir.FILES]);
+        for i in code.ends[ir.FILES]..code.ends[ir.TEXTS] {
+            to.text(l.m.texts[int(code.refs[i])]);
+        }
+        to.number(code.ends[ir.NAMES] - code.ends[ir.TEXTS]);
+        for i in code.ends[ir.TEXTS]..code.ends[ir.NAMES] {
+            to.text(l.m.names[int(code.refs[i])]);
+        }
+
+        to.number(len(looked.files));
+        for file in looked.files {
+            to.number(file);
+        }
+        to.number(looked.size);
+        to.number(len(looked.calls));
+        for call in looked.calls {
+            to.number(int(call.op));
+            to.number(int(call.is_builtin));
+            mut target = 0;
+            for i in code.ends[ir.TYPES]..code.ends[ir.FUNCS] {
+                if code.refs[i] == call.target {
+                    target = i - code.ends[ir.TYPES] + 1;
+                }
+            }
+            to.number(target);
+            // a builtin has none, and a map whose keys need no function has 0
+            if target == 0 {
+                self.ok = self.ok && call.target <= 0;
+                to.number(int(call.target) + 1);
+            }
+            to.number(self.code_ty(s, int(call.ty)));
+            to.number(int(call.args));
+            to.number(int(call.arg_count));
+        }
+        to.number(len(looked.given));
+        for o in looked.given {
+            to.number(2 * int(o.kind) + int(o.flag));
+            to.number(self.code_ty(s, int(o.ty)));
+            mut payload = o.payload;
+            if o.kind == ir.OperandKind.Str {
+                mut known = false;
+                for i in code.ends[ir.FILES]..code.ends[ir.TEXTS] {
+                    if u64(code.refs[i]) == o.payload {
+                        payload = u64(i - code.ends[ir.FILES]);
+                        known = true;
+                    }
+                }
+                self.ok = self.ok && known;
+            }
+            to.word(payload);
+        }
+        to.number(len(looked.globals));
+        for at in looked.globals {
+            to.number(int(at.op));
+            to.number(int(at.slot));
+            to.number(int(at.file));
+        }
+        to.number(len(looked.raw));
+        for t in looked.raw {
+            to.number(self.code_ty(s, t));
+        }
+        to.number(int(looked.has_asm));
+        to.number(looked.file);
+        to.number(looked.line_file + 1);
     }
 }
 

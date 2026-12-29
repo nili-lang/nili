@@ -17,6 +17,7 @@ import std.thread;
 import std.vec;
 import platform;
 import cache;
+import record;
 import pkg;
 import bind;
 import project;
@@ -308,6 +309,8 @@ struct Loader {
     // the number of each file by its path
     known: Map[String, int],
     ahead: Map[String, Ready],
+    // how many tokens those have
+    count: int,
     // tokens read ahead that are in the tree now, and whose room was not given back to the system
     done: int,
 }
@@ -341,6 +344,7 @@ impl Loader {
             }
         }
         self.parser.tree.toks.reserve(count);
+        self.count = count;
     }
 
     // import a.b names root/a/b.nili, whichever file the import is in. import std.name is std/name.nili from
@@ -840,6 +844,33 @@ func neighbours(space: &project.Space) -> Result[Vec[pkg.Pkg], String] {
     return Ok(out);
 }
 
+// a program of fewer tokens than this is done before its records would be read
+RECORDS_FROM = 60000;
+// how many files with them the cache keeps, two for a program
+RECORD_CACHE_LIMIT = 16;
+// whether this command uses records at all, whether it still trusts those that are there, and what they have to match
+mut records = false;
+mut use_records = true;
+mut records_outside: u64 = 0;
+
+// one file for a program whatever its optimization, the ir is the same
+func records_key(path: &String) -> u64 {
+    mut h = cache.text_hash(runtime_text.BUILD, cache.text_hash(codegen.host_triple(), cache.HASH_START));
+    h = cache.text_hash(os.current_dir().unwrap_or(String.new()), h);
+    return cache.text_hash(path, h);
+}
+
+// writes down what this build found out, the next one starts from there
+func keep_records(l: &mut lower.Lowerer) {
+    l.s.tree.records.save(records_outside, len(l.s.tree.bodies), &l.fresh);
+    prune_objects("record", RECORD_CACHE_LIMIT, &Vec.from([l.s.tree.records.paths.0.clone(), l.s.tree.records.paths.1.clone()]));
+    for i in 0..len(l.m.names) {
+        l.m.names[i] = record.keep(l.m.names[i]);
+    }
+    l.s.tree.records = record.no_store();
+    l.fresh = Vec.new();
+}
+
 func load(path: str, builds: bool) -> Result[ast.Tree, int] {
     mut root = dir_of(path);
     mut listed = root.clone();
@@ -925,7 +956,7 @@ func load(path: str, builds: bool) -> Result[ast.Tree, int] {
         pkgs.push(n.clone());
     }
     mut loader = Loader { root: root, parser: parser.new(), states: Vec.new(), pkgs: pkgs, pkg_dirs: pkg_dirs,
-                              known: Map.new(), ahead: Map.new(), done: 0 };
+                              known: Map.new(), ahead: Map.new(), count: 0, done: 0 };
     loader.parser.tree.pkg_dirs = from_git;
     // a main file that happens to be called std/x.nili is still the one on disk
     mut main_path = String.from(path);
@@ -934,6 +965,10 @@ func load(path: str, builds: bool) -> Result[ast.Tree, int] {
         main_path.push(path);
     }
     loader.look_ahead(&String.from(main_path));
+    if records && loader.count >= RECORDS_FROM {
+        loader.parser.tree.keeps = true;
+        loader.parser.tree.records = record.open(records_key(&main_path), use_records);
+    }
     if loader.load(main_path) < 0 {
         return Err(1);
     }
@@ -956,6 +991,17 @@ func load(path: str, builds: bool) -> Result[ast.Tree, int] {
     // a kernel has the runtime inside its one object, other programs link it
     if freestanding && builds && loader.load(RUNTIME_PATH) < 0 {
         return Err(1);
+    }
+    if loader.parser.tree.keeps {
+        outside = loader.parser.outside(records_key(&main_path));
+        if outside != loader.parser.tree.records.outside {
+            if loader.parser.skipped() {
+                use_records = false;
+                return load(path, builds);
+            }
+            loader.parser.tree.records = record.open(records_key(&main_path), false);
+        }
+        records_outside = outside;
     }
     return Ok(loader.parser.tree);
 }
@@ -1078,7 +1124,7 @@ func temp_file(suffix: str) -> String {
 // compiles the runtime into an object. it is always optimized, whatever the program asked for
 func build_runtime(path: &String) -> bool {
     mut loader = Loader { root: String.new(), parser: parser.new(), states: Vec.new(), pkgs: Vec.new(), pkg_dirs: Vec.new(),
-                              known: Map.new(), ahead: Map.new(), done: 0 };
+                              known: Map.new(), ahead: Map.new(), count: 0, done: 0 };
     if loader.load(RUNTIME_PATH) < 0 {
         return false;
     }
@@ -1359,9 +1405,15 @@ func checked_program(path: str, builds: bool) -> Result[sema.Sema, int] {
     return checked_tree(load(path, builds)?);
 }
 
+READ_WHOLE = -1;
+
 func checked_tree(tree: ast.Tree) -> Result[sema.Sema, int] {
     mut s = sema.new(tree);
     if !s.check() {
+        // the errors are those of a program that is read whole
+        if len(s.redone) > 0 {
+            return Err(READ_WHOLE);
+        }
         for error in s.errors {
             file = error.module;
             report(s.tree.files[file].path, s.tree.files[file].source, error.line, error.column,
@@ -1396,6 +1448,7 @@ func check_entry(path: str, mode: str, out_path: str, entry: str) -> int {
         put(2, f"error: -o {out_path} would write the program over a source file\n");
         return 1;
     }
+    records = (mode == "b" || mode == "c") && !freestanding;
     match load(path, mode == "b") {
         Ok(tree) => {
             // a program that was built before with the same files and flags only has to be linked
@@ -1407,7 +1460,16 @@ func check_entry(path: str, mode: str, out_path: str, entry: str) -> int {
                     return status;
                 }
             }
-            let Ok(s) = checked_tree(tree) else {
+            result = checked_tree(tree);
+            mut whole = false;
+            if let Err(why) = &result {
+                whole = why == READ_WHOLE;
+            }
+            if whole {
+                use_records = false;
+                return check_entry(path, mode, out_path, entry);
+            }
+            let Ok(s) = result else {
                 return 1;
             }
             if mode == "c" {
@@ -1425,6 +1487,9 @@ func check_entry(path: str, mode: str, out_path: str, entry: str) -> int {
             checked.settle();
             mut l = lower.new(checked);
             l.program();
+            if l.s.tree.keeps {
+                keep_records(&mut l);
+            }
             if mode == "i" {
                 problem = l.m.validate();
                 if problem != "" {

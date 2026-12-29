@@ -354,6 +354,9 @@ pub struct Looked {
     // its file by the first instruction, and by the first one that has a line, -1 when none has
     file: int,
     line_file: int,
+    // the lines the code is from, a macro or a default value brings some from elsewhere
+    first_line: int = 1 << 40,
+    last_line: int = 0,
 }
 
 pub func no_look() -> Looked {
@@ -556,6 +559,10 @@ impl Module {
                 if out.looked.line_file < 0 && at.line > 0 {
                     out.looked.line_file = at.file;
                 }
+                if at.line > 0 {
+                    out.looked.first_line = min(out.looked.first_line, at.line);
+                    out.looked.last_line = max(out.looked.last_line, at.line);
+                }
                 out.looked.size += 1;
                 if at.file != last && (at.line > 0 || len(out.looked.files) == 0) {
                     last = at.file;
@@ -685,7 +692,7 @@ pub func new_packer() -> Packer {
 }
 
 // by the number of each
-OPS = [
+pub OPS = [
     Op.Load, Op.Store, Op.Neg, Op.Not, Op.Convert, Op.Add, Op.Sub, Op.Mul, Op.Div, Op.Rem, Op.And, Op.Or, Op.Xor,
     Op.Shl, Op.Shr, Op.WrapAdd, Op.WrapSub, Op.WrapMul, Op.Eq, Op.Ne, Op.Lt, Op.Le, Op.Gt, Op.Ge, Op.Addr, Op.Index,
     Op.Read, Op.Write, Op.Field, Op.Array, Op.Struct, Op.Fill, Op.Slice, Op.Len, Op.Box, Op.Drop, Op.VecPush,
@@ -697,7 +704,7 @@ OPS = [
     Op.MapContains, Op.MapRemove, Op.MapKeys, Op.MapClear, Op.MapShrink, Op.MapAt, Op.MapEntries, Op.MapZero,
     Op.Call, Op.Ret, Op.Jmp, Op.Br, Op.Unreachable, Op.VecSwap, Op.Copy, Op.PutBack, Op.Cut
 ];
-KINDS = [OperandKind.NoOperand, OperandKind.Temp, OperandKind.Param, OperandKind.Int, OperandKind.Float, OperandKind.Bool,
+pub KINDS = [OperandKind.NoOperand, OperandKind.Temp, OperandKind.Param, OperandKind.Int, OperandKind.Float, OperandKind.Bool,
          OperandKind.Str, OperandKind.Zero];
 BUILTINS = [Builtin.Print, Builtin.PrintInline, Builtin.Panic, Builtin.Runtime];
 

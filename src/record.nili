@@ -1,0 +1,275 @@
+// what is kept of the functions of a big program between builds, so that one whose text did not change is neither read,
+// checked nor lowered again. a record only counts while everything outside the bodies is the same, which is what the
+// first number in the file is the hash of. all functions are in the base, those that changed since in the small file next
+// to it
+import cache;
+import platform;
+import std.vec;
+
+// what a function asked for while it was checked, in front of each: a type that has its own show, a copy of a generic
+// function, one of a generic struct or enum, and the other types, see Types.write
+pub SHOWN = 0;
+pub COPY = 1;
+pub MADE = 2;
+pub ARRAY = 3;
+pub SLICE = 4;
+pub BOX = 5;
+pub VEC = 6;
+pub MAP = 7;
+pub REF = 8;
+pub PTR = 9;
+pub FUNC = 10;
+pub C_FUNC = 11;
+pub OPTION = 12;
+pub RESULT = 13;
+pub TUPLE = 14;
+
+pub struct Writer { out: Vec[u8] }
+
+pub func new_writer() -> Writer {
+    return Writer { out: Vec.new() };
+}
+
+impl Writer {
+    // small numbers take one byte
+    func number(mut self, x: int) {
+        mut left = u64(x);
+        while left >= 128 {
+            self.out.push(u8(left & 127 | 128));
+            left = left >> 7;
+        }
+        self.out.push(u8(left));
+    }
+
+    func text(mut self, text: str) {
+        self.number(len(text));
+        for b in text.bytes() {
+            self.out.push(b);
+        }
+    }
+
+    func bytes(mut self, from: &Vec[u8]) {
+        self.number(len(from));
+        self.add(from);
+    }
+
+    func add(mut self, from: &Vec[u8]) {
+        ikwid { self.copy(from.as_ptr(), len(from)); }
+    }
+
+    func copy(mut self, from: *u8, size: int) {
+        start = len(self.out);
+        self.out.resize(start + size, 0);
+        ikwid { self.out.as_ptr().offset(start).copy_from(from, size); }
+    }
+
+    func word(mut self, x: u64) {
+        for i in 0..8 {
+            self.out.push(u8(x >> u64(8 * i) & 255));
+        }
+    }
+}
+
+// reads what a Writer wrote, from a file whose seal was right
+pub struct Reader { from: *u8, at: int }
+
+impl Reader {
+    func number(mut self) -> int {
+        mut out: u64 = 0;
+        mut shift: u64 = 0;
+        while true {
+            mut byte: u64 = 0;
+            ikwid { byte = u64(self.from.offset(self.at).read()); }
+            self.at += 1;
+            out = out | ((byte & 127) << shift);
+            if byte < 128 {
+                return int(out);
+            }
+            shift += 7;
+        }
+        return 0;
+    }
+
+    // looks into the file
+    func text(mut self) -> str {
+        size = self.number();
+        self.at += size;
+        ikwid { return str_from(self.from.offset(self.at - size), size); }
+    }
+
+    func bytes(mut self) -> Vec[u8] {
+        size = self.number();
+        mut out: Vec[u8] = Vec.new();
+        out.resize(size, 0);
+        ikwid { out.as_ptr().copy_from(self.from.offset(self.at), size); }
+        self.at += size;
+        return out;
+    }
+
+    func word(mut self) -> u64 {
+        mut out: u64 = 0;
+        for i in 0..8 {
+            ikwid { out = out | (u64(self.from.offset(self.at + i).read()) << u64(8 * i)); }
+        }
+        self.at += 8;
+        return out;
+    }
+}
+
+mut lasting: Vec[String] = Vec.new();
+
+// a text of a record that is still there once the files are not
+pub func keep(text: str) -> str {
+    lasting.push(String.from(text));
+    ikwid { return str_from(lasting[len(lasting) - 1].as_ptr(), len(text)); }
+}
+
+// the record of one function: the hash of its body and where in which file it is, 0 for one without
+struct Entry { hash: u64, file: int, at: int, size: int }
+
+pub struct Store {
+    // the hash of everything but the bodies
+    outside: u64,
+    entries: Vec[Entry],
+    files: Vec[String],
+    base_size: int,
+    // of the base, and of the small file next to it
+    paths: (String, String),
+}
+
+pub func no_store() -> Store {
+    return Store { outside: 0, entries: Vec.new(), files: Vec.new(), base_size: 0, paths: (String.new(), String.new()) };
+}
+
+// what is written for one function
+pub struct Fresh { order: int, hash: u64, bytes: Vec[u8] }
+
+HEAD = 24;
+PER_ENTRY = 32;
+
+impl Store {
+    func hash(&self, order: int) -> u64 {
+        return if order < len(self.entries) { self.entries[order].hash } else { 0 };
+    }
+
+    func reader(&self, order: int) -> Reader {
+        e = self.entries[order];
+        ikwid { return Reader { from: self.files[e.file].as_ptr().offset(e.at), at: 0 }; }
+    }
+
+    // the outside hash, how many entries and how many functions, then the entries, then their bytes
+    func add(mut self, text: String, base: bool) {
+        if len(text) < HEAD {
+            return;
+        }
+        self.files.push(text);
+        file = len(self.files) - 1;
+        ikwid {
+            mut from = Reader { from: self.files[file].as_ptr(), at: 0 };
+            outside = from.word();
+            count = int(from.word());
+            all = int(from.word());
+            if base {
+                self.outside = outside;
+                self.base_size = len(self.files[file]);
+                self.entries.resize(all, Entry { hash: 0, file: 0, at: 0, size: 0 });
+            } else if outside != self.outside {
+                return;
+            }
+            for i in 0..count {
+                order = int(from.word());
+                hash = from.word();
+                at = int(from.word());
+                size = int(from.word());
+                self.entries[order] = Entry { hash: hash, file: file, at: at, size: size };
+            }
+        }
+    }
+
+    // keeps what is new. an entry is right for its hash wherever it is found, so two builds at once do no harm
+    func save(&self, outside: u64, all: int, fresh: &Vec[Fresh]) {
+        if self.paths.0 == "" || (len(fresh) == 0 && outside == self.outside) {
+            return;
+        }
+        // what an entry still has after this, by its place in fresh, -1 for what the files have
+        mut from: Vec[int] = Vec.new();
+        from.resize(all, -2);
+        mut base = outside != self.outside || len(self.files) == 0;
+        mut size = 0;
+        if !base {
+            for i in 0..len(self.entries) {
+                if self.entries[i].hash != 0 && self.entries[i].file > 0 {
+                    from[i] = -1;
+                    size += self.entries[i].size;
+                }
+            }
+        }
+        for i in 0..len(fresh) {
+            from[fresh[i].order] = i;
+            size += len(fresh[i].bytes);
+        }
+        if !base && size > self.base_size / 8 {
+            base = true;
+            for i in 0..len(self.entries) {
+                if from[i] == -2 && self.entries[i].hash != 0 {
+                    from[i] = -1;
+                }
+            }
+        }
+        mut out = new_writer();
+        mut kept: Vec[int] = Vec.new();
+        for i in 0..all {
+            if from[i] > -2 {
+                kept.push(i);
+            }
+        }
+        out.word(outside);
+        out.word(u64(len(kept)));
+        out.word(u64(all));
+        mut at = HEAD + PER_ENTRY * len(kept);
+        for i in kept {
+            old = from[i] < 0;
+            size = if old { self.entries[i].size } else { len(fresh[from[i]].bytes) };
+            out.word(u64(i));
+            out.word(if old { self.entries[i].hash } else { fresh[from[i]].hash });
+            out.word(u64(at));
+            out.word(u64(size));
+            at += size;
+        }
+        out.out.reserve(at + 16);
+        for i in kept {
+            if from[i] >= 0 {
+                out.add(&fresh[from[i]].bytes);
+            } else {
+                ikwid {
+                    e = self.entries[i];
+                    out.copy(self.files[e.file].as_ptr().offset(e.at), e.size);
+                }
+            }
+        }
+        ikwid {
+            text = str_from(out.out.as_ptr(), len(out.out));
+            if base {
+                cache.replace(&self.paths.0, text);
+            } else {
+                cache.replace(&self.paths.1, text);
+            }
+        }
+        if base && platform.exists(&self.paths.1) {
+            platform.delete(&self.paths.1);
+        }
+    }
+}
+
+// the records under this key, or only where to put them
+pub func open(key: u64, trusted: bool) -> Store {
+    mut out = no_store();
+    out.paths = (cache.path_of("record", key), cache.path_of("record", cache.text_hash("since", key)));
+    if trusted && out.paths.0 != "" {
+        out.add(cache.whole(&out.paths.0), true);
+        if len(out.files) > 0 {
+            out.add(cache.whole(&out.paths.1), false);
+        }
+    }
+    return out;
+}
