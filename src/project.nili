@@ -3,6 +3,7 @@
 // shortcut: reads the part of toml these keys need, and says so at anything else. use a whole parser when a key
 // needs more
 import platform;
+import std.os;
 
 pub struct Need {
     name: String,
@@ -16,6 +17,15 @@ pub struct Project {
     main: String,
     link: Vec[String],
     packages: Vec[Need],
+    // the directories of the projects that share these packages. a nili.toml with this is no project itself
+    projects: Vec[String],
+}
+
+// projects in one repo that share their packages, and import each other by the names of their directories
+pub struct Space {
+    root: String,
+    dirs: Vec[String],
+    names: Vec[String],
 }
 
 pub func join(dir: str, path: str) -> String {
@@ -57,6 +67,84 @@ pub func find(dir: str) -> String {
         at = above(&at);
     }
     return String.new();
+}
+
+// the whole path without . and .. in it, only to see whether two are the same
+func whole(path: &String) -> String {
+    mut full = path.clone();
+    if !path.starts_with("/") && !path.contains(":") {
+        full = f"{os.current_dir().unwrap_or(String.new())}/{path}";
+    }
+    mut out: Vec[String] = Vec.new();
+    for part in full.replace("\\", "/").split("/") {
+        if part == ".." {
+            out.pop();
+        } else if part != "" && part != "." {
+            out.push(part.clone());
+        }
+    }
+    mut full_path = String.new();
+    for part in out {
+        full_path.push(f"/{part}");
+    }
+    return full_path;
+}
+
+pub func same(a: &String, b: &String) -> bool {
+    return whole(a) == whole(b);
+}
+
+// the last part of a path, what the others call a project
+func last_part(dir: &String) -> String {
+    parts = dir.split("/");
+    return parts[len(parts) - 1].clone();
+}
+
+func space_of(root: &String, p: &Project) -> Space {
+    mut dirs: Vec[String] = Vec.new();
+    mut names: Vec[String] = Vec.new();
+    for dir in p.projects {
+        dirs.push(join(root, dir));
+        names.push(last_part(dir));
+    }
+    return Space { root: root.clone(), dirs: dirs, names: names };
+}
+
+// the nili.toml with projects that root is one of, or has itself. None for a project on its own
+pub func space(root: &String) -> Result[Option[Space], String] {
+    mut at = root.clone();
+    for i in 0..32 {
+        at = find(at);
+        if at == "" {
+            break;
+        }
+        match read(&at) {
+            Ok(p) => {
+                mut out = space_of(&at, &p);
+                if i == 0 && len(out.dirs) > 0 {
+                    return Ok(Some(out));
+                }
+                for n in 0..len(out.dirs) {
+                    if same(&out.dirs[n], root) {
+                        // the same file has to have the same path however it is reached
+                        out.dirs[n] = root.clone();
+                        return Ok(Some(out));
+                    }
+                }
+            }
+            Err(e) => {
+                // one further up is not for us, unless it could be
+                if i == 0 || read_file(join(&at, "nili.toml")).unwrap_or(String.new()).contains("projects") {
+                    return Err(e);
+                }
+            }
+        }
+        at = above(&at);
+        if at == "" {
+            break;
+        }
+    }
+    return Ok(None);
 }
 
 pub func read(root: &String) -> Result[Project, String] {
@@ -273,7 +361,7 @@ impl Reader {
 
     func project(mut self, text: &String) -> Result[Project, String] {
         mut p = Project { name: String.new(), version: String.new(), main: String.from("main.nili"), link: Vec.new(),
-                          packages: Vec.new() };
+                          packages: Vec.new(), projects: Vec.new() };
         mut in_packages = false;
         mut seen: Map[String, bool] = Map.new();
         self.blank();
@@ -308,8 +396,21 @@ impl Reader {
                     }
                 } else if key == "link" {
                     p.link = self.list(text)?;
+                } else if key == "projects" {
+                    p.projects = self.list(text)?;
+                    mut names: Vec[String] = Vec.new();
+                    for dir in p.projects {
+                        if !no_space(dir) || dir.starts_with("/") || dir.ends_with("/") || dir.contains("\\") ||
+                           dir.contains(":") || dir.split("/").contains("..") || dir.split("/").contains(".") {
+                            return Err(f"{dir} in projects is no directory below this one, like server or libs/text");
+                        }
+                        if names.contains(last_part(dir)) {
+                            return Err(f"two of the projects are called {last_part(dir)}, the others could not tell them apart");
+                        }
+                        names.push(last_part(dir));
+                    }
                 } else {
-                    return Err(f"there is no {key}, only name, version, main, link and the section [packages]");
+                    return Err(f"there is no {key}, only name, version, main, link, projects and the section [packages]");
                 }
             }
             if seen.contains(key) {
@@ -321,6 +422,13 @@ impl Reader {
                 return Err(String.from("expected the end of the line"));
             }
             self.blank();
+        }
+        if len(p.projects) > 0 {
+            for key in ["name", "version", "main", "link"] {
+                if seen.contains(&String.from(key)) {
+                    return Err(f"{key} goes into the nili.toml of a project, this one with projects only has their packages");
+                }
+            }
         }
         return Ok(p);
     }

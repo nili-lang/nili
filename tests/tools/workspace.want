@@ -1,0 +1,111 @@
+> nili add file://<dir>/words@v1.0.0
+words v1.0.0 <commit>
+exit 0
+projects = ["server", "client", "libs/shared"] # all of them
+
+[packages]
+words = { url = "file://<dir>/words", version = "v1.0.0" }
+words v1.0.0 <commit>
+deep
+main.nili
+names.nili
+nili.toml
+> nili run server/main.nili
+server hello, 7 (v1)
+server hello, 7 (v1)
+exit 0
+> nili run client/src/main.nili
+client hello, 7 (v1) y, 7 (v1) near
+exit 0
+> nili run
+server hello, 7 (v1)
+server hello, 7 (v1)
+exit 0
+> nili run
+server hello, 7 (v1)
+server hello, 7 (v1)
+exit 0
+> nili check
+exit 0
+> nili check text.nili
+exit 0
+> nili check
+exit 0
+> nili run
+error: nili.toml has several projects
+  = help: name the file to run, like nili run server/main.nili, or go into one of them
+exit 1
+> nili build -o out
+error: -o is for one program, there are several projects here
+exit 1
+> nili build
+built server/build/server
+built client/build/client
+exit 0
+server hello, 7 (v1)
+server hello, 7 (v1)
+client hello, 7 (v1) y, 7 (v1) near
+> nili test
+server/names.nili
+ok   test_hello
+libs/shared/text.nili
+ok   test_line
+2 passed, 0 failed
+exit 0
+> nili test line
+libs/shared/text.nili
+ok   test_line
+1 passed, 0 failed
+exit 0
+> nili test client
+cannot read client: Is a directory
+exit 1
+> nili test
+../server/names.nili
+ok   test_hello
+../libs/shared/text.nili
+ok   test_line
+2 passed, 0 failed
+exit 0
+> nili add file://<dir>/words
+words v2.0.0 <commit>
+exit 0
+words v2.0.0 <commit>
+> nili run server/main.nili
+server hello, 7 (v2)
+server hello, 7 (v2)
+exit 0
+> nili get client
+words v2.0.0 <commit>
+exit 0
+> nili check
+libs/shared/text.nili:4:76: error: no 'SIZES' in sizes
+ 4 | pub func line(a: str) -> Line { return Line { text: words.join(a, f"{sizes.SIZES}") }; }
+   |                                                                            ^
+exit 1
+> nili check --json
+{"ok":false,"errors":[{"file":"libs/shared/text.nili","line":4,"column":76,"message":"no 'SIZES' in sizes","help":""}],"warnings":[]}
+exit 1
+> nili check
+cannot open ./shared/text.nili: No such file or directory
+exit 1
+> nili check
+error: nili.toml: nothing is in projects, but there is no nili.toml in it
+exit 1
+> nili check
+nili.toml:1: ../words in projects is no directory below this one, like server or libs/text
+exit 1
+> nili check
+nili.toml:1: two of the projects are called shared, the others could not tell them apart
+exit 1
+> nili check
+nili.toml:3: name goes into the nili.toml of a project, this one with projects only has their packages
+exit 1
+> nili check server/main.nili
+nili.toml: shared is a project and a package, import could mean both
+exit 1
+> nili check
+../server/nili.toml: the packages of this project belong into ../nili.toml
+  = help: all projects there share one version of each, move the lines
+exit 1
+exit 0
