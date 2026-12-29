@@ -5,9 +5,6 @@
 import cache;
 import codegen.llvm;
 
-extern func LLVMGetBufferStart(buffer: *u8) -> *u8;
-extern func LLVMGetBufferSize(buffer: *u8) -> u64;
-
 // fewer instructions than this are one part
 SPLIT_FROM = 3000;
 // a part ends at a function whose name says so once it has this many instructions, and at the second number wherever
@@ -240,7 +237,7 @@ ikwid func compile(module: *u8, machine: *u8, part: &mut Part) {
         llvm.LLVMDisposeMessage(message[0]);
         return;
     }
-    part.object.push(str_from(LLVMGetBufferStart(object[0]), int(LLVMGetBufferSize(object[0]))));
+    part.object.push(str_from(llvm.LLVMGetBufferStart(object[0]), int(llvm.LLVMGetBufferSize(object[0]))));
     llvm.LLVMDisposeMemoryBuffer(object[0]);
 }
 

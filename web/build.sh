@@ -8,7 +8,8 @@ mkdir -p build/web/runtime
 cp -r src build/web/src
 cp web/llvm.nili build/web/src/codegen/llvm.nili
 cp web/host.nili build/web/src/link/host.nili
-cp web/split.nili build/web/src/codegen/split.nili
+# web/llvm.nili makes one module and is for one thread, so nothing is cut into parts
+sed 's/^SPLIT_FROM = .*/SPLIT_FROM = 1 << 60;/' src/codegen/split.nili > build/web/src/codegen/split.nili
 rm -f build/web/src/link/linux.nili build/web/src/link/macos.nili build/web/src/link/windows.nili build/web/src/link/lld.nili
 # the compiler takes the runtime of linux where it doesn't know the os
 cat web/os.nili web/libc.nili > build/web/runtime/linux.nili

@@ -295,3 +295,10 @@ pub extern func LLVMDIBuilderCreatePointerType(builder: *u8, pointee: *u8, bits:
 pub extern func LLVMDIBuilderCreateArrayType(builder: *u8, size: u64, align: u32, ty: *u8, subscripts: **u8,
                                              count: u32) -> *u8;
 pub extern func LLVMDIBuilderGetOrCreateSubrange(builder: *u8, low: i64, count: i64) -> *u8;
+pub extern func LLVMSetVisibility(global: *u8, visibility: i32);
+pub extern func LLVMSetFunctionCallConv(function: *u8, convention: u32);
+pub extern func LLVMSetInstructionCallConv(call: *u8, convention: u32);
+pub extern func LLVMGetOrInsertComdat(module: *u8, name: str) -> *u8;
+pub extern func LLVMSetComdat(global: *u8, comdat: *u8);
+pub extern func LLVMGetBufferStart(buffer: *u8) -> *u8;
+pub extern func LLVMGetBufferSize(buffer: *u8) -> u64;
