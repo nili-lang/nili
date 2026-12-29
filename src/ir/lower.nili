@@ -3256,7 +3256,7 @@ impl Lowerer {
         f = self.first_helper + len(self.helpers);
         self.helper_at.insert((kind, t), f);
         self.helpers.push(Helper { kind: kind, ty: t, deep: false, code: ir.Function {
-            name: f"{kind}.{t}", is_init: false, is_extern: false, is_export: false, rest: false, return_type: result,
+            name: f"{kind}.{self.s.types.name(t)}", is_init: false, is_extern: false, is_export: false, rest: false, return_type: result,
             line: 0, column: 0, params: params.clone(),
         } });
         self.begin(ir.Open { index: f, params: params, return_type: result, line: 0 });
@@ -5240,7 +5240,7 @@ impl Lowerer {
                 continue;
             }
             mut code = h.code;
-            code.name = f"{h.kind}.{t}";
+            code.name = f"{h.kind}.{self.s.types.name(t)}";
             code.return_type = moved.ty(code.return_type);
             for i in 0..len(code.params) {
                 code.params[i] = moved.ty(code.params[i]);
@@ -5572,6 +5572,10 @@ impl Lowerer {
         }
         for i in 0..len(self.s.lambdas) {
             self.declare_func(self.s.lambdas[i].decl, 0);
+            // named after the function it is in, a number would change with every other one
+            owner = self.s.lambdas[i].owner;
+            around = if owner >= 0 { self.m.funcs[self.ids[owner]].name.clone() } else { String.from("init") };
+            self.m.funcs[self.ids[self.s.lambdas[i].decl]].name = f"{around}.func";
         }
 
         // the globals first, an undo also reaches those written below it

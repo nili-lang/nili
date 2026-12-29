@@ -468,6 +468,8 @@ pub struct Lambda {
     // symbols from here on are its own
     mark: int,
     module: int,
+    // the function it is written in, -1 for the start of the program and default values
+    owner: int,
     syms: Vec[int],
     places: Vec[int],
     // the variables from around it that it changes, and where
@@ -4619,7 +4621,7 @@ impl Sema {
                   !self.types.infos[self.at(expected)].mutable;
         index = len(self.lambdas);
         self.lambdas.push(Lambda { decl: decl, sym: sym, closure: closure, mark: len(self.symbols), module: self.module,
-                                   syms: Vec.new(), places: Vec.new(), changes: Vec.new(), change_at: Vec.new() });
+                                   owner: if len(self.reach_stack) > 0 { self.reaches[self.reach_stack[0]].decl } else { -1 }, syms: Vec.new(), places: Vec.new(), changes: Vec.new(), change_at: Vec.new() });
         self.notes[e].lambda = index;
         self.lambda_stack.push(index);
         loops = self.loop_depth;

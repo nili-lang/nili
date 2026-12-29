@@ -105,6 +105,15 @@ same edited edited
 made=$(($(cached part | wc -l) - all))
 [ $made -ge 1 ] && [ $made -le 6 ] || fail "$made new parts for one changed function"
 
+# nor does a func value in the first of them, the others keep their names
+all=$(cached part | wc -l)
+awk '!/^func work0\(/ { print } /^func work0\(/ { print $0 " plus = func(y: int) -> int { return y + 1; }; if plus(x) == 77 { print(1); }" }' big.nili > edited.nili
+mv edited.nili big.nili
+build valued -O3
+[ "$(./valued)" = "$want" ] || fail "valued prints something else"
+made=$(($(cached part | wc -l) - all))
+[ $made -ge 1 ] && [ $made -le 6 ] || fail "$made new parts for one new func value"
+
 # lines are counted from the start of a function there
 program 900 > big.nili
 awk '!/^func main/ { print } /^func main/ { print "func bad(x: [int; 3], i: int) -> int {\n    return x[i];\n}\n" $0 "\n    if total == -1 { print(bad([1, 2, 3], 7)); }" }' big.nili > edited.nili
