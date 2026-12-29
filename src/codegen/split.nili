@@ -59,6 +59,10 @@ COPY_SIZE = 500;
 // one that only a single function uses is in the part of that one up to this many. the call of a bigger one is nothing
 // next to what it does, and whole programs hang together like that
 HOME_SIZE = 200;
+// what one function can gather like that, and the copies one part gets. without an end a main that calls everything has
+// the whole program in its part
+FAMILY_MAX = 10000;
+COPIES_MAX = 15000;
 
 // what the names of the texts start with that say where a function is in its file, see line_start in codegen.nili
 pub LINES = "nili.at.";
@@ -262,6 +266,14 @@ ikwid func settle_params(module: *u8) {
     }
 }
 
+// the only function that uses a small one, -1 for all others
+func only_user(funcs: &Vec[Func], f: int) -> int {
+    if funcs[f].size > HOME_SIZE || funcs[f].from_data || len(funcs[f].users) != 1 || funcs[f].users[0] == f {
+        return -1;
+    }
+    return funcs[f].users[0];
+}
+
 // gives every function its part, in the order they are in. one that only a single other function uses is where that
 // one is, llvm puts it into it
 ikwid func share_out(funcs: &mut Vec[Func]) -> int {
@@ -270,12 +282,28 @@ ikwid func share_out(funcs: &mut Vec[Func]) -> int {
     mut home: Vec[int] = Vec.new();
     mut weight: Vec[int] = Vec.new();
     weight.resize(count, 0);
+    // how much would be with each function when all that only it uses came along
+    mut family: Vec[int] = Vec.new();
+    family.resize(count, 0);
+    for i in 0..count {
+        mut at = i;
+        mut steps = 0;
+        while only_user(funcs, at) >= 0 && steps < 64 {
+            at = only_user(funcs, at);
+            family[at] += funcs[i].size;
+            steps += 1;
+        }
+    }
     for i in 0..count {
         total += funcs[i].size;
         mut at = i;
         mut steps = 0;
-        while funcs[at].size <= HOME_SIZE && !funcs[at].from_data && len(funcs[at].users) == 1 && funcs[at].users[0] != at && steps < 64 {
-            at = funcs[at].users[0];
+        while steps < 64 {
+            user = only_user(funcs, at);
+            if user < 0 || family[user] > FAMILY_MAX {
+                break;
+            }
+            at = user;
             steps += 1;
         }
         // two that only use each other lead nowhere
@@ -327,11 +355,13 @@ func copies(funcs: &Vec[Func], own: &Vec[Vec[int]], most: int) -> Vec[Vec[int]] 
             queue.push((f, most));
         }
         mut next = 0;
+        mut room = COPIES_MAX;
         while next < len(queue) {
             limit = queue[next].1;
             for g in funcs[queue[next].0].calls {
-                if seen[g] != p && (funcs[g].always || funcs[g].size <= limit) {
+                if seen[g] != p && (funcs[g].always || funcs[g].size <= min(limit, room)) {
                     seen[g] = p;
+                    room -= funcs[g].size;
                     taken.push(g);
                     queue.push((g, limit * 7 / 10));
                 }
