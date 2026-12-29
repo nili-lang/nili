@@ -2,6 +2,7 @@
 import lexer.lexer;
 import lexer.token;
 import parser.ast;
+import std.vec;
 
 MAX_NESTING = 256;
 
@@ -104,6 +105,31 @@ func plain_text(t: token.Token) -> token.Token {
         out.text = lexer.plain(&out.text).text();
     }
     return out;
+}
+
+// the tokens of a file, and whether it may declare macros or use some, most have neither
+pub struct Tokens { list: Vec[token.Token], has_macros: bool, has_uses: bool }
+
+pub func no_tokens() -> Tokens {
+    return Tokens { list: Vec.new(), has_macros: false, has_uses: false };
+}
+
+// every token up to the end or the first bad one, the parser never gets past a bad token
+pub func tokens(source: &String) -> Tokens {
+    mut lex = lexer.new(*source);
+    mut out = no_tokens();
+    mut before = token.Kind.Eof;
+    while true {
+        t = plain_text(lex.next());
+        done = t.kind == token.Kind.Eof || t.kind == token.Kind.Error;
+        out.has_macros = out.has_macros || (t.kind == token.Kind.Identifier && t.text == "macro");
+        out.has_uses = out.has_uses || (t.kind == token.Kind.Bang && before == token.Kind.Identifier);
+        before = t.kind;
+        out.list.push(t);
+        if done {
+            return out;
+        }
+    }
 }
 
 func is_type_token(kind: token.Kind) -> bool {
@@ -2318,17 +2344,6 @@ impl Parser {
         return len(self.tree.files) - 1;
     }
 
-    // every token up to the end or the first bad one, the parser never gets past a bad token
-    func read_tokens(mut self) {
-        mut lex = lexer.new(self.tree.files[self.file].source);
-        mut done = false;
-        while !done {
-            t = plain_text(lex.next());
-            done = t.kind == token.Kind.Eof || t.kind == token.Kind.Error;
-            self.push_token(t);
-        }
-    }
-
     // the whole file, or why it is not a program
     // what is wrong with a token the lexer could not read, said as plainly as it can be
     func bad_message(&self, t: int) -> str {
@@ -2347,7 +2362,7 @@ impl Parser {
 
     func parse(mut self, file: int) -> Result[int, Fail] {
         if len(self.spans) <= 2 * file {
-            self.read(file);
+            self.read(file, tokens(&self.tree.files[file].source));
         }
         self.file = file;
         self.pos = self.spans[2 * file];
@@ -2374,13 +2389,19 @@ impl Parser {
 // same. a name a body declares gets a new name, a name of the macro's own file is looked up there
 impl Parser {
     // the tokens of a file, before parse. the macros in it can be used after this
-    func read(mut self, file: int) {
+    func read(mut self, file: int, toks: Tokens) {
         self.file = file;
         first = len(self.tree.toks);
-        self.read_tokens();
+        mut left = toks.list;
+        vec.reverse(&mut left);
+        while let Some(t) = left.pop() {
+            self.push_token(t);
+        }
         self.spans.push(first);
         self.spans.push(len(self.tree.toks) - 1);
-        self.read_macros(first, len(self.tree.toks) - 1);
+        if toks.has_macros {
+            self.read_macros(first, len(self.tree.toks) - 1);
+        }
     }
 
     func is_macro(&self, at: int) -> bool {
