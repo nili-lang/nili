@@ -7,8 +7,28 @@ import ir.ir;
 import ir.lower;
 import codegen.cabi;
 import codegen.llvm;
+import codegen.plan;
 import codegen.split;
+import cache;
+import platform;
 import std.os;
+import std.thread;
+
+extern func LLVMSetVisibility(global: *u8, visibility: i32);
+extern func LLVMSetFunctionCallConv(function: *u8, convention: u32);
+extern func LLVMSetInstructionCallConv(call: *u8, convention: u32);
+extern func LLVMGetOrInsertComdat(module: *u8, name: str) -> *u8;
+extern func LLVMSetComdat(global: *u8, comdat: *u8);
+
+AVAILABLE_EXTERNALLY_LINKAGE: i32 = 1;
+LINK_ONCE_ODR_LINKAGE: i32 = 3;
+HIDDEN: i32 = 1;
+FAST_CALLS: u32 = 8;
+
+// what a function is to the part being made
+ELSEWHERE = 0;
+OWN = 1;
+COPIED = 2;
 
 // set by on_diagnostic when llvm reports an error while it makes the object, with what it said
 mut llvm_failed = false;
@@ -165,6 +185,12 @@ pub struct Codegen {
     parts_seed: u64,
     // the objects of a program that object() built in parts, then there is no file at its path
     parts: Vec[split.Part],
+    // this one makes a part. roles has what each function is to it, and one part has all the globals
+    is_part: bool,
+    facts: plan.Facts,
+    roles: Vec[int],
+    has_globals: bool,
+    has_comdats: bool,
     // 0 to 3 like cc's -O. a kernel always gets 2, its globals only get their values when the optimizer folds them
     level: int,
     // -g: dwarf line tables and functions, so a debugger can step through the nili source
@@ -231,7 +257,6 @@ pub struct Codegen {
     // the function lines are counted from now, -1 for lines of the file
     lines_of: int,
     line_starts: Map[(int, int), *u8],
-    line_names: Map[String, int],
     // the line a copy is made at, for functions that copy, which every file calls
     copy_line: int,
     // functions that can call themselves, see find_deep, and the thread's own lowest stack address they compare with
@@ -459,6 +484,16 @@ func name_of(prefix: str, name: &String) -> String {
     return out;
 }
 
+// which one of the files of a function this is, the numbers of files change with every new one
+func file_place(files: &Vec[int], file: int) -> int {
+    for i in 0..len(files) {
+        if files[i] == file {
+            return i;
+        }
+    }
+    return len(files);
+}
+
 ikwid func null_ptr() -> *u8 {
     return ptr_from(0);
 }
@@ -508,6 +543,11 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         entry_name: String.new(),
         parts_seed: 0,
         parts: Vec.new(),
+        is_part: false,
+        facts: plan.no_facts(),
+        roles: Vec.new(),
+        has_globals: false,
+        has_comdats: false,
         level: 2,
         debug: false,
         march_native: false,
@@ -556,7 +596,6 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         steady_lines: false,
         lines_of: -1,
         line_starts: Map.new(),
-        line_names: Map.new(),
         copy_line: 0,
         file_names: Map.new(),
         deep: Vec.new(),
@@ -1191,6 +1230,11 @@ impl Codegen {
                     return self.temps[o.index];
                 }
                 ir.OperandKind.Param => {
+                    if self.is_part {
+                        if let Some(same) = self.facts.params.get(&(self.in_func, o.index)) {
+                            return self.operand(same);
+                        }
+                    }
                     return llvm.LLVMGetParam(self.cur, u32(o.index));
                 }
                 // llvm keeps bits above the width it is given, and folding later reads them, so they are cut here
@@ -1234,9 +1278,9 @@ impl Codegen {
         }
     }
 
-    func slot_ptr(&self, r: ir.SlotRef) -> *u8 {
+    func slot_ptr(mut self, r: ir.SlotRef) -> *u8 {
         if r.is_global {
-            return self.globals[r.index];
+            return self.global_at(r.index);
         }
         return self.slots[r.index];
     }
@@ -1799,7 +1843,7 @@ impl Codegen {
                 self.drop_map(t, at);
             } else if k == type.Kind.Struct {
                 if self.l.s.types.infos[a].drops {
-                    f = self.funcs[self.l.ids[self.l.s.drop_methods[t]]];
+                    f = self.func_at(self.l.ids[self.l.s.drop_methods[t]]);
                     args = one(at);
                     // what that code drops or copies has to be done when it goes on
                     if is_null(self.glue_left) {
@@ -2003,10 +2047,23 @@ impl Codegen {
         ikwid {
             if self.owned(t) {
                 // the function is for all files, so it gets the line in the file
-                args = three(at, if self.glue_depth == 0 { self.i32_const(self.copy_line) } else { line }, column);
+                args = three(at, if self.glue_depth == 0 { self.file_line(self.copy_line) } else { line }, column);
                 f = self.glue(t, GLUE_COPY);
                 llvm.LLVMBuildCall2(self.builder, self.glue_type(GLUE_COPY), f, args.as_ptr(), 3, "");
             }
+        }
+    }
+
+    // a line as a number in the file. in a big program only the start of the function knows where that is
+    func file_line(mut self, line: int) -> *u8 {
+        if self.lines_of < 0 {
+            return self.i32_const(line);
+        }
+        ikwid {
+            t32 = self.i32_type();
+            second = one(self.i64_const(1));
+            at = llvm.LLVMBuildGEP2(self.builder, t32, self.source_name, second.as_ptr(), 1, "");
+            return llvm.LLVMBuildAdd(self.builder, llvm.LLVMBuildLoad2(self.builder, t32, at, ""), self.line_const(line), "");
         }
     }
 
@@ -2399,9 +2456,17 @@ impl Codegen {
                 name = "nili.put";
             }
             // a number at the end would change with every new one before it, and the parts that call this one with it
-            full = if self.parts_seed != 0 { f"{name}.{self.l.s.types.name(t)}" } else { String.from(name) };
+            mut full = String.from(name);
+            if self.is_part {
+                key = plan.type_key(&self.facts, t);
+                full = f"{name}.{self.l.s.types.name(t)}.{platform.hex8(key >> 32)}{platform.hex8(key)}";
+            }
             f = llvm.LLVMAddFunction(self.module, full, self.glue_type(what));
-            llvm.LLVMSetLinkage(f, i32(llvm.INTERNAL_LINKAGE));
+            if self.is_part {
+                self.shared(f, &full);
+            } else {
+                llvm.LLVMSetLinkage(f, i32(llvm.INTERNAL_LINKAGE));
+            }
             self.drop_types.push(t * 3 + what);
             self.drop_funcs.push(f);
             self.glue_depth += 1;
@@ -2443,6 +2508,18 @@ impl Codegen {
             }
             self.glue_depth -= 1;
             return f;
+        }
+    }
+
+    // every part that needs f makes it, and the linker takes one of them
+    func shared(&self, f: *u8, name: &String) {
+        ikwid {
+            llvm.LLVMSetLinkage(f, LINK_ONCE_ODR_LINKAGE);
+            LLVMSetVisibility(f, HIDDEN);
+            // mach-o has none and does without
+            if self.has_comdats {
+                LLVMSetComdat(f, LLVMGetOrInsertComdat(self.module, name));
+            }
         }
     }
 
@@ -2535,8 +2612,14 @@ impl Codegen {
     func thread_global(mut self, ty: *u8, name: str) -> *u8 {
         ikwid {
             global = llvm.LLVMAddGlobal(self.module, ty, name);
-            llvm.LLVMSetInitializer(global, llvm.LLVMConstNull(ty));
-            llvm.LLVMSetLinkage(global, i32(llvm.INTERNAL_LINKAGE));
+            if !self.is_part || self.has_globals {
+                llvm.LLVMSetInitializer(global, llvm.LLVMConstNull(ty));
+            }
+            if self.is_part {
+                LLVMSetVisibility(global, HIDDEN);
+            } else {
+                llvm.LLVMSetLinkage(global, i32(llvm.INTERNAL_LINKAGE));
+            }
             llvm.LLVMSetThreadLocal(global, 1);
             // on windows that would take for granted that the program is the first with thread locals
             if !os.is_windows() {
@@ -3177,15 +3260,18 @@ impl Codegen {
     }
 
     // calls f, a big result ends up in the memory it gets for it
-    func call(mut self, ty: *u8, f: *u8, args: &mut Vec[*u8], result: int) -> *u8 {
+    func call(mut self, ty: *u8, f: *u8, args: &mut Vec[*u8], result: int, convention: u32) -> *u8 {
         ikwid {
-            if !self.big(result) {
-                return llvm.LLVMBuildCall2(self.builder, ty, f, args.as_ptr(), u32(len(args)), "");
+            mut to = self.nothing;
+            if self.big(result) {
+                to = self.room_for(result, true);
+                args.push(to);
             }
-            to = self.room_for(result, true);
-            args.push(to);
-            llvm.LLVMBuildCall2(self.builder, ty, f, args.as_ptr(), u32(len(args)), "");
-            return to;
+            made = llvm.LLVMBuildCall2(self.builder, ty, f, args.as_ptr(), u32(len(args)), "");
+            if convention != 0 {
+                LLVMSetInstructionCallConv(made, convention);
+            }
+            return if is_null(to) { made } else { to };
         }
     }
 
@@ -3484,7 +3570,7 @@ impl Codegen {
             k = self.key_part(map);
             mut kind = llvm.LLVMConstInt(t64, key_kind, 0);
             if self.kind(key) != type.Kind.Basic {
-                kind = llvm.LLVMBuildPtrToInt(bu, self.funcs[at.target], t64, "");
+                kind = llvm.LLVMBuildPtrToInt(bu, self.func_at(at.target), t64, "");
             }
             // a basic, String or str key is hashed and compared here, any other key goes through its own function in the runtime
             inlineable = key == type.STRING || key == type.STR || self.kind(key) == type.Kind.Basic;
@@ -4506,7 +4592,7 @@ impl Codegen {
                 o = self.l.m.args[at.args + i];
                 args.push(if self.big(o.ty) { self.place(o.ty, self.operand(o)) } else { self.operand(o) });
             }
-            result = self.call(ty, self.operand(at.a), &mut args, self.elem(t));
+            result = self.call(ty, self.operand(at.a), &mut args, self.elem(t), 0);
             // the closure is only read, so what it holds, the function too, stays known across the call
             if at.env_last && !self.big(self.elem(t)) {
                 env = u32(at.arg_count);
@@ -4549,7 +4635,8 @@ impl Codegen {
 
             callee = at.target;
             if self.l.m.funcs[callee].is_extern {
-                return self.emit_c_call(at, self.funcs[callee], &self.l.m.funcs[callee].params.clone(),
+                f = self.func_at(callee);
+                return self.emit_c_call(at, f, &self.l.m.funcs[callee].params.clone(),
                                         self.l.m.funcs[callee].return_type, self.l.m.funcs[callee].rest);
             }
             mut args: Vec[*u8] = Vec.new();
@@ -4569,7 +4656,8 @@ impl Codegen {
                 args.push(if self.big(o.ty) { self.place(o.ty, value) } else { value });
             }
 
-            result = self.call(self.func_types[callee], self.funcs[callee], &mut args, self.l.m.funcs[callee].return_type);
+            f = self.func_at(callee);
+            result = self.call(self.func_types[callee], f, &mut args, self.l.m.funcs[callee].return_type, self.convention(callee));
             if at.dst.kind == ir.OperandKind.Temp {
                 self.temps[at.dst.index] = result;
             }
@@ -4612,11 +4700,12 @@ impl Codegen {
             text = llvm.LLVMConstStringInContext2(self.context, path.as_ptr(), u64(len(path)), 0);
             fields = three(self.i32_const(1), self.i32_const(self.l.m.funcs[f].line), text);
             value = llvm.LLVMConstStructInContext(self.context, fields.as_ptr(), 3, 0);
-            count = self.line_names.get(&self.l.m.funcs[f].name).unwrap_or(0);
-            self.line_names.insert(self.l.m.funcs[f].name.clone(), count + 1);
             // seen from outside, else llvm looks into it and every part has its number again
-            global = llvm.LLVMAddGlobal(self.module, llvm.LLVMTypeOf(value), f"{split.LINES}{count}.{self.l.m.funcs[f].name}");
-            llvm.LLVMSetInitializer(global, value);
+            global = llvm.LLVMAddGlobal(self.module, llvm.LLVMTypeOf(value), f"{split.LINES}{file_place(&self.facts.files[f], file)}.{self.facts.funcs[f]}");
+            LLVMSetVisibility(global, HIDDEN);
+            if self.has_globals {
+                llvm.LLVMSetInitializer(global, value);
+            }
             self.line_starts.insert((f, file), global);
             return global;
         }
@@ -4647,7 +4736,9 @@ impl Codegen {
             mut result = self.nothing;
             op = at.op;
 
-            if op == ir.Op.Load {
+            if op == ir.Op.Load && self.is_part && at.slot.is_global && self.facts.constants.contains(at.slot.index) {
+                result = self.operand(self.facts.constants[at.slot.index]);
+            } else if op == ir.Op.Load {
                 from = self.slot_ptr(at.slot);
                 if self.big(at.dst.ty) {
                     result = if self.stays(at.dst.index) { from } else { self.take(at.dst.ty, from) };
@@ -4735,7 +4826,8 @@ impl Codegen {
                 return self.emit_asm(at);
             } else if op == ir.Op.FuncAddr {
                 // uint(f) is a number, a function value stays a pointer
-                result = self.c_entries.get(&at.target).unwrap_or(self.funcs[at.target]);
+                start = self.func_at(at.target);
+                result = self.c_entries.get(&at.target).unwrap_or(start);
                 if at.dst.ty == type.UINT {
                     result = llvm.LLVMBuildPtrToInt(bu, result, self.i64_type(), "");
                 }
@@ -4967,11 +5059,12 @@ impl Codegen {
 
     func emit_unrolled(mut self, index: int) -> bool {
         ikwid {
-            first = self.funcs[index];
+            first = self.func_at(index);
             mut next = first;
             for i in 0..2 {
                 copy = llvm.LLVMAddFunction(self.module, name_of("nili.", &self.l.m.funcs[index].name), self.func_types[index]);
                 llvm.LLVMSetLinkage(copy, i32(llvm.INTERNAL_LINKAGE));
+                LLVMSetFunctionCallConv(copy, self.convention(index));
                 self.funcs[index] = next;
                 if !self.emit_func(index, copy) {
                     return false;
@@ -4988,6 +5081,7 @@ impl Codegen {
     // the body of a function, into f
     func emit_func(mut self, index: int, f: *u8) -> bool {
         ikwid {
+            self.in_func = index;
             self.cur = f;
             if self.steady_lines {
                 self.lines_of = index;
@@ -5417,72 +5511,123 @@ impl Codegen {
         return false;
     }
 
-    func declare_funcs(mut self) -> bool {
-        ikwid {
-            for i in 0..len(self.l.m.funcs) {
-                is_export = self.l.m.funcs[i].is_export;
-                mut has_struct = self.kind(self.l.m.funcs[i].return_type) == type.Kind.Struct;
-                for t in self.l.m.funcs[i].params {
-                    has_struct = has_struct || self.kind(t) == type.Kind.Struct;
-                }
-                if self.l.m.funcs[i].is_extern || is_export {
-                    look = self.c_look(&self.l.m.funcs[i].params.clone(), self.l.m.funcs[i].return_type);
-                    f = self.c_symbol(i, &look);
-                    if !is_export || !has_struct {
-                        self.funcs.push(f);
-                        self.func_types.push(self.c_func_type(&look, len(look.types), self.l.m.funcs[i].rest));
-                        continue;
-                    }
-                    self.c_entries.insert(i, f);
-                }
-                mut params: Vec[*u8] = Vec.new();
-                for t in self.l.m.funcs[i].params {
-                    params.push(self.param_type(t));
-                }
-                ty = self.func_type(&mut params, self.l.m.funcs[i].return_type);
-                self.func_types.push(ty);
-                name = self.l.m.funcs[i].name.clone();
-                f = llvm.LLVMAddFunction(self.module, name_of("nili.", &name), ty);
-                llvm.LLVMSetLinkage(f, i32(llvm.INTERNAL_LINKAGE));
-                // one that is handed a func goes into each caller, where the func is known and its calls
-                // become direct, like a copy per func value
-                if self.takes_func(i) {
-                    inline = llvm.LLVMGetEnumAttributeKindForName("alwaysinline", 12);
-                    llvm.LLVMAddAttributeAtIndex(f, llvm.FUNCTION_INDEX, llvm.LLVMCreateEnumAttribute(self.context, inline, 0));
-                }
-                if self.l.eq_called.contains(i) {
-                    self.keep_apart(f);
-                }
-                self.funcs.push(f);
-            }
-
-            for i in 0..len(self.l.m.globals) {
-                t = self.l.m.globals[i].ty;
-                ty = self.llvm_type(t);
-                // an extern one is the c symbol of the same name, the rest are this program's own
-                mut global = self.nothing;
-                if self.l.m.globals[i].outside {
-                    global = llvm.LLVMAddGlobal(self.module, ty, self.l.m.globals[i].name);
-                } else if self.l.m.globals[i].is_extern {
-                    global = llvm.LLVMAddGlobal(self.module, ty, self.l.m.globals[i].name);
-                    llvm.LLVMSetInitializer(global, llvm.LLVMConstNull(ty));
-                } else {
-                    global = llvm.LLVMAddGlobal(self.module, ty, name_of("nili.", &self.l.m.globals[i].name));
-                    llvm.LLVMSetInitializer(global, llvm.LLVMConstNull(ty));
-                    llvm.LLVMSetLinkage(global, i32(llvm.INTERNAL_LINKAGE));
-                }
-                self.globals.push(global);
-                self.raise_align(global, t, self.l.m.globals[i].align);
-                if self.l.m.globals[i].section != "" {
-                    // llvm gives up on the whole program over a mach-o name without its segment
-                    if !self.freestanding && !self.l.m.globals[i].section.contains(",") && host_triple().contains("darwin") {
-                        return self.fail("a section on macos needs its segment too, like section(\"__DATA,__mine\")");
-                    }
-                    llvm.LLVMSetSection(global, self.l.m.globals[i].section);
-                }
-            }
-            return true;
+    func func_at(mut self, i: int) -> *u8 {
+        if is_null(self.funcs[i]) {
+            self.declare_func(i);
         }
+        return self.funcs[i];
+    }
+
+    func global_at(mut self, i: int) -> *u8 {
+        if is_null(self.globals[i]) {
+            self.declare_global(i);
+        }
+        return self.globals[i];
+    }
+
+    // functions that only calls in this program know take their arguments the way that suits them
+    func convention(&self, i: int) -> u32 {
+        return if self.is_part && self.facts.fast[i] { FAST_CALLS } else { 0 };
+    }
+
+    func declare_func(mut self, i: int) {
+        ikwid {
+            is_export = self.l.m.funcs[i].is_export;
+            mut has_struct = self.kind(self.l.m.funcs[i].return_type) == type.Kind.Struct;
+            for t in self.l.m.funcs[i].params {
+                has_struct = has_struct || self.kind(t) == type.Kind.Struct;
+            }
+            if self.l.m.funcs[i].is_extern || is_export {
+                look = self.c_look(&self.l.m.funcs[i].params.clone(), self.l.m.funcs[i].return_type);
+                f = self.c_symbol(i, &look);
+                if !is_export || !has_struct {
+                    self.funcs[i] = f;
+                    self.func_types[i] = self.c_func_type(&look, len(look.types), self.l.m.funcs[i].rest);
+                    return;
+                }
+                self.c_entries.insert(i, f);
+            }
+            mut params: Vec[*u8] = Vec.new();
+            for t in self.l.m.funcs[i].params {
+                params.push(self.param_type(t));
+            }
+            ty = self.func_type(&mut params, self.l.m.funcs[i].return_type);
+            self.func_types[i] = ty;
+            name = if self.is_part { self.facts.funcs[i].clone() } else { name_of("nili.", &self.l.m.funcs[i].name) };
+            f = llvm.LLVMAddFunction(self.module, name, ty);
+            if !self.is_part || self.roles[i] == OWN && !self.facts.outside[i] {
+                llvm.LLVMSetLinkage(f, i32(llvm.INTERNAL_LINKAGE));
+            } else {
+                LLVMSetVisibility(f, HIDDEN);
+                if self.roles[i] == COPIED {
+                    llvm.LLVMSetLinkage(f, AVAILABLE_EXTERNALLY_LINKAGE);
+                }
+            }
+            LLVMSetFunctionCallConv(f, self.convention(i));
+            // one that is handed a func goes into each caller, where the func is known and its calls
+            // become direct, like a copy per func value
+            if self.takes_func(i) {
+                inline = llvm.LLVMGetEnumAttributeKindForName("alwaysinline", 12);
+                llvm.LLVMAddAttributeAtIndex(f, llvm.FUNCTION_INDEX, llvm.LLVMCreateEnumAttribute(self.context, inline, 0));
+            }
+            if self.l.eq_called.contains(i) {
+                self.keep_apart(f);
+            }
+            self.funcs[i] = f;
+        }
+    }
+
+    func declare_global(mut self, i: int) {
+        ikwid {
+            t = self.l.m.globals[i].ty;
+            ty = self.llvm_type(t);
+            has_value = !self.l.m.globals[i].outside && (!self.is_part || self.has_globals);
+            // an extern one is the c symbol of the same name, the rest are this program's own
+            mut name = self.l.m.globals[i].name.clone();
+            is_ours = !self.l.m.globals[i].outside && !self.l.m.globals[i].is_extern;
+            if is_ours {
+                name = if self.is_part { self.facts.globals[i].clone() } else { name_of("nili.", &name) };
+            }
+            global = llvm.LLVMAddGlobal(self.module, ty, name);
+            if has_value {
+                llvm.LLVMSetInitializer(global, llvm.LLVMConstNull(ty));
+            }
+            if is_ours && self.is_part {
+                LLVMSetVisibility(global, HIDDEN);
+            } else if is_ours {
+                llvm.LLVMSetLinkage(global, i32(llvm.INTERNAL_LINKAGE));
+            }
+            self.globals[i] = global;
+            self.raise_align(global, t, self.l.m.globals[i].align);
+            if self.l.m.globals[i].section != "" {
+                llvm.LLVMSetSection(global, self.l.m.globals[i].section);
+            }
+        }
+    }
+
+    // a part declares what it meets, all others everything at once
+    func declare_funcs(mut self) -> bool {
+        self.funcs.resize(len(self.l.m.funcs), self.nothing);
+        self.func_types.resize(len(self.l.m.funcs), self.nothing);
+        self.globals.resize(len(self.l.m.globals), self.nothing);
+        for i in 0..len(self.l.m.globals) {
+            // llvm gives up on the whole program over a mach-o name without its segment
+            section = &self.l.m.globals[i].section;
+            if *section != "" && !self.freestanding && !section.contains(",") && host_triple().contains("darwin") {
+                return self.fail("a section on macos needs its segment too, like section(\"__DATA,__mine\")");
+            }
+        }
+        if !self.is_part {
+            for i in 0..len(self.l.m.funcs) {
+                self.declare_func(i);
+            }
+        }
+        if !self.is_part || self.has_globals {
+            for i in 0..len(self.l.m.globals) {
+                self.declare_global(i);
+            }
+        }
+        return true;
     }
 
     // the c main runs .init first, then the nili main, and turns its result into the exit code
@@ -5525,9 +5670,11 @@ impl Codegen {
                 llvm.LLVMBuildStore(self.builder, limit, self.stack_limit);
             }
             if init_index != count {
-                llvm.LLVMBuildCall2(self.builder, self.func_types[init_index], self.funcs[init_index], none.as_ptr(), 0, "");
+                init = self.func_at(init_index);
+                llvm.LLVMBuildCall2(self.builder, self.func_types[init_index], init, none.as_ptr(), 0, "");
             }
-            result = llvm.LLVMBuildCall2(self.builder, self.func_types[main_index], self.funcs[main_index],
+            main = self.func_at(main_index);
+            result = llvm.LLVMBuildCall2(self.builder, self.func_types[main_index], main,
                                          none.as_ptr(), 0, "");
 
             // exit codes are one byte, so 256 would silently become 0
@@ -5649,8 +5796,45 @@ impl Codegen {
         }
     }
 
+    // only what is in roles
+    func part_module(mut self) -> bool {
+        for role in OWN..COPIED + 1 {
+            for i in 0..len(self.roles) {
+                if self.roles[i] != role {
+                    continue;
+                }
+                f = self.func_at(i);
+                ok = if role == OWN && self.unrolls(i) { self.emit_unrolled(i) } else { self.emit_func(i, f) };
+                if !ok || self.failed() {
+                    return false;
+                }
+                if role == OWN {
+                    if let Some(entry) = self.c_entries.get(&i) {
+                        self.emit_c_entry(i, entry);
+                    }
+                }
+            }
+        }
+        if !self.has_globals {
+            return true;
+        }
+        for i in 0..len(self.facts.files) {
+            if self.roles[i] < 0 {
+                for file in self.facts.files[i].clone() {
+                    self.line_start(i, file);
+                }
+            }
+        }
+        if self.pools_boxes {
+            self.box_word(0, 0);
+        }
+        self.emit_text_func("nili_text_take", true);
+        self.emit_text_func("nili_text_give", false);
+        return self.emit_entry();
+    }
+
     func build_module(mut self) -> bool {
-        problem = self.l.m.validate();
+        problem = if self.is_part { String.new() } else { self.l.m.validate() };
         if problem != "" {
             return self.fail(problem);
         }
@@ -5705,9 +5889,20 @@ impl Codegen {
             self.panic_slice_func = llvm.LLVMAddFunction(self.module, "nili_panic_slice", self.panic_slice_type);
             self.noreturn(self.panic_slice_func);
 
-            self.find_seen_raw();
+            if !self.is_part {
+                self.find_seen_raw();
+            }
             if !self.declare_funcs() {
                 return false;
+            }
+            if self.is_part {
+                if self.facts.later {
+                    self.glue_left = self.thread_global(llvm.LLVMArrayType2(self.i64_type(), 5), "nili.glue_left");
+                }
+                if self.facts.limits {
+                    self.stack_limit = self.thread_global(self.i64_type(), "nili.stack_limit");
+                }
+                return self.part_module();
             }
             if !self.freestanding && !self.is_runtime {
                 self.find_deep();
@@ -6285,22 +6480,15 @@ impl Codegen {
             }
             defer llvm.LLVMDisposeTargetMachine(machine);
             self.pools_boxes = level > 0 && !self.freestanding;
-            if self.parts_seed != 0 && !self.debug {
-                mut instrs = 0;
-                for i in 0..len(self.l.m.funcs) {
-                    for b in 0..len(self.l.m.funcs[i].blocks) {
-                        instrs += len(self.l.m.funcs[i].blocks[b].instrs);
-                    }
-                }
-                self.steady_lines = split.is_big(instrs);
+            // assembly of its own can use names that only its object knows
+            // shortcut: kernels are one object, their runtime is in it. cut them too when one gets that big
+            if self.parts_seed != 0 && !self.debug && !self.freestanding && len(self.l.m.asm_texts) == 0 && plan.is_big(&self.l) {
+                return self.in_parts(machine, &target, level);
             }
             if !self.build_module() {
                 return false;
             }
-            // assembly of its own can use names that only its object knows
-            in_parts = self.parts_seed != 0 && len(self.l.m.asm_texts) == 0 && split.worth(self.module);
-            // the parts look at themselves, side by side
-            if !in_parts && !self.verified() {
+            if !self.verified() {
                 return false;
             }
             if self.freestanding {
@@ -6312,25 +6500,6 @@ impl Codegen {
             llvm.LLVMContextSetDiagnosticHandler(self.context, ptr_from(uint(nili_on_diagnostic)), self.nothing);
             mut ok = self.check_all_asm(machine, &target.triple);
             self.runtime_attributes();
-
-            if ok && in_parts {
-                plan = split.Plan { triple: target.triple.clone(), cpu: target.cpu.clone(), features: target.features.clone(),
-                                    level: level, seed: self.parts_seed, on_diagnostic: ptr_from(uint(nili_on_diagnostic)) };
-                // what the module was made from is a third of all the memory
-                self.l = lower.new(sema.new(ast.new_tree()));
-                self.parts = split.build(self.module, machine, &plan);
-                self.module = self.nothing;
-                if llvm_failed {
-                    self.take_llvm_error();
-                    return false;
-                }
-                for i in 0..len(self.parts) {
-                    if self.parts[i].error != "" {
-                        return self.fail(self.parts[i].error.clone());
-                    }
-                }
-                return true;
-            }
 
             if ok {
                 options = llvm.LLVMCreatePassBuilderOptions();
@@ -6378,6 +6547,83 @@ impl Codegen {
         }
     }
 
+    // the program as many objects, into parts. those with a key the cache knows come from there
+    func in_parts(mut self, machine: *u8, target: &Target, level: int) -> bool {
+        problem = self.l.m.validate();
+        if problem != "" {
+            return self.fail(problem);
+        }
+        ikwid {
+            llvm_failed = false;
+            llvm.LLVMContextSetDiagnosticHandler(self.context, ptr_from(uint(nili_on_diagnostic)), self.nothing);
+            // types as they are laid out need the raw ones first
+            self.find_seen_raw();
+            self.find_deep();
+            if !self.check_all_asm(machine, &target.triple) {
+                return false;
+            }
+        }
+        for i in len(self.deep)..len(self.l.m.funcs) {
+            self.deep.push(false);
+        }
+        entry = self.entry_name.clone();
+        p = plan.make(&self.l, &entry, self.deep.clone(), self.seen_raw.clone(), !is_null(self.stack_limit),
+                      !is_null(self.glue_left), level, self.parts_seed);
+        how = split.Plan { triple: target.triple.clone(), cpu: target.cpu.clone(), features: target.features.clone(),
+                           level: level, seed: self.parts_seed, on_diagnostic: self.diagnostics() };
+        count = len(p.keys);
+        mut order: Vec[int] = Vec.new();
+        mut parts: Vec[split.Part] = Vec.new();
+        mut wrong: Vec[Wrong] = Vec.new();
+        for i in 0..count {
+            path = cache.path_of("part", p.keys[i]);
+            object = if path == "" { String.new() } else { cache.whole(&path) };
+            if object == "" {
+                order.push(i);
+            }
+            parts.push(split.Part { key: p.keys[i], found: object != "", object: object, error: String.new() });
+            wrong.push(Wrong { file: 0, line: 0, column: 0 });
+        }
+        // the big ones first, so that nobody waits for one at the end
+        order.sort_by_key(func(i: &int) -> int { return -p.sizes[*i]; });
+        left = len(order);
+        mut next: int = 0;
+        ikwid {
+            l: *u8 = ptr_from(uint(ptr_to(self.l.own_types)));
+            facts: *u8 = ptr_from(uint(ptr_to(p.facts.level)));
+            // shortcut: at most 16 at once, each needs up to 100 MB. raise it when machines with more cores ask for it
+            thread.each(min(left, min(16, thread.cores())), func(worker: int) {
+                ikwid {
+                    while true {
+                        i = ptr_to(next).atomic_add(1);
+                        if i >= left {
+                            break;
+                        }
+                        make_part(l, facts, &entry, &p, order[i], &how, &mut parts[order[i]], &mut wrong[order[i]]);
+                    }
+                }
+            });
+        }
+        if llvm_failed {
+            self.take_llvm_error();
+            return false;
+        }
+        for i in 0..count {
+            if parts[i].error != "" {
+                self.error_file = wrong[i].file;
+                self.error_line = wrong[i].line;
+                self.error_column = wrong[i].column;
+                return self.fail(parts[i].error.clone());
+            }
+        }
+        self.parts = parts;
+        return true;
+    }
+
+    func diagnostics(&self) -> *u8 {
+        ikwid { return ptr_from(uint(nili_on_diagnostic)); }
+    }
+
     // the module as llvm prints it, after build worked
     func text(&self) -> String {
         ikwid {
@@ -6387,4 +6633,77 @@ impl Codegen {
             return out;
         }
     }
+}
+
+// where the code is that a part could not be made from
+struct Wrong { file: int, line: int, column: int }
+
+// all parts read the same program and the same facts, which nobody changes meanwhile. each has the bits of them for as
+// long as it works, and gives them back before anything could free what they point at
+ikwid func borrowed(from: *u8, size: uint) -> Vec[u8] {
+    mut bits: Vec[u8] = Vec.new();
+    bits.resize(int(size), 0);
+    bits.as_ptr().copy_from(from, int(size));
+    return bits;
+}
+
+ikwid func swap_bits(place: *u8, bits: &Vec[u8]) {
+    kept = borrowed(place, uint(len(bits)));
+    place.copy_from(bits.as_ptr(), len(bits));
+    bits.as_ptr().copy_from(kept.as_ptr(), len(kept));
+}
+
+ikwid func make_part(l: *u8, facts: *u8, entry: &String, p: &plan.Plan, i: int, how: &split.Plan, part: &mut split.Part, wrong: &mut Wrong) {
+    mut g = new(lower.new(sema.new(ast.new_tree())), "", false);
+    program = borrowed(l, size_of(lower.Lowerer));
+    about = borrowed(facts, size_of(plan.Facts));
+    swap_bits(ptr_from(uint(ptr_to(g.l.own_types))), &program);
+    swap_bits(ptr_from(uint(ptr_to(g.facts.level))), &about);
+    g.entry_name = entry.clone();
+    g.is_part = true;
+    g.has_comdats = !how.triple.contains("darwin") && !how.triple.contains("apple");
+    g.deep = p.facts.deep.clone();
+    g.seen_raw = p.facts.raw.clone();
+    g.level = how.level;
+    g.pools_boxes = how.level > 0;
+    g.steady_lines = true;
+    g.has_globals = i == len(p.own) - 1;
+    g.roles.resize(len(p.facts.funcs), ELSEWHERE);
+    if g.has_globals {
+        for own in p.own {
+            for f in own {
+                g.roles[f] = -1;
+            }
+        }
+    }
+    for f in p.own[i] {
+        g.roles[f] = OWN;
+    }
+    for f in p.copied[i] {
+        g.roles[f] = COPIED;
+    }
+    llvm.LLVMContextSetDiagnosticHandler(g.context, how.on_diagnostic, g.nothing);
+    machine = split.machine_for(how);
+    llvm.LLVMSetTarget(g.module, how.triple);
+    g.c_rules = cabi.rules_of(&how.triple);
+    layout = llvm.LLVMCreateTargetDataLayout(machine);
+    llvm.LLVMSetModuleDataLayout(g.module, layout);
+    llvm.LLVMDisposeTargetData(layout);
+    llvm.LLVMDisposeTargetMachine(machine);
+    if g.build_module() {
+        g.runtime_attributes();
+    }
+    swap_bits(ptr_from(uint(ptr_to(g.l.own_types))), &program);
+    swap_bits(ptr_from(uint(ptr_to(g.facts.level))), &about);
+    llvm.LLVMDisposeBuilder(g.builder);
+    if g.failed() {
+        part.error = g.error.clone();
+        *wrong = Wrong { file: g.error_file, line: g.error_line, column: g.error_column };
+        llvm.LLVMDisposeModule(g.module);
+        llvm.LLVMContextDispose(g.context);
+        return;
+    }
+    made = split.finish(g.context, g.module, how);
+    part.object = made.object;
+    part.error = made.error;
 }
