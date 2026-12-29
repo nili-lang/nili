@@ -74,9 +74,10 @@ func no_binding() -> Binding {
 }
 
 pub struct Lowerer {
-    s: sema.Sema,
-    // how many types there were before lowering, a pointer type among them is one the program uses itself
+    // how many types there were before lowering, a pointer type among them is one the program uses itself.
+    // stays the first number, codegen finds where the whole struct is through it
     own_types: int,
+    s: sema.Sema,
     m: ir.Module,
     // the ir function being lowered into
     cur: int,
