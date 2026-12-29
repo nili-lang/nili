@@ -5,6 +5,8 @@ pub struct Lexer {
     cs: Vec[char],
     // the same text as bytes when it is all ascii, where every char is one of them. else empty
     ascii: Vec[u8],
+    // the source itself when it stays longer than its tokens, their texts are pieces of it then
+    lasting: *u8,
     pos: int,
     line: int,
     // counted in bytes like the c lexer, so a char moves it by its utf-8 width
@@ -16,8 +18,22 @@ pub func new(source: str) -> Lexer {
     // notepad puts a mark nobody sees at the start of a file
     start = if len(cs) > 0 && cs[0] == '\u{feff}' { 1 } else { 0 };
     ascii = if is_ascii(source) { source.bytes() } else { Vec.new() };
-    return Lexer { cs: cs, ascii: ascii, pos: start, line: 1, column: 1 };
+    ikwid { return Lexer { cs: cs, ascii: ascii, lasting: ptr_from(0), pos: start, line: 1, column: 1 }; }
 }
+
+// one whose tokens don't have texts of their own. the source has to stay where it is as long as there are any
+pub ikwid func over(source: &String) -> Lexer {
+    mut lex = new(*source);
+    // shortcut: with other chars in it each token has a copy. count bytes too when such files get big
+    if len(lex.ascii) > 0 {
+        lex.lasting = source.as_ptr();
+    }
+    return lex;
+}
+
+// what is in a String, and one next to a number, which is what a pointer can be taken of
+struct Piece { ptr: *u8, len: int, cap: int }
+struct Beside { number: int, text: String }
 
 func is_ascii(source: str) -> bool {
     ikwid {
@@ -277,6 +293,13 @@ impl Lexer {
     func text(&self, start: int, end: int) -> String {
         if len(self.ascii) > 0 {
             ikwid {
+                if !is_null(self.lasting) {
+                    // a String without room frees nothing
+                    mut made = Beside { number: 0, text: String.new() };
+                    at: *Piece = ptr_from(uint(ptr_to(made.number).offset(1)));
+                    at.write(Piece { ptr: self.lasting.offset(start), len: end - start, cap: 0 });
+                    return made.text;
+                }
                 return String.from(str_from(self.ascii.as_ptr().offset(start), end - start));
             }
         }
