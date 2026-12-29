@@ -643,7 +643,11 @@ impl Lexer {
             }
             self.column += self.pos - start;
             word = self.text(start, self.pos);
-            return token.Token { kind: keyword(word), text: word, line: line, column: column };
+            mut mark: u32 = 2166136261;
+            for i in start..self.pos {
+                mark = wrapping_mul(mark ^ u32(self.cs[i]), 16777619);
+            }
+            return token.Token { kind: keyword(word), text: word, line: line, column: column, mark: max(mark, 1) };
         }
         if is_digit(c) {
             return self.number();

@@ -134,8 +134,126 @@ pub func instr(op: Op) -> Instr {
     };
 }
 
+// an operand and an instruction the way they are kept, a big program has millions. what a kind does not use is not in here
+pub struct SmallOperand {
+    // the index, the bits, the value or the text
+    payload: u64,
+    ty: i32,
+    kind: OperandKind,
+    flag: bool,
+}
+
+pub struct Small {
+    dst: SmallOperand,
+    a: SmallOperand,
+    b: SmallOperand,
+    c: SmallOperand,
+    runtime: str,
+    slot: i32,
+    then_block: i32,
+    else_block: i32,
+    target: i32,
+    args: i32,
+    arg_count: i32,
+    line: i32,
+    column: i32,
+    file: i32,
+    op: Op,
+    is_global: bool,
+    is_builtin: bool,
+    builtin: Builtin,
+    env_last: bool,
+}
+
+pub func small_operand(o: Operand) -> SmallOperand {
+    mut payload: u64 = 0;
+    if o.kind == OperandKind.Temp || o.kind == OperandKind.Param {
+        payload = u64(o.index);
+    } else if o.kind == OperandKind.Int {
+        payload = o.bits;
+    } else if o.kind == OperandKind.Str {
+        payload = u64(o.text);
+    } else if o.kind == OperandKind.Float {
+        mut value = o.value;
+        ikwid {
+            bits: *u64 = ptr_from(uint(ptr_to(value)));
+            payload = bits.read();
+        }
+    }
+    return SmallOperand { payload: payload, ty: i32(o.ty), kind: o.kind, flag: o.flag };
+}
+
+impl SmallOperand {
+    func open(&self) -> Operand {
+        mut o = Operand { kind: self.kind, ty: int(self.ty), index: 0, bits: 0, value: 0.0, flag: self.flag, text: -1 };
+        if self.kind == OperandKind.Temp || self.kind == OperandKind.Param {
+            o.index = int(self.payload);
+        } else if self.kind == OperandKind.Int {
+            o.bits = self.payload;
+        } else if self.kind == OperandKind.Str {
+            o.text = int(self.payload);
+        } else if self.kind == OperandKind.Float {
+            mut payload = self.payload;
+            ikwid {
+                value: *float = ptr_from(uint(ptr_to(payload)));
+                o.value = value.read();
+            }
+        }
+        return o;
+    }
+}
+
+pub func small(at: Instr) -> Small {
+    return Small {
+        dst: small_operand(at.dst),
+        a: small_operand(at.a),
+        b: small_operand(at.b),
+        c: small_operand(at.c),
+        runtime: at.runtime,
+        slot: i32(at.slot.index),
+        then_block: i32(at.then_block),
+        else_block: i32(at.else_block),
+        target: i32(at.target),
+        args: i32(at.args),
+        arg_count: i32(at.arg_count),
+        line: i32(at.line),
+        column: i32(at.column),
+        file: i32(at.file),
+        op: at.op,
+        is_global: at.slot.is_global,
+        is_builtin: at.is_builtin,
+        builtin: at.builtin,
+        env_last: at.env_last,
+    };
+}
+
+impl Small {
+    func open(&self) -> Instr {
+        return Instr {
+            op: self.op,
+            dst: self.dst.open(),
+            a: self.a.open(),
+            b: self.b.open(),
+            c: self.c.open(),
+            slot: SlotRef { is_global: self.is_global, index: int(self.slot) },
+            then_block: int(self.then_block),
+            else_block: int(self.else_block),
+            is_builtin: self.is_builtin,
+            builtin: self.builtin,
+            runtime: self.runtime,
+            target: int(self.target),
+            args: int(self.args),
+            arg_count: int(self.arg_count),
+            line: int(self.line),
+            column: int(self.column),
+            file: int(self.file),
+            env_last: self.env_last,
+        };
+    }
+}
+
 pub struct Block {
-    instrs: Vec[Instr],
+    instrs: Vec[Small],
 }
 
 pub struct Slot {
@@ -176,7 +294,7 @@ pub struct Module {
     globals: Vec[Slot],
     // module assembly as written between the quotes, escapes still in
     asm_texts: Vec[String],
-    args: Vec[Operand],
+    args: Vec[SmallOperand],
     texts: Vec[String],
 }
 
@@ -228,7 +346,7 @@ impl Module {
             return "invalid argument span";
         }
         for j in at.args..at.args + at.arg_count {
-            if !self.operand_valid(f, self.args[j]) {
+            if !self.operand_valid(f, self.args[j].open()) {
                 return "invalid argument reference";
             }
         }
@@ -250,7 +368,7 @@ impl Module {
                     return f"invalid IR in {f.name}, block {b}: missing terminator";
                 }
                 for i in 0..n {
-                    at = f.blocks[b].instrs[i];
+                    at = f.blocks[b].instrs[i].open();
                     if i < n - 1 && is_terminator(at.op) {
                         return f"invalid IR in {f.name}, block {b}, instruction {i}: instruction after terminator";
                     }
@@ -491,7 +609,7 @@ impl Printer {
                 if k > 0 {
                     self.out.push(", ");
                 }
-                self.operand(m, m.args[i.args + k]);
+                self.operand(m, m.args[i.args + k].open());
             }
             self.out.push_char(')');
         } else if op == Op.Slice {
@@ -502,7 +620,7 @@ impl Printer {
             self.pair(m, i.a, i.b);
             for k in 0..i.arg_count {
                 self.out.push(", ");
-                self.operand(m, m.args[i.args + k]);
+                self.operand(m, m.args[i.args + k].open());
             }
         } else if op == Op.Array || op == Op.Struct {
             for k in 0..i.arg_count {
@@ -511,7 +629,7 @@ impl Printer {
                 } else {
                     self.out.push_char(' ');
                 }
-                self.operand(m, m.args[i.args + k]);
+                self.operand(m, m.args[i.args + k].open());
             }
         } else if op == Op.SizeOf || op == Op.AlignOf {
             self.out.push_char(' ');
@@ -583,7 +701,7 @@ impl Printer {
             self.out.push(to_string(b));
             self.out.push(":\n");
             for i in 0..len(m.funcs[f].blocks[b].instrs) {
-                self.instr(m, types, f, m.funcs[f].blocks[b].instrs[i]);
+                self.instr(m, types, f, m.funcs[f].blocks[b].instrs[i].open());
             }
         }
     }

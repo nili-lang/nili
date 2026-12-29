@@ -278,7 +278,8 @@ func func_key(l: &lower.Lowerer, f: &Facts, i: int, outer: &Vec[u64], paths: &Ve
     first = l.m.funcs[i].line;
     for block in l.m.funcs[i].blocks {
         h = mix(h, u64(len(block.instrs)));
-        for at in block.instrs {
+        for small in block.instrs {
+            at = small.open();
             h = mix(mix(h, u64(int(at.op))), if at.line > 0 { u64(at.line - first) } else { u64(1) << 40 });
             h = mix(mix(h, u64(at.column)), paths[at.file]);
             h = operand_key(l, f, h, &at.dst);
@@ -291,7 +292,7 @@ func func_key(l: &lower.Lowerer, f: &Facts, i: int, outer: &Vec[u64], paths: &Ve
             h = mix(mix_text(h, at.runtime), u64(int(at.env_last)));
             h = mix(h, u64(at.arg_count));
             for n in 0..at.arg_count {
-                h = operand_key(l, f, h, &l.m.args[at.args + n]);
+                h = operand_key(l, f, h, &l.m.args[at.args + n].open());
             }
             names = at.op == ir.Op.FuncAddr || (at.op == ir.Op.Call && !at.is_builtin) || is_map(at.op);
             if names && at.target >= 0 && at.target < len(outer) {
@@ -324,7 +325,11 @@ func same_operand(l: &lower.Lowerer, a: &ir.Operand, b: &ir.Operand) -> bool {
 // what function i calls and uses
 func survey(l: &lower.Lowerer, u: &mut Uses, i: int, left: &mut Vec[int], reached: &mut Vec[bool]) {
     for block in l.m.funcs[i].blocks {
-        for at in block.instrs {
+        for small in block.instrs {
+            if !small.is_global && small.op != ir.Op.Call && small.op != ir.Op.FuncAddr && !is_map(small.op) {
+                continue;
+            }
+            at = small.open();
             if at.slot.is_global {
                 if at.op == ir.Op.Store {
                     u.stores[at.slot.index] += 1;
@@ -350,7 +355,7 @@ func survey(l: &lower.Lowerer, u: &mut Uses, i: int, left: &mut Vec[int], reache
             count = len(l.m.funcs[g].params);
             first = len(u.given[g]) == 0;
             for p in 0..min(count, at.arg_count) {
-                o = l.m.args[at.args + p];
+                o = l.m.args[at.args + p].open();
                 if first {
                     u.given[g].push(Given { value: o, same: is_constant(&o, l.m.funcs[g].params[p]) });
                 } else if u.given[g][p].same && !same_operand(l, &u.given[g][p].value, &o) {
@@ -371,7 +376,8 @@ func constants(l: &lower.Lowerer, u: &Uses, start: int, drops: &Vec[int], out: &
         return;
     }
     // what is in a branch may not run
-    for at in l.m.funcs[start].blocks[0].instrs {
+    for small in l.m.funcs[start].blocks[0].instrs {
+        at = small.open();
         if at.slot.is_global && at.op == ir.Op.Store {
             g = at.slot.index;
             if u.stores[g] == 1 && !u.busy[g] && !early[g] && is_constant(&at.a, l.m.globals[g].ty) &&
@@ -399,8 +405,8 @@ func constants(l: &lower.Lowerer, u: &Uses, start: int, drops: &Vec[int], out: &
             been[f] = true;
             for block in l.m.funcs[f].blocks {
                 for inner in block.instrs {
-                    if inner.slot.is_global {
-                        early[inner.slot.index] = true;
+                    if inner.is_global {
+                        early[int(inner.slot)] = true;
                     }
                 }
             }
@@ -448,11 +454,11 @@ pub func make(l: &lower.Lowerer, entry: &String, deep: Vec[bool], raw: Vec[bool]
         mut files: Vec[int] = Vec.new();
         for block in l.m.funcs[i].blocks {
             for at in block.instrs {
-                if (at.line > 0 || len(files) == 0) && !files.contains(at.file) {
-                    files.push(at.file);
+                if (at.line > 0 || len(files) == 0) && !files.contains(int(at.file)) {
+                    files.push(int(at.file));
                 }
-                if l.m.funcs[i].is_init && at.slot.is_global && home[at.slot.index] < 0 {
-                    home[at.slot.index] = at.file;
+                if l.m.funcs[i].is_init && at.is_global && home[int(at.slot)] < 0 {
+                    home[int(at.slot)] = int(at.file);
                 }
             }
         }

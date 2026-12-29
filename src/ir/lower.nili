@@ -102,6 +102,9 @@ pub struct Lowerer {
     init_func: int,
     init_block: int,
     bindings: Vec[Binding],
+    // the globals of each file by name, and how many there are of each name
+    globals: Vec[Map[String, Binding]],
+    versions: Map[String, int],
     loops: Vec[Loop],
     // where each if or match value around here goes
     gives: Vec[ir.SlotRef],
@@ -138,6 +141,8 @@ pub func new(s: sema.Sema) -> Lowerer {
         init_func: 0,
         init_block: 0,
         bindings: Vec.new(),
+        globals: Vec.new(),
+        versions: Map.new(),
         loops: Vec.new(),
         gives: Vec.new(),
         sites: Vec.new(),
@@ -147,6 +152,9 @@ pub func new(s: sema.Sema) -> Lowerer {
     };
     for i in 0..len(l.s.tree.stmts) {
         l.ids.push(-1);
+    }
+    for i in 0..len(l.s.tree.files) {
+        l.globals.push(Map.new());
     }
     l.s.tree.toks.push(token.Token { kind: token.Kind.Identifier, text: String.from("self"), line: 0, column: 0 });
     l.self_tok = len(l.s.tree.toks) - 1;
@@ -312,7 +320,7 @@ impl Lowerer {
     }
 
     func same(&self, a: int, b: int) -> bool {
-        return self.s.tree.toks[a].text == self.s.tree.toks[b].text;
+        return self.s.same(a, b);
     }
 
     func ptr(mut self, t: int) -> int {
@@ -475,7 +483,7 @@ impl Lowerer {
             placed.line = self.stmt_line;
             placed.column = self.stmt_column;
         }
-        self.m.funcs[self.cur].blocks[self.block].instrs.push(placed);
+        self.m.funcs[self.cur].blocks[self.block].instrs.push(ir.small(placed));
     }
 
     // an instruction at where expr e is written, which is where a panic from it points
@@ -493,7 +501,7 @@ impl Lowerer {
         with.args = len(self.m.args);
         with.arg_count = len(args);
         for k in 0..len(args) {
-            self.m.args.push(args[k]);
+            self.m.args.push(ir.small_operand(args[k]));
         }
         self.emit(with);
     }
@@ -556,11 +564,7 @@ impl Lowerer {
     func version(&self, global: bool, name: str) -> int {
         mut n = 0;
         if global {
-            for i in 0..len(self.m.globals) {
-                if self.m.globals[i].name == name {
-                    n += 1;
-                }
-            }
+            n = self.versions.get(name).unwrap_or(0);
         } else {
             for i in 0..len(self.m.funcs[self.cur].slots) {
                 if self.m.funcs[self.cur].slots[i].name == name {
@@ -580,6 +584,7 @@ impl Lowerer {
         if global {
             r.index = len(self.m.globals);
             self.m.globals.push(slot);
+            self.versions.insert(self.s.tree.toks[name].text.clone(), v + 1);
         } else {
             r.index = len(self.m.funcs[self.cur].slots);
             self.m.funcs[self.cur].slots.push(slot);
@@ -589,6 +594,9 @@ impl Lowerer {
         b.slot = r;
         b.module = self.file;
         self.bindings.push(b);
+        if global {
+            self.globals[self.file].insert(self.s.tree.toks[name].text.clone(), b);
+        }
         return r;
     }
 
@@ -633,7 +641,7 @@ impl Lowerer {
         clear.slot = flag;
         clear.a = ir.bool_operand(false);
         clear.file = self.file;
-        self.m.funcs[self.cur].blocks[0].instrs.insert(0, clear);
+        self.m.funcs[self.cur].blocks[0].instrs.insert(0, ir.small(clear));
         return flag;
     }
 
@@ -1157,20 +1165,19 @@ impl Lowerer {
     // sema already resolved every name, so this always finds one. a global counts only in its own file,
     // and module.name only finds the globals of that module
     func find_in(&self, name: int, file: int, only_globals: bool) -> Binding {
-        mut i = len(self.bindings);
+        mut i = if only_globals { 0 } else { len(self.bindings) };
         while i > 0 {
-            b = self.bindings[i - 1];
-            global = b.slot.is_global && b.deferred < 0;
-            mut here = !only_globals;
-            if global {
-                here = b.module == file;
-            }
-            if here && b.name >= 0 && self.same(b.name, name) {
-                return b;
-            }
             i -= 1;
+            at = self.bindings[i].name;
+            // the globals are all below the names of a function
+            if at >= 0 && self.bindings[i].slot.is_global {
+                break;
+            }
+            if at >= 0 && self.same(at, name) {
+                return self.bindings[i];
+            }
         }
-        return no_binding();
+        return self.globals[file].get(&self.s.tree.toks[name].text).unwrap_or(no_binding());
     }
 
     func find_var(&self, e: int) -> Binding {

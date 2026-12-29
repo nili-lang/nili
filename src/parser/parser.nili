@@ -108,6 +108,7 @@ func plain_text(t: token.Token) -> token.Token {
 }
 
 // the tokens of a file, and whether it may declare macros or use some, most have neither
+// list is from the last one to the first, so they can be taken from its end
 pub struct Tokens { list: Vec[token.Token], has_macros: bool, has_uses: bool }
 
 pub func no_tokens() -> Tokens {
@@ -127,6 +128,7 @@ pub func tokens(source: &String) -> Tokens {
         before = t.kind;
         out.list.push(t);
         if done {
+            vec.reverse(&mut out.list);
             return out;
         }
     }
@@ -2398,9 +2400,12 @@ impl Parser {
         self.file = file;
         first = len(self.tree.toks);
         mut left = toks.list;
-        vec.reverse(&mut left);
-        while let Some(t) = left.pop() {
+        self.tree.toks.reserve(len(left));
+        if let Some(t) = left.pop() {
             self.push_token(t);
+        }
+        while let Some(t) = left.pop() {
+            self.tree.toks.push(t);
         }
         self.spans.push(first);
         self.spans.push(len(self.tree.toks) - 1);
