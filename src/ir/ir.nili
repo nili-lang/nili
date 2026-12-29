@@ -289,6 +289,18 @@ pub struct Function {
     temp_count: int,
 }
 
+// what look found: the files the code comes from, and where there is something the rest of the program matters for
+pub struct Looked {
+    problem: String,
+    files: Vec[int],
+    marks: Vec[(int, int)],
+}
+
+pub func is_map(op: Op) -> bool {
+    return op == Op.MapInsert || op == Op.MapGet || op == Op.MapContains || op == Op.MapRemove || op == Op.MapKeys ||
+           op == Op.MapClear || op == Op.MapShrink || op == Op.MapAt || op == Op.MapEntries || op == Op.MapZero;
+}
+
 pub struct Module {
     funcs: Vec[Function],
     globals: Vec[Slot],
@@ -355,31 +367,56 @@ impl Module {
 
     // Structural checks before printing or translating the slot IR. LLVM still checks typed SSA.
     func validate(&self) -> String {
-        for f in self.funcs {
-            if f.is_extern {
-                continue;
-            }
-            if len(f.blocks) == 0 {
-                return f"invalid IR in {f.name}: missing entry block";
-            }
-            for b in 0..len(f.blocks) {
-                n = len(f.blocks[b].instrs);
-                if n == 0 || !is_terminator(f.blocks[b].instrs[n - 1].op) {
-                    return f"invalid IR in {f.name}, block {b}: missing terminator";
-                }
-                for i in 0..n {
-                    at = f.blocks[b].instrs[i].open();
-                    if i < n - 1 && is_terminator(at.op) {
-                        return f"invalid IR in {f.name}, block {b}, instruction {i}: instruction after terminator";
-                    }
-                    problem = self.instruction_error(f, at);
-                    if problem != "" {
-                        return f"invalid IR in {f.name}, block {b}, instruction {i}: {problem}";
-                    }
-                }
+        for i in 0..len(self.funcs) {
+            found = self.look(i);
+            if found.problem != "" {
+                return found.problem.clone();
             }
         }
         return String.new();
+    }
+
+    // one walk over a function for all that is asked about each instruction
+    func look(&self, index: int) -> Looked {
+        f = &self.funcs[index];
+        mut out = Looked { problem: String.new(), files: Vec.new(), marks: Vec.new() };
+        if f.is_extern {
+            return out;
+        }
+        if len(f.blocks) == 0 {
+            out.problem = f"invalid IR in {f.name}: missing entry block";
+            return out;
+        }
+        mut last = -1;
+        for b in 0..len(f.blocks) {
+            n = len(f.blocks[b].instrs);
+            if n == 0 || !is_terminator(f.blocks[b].instrs[n - 1].op) {
+                out.problem = f"invalid IR in {f.name}, block {b}: missing terminator";
+                return out;
+            }
+            for i in 0..n {
+                at = f.blocks[b].instrs[i].open();
+                if i < n - 1 && is_terminator(at.op) {
+                    out.problem = f"invalid IR in {f.name}, block {b}, instruction {i}: instruction after terminator";
+                    return out;
+                }
+                problem = self.instruction_error(f, at);
+                if problem != "" {
+                    out.problem = f"invalid IR in {f.name}, block {b}, instruction {i}: {problem}";
+                    return out;
+                }
+                if at.file != last && (at.line > 0 || len(out.files) == 0) {
+                    last = at.file;
+                    if !out.files.contains(last) {
+                        out.files.push(last);
+                    }
+                }
+                if at.slot.is_global || at.op == Op.Call || at.op == Op.FuncAddr || at.op == Op.Convert || at.op == Op.Asm || is_map(at.op) {
+                    out.marks.push((b, i));
+                }
+            }
+        }
+        return out;
     }
 }
 
