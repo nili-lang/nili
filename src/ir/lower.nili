@@ -5631,6 +5631,7 @@ impl Lowerer {
             self.close();
             self.take_own();
         }
+        self.s.forget();
     }
 
     func is_outside_var(&self, s: int) -> bool {

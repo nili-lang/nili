@@ -15490,6 +15490,38 @@ impl Sema {
         return true;
     }
 
+    // a checked program is only lowered, that needs neither the scopes nor what was collected on the way
+    func settle(mut self) {
+        self.scopes = Vec.new();
+        self.reaches = Vec.new();
+        self.kept = Vec.new();
+        self.lends = Vec.new();
+        self.looks = Vec.new();
+        self.touched = Vec.new();
+        self.spoils = Vec.new();
+    }
+
+    // the ir says all that the code did, only the types and the files are still needed
+    func forget(mut self) {
+        self.notes = Vec.new();
+        self.symbols = Vec.new();
+        self.tree.toks = Vec.new();
+        self.tree.exprs = Vec.new();
+        self.tree.expr_at = Vec.new();
+        self.tree.stmts = Vec.new();
+        self.tree.stmt_at = Vec.new();
+        self.tree.types = Vec.new();
+        self.tree.pats = Vec.new();
+        self.tree.pat_at = Vec.new();
+        self.tree.lists = Vec.new();
+        self.tree.funcs = Vec.new();
+        self.stmt_ty = Vec.new();
+        self.stmt_flag = Vec.new();
+        self.stmt_module = Vec.new();
+        self.pool = Vec.new();
+        self.lambdas = Vec.new();
+    }
+
     // checks the whole program, the errors are in errors
     func check(mut self) -> bool {
         self.reaches.push(Reach { decl: -1, globals: Vec.new(), reads: Vec.new(), lends: Vec.new(), calls: Vec.new(), indirect: false, uses: Vec.new() });

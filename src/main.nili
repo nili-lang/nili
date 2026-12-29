@@ -1421,7 +1421,9 @@ func check_entry(path: str, mode: str, out_path: str, entry: str) -> int {
                     return status;
                 }
             }
-            mut l = lower.new(s);
+            mut checked = s;
+            checked.settle();
+            mut l = lower.new(checked);
             l.program();
             if mode == "i" {
                 problem = l.m.validate();
