@@ -105,4 +105,4 @@ say "$nili" add "$here/words@v0.10.0"
 # the c libraries of a package are linked, its other flags are not
 printf 'import loud;\n\nfunc main() {\n    print(loud.X);\n}\n' > main.nili
 "$nili" build main.nili -o out > said 2>&1
-echo "exit $? $(grep -c nosuchlib said) $(grep -c nosuchflag said)"
+echo "exit $? $(grep -o nosuchlib said | sort -u) $(grep -c nosuchflag said)"
