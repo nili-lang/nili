@@ -2,6 +2,7 @@
 import lexer.lexer;
 import lexer.token;
 import parser.ast;
+import record;
 import sema.type;
 import std.thread;
 
@@ -549,6 +550,28 @@ struct Reach {
     uses: Vec[CapUse],
 }
 
+// what checking a function did beside looking at its own body, enough to do it again without the body
+pub struct Rec {
+    // in tree.bodies
+    order: int,
+    decl: int,
+    // types from the number on that the first function found, -1 - 2 * i for the generic copy i and -2 - 2 * t for a type t
+    // whose own show is used
+    log: Vec[int],
+    // per parameter, the str it keeps
+    kept: Vec[bool],
+    lends: Vec[Lend],
+    calls: Vec[int],
+    values: Vec[int],
+    // in global_syms
+    reads: Vec[int],
+    indirect: bool,
+}
+
+// a function done from its record: the types and the generic copies in there as they are numbered now, and where the
+// record goes on
+pub struct Redone { order: int, types: Vec[int], copies: Vec[int], at: int }
+
 // a file read, a program run and the like, CAPS says which. name is what was called, at where
 pub struct CapUse {
     what: int,
@@ -737,6 +760,20 @@ pub struct Sema {
     // so one mistake doesn't bring a line of undefined names after it
     poisoned: Vec[String],
     thread_jobs: Vec[ThreadJob],
+    // the records of this build and those that were used, see record.nili
+    recs: Vec[Rec],
+    redone: Vec[Redone],
+    // by stmt: its place in tree.bodies, or below -1 the one in prog
+    order_of: Vec[int],
+    // the globals in the order they were declared
+    global_syms: Vec[int],
+    // the generic copy by its stmt, and the function that asked for each last
+    copy_at: Map[int, int],
+    copy_rounds: Vec[int],
+    // the generic methods and default methods of traits: where the names are their copies bind
+    copy_names: Map[int, int],
+    // the function being checked reads a file, so its text alone does not say what it is
+    reads_file: bool,
 }
 
 // what a statement that fails part way may leave changed, put back before the next one is checked
@@ -866,6 +903,14 @@ pub func new(tree: ast.Tree) -> Sema {
         repeats: 0,
         poisoned: Vec.new(),
         thread_jobs: Vec.new(),
+        recs: Vec.new(),
+        redone: Vec.new(),
+        order_of: Vec.new(),
+        global_syms: Vec.new(),
+        copy_at: Map.new(),
+        copy_rounds: Vec.new(),
+        copy_names: Map.new(),
+        reads_file: false,
     };
     s.tree.runs.push(len(s.tree.toks));
     s.tree.runs.push(-1);
@@ -2998,6 +3043,16 @@ impl Sema {
     // Name[args] for a generic struct or enum, made the first time and found again after that.
     // it is remembered before its fields are worked out, so a field can point back at it through a box
     func instance_type(mut self, origin: int, args: &Vec[int]) -> int {
+        self.types.quiet += 1;
+        t = self.made_type_copy(origin, args);
+        self.types.quiet -= 1;
+        if t != FAIL {
+            self.types.touch(t);
+        }
+        return t;
+    }
+
+    func made_type_copy(mut self, origin: int, args: &Vec[int]) -> int {
         found = self.find_instance(origin, args);
         if found >= 0 {
             return self.instances[found].ty;
@@ -3046,6 +3101,16 @@ impl Sema {
     // a copy of a generic function, or of a method from a generic impl where owner is the type it belongs to.
     // params are the names bound to args, the function's own or the impl's
     func instance_func(mut self, origin: int, args: &Vec[int], owner: int, params: int) -> int {
+        self.types.quiet += 1;
+        i = self.made_func_copy(origin, args, owner, params);
+        self.types.quiet -= 1;
+        if i >= 0 && self.types.quiet == 0 {
+            self.note_copy(i);
+        }
+        return i;
+    }
+
+    func made_func_copy(mut self, origin: int, args: &Vec[int], owner: int, params: int) -> int {
         found = self.find_instance(origin, args);
         if found >= 0 {
             // one whose types are wrong said so the first time
@@ -3081,6 +3146,9 @@ impl Sema {
         }
         self.instances[i].sym = sym;
         self.module = caller;
+        if self.tree.keeps {
+            self.copy_at.insert(decl, i);
+        }
         return i;
     }
 
@@ -7499,6 +7567,7 @@ impl Sema {
 
     // the text of a file next to the source, put into the program
     func include_text(mut self, e: int, args: &Vec[int]) -> bool {
+        self.reads_file = true;
         mut path = String.new();
         if len(args) == 1 {
             if let ast.Expr.Literal(t) = self.tree.exprs[args[0]] {
@@ -9771,6 +9840,7 @@ impl Sema {
             }
             self.symbols[added].is_global = true;
             self.symbols[added].is_pub = is_pub;
+            self.global_syms.push(added);
             return true;
         }
         // plain `x = ...` on a visible name is an assignment, a lent loop variable is always new
@@ -9881,6 +9951,9 @@ impl Sema {
         // the scopes right under the builtins hold the globals
         global = scope != 0 && self.scopes[scope].parent == 0;
         self.symbols[added].is_global = global;
+        if global {
+            self.global_syms.push(added);
+        }
         self.symbols[added].is_pub = global && is_pub;
         if (looks || lends) && !self.keep_look(scope, added, value, lends) {
             return self.gone_soon(value);
@@ -10309,6 +10382,165 @@ impl Sema {
             return self.help(String.from("every path has to end in a return, a panic or a `while true` without a break"));
         }
         return ok;
+    }
+
+    // ---- records of functions, see record.nili
+
+    func start_records(mut self) {
+        self.types.early = type.FIRST_COMPOUND + len(self.types.infos);
+        self.order_of.resize(len(self.tree.stmts), -1);
+        for i in 0..len(self.tree.bodies) {
+            self.order_of[self.tree.bodies[i].decl] = i;
+        }
+        for i in 0..len(self.prog) {
+            s = self.prog[i];
+            if self.order_of[s] < 0 {
+                self.order_of[s] = -2 - i;
+            }
+            if let ast.Stmt.Impl(name, tp, tp_count, start, count) = self.tree.stmts[s] {
+                for k in 0..if tp_count > 0 { count } else { 0 } {
+                    self.copy_names.insert(self.list(start + k), tp);
+                }
+            }
+        }
+    }
+
+    func note_copy(mut self, i: int) {
+        if len(self.copy_rounds) <= i {
+            self.copy_rounds.resize(2 * i + 1, 0);
+        }
+        if self.copy_rounds[i] != self.types.round {
+            self.copy_rounds[i] = self.types.round;
+            self.types.log.push(-1 - 2 * i);
+        }
+    }
+
+    func note_show(mut self, t: int) {
+        if self.types.quiet == 0 {
+            self.types.log.push(-2 - 2 * t);
+        }
+    }
+
+    // a function of the program that is no generic copy, from its record when its body was not read
+    func check_own_func(mut self, scope: int, s: int, sym: int) -> bool {
+        if !self.tree.keeps || self.order_of[s] < 0 || self.tree.bodies[self.order_of[s]].hash == 0 {
+            return self.check_func_body(scope, s, sym);
+        }
+        order = self.order_of[s];
+        if self.tree.bodies[order].skipped {
+            return self.redo(order, s);
+        }
+        reaches = len(self.reaches);
+        lends = len(self.lends);
+        values = len(self.func_values);
+        others = len(self.lambdas) + len(self.undos) + len(self.thread_jobs) + len(self.lent_globals);
+        self.reads_file = false;
+        self.types.log.clear();
+        self.types.round += 1;
+        self.types.quiet = 0;
+        ok = self.check_func_body(scope, s, sym);
+        self.types.quiet = 1;
+        // shortcut: one with a func value or an undo, or that changes or lends a global, is checked in every build
+        if !ok || self.reads_file || len(self.reaches) != reaches + 1 || len(self.reaches[reaches].globals) > 0 ||
+           len(self.reaches[reaches].lends) > 0 ||
+           others != len(self.lambdas) + len(self.undos) + len(self.thread_jobs) + len(self.lent_globals) {
+            return ok;
+        }
+        f = self.func_of(s);
+        mut rec = Rec { order: order, decl: s, log: self.types.log.clone(), kept: Vec.new(), lends: Vec.new(),
+                        calls: self.reaches[reaches].calls.clone(), values: Vec.new(), reads: Vec.new(),
+                        indirect: self.reaches[reaches].indirect };
+        for i in 0..self.tree.funcs[f].param_count {
+            rec.kept.push(self.kept[self.tree.funcs[f].params + 2 * i]);
+        }
+        for i in lends..len(self.lends) {
+            rec.lends.push(self.lends[i]);
+        }
+        for i in values..len(self.func_values) {
+            rec.values.push(self.func_values[i]);
+        }
+        for r in self.reaches[reaches].reads {
+            rec.reads.push(self.global_syms.binary_search(&r).unwrap_or(-1));
+        }
+        self.recs.push(rec);
+        return true;
+    }
+
+    // which function a record means: an even number is a place in tree.bodies, an odd one a copy it asked for
+    func recorded_func(&self, n: int, copies: &Vec[int]) -> int {
+        return if n % 2 == 0 { self.tree.bodies[n / 2].decl } else { self.instances[copies[n / 2]].decl };
+    }
+
+    // does what checking the function did, in the same order, so that everything is numbered as if it had been checked
+    func redo(mut self, order: int, s: int) -> bool {
+        f = self.func_of(s);
+        mut from = self.tree.records.reader(order);
+        mut types: Vec[int] = Vec.new();
+        mut copies: Vec[int] = Vec.new();
+        for n in 0..from.number() {
+            what = from.number();
+            if what == record.SHOWN {
+                t = self.types.recorded(from.number(), &types, &Vec.new());
+                if !self.show_methods.contains(t) {
+                    m = self.find_method_for(t, self.add_tok(token.Kind.Identifier, "show", 0, 0));
+                    if m < 0 {
+                        return false;
+                    }
+                    self.show_methods.insert(t, self.symbols[m].decl);
+                }
+                continue;
+            }
+            if what != record.COPY && what != record.MADE {
+                types.push(self.types.again(what, &mut from, &types, &Vec.new()));
+                continue;
+            }
+            place = from.number();
+            origin = if what == record.MADE { self.prog[place] } else { self.tree.bodies[place].decl };
+            mut args: Vec[int] = Vec.new();
+            for i in 0..from.number() {
+                args.push(self.types.recorded(from.number(), &types, &Vec.new()));
+            }
+            if what == record.MADE {
+                t = self.instance_type(origin, &args);
+                if t == FAIL {
+                    return false;
+                }
+                types.push(t);
+                continue;
+            }
+            owner = self.types.recorded(from.number(), &types, &Vec.new());
+            of = self.func_of(origin);
+            names = if self.tree.funcs[of].type_param_count > 0 { self.tree.funcs[of].type_params } else { self.copy_names[origin] };
+            i = self.instance_func(origin, &args, owner, names);
+            if i < 0 {
+                return false;
+            }
+            copies.push(i);
+        }
+        params = self.tree.funcs[f].params;
+        for i in 0..self.tree.funcs[f].param_count {
+            self.kept[params + 2 * i] = from.number() == 1;
+        }
+        for i in 0..from.number() {
+            callee = self.func_of(self.recorded_func(from.number(), &copies));
+            to = self.tree.funcs[callee].params + 2 * from.number();
+            by = from.number();
+            self.lends.push(Lend { param: to, by: if by == 0 { -1 } else { params + 2 * (by - 1) }, line: 0, column: 0, module: self.module });
+        }
+        mut reach = Reach { decl: s, globals: Vec.new(), reads: Vec.new(), lends: Vec.new(), calls: Vec.new(), indirect: false, uses: Vec.new() };
+        for i in 0..from.number() {
+            reach.calls.push(self.recorded_func(from.number(), &copies));
+        }
+        for i in 0..from.number() {
+            self.func_values.push(self.recorded_func(from.number(), &copies));
+        }
+        for i in 0..from.number() {
+            reach.reads.push(self.global_syms[from.number()]);
+        }
+        reach.indirect = from.number() == 1;
+        self.reaches.push(reach);
+        self.redone.push(Redone { order: order, types: types, copies: copies, at: from.at });
+        return true;
     }
 
     func check_return(mut self, scope: int, s: int, value: int, current: int) -> bool {
@@ -12772,7 +13004,7 @@ impl Sema {
                 if self.is_template(s) || (self.tree.funcs[f].is_extern && self.tree.funcs[f].body < 0) {
                     return true;
                 }
-                return self.check_func_body(scope, s, self.lookup(scope, self.tree.funcs[f].name));
+                return self.check_own_func(scope, s, self.lookup(scope, self.tree.funcs[f].name));
             }
             ast.Stmt.Impl(name, tp, tp_count, start, count) => {
                 if tp_count > 0 {
@@ -12785,7 +13017,7 @@ impl Sema {
                         continue;
                     }
                     sym = self.find_method(self.func_owner[f], self.tree.funcs[f].name);
-                    if !self.check_func_body(scope, method, sym) {
+                    if !self.check_own_func(scope, method, sym) {
                         return false;
                     }
                 }
@@ -15041,7 +15273,11 @@ impl Sema {
         if k == type.Kind.Basic {
             return t != type.VOID && t != type.FUNC && t != type.UNKNOWN;
         }
-        if seen.contains(t) || self.show_methods.contains(t) {
+        if self.show_methods.contains(t) {
+            self.note_show(t);
+            return true;
+        }
+        if seen.contains(t) {
             return true;
         }
         if (k == type.Kind.Struct || k == type.Kind.Enum) && self.has_impl(t, "Show") {
@@ -15050,6 +15286,7 @@ impl Sema {
                 return false;
             }
             self.show_methods.insert(t, self.symbols[m].decl);
+            self.note_show(t);
             self.calls(self.symbols[m].decl, e);
             return true;
         }
@@ -15552,6 +15789,9 @@ impl Sema {
         mut ok = self.declare_structs() && self.declare_funcs() && self.check_traits();
 
         self.declared = ok;
+        if ok && self.tree.keeps {
+            self.start_records();
+        }
         mut all_ok = ok;
         asked = self.asked_decl();
         for i in 0..len(self.prog) {

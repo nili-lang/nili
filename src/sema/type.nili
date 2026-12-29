@@ -1,4 +1,5 @@
 // a type is an int: the basic ones are fixed and the compound ones live in a Types table
+import record;
 import std.os;
 
 pub UNKNOWN = 0;
@@ -98,10 +99,17 @@ pub struct Types {
     infos: Vec[Info],
     // the first type of each shape, see intern
     shapes: Map[Shape, int],
+    // what the function being checked asks for that was not there before the first one was, once each and in that order,
+    // while quiet is 0. Sema adds the generic copies and what is printed, see Rec
+    log: Vec[int],
+    quiet: int,
+    early: int,
+    round: int,
+    rounds: Vec[int],
 }
 
 pub func new_types() -> Types {
-    return Types { lent: 0, infos: Vec.new(), shapes: Map.new() };
+    return Types { lent: 0, infos: Vec.new(), shapes: Map.new(), log: Vec.new(), quiet: 1, early: 0, round: 0, rounds: Vec.new() };
 }
 
 func info_of(kind: Kind, name: String) -> Info {
@@ -282,13 +290,28 @@ impl Types {
             }
         }
         self.infos.push(info);
+        self.touch(FIRST_COMPOUND + len(self.infos) - 1);
         return FIRST_COMPOUND + len(self.infos) - 1;
+    }
+
+    func touch(mut self, t: int) {
+        if self.quiet > 0 || t < self.early {
+            return;
+        }
+        if len(self.rounds) < len(self.infos) {
+            self.rounds.resize(2 * len(self.infos), 0);
+        }
+        if self.rounds[t - FIRST_COMPOUND] != self.round {
+            self.rounds[t - FIRST_COMPOUND] = self.round;
+            self.log.push(t);
+        }
     }
 
     // the same shape always gives the same type, so types compare with ==. structs and enums go by declaration
     func intern(mut self, info: Info) -> int {
         if let Some(shape) = shape_of(&info) {
             if let Some(t) = self.shapes.get(&shape) {
+                self.touch(t);
                 return t;
             }
         }
@@ -382,6 +405,7 @@ impl Types {
     func tuple(mut self, items: &Vec[int]) -> int {
         for i in 0..len(self.infos) {
             if self.infos[i].generic == Generic.Tuple && self.infos[i].field_types == items {
+                self.touch(FIRST_COMPOUND + i);
                 return FIRST_COMPOUND + i;
             }
         }
@@ -567,6 +591,117 @@ impl Types {
         name.push(self.name(error));
         name.push("]");
         return self.generic_enum(Generic.Result, elem, error, name, "Ok", "Err");
+    }
+
+    // ---- for records. a type there is one of the first numbers, which stay the same, one of what its function found when
+    // it was checked, or one it only needed for its code
+
+    func recorded(&self, n: int, found: &Vec[int], own: &Vec[int]) -> int {
+        i = n / 3;
+        return if n % 3 == 0 { i - 1 } else if n % 3 == 1 { found[i] } else { own[i] };
+    }
+
+    // the types that one of those write knows is made of
+    func parts(&self, t: int) -> Vec[int] {
+        info = &self.infos[t - FIRST_COMPOUND];
+        mut out: Vec[int] = Vec.new();
+        if info.kind == Kind.Func || info.generic == Generic.Tuple {
+            out = info.field_types.clone();
+        }
+        out.push(info.elem);
+        out.push(info.key);
+        out.push(info.error);
+        return out;
+    }
+
+    // how t is made, with the types it is made of by what number says. a struct or an enum of the program is not here
+    func write(&self, t: int, number: &func(int) -> int, to: &mut record.Writer) -> bool {
+        info = &self.infos[t - FIRST_COMPOUND];
+        if info.kind == Kind.Func {
+            to.number(if info.is_c { record.C_FUNC } else { record.FUNC });
+            to.number(len(info.field_types));
+            for p in info.field_types {
+                to.number(number(p));
+            }
+            to.number(number(info.elem));
+            if info.is_c {
+                to.number(int(info.rest));
+            }
+            return true;
+        }
+        if info.generic == Generic.Tuple {
+            to.number(record.TUPLE);
+            to.number(len(info.field_types));
+            for p in info.field_types {
+                to.number(number(p));
+            }
+            return true;
+        }
+        what = match info.kind {
+            Kind.Array => record.ARRAY,
+            Kind.Slice => record.SLICE,
+            Kind.Box => record.BOX,
+            Kind.Vec => record.VEC,
+            Kind.Map => record.MAP,
+            Kind.Ref => record.REF,
+            Kind.Ptr => record.PTR,
+            Kind.Enum => if info.generic == Generic.Option { record.OPTION } else if info.generic == Generic.Result { record.RESULT } else { 0 },
+            _ => 0,
+        };
+        if what == 0 {
+            return false;
+        }
+        to.number(what);
+        to.number(number(info.elem));
+        if what == record.ARRAY {
+            to.number(info.length);
+        } else if what == record.MAP {
+            to.number(number(info.key));
+        } else if what == record.REF {
+            to.number(int(info.mutable));
+        } else if what == record.RESULT {
+            to.number(number(info.error));
+        }
+        return true;
+    }
+
+    // the type write wrote, what is already read
+    func again(mut self, what: int, from: &mut record.Reader, found: &Vec[int], own: &Vec[int]) -> int {
+        if what == record.FUNC || what == record.C_FUNC || what == record.TUPLE {
+            mut items: Vec[int] = Vec.new();
+            for i in 0..from.number() {
+                items.push(self.recorded(from.number(), found, own));
+            }
+            if what == record.TUPLE {
+                return self.tuple(&items);
+            }
+            result = self.recorded(from.number(), found, own);
+            if what == record.C_FUNC {
+                t = self.c_func_type(&items, result, from.number() == 1);
+                return self.elem(t);
+            }
+            return self.func_type(&items, result);
+        }
+        elem = self.recorded(from.number(), found, own);
+        if what == record.ARRAY {
+            return self.array(elem, from.number());
+        } else if what == record.SLICE {
+            return self.slice(elem);
+        } else if what == record.BOX {
+            return self.box_of(elem);
+        } else if what == record.VEC {
+            return self.vec_of(elem);
+        } else if what == record.MAP {
+            key = self.recorded(from.number(), found, own);
+            return self.map_of(key, elem);
+        } else if what == record.REF {
+            return self.ref(elem, from.number() == 1);
+        } else if what == record.OPTION {
+            return self.option(elem);
+        } else if what == record.RESULT {
+            return self.result(elem, self.recorded(from.number(), found, own));
+        }
+        return self.ptr(elem);
     }
 
     func set_variants(mut self, t: int, names: Vec[String], sizes: Vec[int], types: Vec[int]) {

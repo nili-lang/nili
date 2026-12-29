@@ -1,7 +1,10 @@
 // reads tokens into a Tree
 import lexer.lexer;
+import cache;
 import lexer.token;
 import parser.ast;
+import record;
+import std.thread;
 import std.vec;
 
 MAX_NESTING = 256;
@@ -88,12 +91,14 @@ pub struct Parser {
     in_lambda: bool,
     // no other file is here, so a macro of one makes nothing
     alone: bool,
+    // in a generic impl or a trait, the bodies there are read for every type
+    generic: bool,
 }
 
 pub func new() -> Parser {
     return Parser { tree: ast.new_tree(), file: -1, pos: 0, no_struct: false, gives_refs: false, no_try: false, gives: false, given: -1, looped: -1, depth: 0, expr_depth: Vec.new(),
                     bad: -1, fails: Vec.new(), end: 0, spans: Vec.new(), macros: Vec.new(), aliases: Vec.new(),
-                    tops: Map.new(), uses: Vec.new(), owner: Map.new(), made: 0, keep: -1, in_lambda: false, alone: false };
+                    tops: Map.new(), uses: Vec.new(), owner: Map.new(), made: 0, keep: -1, in_lambda: false, alone: false, generic: false };
 }
 
 // r"..." and """...""" become "...", so nothing after the parser has to know them. a line break in a text is \n in a
@@ -1356,7 +1361,16 @@ impl Parser {
             body = self.block()?;
         } else {
             self.expect(token.Kind.LeftBrace, "expected '{' before function body")?;
-            body = self.block()?;
+            order = len(self.tree.bodies);
+            if self.tree.keeps {
+                self.note_body(name, len(tps) > 0 || self.generic);
+            }
+            if order < len(self.tree.bodies) && self.tree.bodies[order].skipped {
+                self.pos = self.tree.bodies[order].close + 1;
+                body = self.block_of(Vec.new());
+            } else {
+                body = self.block()?;
+            }
         }
 
         tp_count = len(tps);
@@ -1376,7 +1390,117 @@ impl Parser {
             body: body,
         };
         self.tree.funcs.push(f);
-        return Ok(self.add_stmt(ast.Stmt.Func(len(self.tree.funcs) - 1), start));
+        s = self.add_stmt(ast.Stmt.Func(len(self.tree.funcs) - 1), start);
+        if self.tree.keeps {
+            if is_extern {
+                self.tree.bodies.push(ast.Body { decl: s, hash: 0, skipped: false, file: self.file, open: -1, close: -1 });
+            }
+            last = len(self.tree.bodies) - 1;
+            self.tree.bodies[last].decl = s;
+        }
+        return Ok(s);
+    }
+
+    // the body after the { that was just read. one a macro made or uses one in it has no hash, and neither has a generic
+    // one. what a hash is of: the text up to the }, where it starts, and how far from the name of the function
+    func note_body(mut self, name: int, generic: bool) {
+        open = self.pos - 1;
+        mut body = ast.Body { decl: -1, hash: 0, skipped: false, file: self.file, open: -1, close: -1 };
+        if !generic && open >= self.spans[2 * self.file] && open < self.spans[2 * self.file + 1] {
+            mut close = open;
+            mut depth = 0;
+            mut plain = true;
+            while close < self.spans[2 * self.file + 1] {
+                k = self.tree.toks[close].kind;
+                if k == token.Kind.LeftBrace {
+                    depth += 1;
+                } else if k == token.Kind.RightBrace {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                } else if k == token.Kind.Bang && self.tree.toks[close - 1].kind == token.Kind.Identifier {
+                    plain = false;
+                }
+                close += 1;
+            }
+            if depth == 0 {
+                body.open = open;
+                body.close = close;
+                if plain {
+                    order = len(self.tree.bodies);
+                    body.hash = self.body_hash(name, open, close);
+                    body.skipped = body.hash != 0 && body.hash == self.tree.records.hash(order);
+                }
+            }
+        }
+        self.tree.bodies.push(body);
+    }
+
+    func skipped(&self) -> bool {
+        return vec.any(&self.tree.bodies, func(b: &ast.Body) -> bool { return b.skipped; });
+    }
+
+    func body_hash(&self, name: int, open: int, close: int) -> u64 {
+        mut h = cache.HASH_START;
+        first = self.tree.toks[name].line;
+        ikwid {
+            source = &self.tree.files[self.file].source;
+            start = uint(self.tree.toks[open].text.as_ptr());
+            end = uint(self.tree.toks[close].text.as_ptr());
+            // the tokens of a file with letters outside ascii have their own text
+            if start >= uint(source.as_ptr()) && start < end && end < uint(source.as_ptr()) + uint(len(source)) {
+                h = cache.bytes_hash(self.tree.toks[open].text.as_ptr(), int(end - start), h);
+            } else {
+                for i in open..close {
+                    text = &self.tree.toks[i].text;
+                    h = cache.bytes_hash(text.as_ptr(), len(text), wrapping_mul(h, 31) ^ u64((self.tree.toks[i].line - first) * 65536 + self.tree.toks[i].column));
+                }
+            }
+        }
+        h = wrapping_mul(h ^ u64((self.tree.toks[open].line - first) * 65536 + self.tree.toks[open].column), 0x9e3779b97f4a7c15);
+        return h ^ (h >> 32) | 1;
+    }
+
+    // the hash of everything outside the bodies that have no types to be filled in, with the path of every file
+    func outside(&self, seed: u64) -> u64 {
+        files = len(self.tree.files);
+        // those of one file are next to each other
+        mut first: Vec[int] = Vec.new();
+        first.resize(files, len(self.tree.bodies));
+        for i in 0..len(self.tree.bodies) {
+            first[self.tree.bodies[i].file] = min(first[self.tree.bodies[i].file], i);
+        }
+        mut parts: Vec[u64] = Vec.new();
+        ikwid {
+            parts = thread.map(files, func(f: int) -> u64 { return self.file_outside(f, first[f]); });
+        }
+        mut h = seed;
+        for f in 0..files {
+            h = cache.text_hash(self.tree.files[f].path, wrapping_mul(h ^ parts[f], 0x9e3779b97f4a7c15));
+        }
+        return h | 1;
+    }
+
+    func file_outside(&self, file: int, body: int) -> u64 {
+        mut h = cache.HASH_START;
+        mut next = body;
+        mut i = self.spans[2 * file];
+        while i < self.spans[2 * file + 1] {
+            while next < len(self.tree.bodies) && self.tree.bodies[next].file == file && self.tree.bodies[next].close < i {
+                next += 1;
+            }
+            if next < len(self.tree.bodies) && self.tree.bodies[next].open == i {
+                i = self.tree.bodies[next].close;
+                continue;
+            }
+            t = &self.tree.toks[i];
+            ikwid {
+                h = cache.bytes_hash(t.text.as_ptr(), len(t.text), wrapping_mul(h, 31) ^ u64(int(t.kind) * 65536 + t.column));
+            }
+            i += 1;
+        }
+        return h;
     }
 
     // enum Name { A, B(int, str), ... }
@@ -1745,10 +1869,12 @@ impl Parser {
         }
         self.expect(token.Kind.LeftBrace, "expected '{' after impl name")?;
         mut methods: Vec[int] = Vec.new();
+        self.generic = len(tps) > 0;
         while !self.check(token.Kind.RightBrace) {
             keyword = self.expect(token.Kind.KwFunc, "expected 'func' in impl block")?;
             methods.push(self.func_decl(false, true, keyword)?);
         }
+        self.generic = false;
         self.expect(token.Kind.RightBrace, "expected '}' after impl block")?;
         tp_count = len(tps);
         tp = self.list(tps);

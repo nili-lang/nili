@@ -45,6 +45,27 @@ pub func seal_into(object_path: &String, path: &String) -> bool {
     return write_file(path.clone(), bytes).is_ok();
 }
 
+// puts text at path whatever was there, made under a new name and moved into place
+pub func replace(path: &String, text: str) {
+    dir = platform.cache_dir();
+    if !platform.is_windows() && !platform.exists(&dir) && !platform.make_dir(&dir) {
+        return;
+    }
+    partial = platform.create_new(&dir, ".o");
+    if partial == "" {
+        return;
+    }
+    mut ok = write_file(partial.clone(), f"{text}{seal(text)}").is_ok();
+    // windows moves nothing over a file that is there
+    if ok && platform.is_windows() && platform.exists(path) {
+        platform.delete(path);
+    }
+    ok = ok && platform.move_file(&partial, path);
+    if !ok {
+        platform.delete(&partial);
+    }
+}
+
 // what path holds without its seal, empty when it isn't there or not whole. what is not whole is deleted
 pub func whole(path: &String) -> String {
     mut bytes = read_file(path.clone()).unwrap_or(String.new());
