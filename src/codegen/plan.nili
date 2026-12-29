@@ -6,6 +6,7 @@ import codegen.split;
 import ir.ir;
 import ir.lower;
 import sema.type;
+import std.thread;
 
 // what one ir instruction is in llvm, more or less
 WEIGHT = 3;
@@ -262,8 +263,8 @@ func global_key(l: &lower.Lowerer, f: &Facts, start: u64, i: int) -> u64 {
 }
 
 // all that the code of a function is made from. lines count from where it starts
-func func_key(l: &lower.Lowerer, f: &Facts, i: int, outer: &Vec[u64], paths: &Vec[u64], role: u64) -> u64 {
-    mut h = mix(mix(outer[i], role), u64(int(f.outside[i])));
+func func_key(l: &lower.Lowerer, f: &Facts, i: int, outer: &Vec[u64], paths: &Vec[u64]) -> u64 {
+    mut h = mix(outer[i], u64(int(f.outside[i])));
     h = mix(mix(h, u64(int(f.deep[i]))), u64(l.m.funcs[i].temp_count));
     h = mix(mix(h, u64(l.m.funcs[i].column)), u64(int(l.m.funcs[i].line == 0)));
     for p in 0..len(l.m.funcs[i].params) {
@@ -561,8 +562,10 @@ pub func make(l: &lower.Lowerer, entry: &String, deep: Vec[bool], raw: Vec[bool]
     }
     base = mix(mix(mix(seed, u64(level)), u64(int(limits))), u64(int(later)));
     mut inside: Vec[u64] = Vec.new();
-    for i in 0..count {
-        inside.push(if reached[i] && !l.m.funcs[i].is_extern { func_key(l, &p.facts, i, &outer, &p.paths, 0) } else { 0 });
+    ikwid {
+        inside = thread.map(count, func(i: int) -> u64 {
+            return if reached[i] && !l.m.funcs[i].is_extern { func_key(l, &p.facts, i, &outer, &p.paths) } else { 0 };
+        });
     }
     mut keys: Vec[u64] = Vec.new();
     for part in 0..parts + 1 {
