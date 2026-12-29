@@ -1,0 +1,596 @@
+// a big program is made in parts, each one with an llvm of its own, on all cores at once. what a part has to know about
+// the rest of the program is worked out here, from the ir. what goes into a part ends up in its key, and one that has a key
+// from an earlier build does not go through llvm at all
+import cache;
+import codegen.split;
+import ir.ir;
+import ir.lower;
+import sema.type;
+
+// what one ir instruction is in llvm, more or less
+WEIGHT = 3;
+
+pub struct Facts {
+    // of the optimizer. stays the first number, codegen finds where the whole struct is through it
+    level: int,
+    limits: bool,
+    // a name for the linker for every function and global, which only changes when something of the same name comes or goes
+    funcs: Vec[String],
+    globals: Vec[String],
+    // another part mentions it
+    outside: Vec[bool],
+    // only calls that nili sees go there
+    fast: Vec[bool],
+    // params that are the same in every call, and globals that never change after they got their value
+    params: Map[(int, int), ir.Operand],
+    constants: Map[int, ir.Operand],
+    // files the code of each function comes from
+    files: Vec[Vec[int]],
+    types: Vec[u64],
+    // functions that call themselves and types raw pointers reach, see find_deep and find_seen_raw
+    deep: Vec[bool],
+    raw: Vec[bool],
+    later: bool,
+}
+
+pub func no_facts() -> Facts {
+    return Facts { level: 0, funcs: Vec.new(), globals: Vec.new(), outside: Vec.new(), fast: Vec.new(), params: Map.new(),
+                   constants: Map.new(), files: Vec.new(), types: Vec.new(), deep: Vec.new(), raw: Vec.new(),
+                   limits: false, later: false };
+}
+
+pub struct Plan {
+    facts: Facts,
+    own: Vec[Vec[int]],
+    copied: Vec[Vec[int]],
+    keys: Vec[u64],
+    // instructions in each part
+    sizes: Vec[int],
+}
+
+func mix(h: u64, x: u64) -> u64 {
+    m = wrapping_mul(h ^ x, 0x9e3779b97f4a7c15);
+    return m ^ (m >> 32);
+}
+
+func mix_text(h: u64, text: str) -> u64 {
+    ikwid {
+        bytes = text.bytes();
+        return cache.bytes_hash(bytes.as_ptr(), len(bytes), h);
+    }
+}
+
+// std/fs.nili is std.fs
+func module_name(path: &String) -> String {
+    mut end = len(path);
+    if path.ends_with(".nili") {
+        end -= 5;
+    }
+    mut out = String.new();
+    for c in path.slice(0, end).chars() {
+        if c != '/' && c != '\\' {
+            out.push_char(c);
+        } else if out != "" && !out.ends_with(".") {
+            out.push(".");
+        }
+    }
+    return out;
+}
+
+// name, or name.2 and so on when there was one
+func only(name: String, seen: &mut Map[String, int]) -> String {
+    mut count = seen.get(&name).unwrap_or(0) + 1;
+    mut out = if count == 1 { name.clone() } else { f"{name}.{count}" };
+    while count > 1 && seen.contains(&out) {
+        count += 1;
+        out = f"{name}.{count}";
+    }
+    seen.insert(name.clone(), count);
+    if count > 1 {
+        seen.insert(out.clone(), 1);
+    }
+    return out;
+}
+
+func is_constant(o: &ir.Operand, t: int) -> bool {
+    if o.ty != t {
+        return false;
+    }
+    if o.kind == ir.OperandKind.Float {
+        return o.value == o.value;
+    }
+    return o.kind == ir.OperandKind.Int || o.kind == ir.OperandKind.Bool || (o.kind == ir.OperandKind.Str && t == type.STR);
+}
+
+func is_map(op: ir.Op) -> bool {
+    return op == ir.Op.MapInsert || op == ir.Op.MapGet || op == ir.Op.MapContains || op == ir.Op.MapRemove ||
+           op == ir.Op.MapKeys || op == ir.Op.MapClear || op == ir.Op.MapShrink || op == ir.Op.MapAt ||
+           op == ir.Op.MapEntries || op == ir.Op.MapZero;
+}
+
+struct Planner {
+    facts: Facts,
+    // by type: who it is, what it is on its own, and by file its path
+    ids: Vec[u64],
+    looks: Vec[u64],
+    paths: Vec[u64],
+    drops: Vec[int],
+}
+
+impl Planner {
+    // which type this is, whatever its number in this build
+    func id(mut self, l: &lower.Lowerer, t: int) -> u64 {
+        if t < type.FIRST_COMPOUND {
+            return u64(t);
+        }
+        a = t - type.FIRST_COMPOUND;
+        if self.ids[a] != 0 {
+            return self.ids[a];
+        }
+        // one that gets here again through itself goes by its name
+        k = l.s.types.infos[a].kind;
+        mut h = mix(mix_text(cache.HASH_START, l.s.types.infos[a].name), u64(int(k)));
+        self.ids[a] = h;
+        if (k == type.Kind.Struct || k == type.Kind.Enum) && l.s.types.infos[a].home >= 0 &&
+           l.s.types.infos[a].home < len(self.paths) {
+            h = mix(h, self.paths[l.s.types.infos[a].home]);
+        }
+        for arg in l.s.types.infos[a].args {
+            h = mix(h, self.id(l, arg));
+        }
+        h = mix(h, self.id(l, l.s.types.infos[a].elem));
+        h = mix(h, self.id(l, l.s.types.infos[a].key));
+        h = mix(h, self.id(l, l.s.types.infos[a].error));
+        if k != type.Kind.Struct && k != type.Kind.Enum {
+            for field in l.s.types.infos[a].field_types {
+                h = mix(h, self.id(l, field));
+            }
+        }
+        self.ids[a] = h;
+        return h;
+    }
+
+    // all that the code generator reads of a type, with the types in it only by who they are
+    func look(mut self, l: &lower.Lowerer, a: int) -> u64 {
+        mut h = self.id(l, type.FIRST_COMPOUND + a);
+        flags = [l.s.types.infos[a].mutable, l.s.types.infos[a].is_packed, l.s.types.infos[a].is_union,
+                 l.s.types.infos[a].is_c, l.s.types.infos[a].rest, l.s.types.infos[a].is_trait, l.s.types.infos[a].drops,
+                 a < len(self.facts.raw) && self.facts.raw[a]];
+        for flag in flags {
+            h = mix(h, u64(int(flag)));
+        }
+        h = mix(h, u64(l.s.types.infos[a].length));
+        h = mix(h, u64(int(l.s.types.infos[a].generic)));
+        h = mix(h, u64(l.s.types.infos[a].align));
+        h = mix(h, u64(len(l.s.types.infos[a].variant_names)));
+        for i in 0..len(l.s.types.infos[a].variant_starts) {
+            h = mix(mix(h, u64(l.s.types.infos[a].variant_starts[i])), u64(l.s.types.infos[a].variant_sizes[i]));
+        }
+        for field in l.s.types.infos[a].field_types {
+            h = mix(h, self.id(l, field));
+        }
+        if let Some(decl) = l.s.drop_methods.get(&(type.FIRST_COMPOUND + a)) {
+            h = mix_text(h, self.facts.funcs[l.ids[decl]]);
+        }
+        return h;
+    }
+
+    // a type with everything that can be reached from it
+    func whole(mut self, l: &lower.Lowerer, a: int, seen: &mut Vec[int]) -> u64 {
+        mut left = Vec.from([a]);
+        mut found: Vec[u64] = Vec.new();
+        seen[a] = a;
+        while let Some(at) = left.pop() {
+            found.push(self.looks[at]);
+            mut inside = l.s.types.infos[at].field_types.clone();
+            inside.push(l.s.types.infos[at].elem);
+            inside.push(l.s.types.infos[at].key);
+            inside.push(l.s.types.infos[at].error);
+            for t in inside {
+                next = t - type.FIRST_COMPOUND;
+                if next >= 0 && seen[next] != a {
+                    seen[next] = a;
+                    left.push(next);
+                }
+            }
+        }
+        found.sort();
+        mut h = self.ids[a];
+        for one in found {
+            h = mix(h, one);
+        }
+        return h;
+    }
+}
+
+pub func type_key(f: &Facts, t: int) -> u64 {
+    return if t < type.FIRST_COMPOUND { u64(t) } else { f.types[t - type.FIRST_COMPOUND] };
+}
+
+func operand_key(l: &lower.Lowerer, f: &Facts, start: u64, o: &ir.Operand) -> u64 {
+    if o.kind == ir.OperandKind.NoOperand && o.ty == type.UNKNOWN {
+        return mix(start, 1);
+    }
+    mut h = mix(mix(start, u64(int(o.kind)) + 2), type_key(f, o.ty));
+    h = mix(mix(mix(h, u64(o.index)), o.bits), u64(int(o.flag)));
+    if o.kind == ir.OperandKind.Float {
+        ikwid {
+            mut value = o.value;
+            bits: *u64 = ptr_from(uint(ptr_to(value)));
+            h = mix(h, bits.read());
+        }
+    }
+    if o.text >= 0 {
+        h = mix_text(h, l.m.texts[o.text]);
+    }
+    return h;
+}
+
+func takes_func(l: &lower.Lowerer, i: int) -> bool {
+    for t in l.m.funcs[i].params {
+        if l.s.types.kind(t) == type.Kind.Ref && l.s.types.kind(l.s.types.elem(t)) == type.Kind.Func {
+            return true;
+        }
+    }
+    return false;
+}
+
+// how a function looks to one that calls it
+func outer_key(l: &lower.Lowerer, f: &Facts, start: u64, i: int, apart: &Vec[bool]) -> u64 {
+    mut h = mix_text(start, f.funcs[i]);
+    h = mix_text(h, l.m.funcs[i].name);
+    flags = [l.m.funcs[i].is_extern, l.m.funcs[i].is_export, l.m.funcs[i].is_init, l.m.funcs[i].rest, f.fast[i],
+             takes_func(l, i), apart[i]];
+    for flag in flags {
+        h = mix(h, u64(int(flag)));
+    }
+    for t in l.m.funcs[i].params {
+        h = mix(h, type_key(f, t));
+    }
+    return mix(h, type_key(f, l.m.funcs[i].return_type));
+}
+
+func global_key(l: &lower.Lowerer, f: &Facts, start: u64, i: int) -> u64 {
+    mut h = mix_text(start, f.globals[i]);
+    h = mix(mix(h, type_key(f, l.m.globals[i].ty)), u64(l.m.globals[i].align));
+    h = mix(mix(h, u64(int(l.m.globals[i].is_extern))), u64(int(l.m.globals[i].outside)));
+    h = mix_text(h, l.m.globals[i].section);
+    if let Some(o) = f.constants.get(&i) {
+        h = operand_key(l, f, h, &o);
+    }
+    return h;
+}
+
+// all that the code of a function is made from. lines count from where it starts
+func func_key(l: &lower.Lowerer, f: &Facts, i: int, outer: &Vec[u64], paths: &Vec[u64], role: u64) -> u64 {
+    mut h = mix(mix(outer[i], role), u64(int(f.outside[i])));
+    h = mix(mix(h, u64(int(f.deep[i]))), u64(l.m.funcs[i].temp_count));
+    h = mix(mix(h, u64(l.m.funcs[i].column)), u64(int(l.m.funcs[i].line == 0)));
+    for p in 0..len(l.m.funcs[i].params) {
+        if let Some(o) = f.params.get(&(i, p)) {
+            h = operand_key(l, f, mix(h, u64(p)), &o);
+        }
+    }
+    for slot in l.m.funcs[i].slots {
+        h = mix(mix(h, type_key(f, slot.ty)), u64(slot.align));
+    }
+    first = l.m.funcs[i].line;
+    for block in l.m.funcs[i].blocks {
+        h = mix(h, u64(len(block.instrs)));
+        for at in block.instrs {
+            h = mix(mix(h, u64(int(at.op))), if at.line > 0 { u64(at.line - first) } else { u64(1) << 40 });
+            h = mix(mix(h, u64(at.column)), paths[at.file]);
+            h = operand_key(l, f, h, &at.dst);
+            h = operand_key(l, f, h, &at.a);
+            h = operand_key(l, f, h, &at.b);
+            h = operand_key(l, f, h, &at.c);
+            h = if at.slot.is_global { global_key(l, f, h, at.slot.index) } else { mix(h, u64(at.slot.index)) };
+            h = mix(mix(h, u64(at.then_block)), u64(at.else_block));
+            h = mix(mix(h, u64(int(at.is_builtin))), u64(int(at.builtin)));
+            h = mix(mix_text(h, at.runtime), u64(int(at.env_last)));
+            h = mix(h, u64(at.arg_count));
+            for n in 0..at.arg_count {
+                h = operand_key(l, f, h, &l.m.args[at.args + n]);
+            }
+            names = at.op == ir.Op.FuncAddr || (at.op == ir.Op.Call && !at.is_builtin) || is_map(at.op);
+            if names && at.target >= 0 && at.target < len(outer) {
+                h = mix(h, outer[at.target]);
+            } else {
+                h = mix(h, u64(int(at.target < 0)));
+            }
+        }
+    }
+    return h;
+}
+
+// the constant every call gives for a param
+struct Given { value: ir.Operand, same: bool }
+
+struct Uses {
+    funcs: Vec[split.Func],
+    // the calls so far
+    given: Vec[Vec[Given]],
+    // stores into each global, and whether its address is taken or something can read it before it has its value
+    stores: Vec[int],
+    busy: Vec[bool],
+}
+
+func same_operand(l: &lower.Lowerer, a: &ir.Operand, b: &ir.Operand) -> bool {
+    return a.kind == b.kind && a.ty == b.ty && a.bits == b.bits && a.value == b.value && a.flag == b.flag &&
+           (a.text < 0) == (b.text < 0) && (a.text < 0 || l.m.texts[a.text] == l.m.texts[b.text]);
+}
+
+// what function i calls and uses
+func survey(l: &lower.Lowerer, u: &mut Uses, i: int, left: &mut Vec[int], reached: &mut Vec[bool]) {
+    for block in l.m.funcs[i].blocks {
+        for at in block.instrs {
+            if at.slot.is_global {
+                if at.op == ir.Op.Store {
+                    u.stores[at.slot.index] += 1;
+                } else if at.op != ir.Op.Load {
+                    u.busy[at.slot.index] = true;
+                }
+            }
+            calls = at.op == ir.Op.Call && !at.is_builtin && at.target >= 0;
+            if !calls && at.op != ir.Op.FuncAddr && !is_map(at.op) || at.target < 0 {
+                continue;
+            }
+            g = at.target;
+            if !reached[g] {
+                reached[g] = true;
+                left.push(g);
+            }
+            u.funcs[i].calls.push(g);
+            u.funcs[g].users.push(i);
+            if !calls {
+                u.funcs[g].by_address = true;
+                continue;
+            }
+            count = len(l.m.funcs[g].params);
+            first = len(u.given[g]) == 0;
+            for p in 0..min(count, at.arg_count) {
+                o = l.m.args[at.args + p];
+                if first {
+                    u.given[g].push(Given { value: o, same: is_constant(&o, l.m.funcs[g].params[p]) });
+                } else if u.given[g][p].same && !same_operand(l, &u.given[g][p].value, &o) {
+                    u.given[g][p].same = false;
+                }
+            }
+        }
+    }
+}
+
+// the globals that the start of the program gives a number or a text, before anything can read them
+func constants(l: &lower.Lowerer, u: &Uses, start: int, drops: &Vec[int], out: &mut Map[int, ir.Operand]) {
+    mut early: Vec[bool] = Vec.new();
+    early.resize(len(l.m.globals), false);
+    mut been: Vec[bool] = Vec.new();
+    been.resize(len(l.m.funcs), false);
+    if len(l.m.funcs[start].blocks) == 0 {
+        return;
+    }
+    // what is in a branch may not run
+    for at in l.m.funcs[start].blocks[0].instrs {
+        if at.slot.is_global && at.op == ir.Op.Store {
+            g = at.slot.index;
+            if u.stores[g] == 1 && !u.busy[g] && !early[g] && is_constant(&at.a, l.m.globals[g].ty) &&
+               !l.m.globals[g].is_extern && !l.m.globals[g].outside && l.m.globals[g].section == "" {
+                out.insert(g, at.a);
+            }
+            continue;
+        }
+        if at.slot.is_global {
+            early[at.slot.index] = true;
+        }
+        mut left: Vec[int] = Vec.new();
+        if at.op == ir.Op.Call || at.op == ir.Op.FuncAddr || is_map(at.op) || at.op == ir.Op.Drop {
+            if at.target >= 0 && !at.is_builtin {
+                left.push(at.target);
+            }
+            for d in drops {
+                left.push(d);
+            }
+        }
+        while let Some(f) = left.pop() {
+            if been[f] {
+                continue;
+            }
+            been[f] = true;
+            for block in l.m.funcs[f].blocks {
+                for inner in block.instrs {
+                    if inner.slot.is_global {
+                        early[inner.slot.index] = true;
+                    }
+                }
+            }
+            for g in u.funcs[f].calls {
+                left.push(g);
+            }
+        }
+    }
+}
+
+// whether a program of this many ir instructions is worth the trouble
+pub func is_big(l: &lower.Lowerer) -> bool {
+    mut count = 0;
+    for f in l.m.funcs {
+        for block in f.blocks {
+            count += len(block.instrs);
+        }
+    }
+    return split.is_big(count);
+}
+
+pub func make(l: &lower.Lowerer, entry: &String, deep: Vec[bool], raw: Vec[bool], limits: bool, later: bool, level: int,
+              seed: u64) -> Plan {
+    count = len(l.m.funcs);
+    mut p = Planner { facts: no_facts(), ids: Vec.new(), looks: Vec.new(), paths: Vec.new(), drops: Vec.new() };
+    p.facts.level = level;
+    p.facts.deep = deep;
+    p.facts.raw = raw;
+    p.facts.limits = limits;
+    p.facts.later = later;
+    for file in l.s.tree.files {
+        p.paths.push(mix_text(cache.HASH_START, file.path));
+    }
+
+    // names, by the file things are in
+    mut modules: Vec[String] = Vec.new();
+    for file in l.s.tree.files {
+        modules.push(module_name(&file.path));
+    }
+    mut seen: Map[String, int] = Map.new();
+    mut start = -1;
+    mut home: Vec[int] = Vec.new();
+    home.resize(len(l.m.globals), -1);
+    for i in 0..count {
+        mut files: Vec[int] = Vec.new();
+        for block in l.m.funcs[i].blocks {
+            for at in block.instrs {
+                if (at.line > 0 || len(files) == 0) && !files.contains(at.file) {
+                    files.push(at.file);
+                }
+                if l.m.funcs[i].is_init && at.slot.is_global && home[at.slot.index] < 0 {
+                    home[at.slot.index] = at.file;
+                }
+            }
+        }
+        name = l.m.funcs[i].name.clone();
+        p.facts.funcs.push(only(if len(files) > 0 && !l.m.funcs[i].is_init { f"nili.{modules[files[0]]}.{name}" } else { f"nili.{name}" }, &mut seen));
+        p.facts.files.push(files);
+        if l.m.funcs[i].is_init {
+            start = i;
+        }
+    }
+    for i in 0..len(l.m.globals) {
+        name = l.m.globals[i].name.clone();
+        p.facts.globals.push(only(if home[i] >= 0 { f"nili.{modules[home[i]]}.{name}" } else { f"nili.{name}" }, &mut seen));
+    }
+
+    // what is there at all, from what gets called from outside on
+    mut u = Uses { funcs: Vec.new(), given: Vec.new(), stores: Vec.new(), busy: Vec.new() };
+    u.stores.resize(len(l.m.globals), 0);
+    u.busy.resize(len(l.m.globals), false);
+    mut reached: Vec[bool] = Vec.new();
+    reached.resize(count, false);
+    mut left: Vec[int] = Vec.new();
+    for t in l.s.drop_methods.keys() {
+        p.drops.push(l.ids[l.s.drop_methods[t]]);
+    }
+    p.drops.sort();
+    main = if entry == "" { String.from("main") } else { entry.clone() };
+    for i in 0..count {
+        mut size = 0;
+        for block in l.m.funcs[i].blocks {
+            size += len(block.instrs) * WEIGHT;
+        }
+        u.funcs.push(split.Func { name: p.facts.funcs[i].clone(), size: size, always: takes_func(l, i), calls: Vec.new(),
+                                  users: Vec.new(), from_data: false, by_address: false, part: 0 });
+        u.given.push(Vec.new());
+        root = l.m.funcs[i].is_init || l.m.funcs[i].is_export || l.m.funcs[i].name == main || p.drops.contains(i);
+        if root && !l.m.funcs[i].is_extern {
+            u.funcs[i].from_data = true;
+            reached[i] = true;
+            left.push(i);
+        }
+    }
+    while let Some(i) = left.pop() {
+        survey(l, &mut u, i, &mut left, &mut reached);
+    }
+    for i in 0..count {
+        if !reached[i] || l.m.funcs[i].is_extern {
+            u.funcs[i].size = 0;
+            u.funcs[i].always = false;
+        }
+        u.funcs[i].calls.sort();
+        u.funcs[i].calls.dedup();
+        u.funcs[i].users.sort();
+        u.funcs[i].users.dedup();
+        inner = !u.funcs[i].from_data && !u.funcs[i].by_address && !l.m.funcs[i].is_extern;
+        p.facts.fast.push(inner && level > 0);
+        for n in 0..len(u.given[i]) {
+            if inner && level > 0 && u.given[i][n].same {
+                p.facts.params.insert((i, n), u.given[i][n].value);
+            }
+        }
+    }
+    if start >= 0 && level > 0 {
+        drops = p.drops.clone();
+        constants(l, &u, start, &drops, &mut p.facts.constants);
+    }
+
+    // who is where
+    parts = split.share_out(&mut u.funcs);
+    if start >= 0 {
+        // next to the globals it gives their first values
+        u.funcs[start].part = parts;
+    }
+    mut own: Vec[Vec[int]] = Vec.new();
+    mut sizes: Vec[int] = Vec.new();
+    for part in 0..parts + 1 {
+        own.push(Vec.new());
+        sizes.push(0);
+    }
+    for i in 0..count {
+        if reached[i] && !l.m.funcs[i].is_extern {
+            own[u.funcs[i].part].push(i);
+            sizes[u.funcs[i].part] += u.funcs[i].size;
+        }
+    }
+    copied = split.copies(&u.funcs, &own, if level > 0 { split.COPY_SIZE } else { 0 });
+    p.facts.outside = split.outside(&u.funcs, &own, &copied);
+
+    // the keys
+    p.ids.resize(len(l.s.types.infos), 0);
+    for a in 0..len(l.s.types.infos) {
+        p.looks.push(p.look(l, a));
+    }
+    mut been: Vec[int] = Vec.new();
+    been.resize(len(l.s.types.infos), -1);
+    for a in 0..len(l.s.types.infos) {
+        p.facts.types.push(p.whole(l, a, &mut been));
+    }
+    mut apart: Vec[bool] = Vec.new();
+    apart.resize(count, false);
+    for i in l.eq_called {
+        apart[i] = true;
+    }
+    mut outer: Vec[u64] = Vec.new();
+    for i in 0..count {
+        outer.push(outer_key(l, &p.facts, cache.HASH_START, i, &apart));
+    }
+    base = mix(mix(mix(seed, u64(level)), u64(int(limits))), u64(int(later)));
+    mut inside: Vec[u64] = Vec.new();
+    for i in 0..count {
+        inside.push(if reached[i] && !l.m.funcs[i].is_extern { func_key(l, &p.facts, i, &outer, &p.paths, 0) } else { 0 });
+    }
+    mut keys: Vec[u64] = Vec.new();
+    for part in 0..parts + 1 {
+        mut h = mix(base, u64(len(own[part])));
+        for i in own[part] {
+            h = mix(h, inside[i]);
+        }
+        for i in copied[part] {
+            h = mix(h, inside[i]);
+        }
+        keys.push(h);
+    }
+    // the last one has the globals, and where every function starts
+    mut h = mix(keys[parts], 7);
+    for i in 0..len(l.m.globals) {
+        h = global_key(l, &p.facts, h, i);
+    }
+    for i in 0..count {
+        if l.m.funcs[i].is_init || l.m.funcs[i].name == main {
+            h = mix(mix(h, outer[i]), u64(l.m.funcs[i].column));
+        }
+        if reached[i] && !l.m.funcs[i].is_extern {
+            h = mix(mix_text(h, p.facts.funcs[i]), u64(l.m.funcs[i].line));
+            for file in p.facts.files[i] {
+                h = mix(h, p.paths[file]);
+            }
+        }
+    }
+    keys[parts] = h;
+    return Plan { facts: p.facts, own: own, copied: copied, keys: keys, sizes: sizes };
+}
