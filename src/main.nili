@@ -291,7 +291,7 @@ func read_ahead(path: &String) -> Ready {
     if let Ok(source) = &out.source {
         out.bad = lexer.not_utf8(source);
         if out.bad.0 == 0 {
-            out.toks = parser.tokens(source);
+            ikwid { out.toks = parser.tokens(source); }
         }
     }
     return out;
@@ -308,7 +308,12 @@ struct Loader {
     // the number of each file by its path
     known: Map[String, int],
     ahead: Map[String, Ready],
+    // tokens read ahead that are in the tree now, and whose room was not given back to the system
+    done: int,
 }
+
+// the tokens of a file each are small to the allocator, it keeps their room for more of them that never come
+GIVE_BACK = 500000;
 
 impl Loader {
     // reads a file and all that it imports on all cores at once. load goes through them one by one after that and tells
@@ -475,7 +480,7 @@ impl Loader {
                 if bad.0 < 0 {
                     bad = lexer.not_utf8(source);
                     if bad.0 == 0 {
-                        toks = parser.tokens(&source);
+                        ikwid { toks = parser.tokens(&source); }
                     }
                 }
                 let (line, column) = bad;
@@ -494,7 +499,12 @@ impl Loader {
         self.states.push(1);
 
         uses = toks.has_uses;
+        self.done += len(toks.list);
         self.parser.read(at, toks);
+        if self.done > GIVE_BACK {
+            self.done = 0;
+            host.give_back();
+        }
         for early in if uses { self.parser.early_imports(at) } else { Vec.new() } {
             target = self.load_import(path, early.start, early.count);
             if target < 0 {
@@ -915,7 +925,7 @@ func load(path: str, builds: bool) -> Result[ast.Tree, int] {
         pkgs.push(n.clone());
     }
     mut loader = Loader { root: root, parser: parser.new(), states: Vec.new(), pkgs: pkgs, pkg_dirs: pkg_dirs,
-                              known: Map.new(), ahead: Map.new() };
+                              known: Map.new(), ahead: Map.new(), done: 0 };
     loader.parser.tree.pkg_dirs = from_git;
     // a main file that happens to be called std/x.nili is still the one on disk
     mut main_path = String.from(path);
@@ -1068,7 +1078,7 @@ func temp_file(suffix: str) -> String {
 // compiles the runtime into an object. it is always optimized, whatever the program asked for
 func build_runtime(path: &String) -> bool {
     mut loader = Loader { root: String.new(), parser: parser.new(), states: Vec.new(), pkgs: Vec.new(), pkg_dirs: Vec.new(),
-                              known: Map.new(), ahead: Map.new() };
+                              known: Map.new(), ahead: Map.new(), done: 0 };
     if loader.load(RUNTIME_PATH) < 0 {
         return false;
     }
