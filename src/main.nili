@@ -563,18 +563,20 @@ impl Loader {
 // the words of each import in a file, before anything else is known about it
 func imported(toks: &Vec[token.Token]) -> Vec[Vec[String]] {
     mut out: Vec[Vec[String]] = Vec.new();
-    for i in 0..len(toks) {
+    // they are from the last to the first
+    for k in 0..len(toks) {
+        i = len(toks) - 1 - k;
         if toks[i].kind != token.Kind.KwImport {
             continue;
         }
         mut words: Vec[String] = Vec.new();
-        mut at = i + 1;
-        while at < len(toks) && toks[at].kind == token.Kind.Identifier {
+        mut at = i - 1;
+        while at >= 0 && toks[at].kind == token.Kind.Identifier {
             words.push(toks[at].text.clone());
-            if at + 1 >= len(toks) || toks[at + 1].kind != token.Kind.Dot {
+            if at < 1 || toks[at - 1].kind != token.Kind.Dot {
                 break;
             }
-            at += 2;
+            at -= 2;
         }
         if len(words) > 0 {
             out.push(words);

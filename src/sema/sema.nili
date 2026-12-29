@@ -659,6 +659,8 @@ pub struct Sema {
     prog_module: Vec[int],
     // for each file which of them are its imports
     imports: Vec[Vec[int]],
+    // and by the name they have there
+    import_names: Vec[Map[String, int]],
     // the file an import found, by its stmt
     import_to: Map[int, int],
     // the trait a name means, only for names more than one file declares and shapes.Shape without one
@@ -808,6 +810,7 @@ pub func new(tree: ast.Tree) -> Sema {
         prog: Vec.new(),
         prog_module: Vec.new(),
         imports: Vec.new(),
+        import_names: Vec.new(),
         import_to: Map.new(),
         trait_of: Map.new(),
         stmt_module: Vec.new(),
@@ -1001,6 +1004,7 @@ impl Sema {
         for i in 0..len(self.tree.files) {
             self.module_names.push(-1);
             self.imports.push(Vec.new());
+            self.import_names.push(Map.new());
         }
         for i in 0..len(self.tree.imports) {
             self.import_to.insert(self.tree.imports[i], self.tree.import_files[i]);
@@ -1016,6 +1020,10 @@ impl Sema {
             for s in of_file[file] {
                 if let ast.Stmt.Import(start, count) = self.tree.stmts[s] {
                     self.imports[file].push(len(self.prog));
+                    name = self.text(self.tree.lists[start + count]);
+                    if !self.import_names[file].contains(name) {
+                        self.import_names[file].insert(name, s);
+                    }
                 }
                 self.prog.push(s);
                 self.prog_module.push(file);
@@ -1095,7 +1103,10 @@ impl Sema {
     }
 
     func same(&self, a: int, b: int) -> bool {
-        return self.tree.toks[a].text == self.tree.toks[b].text;
+        // 0 is a token that was made later, those have no mark
+        x = self.tree.toks[a].mark;
+        y = self.tree.toks[b].mark;
+        return (x == y || x == 0 || y == 0) && self.tree.toks[a].text == self.tree.toks[b].text;
     }
 
     // the string token of asm("text") alone as a statement, -1 for anything else
@@ -2169,15 +2180,14 @@ impl Sema {
         if self.tree.toks[name].text.starts_with("file.") {
             return parse_int(self.tree.toks[name].text.slice(5, len(self.tree.toks[name].text))).unwrap_or(-1);
         }
-        for i in self.imports[self.module] {
-            if let ast.Stmt.Import(start, count) = self.tree.stmts[self.prog[i]] {
-                if self.same(self.list(start + count), name) {
-                    means(name, self.list(start + count));
-                    return self.import_target(self.prog[i]);
-                }
-            }
+        s = self.import_names[self.module].get(&self.tree.toks[name].text).unwrap_or(-1);
+        if s < 0 {
+            return -1;
         }
-        return -1;
+        if let ast.Stmt.Import(start, count) = self.tree.stmts[s] {
+            means(name, self.list(start + count));
+        }
+        return self.import_target(s);
     }
 
     // module.name from outside the module only sees what it made pub

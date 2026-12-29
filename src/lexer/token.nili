@@ -92,6 +92,8 @@ pub struct Token {
     line: int,
     // in bytes from the start of the line, like the c lexer
     column: int,
+    // from the text of a word, two words with other marks are not the same. 0 when nobody worked it out
+    mark: u32 = 0,
 }
 
 // the name -t prints
