@@ -484,6 +484,10 @@ impl Lowerer {
             placed.column = self.stmt_column;
         }
         self.m.funcs[self.cur].blocks[self.block].instrs.push(ir.small(placed));
+        // the room left over goes to the next block
+        if ir.is_terminator(placed.op) {
+            self.m.funcs[self.cur].blocks[self.block].instrs.shrink();
+        }
     }
 
     // an instruction at where expr e is written, which is where a panic from it points
