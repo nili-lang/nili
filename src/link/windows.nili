@@ -200,3 +200,5 @@ extern func xmlUnlinkNode() { }
 
 // malloc gives back what is free by itself
 pub func give_back() { }
+
+pub func take_much() { }

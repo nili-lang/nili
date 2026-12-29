@@ -133,6 +133,12 @@ pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out
 }
 
 extern func malloc_trim(keep: uint) -> i32;
+extern func mallopt(what: i32, value: i32) -> i32;
+
+// M_TOP_PAD: memory in big steps, so the kernel can give it in big pages
+pub func take_much() {
+    ikwid { mallopt(-2, 64 << 20); }
+}
 
 // glibc keeps what is free on this thread, where the others can't use it
 pub func give_back() {

@@ -29,7 +29,7 @@ extern func getenv(name: str) -> *u8;
 RUNTIME_PATH = "<runtime>";
 // the link inputs after build, cc gets them as they are
 mut link_flags: Vec[String] = Vec.new();
-// nili build has nothing to do after a build, and the os takes the memory back faster than drops do
+// nili build and nili check have nothing to do after it, and the os takes the memory back faster than drops do
 mut leaves = false;
 // what it says it built, for a project
 mut built_name = String.new();
@@ -1401,6 +1401,7 @@ func check_entry(path: str, mode: str, out_path: str, entry: str) -> int {
                 return 1;
             }
             if mode == "c" {
+                leave(0);
                 return 0;
             }
             // one with warnings has to say them every time, so it is kept where only this finds it
@@ -4120,6 +4121,7 @@ func build_options(count: int, first: int, skip: int) -> bool {
 }
 
 func main() -> int {
+    host.take_much();
     count = arg_count();
     mode = if count > 1 { arg(1) } else { String.new() };
     if count == 2 && mode == "--version" {
@@ -4328,6 +4330,7 @@ func main() -> int {
     as_json = count == 4 && arg(2) == "--json";
     if (count == 3 || as_json) && mode == "check" {
         if !as_json {
+            leaves = true;
             return check(arg(2), "c", "");
         }
         report = check_json(arg(3));
