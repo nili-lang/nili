@@ -13,6 +13,7 @@ import lsp.lsp;
 import std.fs;
 import std.json;
 import std.os;
+import std.thread;
 import std.vec;
 import platform;
 import cache;
@@ -266,6 +267,26 @@ func is_std(path: str) -> bool {
 }
 
 // reads a program file by file into one tree, the main one first
+// a file read ahead
+struct Ready {
+    path: String,
+    source: Result[String, String],
+    // where it stops being utf-8, 0 when it does not
+    bad: (int, int),
+    toks: parser.Tokens,
+}
+
+func read_ahead(path: &String) -> Ready {
+    mut out = Ready { path: path.clone(), source: read_file(path.clone()), bad: (0, 0), toks: parser.no_tokens() };
+    if let Ok(source) = &out.source {
+        out.bad = lexer.not_utf8(source);
+        if out.bad.0 == 0 {
+            out.toks = parser.tokens(source);
+        }
+    }
+    return out;
+}
+
 struct Loader {
     root: String,
     parser: parser.Parser,
@@ -274,18 +295,49 @@ struct Loader {
     // what nili.pkg next to the main file lists, and where each is kept
     pkgs: Vec[pkg.Pkg],
     pkg_dirs: Vec[String],
+    // the number of each file by its path
+    known: Map[String, int],
+    ahead: Map[String, Ready],
 }
 
 impl Loader {
+    // reads a file and all that it imports on all cores at once. load goes through them one by one after that and tells
+    // what is wrong, here it does not matter
+    func look_ahead(mut self, path: &String) {
+        mut seen: Map[String, bool] = Map.new();
+        mut paths = Vec.from([path.clone()]);
+        mut count = 0;
+        while len(paths) > 0 {
+            mut files: Vec[Ready] = Vec.new();
+            ikwid {
+                files = thread.map(len(paths), func(i: int) -> Ready { return read_ahead(&paths[i]); });
+            }
+            paths = Vec.new();
+            while let Some(file) = files.pop() {
+                for words in imported(&file.toks.list) {
+                    next = self.import_path(&file.path, words);
+                    if !is_std(next) && next != overlay_path && find_overlay(&next) < 0 && !seen.contains(&next) {
+                        seen.insert(next.clone(), true);
+                        paths.push(next);
+                    }
+                }
+                count += len(file.toks.list);
+                self.ahead.insert(file.path.clone(), file);
+            }
+        }
+        self.parser.tree.toks.reserve(count);
+    }
+
     // import a.b names root/a/b.nili, whichever file the import is in. import std.name is std/name.nili from
     // inside the compiler, that path is only its name. import p.a, with p a package of nili.pkg, is a.nili in
     // p, and inside a package root is the package's own directory. import p alone is p.nili in p, unless root has a
     // p.nili itself
-    func import_path(&self, from: &String, start: int, count: int) -> String {
-        first = self.parser.tree.toks[self.parser.tree.lists[start]].text.clone();
+    func import_path(&self, from: &String, words: &Vec[String]) -> String {
+        count = len(words);
+        first = words[0].clone();
         if count == 2 && first == "std" {
             mut path = String.from("std/");
-            path.push(self.parser.tree.toks[self.parser.tree.lists[start + 1]].text);
+            path.push(words[1]);
             path.push(".nili");
             return path;
         }
@@ -297,16 +349,16 @@ impl Loader {
                 path = self.pkg_dirs[i].clone();
             }
         }
-        mut from_word = start;
+        mut from_word = 0;
         for i in 0..len(self.pkgs) {
             if self.pkgs[i].name == first && (count >= 2 || !platform.exists(&f"{path}/{first}.nili")) {
                 path = self.pkg_dirs[i].clone();
-                from_word = if count >= 2 { start + 1 } else { start };
+                from_word = if count >= 2 { 1 } else { 0 };
             }
         }
-        for i in from_word..start + count {
+        for i in from_word..count {
             path.push("/");
-            path.push(self.parser.tree.toks[self.parser.tree.lists[i]].text);
+            path.push(words[i]);
         }
         path.push(".nili");
         return path;
@@ -336,7 +388,11 @@ impl Loader {
     }
 
     func load_import(mut self, path: str, start: int, count: int) -> int {
-        file = self.import_path(&String.from(path), start, count);
+        mut words: Vec[String] = Vec.new();
+        for i in start..start + count {
+            words.push(self.parser.tree.toks[self.parser.tree.lists[i]].text.clone());
+        }
+        file = self.import_path(&String.from(path), &words);
         for k in 0..len(self.pkgs) {
             mut inside = self.pkg_dirs[k].clone();
             inside.push("/");
@@ -350,19 +406,17 @@ impl Loader {
 
     // loads a file and everything it imports, -1 when that failed and the reason is printed
     func load(mut self, path: str) -> int {
-        for i in 0..len(self.parser.tree.files) {
-            if self.parser.tree.files[i].path == path {
-                if self.states[i] == 1 {
-                    mut message = String.from(path);
-                    message.push(": import cycle");
-                    complain(path, message);
-                    return -1;
-                }
-                return i;
+        file_path = String.from(path);
+        if let Some(i) = self.known.get(&file_path) {
+            if self.states[i] == 1 {
+                mut message = String.from(path);
+                message.push(": import cycle");
+                complain(path, message);
+                return -1;
             }
+            return i;
         }
 
-        file_path = String.from(path);
         for k in 0..len(self.pkgs) {
             mut inside = self.pkg_dirs[k].clone();
             inside.push("/");
@@ -376,7 +430,9 @@ impl Loader {
         }
 
         mut at = -1;
-        mut source: Result[String, String] = Ok(runtime_source());
+        mut source: Result[String, String] = Ok(String.new());
+        mut toks = parser.no_tokens();
+        mut bad = (-1, 0);
         if is_std(path) {
             text = runtime_text.std_source(path.slice(4, len(path) - 5));
             if text == "" {
@@ -388,22 +444,35 @@ impl Loader {
             source = Ok(text);
         } else if path == overlay_path {
             source = Ok(overlay_text.clone());
-        } else if path != RUNTIME_PATH {
+        } else if path == RUNTIME_PATH {
+            source = Ok(runtime_source());
+        } else {
             ov = find_overlay(&path);
             if ov >= 0 {
                 source = Ok(overlay_texts[ov].clone());
+            } else if let Some(file) = self.ahead.remove(&file_path) {
+                source = file.source;
+                toks = file.toks;
+                bad = file.bad;
             } else {
                 source = read_file(path);
             }
         }
         match source {
             Ok(source) => {
-                let (line, column) = lexer.not_utf8(source);
+                if bad.0 < 0 {
+                    bad = lexer.not_utf8(source);
+                    if bad.0 == 0 {
+                        toks = parser.tokens(&source);
+                    }
+                }
+                let (line, column) = bad;
                 if line > 0 {
                     report(path, source, line, column, "this file is not utf-8", "save it as utf-8 in the editor");
                     return -1;
                 }
                 at = self.parser.add_file(path, source);
+                self.known.insert(file_path.clone(), at);
             }
             Err(e) => {
                 complain(path, e);
@@ -412,8 +481,9 @@ impl Loader {
         }
         self.states.push(1);
 
-        self.parser.read(at);
-        for early in self.parser.early_imports(at) {
+        uses = toks.has_uses;
+        self.parser.read(at, toks);
+        for early in if uses { self.parser.early_imports(at) } else { Vec.new() } {
             target = self.load_import(path, early.start, early.count);
             if target < 0 {
                 if path == overlay_path {
@@ -476,6 +546,29 @@ impl Loader {
         self.parser.tree.order.push(at);
         return at;
     }
+}
+
+// the words of each import in a file, before anything else is known about it
+func imported(toks: &Vec[token.Token]) -> Vec[Vec[String]] {
+    mut out: Vec[Vec[String]] = Vec.new();
+    for i in 0..len(toks) {
+        if toks[i].kind != token.Kind.KwImport {
+            continue;
+        }
+        mut words: Vec[String] = Vec.new();
+        mut at = i + 1;
+        while at < len(toks) && toks[at].kind == token.Kind.Identifier {
+            words.push(toks[at].text.clone());
+            if at + 1 >= len(toks) || toks[at + 1].kind != token.Kind.Dot {
+                break;
+            }
+            at += 2;
+        }
+        if len(words) > 0 {
+            out.push(words);
+        }
+    }
+    return out;
 }
 
 // core.nili and what goes under it: the panics of a freestanding build, or the os
@@ -646,7 +739,8 @@ func load(path: str, builds: bool) -> Result[ast.Tree, int] {
             }
         }
     }
-    mut loader = Loader { root: root, parser: parser.new(), states: Vec.new(), pkgs: pkgs, pkg_dirs: pkg_dirs };
+    mut loader = Loader { root: root, parser: parser.new(), states: Vec.new(), pkgs: pkgs, pkg_dirs: pkg_dirs,
+                              known: Map.new(), ahead: Map.new() };
     loader.parser.tree.pkg_dirs = loader.pkg_dirs.clone();
     // a main file that happens to be called std/x.nili is still the one on disk
     mut main_path = String.from(path);
@@ -654,6 +748,7 @@ func load(path: str, builds: bool) -> Result[ast.Tree, int] {
         main_path = String.from("./");
         main_path.push(path);
     }
+    loader.look_ahead(&String.from(main_path));
     if loader.load(main_path) < 0 {
         return Err(1);
     }
@@ -786,7 +881,8 @@ func temp_file(suffix: str) -> String {
 
 // compiles the runtime into an object. it is always optimized, whatever the program asked for
 func build_runtime(path: &String) -> bool {
-    mut loader = Loader { root: String.new(), parser: parser.new(), states: Vec.new(), pkgs: Vec.new(), pkg_dirs: Vec.new() };
+    mut loader = Loader { root: String.new(), parser: parser.new(), states: Vec.new(), pkgs: Vec.new(), pkg_dirs: Vec.new(),
+                              known: Map.new(), ahead: Map.new() };
     if loader.load(RUNTIME_PATH) < 0 {
         return false;
     }
@@ -1386,9 +1482,15 @@ func diagnostic(items: &mut String, d: &Diag, severity: int, path: &String, text
     items.push("}");
 }
 
-func publish(uri: &String, path: &String, text: &String) {
+// gives back the files the program of path is made of, none when they could not all be read
+func publish(uri: &String, path: &String, text: &String) -> Vec[String] {
     // the errors are in collected
-    _ = analyze(path, text);
+    mut files: Vec[String] = Vec.new();
+    if let Ok(s) = analyze(path, text) {
+        for file in s.tree.files {
+            files.push(file.path.clone());
+        }
+    }
     mut items = String.from("[");
     for d in collected {
         diagnostic(&mut items, d, 1, path, text);
@@ -1403,7 +1505,11 @@ func publish(uri: &String, path: &String, text: &String) {
     params.push(items);
     params.push("}");
     lsp.notify("textDocument/publishDiagnostics", &params);
+    return files;
 }
+
+// an open file. stale means the editor shows what was wrong with it before the last change
+struct Open { uri: String, text: String, stale: bool, files: Vec[String] }
 
 // the token of the main file at an editor position, -1 when there is none
 func token_at(s: &sema.Sema, text: &String, line: int, units: int) -> int {
@@ -2271,15 +2377,43 @@ func rename(path: &String, text: &String, line: int, units: int, folders: &Vec[S
     return Ok(f"{{\"changes\":{{{changes}}}}}");
 }
 
-func serve() -> int {
-    mut uris: Vec[String] = Vec.new();
-    mut texts: Vec[String] = Vec.new();
-    mut folders: Vec[String] = Vec.new();
-    while true {
-        body = lsp.read_message();
-        if len(body) == 0 {
-            return 0;
+// checks the first open file that needs it, false when none does
+func tell_one(opened: &mut Vec[Open]) -> bool {
+    for i in 0..len(opened) {
+        if opened[i].stale {
+            path = lsp.uri_path(&opened[i].uri);
+            files = publish(&opened[i].uri, &path, &opened[i].text);
+            opened[i].files = files;
+            opened[i].stale = false;
+            return true;
         }
+    }
+    return false;
+}
+
+func serve() -> int {
+    mut opened: Vec[Open] = Vec.new();
+    mut folders: Vec[String] = Vec.new();
+    let (sender, messages): (thread.Sender[String], thread.Receiver[String]) = thread.channel();
+    // while a check runs the next keys are typed, so messages are read beside it
+    ikwid {
+        thread.start(sender, func(out: thread.Sender[String]) {
+            while true {
+                body = lsp.read_message();
+                if len(body) == 0 || !out.send(body) {
+                    return;
+                }
+            }
+        });
+    }
+    while true {
+        // only the text after the last key is worth a check
+        if messages.waiting() == 0 && tell_one(&mut opened) {
+            continue;
+        }
+        let Some(body) = messages.receive() else {
+            return 0;
+        };
         method_raw = lsp.field(&body, "method");
         method = lsp.as_string(&method_raw);
         id = lsp.field(&body, "id");
@@ -2289,8 +2423,8 @@ func serve() -> int {
         uri = lsp.as_string(&uri_raw);
         path = lsp.uri_path(&uri);
         mut at = -1;
-        for i in 0..len(uris) {
-            if uris[i] == uri {
+        for i in 0..len(opened) {
+            if opened[i].uri == uri {
                 at = i;
             }
         }
@@ -2327,16 +2461,16 @@ func serve() -> int {
                 text_raw = lsp.field(&change, "text");
             }
             text = lsp.as_string(&text_raw);
-            mut cur = at;
             if at < 0 {
-                cur = len(uris);
-                uris.push(uri.clone());
-                texts.push(text.clone());
+                opened.insert(0, Open { uri: uri.clone(), text: text.clone(), stale: true, files: Vec.new() });
                 overlay_paths.push(path.clone());
                 overlay_uris.push(uri.clone());
                 overlay_texts.push(text.clone());
             } else {
-                texts[at] = text.clone();
+                opened[at].text = text.clone();
+                opened[at].stale = true;
+                // it gets its answer first
+                opened.swap(0, at);
                 ov = find_overlay(&path);
                 if ov >= 0 {
                     overlay_texts[ov] = text.clone();
@@ -2346,24 +2480,15 @@ func serve() -> int {
                     overlay_texts.push(text.clone());
                 }
             }
-            publish(&uri, &path, &text);
-            for i in 0..len(uris) {
-                if i != cur {
-                    other_path = lsp.uri_path(&uris[i]);
-                    publish(&uris[i], &other_path, &texts[i]);
-                }
+            for i in 0..len(opened) {
+                opened[i].stale = opened[i].stale || len(opened[i].files) == 0 || opened[i].files.contains(&path);
             }
         } else if method == "textDocument/didSave" && at >= 0 {
-            publish(&uri, &path, &texts[at]);
-            for i in 0..len(uris) {
-                if i != at {
-                    other_path = lsp.uri_path(&uris[i]);
-                    publish(&uris[i], &other_path, &texts[i]);
-                }
+            for i in 0..len(opened) {
+                opened[i].stale = true;
             }
         } else if method == "textDocument/didClose" && at >= 0 {
-            uris.remove(at);
-            texts.remove(at);
+            opened.remove(at);
             ov = find_overlay(&path);
             if ov >= 0 {
                 overlay_paths.remove(ov);
@@ -2374,17 +2499,16 @@ func serve() -> int {
             params.push(lsp.quote(&uri));
             params.push(",\"diagnostics\":[]}");
             lsp.notify("textDocument/publishDiagnostics", &params);
-            for i in 0..len(uris) {
-                other_path = lsp.uri_path(&uris[i]);
-                publish(&uris[i], &other_path, &texts[i]);
+            for i in 0..len(opened) {
+                opened[i].stale = true;
             }
         } else if method == "textDocument/formatting" && at >= 0 {
             mut edits = String.from("[]");
-            match fmt.format(texts[at]) {
+            match fmt.format(opened[at].text) {
                 Ok(text) => {
-                    if text != texts[at] {
+                    if text != opened[at].text {
                         mut lines = 1;
-                        for c in texts[at].chars() {
+                        for c in opened[at].text.chars() {
                             if c == '\n' {
                                 lines += 1;
                             }
@@ -2406,10 +2530,10 @@ func serve() -> int {
             position = lsp.field(&params, "position");
             line_raw = lsp.field(&position, "line");
             unit_raw = lsp.field(&position, "character");
-            list = complete(&path, &texts[at], lsp.as_int(&line_raw), lsp.as_int(&unit_raw));
+            list = complete(&path, &opened[at].text, lsp.as_int(&line_raw), lsp.as_int(&unit_raw));
             lsp.reply(&id, &list);
         } else if method == "textDocument/documentSymbol" && at >= 0 {
-            list = symbols(&path, &texts[at]);
+            list = symbols(&path, &opened[at].text);
             lsp.reply(&id, &list);
         } else if (method == "textDocument/signatureHelp" || method == "textDocument/references" ||
                    method == "textDocument/documentHighlight" || method == "textDocument/prepareRename" ||
@@ -2420,13 +2544,13 @@ func serve() -> int {
             line = lsp.as_int(&line_raw);
             units = lsp.as_int(&unit_raw);
             if method == "textDocument/signatureHelp" {
-                help = signature_help(&path, &texts[at], line, units);
+                help = signature_help(&path, &opened[at].text, line, units);
                 lsp.reply(&id, &help);
                 continue;
             }
             if method == "textDocument/rename" {
                 name_raw = lsp.field(&params, "newName");
-                match rename(&path, &texts[at], line, units, &folders, &lsp.as_string(&name_raw)) {
+                match rename(&path, &opened[at].text, line, units, &folders, &lsp.as_string(&name_raw)) {
                     Ok(edit) => {
                         lsp.reply(&id, &edit);
                     }
@@ -2438,7 +2562,7 @@ func serve() -> int {
             }
             everywhere = method == "textDocument/references";
             strict = method == "textDocument/prepareRename";
-            match uses_of(&path, &texts[at], line, units, &folders, everywhere, strict) {
+            match uses_of(&path, &opened[at].text, line, units, &folders, everywhere, strict) {
                 Ok(uses) => {
                     mut out = String.new();
                     context = lsp.field(&params, "context");
@@ -2449,8 +2573,8 @@ func serve() -> int {
                                 add_symbol(&mut out, f"{{\"uri\":{lsp.quote(&uri_of(&spot.path))},\"range\":{spot_range(spot, &source, &uses.name)}}}");
                             }
                         } else if !everywhere && spot.path == path {
-                            range = spot_range(spot, &texts[at], &uses.name);
-                            column = lsp.editor_column(&texts[at], spot.line, spot.column);
+                            range = spot_range(spot, &opened[at].text, &uses.name);
+                            column = lsp.editor_column(&opened[at].text, spot.line, spot.column);
                             if !strict {
                                 add_symbol(&mut out, f"{{\"range\":{range}}}");
                             } else if spot.line == line + 1 && column <= units && units <= column + len(uses.name) {
@@ -2473,9 +2597,9 @@ func serve() -> int {
             line_raw = lsp.field(&position, "line");
             unit_raw = lsp.field(&position, "character");
             mut result = String.from("null");
-            match analyze(&path, &texts[at]) {
+            match analyze(&path, &opened[at].text) {
                 Ok(s) => {
-                    t = token_at(&s, &texts[at], lsp.as_int(&line_raw), lsp.as_int(&unit_raw));
+                    t = token_at(&s, &opened[at].text, lsp.as_int(&line_raw), lsp.as_int(&unit_raw));
                     if t >= 0 && method == "textDocument/hover" {
                         info = s.hover_text(t);
                         if len(info) > 0 {

@@ -159,16 +159,31 @@ assert len(app_diags) == 1 and '2 arguments' in app_diags[0]['message'], app_dia
 app_fixed = app_text.replace('util.helper(1)', 'util.helper(1, 2)')
 send2({'jsonrpc': '2.0', 'method': 'textDocument/didChange',
        'params': {'textDocument': {'uri': app_uri, 'version': 2}, 'contentChanges': [{'text': app_fixed}]}})
-assert wait_diag(app_uri) == []
-_ = wait_diag(util_uri)
+# util does not import app, so nothing is said about it again
+def next_diag():
+    while (msg := recv2()).get('method') != 'textDocument/publishDiagnostics':
+        pass
+    return msg['params']
+assert next_diag() == {'uri': app_uri, 'diagnostics': []}
+
+# keys that come faster than the checks: what is said last is about the last text
+for i in range(60):
+    send2({'jsonrpc': '2.0', 'method': 'textDocument/didChange',
+           'params': {'textDocument': {'uri': app_uri, 'version': 3}, 'contentChanges': [{'text': app_fixed.replace('(1, 2)', f'(1, no{i})')}]}})
+told = 0
+while True:
+    got = next_diag()
+    told += 1
+    assert got['uri'] == app_uri and len(got['diagnostics']) == 1 and told <= 60, got
+    if "'no59'" in got['diagnostics'][0]['message']:
+        break
 
 # UTF-16 character column check for a line containing a 4-byte emoji (2 UTF-16 units).
 emoji_line = '    print("😀", util.helper(1, 2));'
 emoji_app = f'import util;\nfunc main() {{\n{emoji_line}\n}}\n'
 send2({'jsonrpc': '2.0', 'method': 'textDocument/didChange',
        'params': {'textDocument': {'uri': app_uri, 'version': 3}, 'contentChanges': [{'text': emoji_app}]}})
-assert wait_diag(app_uri) == []
-_ = wait_diag(util_uri)
+assert next_diag() == {'uri': app_uri, 'diagnostics': []}
 utf16_col = len(emoji_line[:emoji_line.index('helper')].encode('utf-16-le')) // 2
 ov_hover = ask2(2, 'textDocument/hover', {'textDocument': {'uri': app_uri}, 'position': {'line': 2, 'character': utf16_col}})
 assert ov_hover and 'helper(x: int, y: int) -> int' in ov_hover['contents']['value'], ov_hover
