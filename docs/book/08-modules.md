@@ -218,6 +218,19 @@ as you. Run `nili add colors` again to update it.
 The code of a package can do what yours can. `nili caps main.nili` shows whether your program can reach files, the
 network or other programs, and through which calls.
 
+## More than one project
+
+A server and its client share code, like the messages they send each other. Give each its own directory with a
+`nili.toml`, and list them in one more above:
+
+```
+projects = ["server", "client", "shared"]
+```
+
+`server` and `client` now say `import shared.messages;` for the file `messages.nili` in `shared`. Packages go into this
+upper `nili.toml` too, `nili add` puts them there from wherever you are, so both have the same version. In the upper
+directory `nili test` tests all three and `nili build` builds both programs.
+
 ## A window from a package
 
 [sealkit](https://www.nili-lang.org/packages/sealkit) is a package for programs with windows, buttons, lists and charts.

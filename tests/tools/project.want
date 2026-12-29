@@ -52,7 +52,7 @@ exit 0
 2 1
 exit 0
 > nili run
-nili.toml:1: there is no nme, only name, version, main, link and the section [packages]
+nili.toml:1: there is no nme, only name, version, main, link, projects and the section [packages]
 exit 1
 > nili run
 nili.toml:1: the name is in letters, digits, _ and -

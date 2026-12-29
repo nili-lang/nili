@@ -8,6 +8,8 @@ pub struct Pkg {
     url: String,
     tag: String,
     commit: String,
+    // the directory of a project next to this one, which is not from git. empty for packages
+    here: String,
 }
 
 func is_name(text: &String) -> bool {
@@ -56,7 +58,7 @@ pub func read(root: &String) -> Result[Vec[Pkg], String] {
         locked = read_lock(&f"{root}/nili.lock");
         for n in listed.packages {
             out.push(Pkg { name: n.name.clone(), url: n.url.clone(), tag: n.version.clone(),
-                           commit: locked_commit(&locked, &n.name, &n.version) });
+                           commit: locked_commit(&locked, &n.name, &n.version), here: String.new() });
         }
         return Ok(out);
     }
@@ -92,7 +94,7 @@ pub func read(root: &String) -> Result[Vec[Pkg], String] {
             }
         }
         commit = locked_commit(&locked, &w[0], &w[2]);
-        out.push(Pkg { name: w[0].clone(), url: w[1].clone(), tag: w[2].clone(), commit: commit });
+        out.push(Pkg { name: w[0].clone(), url: w[1].clone(), tag: w[2].clone(), commit: commit, here: String.new() });
     }
     return Ok(out);
 }
@@ -153,6 +155,9 @@ func dir_base(p: &Pkg) -> String {
 
 // where a package is kept: the cache, then its name, tag, url hash and locked commit
 pub func dir(p: &Pkg) -> String {
+    if p.here != "" {
+        return p.here.clone();
+    }
     mut out = dir_base(p);
     out.push("-");
     if len(p.commit) > 0 {
@@ -191,6 +196,9 @@ func read_lock(path: &String) -> Vec[Vec[String]] {
 
 // whether a package was fetched: a locked commit with a finished checkout
 pub func fetched(p: &Pkg) -> bool {
+    if p.here != "" {
+        return true;
+    }
     if len(p.commit) == 0 {
         return false;
     }
@@ -247,6 +255,9 @@ func moved(p: &Pkg, commit: &String, locked: &String) -> String {
 
 // verifies a locked checkout offline without fetching
 pub func verify_checkout(p: &Pkg) -> String {
+    if p.here != "" {
+        return String.new();
+    }
     if len(p.commit) == 0 || !fetched(p) {
         return f"package {p.name} {p.tag} is not fetched yet, run nili get";
     }
@@ -319,7 +330,7 @@ pub func get(root: &String) -> String {
                 platform.remove_dir(&part);
                 return moved(p, &commit, &locked_commit);
             }
-            pinned = Pkg { name: p.name.clone(), url: p.url.clone(), tag: p.tag.clone(), commit: commit.clone() };
+            pinned = Pkg { name: p.name.clone(), url: p.url.clone(), tag: p.tag.clone(), commit: commit.clone(), here: String.new() };
             d = dir(&pinned);
             if fetched(&pinned) && checkout_head(&d) == commit {
                 platform.remove_dir(&part);
@@ -576,7 +587,7 @@ func missing(root: &String) -> Result[Vec[Pkg], String] {
                     }
                     if !known {
                         names.push(n.name.clone());
-                        out.push(Pkg { name: n.name.clone(), url: n.url.clone(), tag: n.tag.clone(), commit: String.new() });
+                        out.push(Pkg { name: n.name.clone(), url: n.url.clone(), tag: n.tag.clone(), commit: String.new(), here: String.new() });
                         print(f"{p.name} needs {n.name}");
                     }
                 }

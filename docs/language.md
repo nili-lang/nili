@@ -81,6 +81,28 @@ file, but a file `colors.nili` there wins over `import colors;`. A package that 
 The C libraries a package names in its `link`, like `-lSDL3`, are linked into your program too. Everything else in there is
 not, so when a library is in a folder of its own, put its `-L` into the `link` of your program.
 
+### Several projects in one repo
+
+A server, a client and the code both use can live in one repo, each a project with a `nili.toml` of its own. One more
+`nili.toml` above them lists their directories, and the packages for all of them:
+
+```toml
+projects = ["server", "client", "libs/shared"]
+
+[packages]
+colors = { url = "https://github.com/someone/colors", version = "v1.2.0" }
+```
+
+- The projects import each other by the name of the directory: `import shared.text;` is `text.nili` in `libs/shared`, and
+  inside `shared` its own imports are found from its own directory. No version is needed, it is the code next door.
+- There is one `nili.lock`, next to the list, so all of them are built with the same version of every package. `nili add`
+  and `nili get` work on that list from anywhere in the repo. A `[packages]` in one of the projects is an error.
+- In the directory of the list, `nili check`, `nili test` and `nili build` without a file do all projects. In a project
+  they do that one. `nili run` needs one to run, so go into it or name its file.
+- A project without a `main.nili` is a library: its files are checked and tested, and there is nothing to build.
+- What a project has in its `link` counts for every program that imports something of it.
+- This `nili.toml` has nothing else in it. A project that is not listed is on its own.
+
 A program has one version of each package. When two packages need different ones of a third, `nili add` takes the newer
 one, and it and `nili get` warn when that is not what a package was written for: another first number, before `1.0.0`
 another second one, or an older version.

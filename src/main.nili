@@ -55,6 +55,9 @@ struct Diag {
     help: String,
 }
 mut collecting = false;
+// what was printed already, while several programs with the same files are checked one after the other
+mut checks_many = false;
+mut said: Map[String, bool] = Map.new();
 // the line completion asks about. a declaration that can't be read is left out then, the rest still says what there is.
 // unless it is the one with that line
 mut asking = 0;
@@ -109,6 +112,13 @@ func report_as(warning: bool, path: str, source: str, line: int, column: int, me
             collected.push(d);
         }
         return;
+    }
+    if checks_many {
+        once = f"{path}:{line}:{column}:{message}";
+        if said.contains(&once) {
+            return;
+        }
+        said.insert(once, true);
     }
     color = use_color();
     mut bold = "";
@@ -342,10 +352,12 @@ impl Loader {
             return path;
         }
         mut path = self.root.clone();
+        mut longest = 0;
         for i in 0..len(self.pkg_dirs) {
             mut inside = self.pkg_dirs[i].clone();
             inside.push("/");
-            if from.starts_with(inside) {
+            if from.starts_with(inside) && len(inside) > longest {
+                longest = len(inside);
                 path = self.pkg_dirs[i].clone();
             }
         }
@@ -620,6 +632,9 @@ func project_main() -> Result[String, String] {
     }
     match project.read(&root) {
         Ok(p) => {
+            if len(p.projects) > 0 {
+                return Err(f"{project.join(root, "nili.toml")} has several projects\n  = help: name the file to run, like nili run {project.join(root, p.projects[0])}/main.nili, or go into one of them");
+            }
             return Ok(project.join(root, p.main));
         }
         Err(e) => {
@@ -628,20 +643,113 @@ func project_main() -> Result[String, String] {
     }
 }
 
-// nili build without a file: the program of the project, in the build directory next to its nili.toml unless out
+// what the commands work on without a file: the program of the project we are in. where several projects share a
+// nili.toml it is all of them, and one that is no program gives its files
+struct Work { root: String, path: String, is_program: bool }
+
+func add_work(out: &mut Vec[Work], root: &String, p: &project.Project) -> Result[bool, String] {
+    main = project.join(root, p.main);
+    // a library needs no main
+    if p.main == "main.nili" && !platform.exists(&main) {
+        mut names = fs.list(root)?;
+        names.sort();
+        mut found = false;
+        for name in names {
+            if name.ends_with(".nili") {
+                found = true;
+                out.push(Work { root: root.clone(), path: project.join(root, name), is_program: false });
+            }
+        }
+        if found {
+            return Ok(true);
+        }
+    }
+    out.push(Work { root: root.clone(), path: main, is_program: true });
+    return Ok(true);
+}
+
+func work() -> Result[Vec[Work], String] {
+    found = project.find(".");
+    mut out: Vec[Work] = Vec.new();
+    if found != "" {
+        if let Ok(p) = project.read(&found) {
+            for dir in p.projects {
+                at = project.join(found, dir);
+                if !platform.exists(&f"{at}/nili.toml") {
+                    return Err(f"{project.join(found, "nili.toml")}: {dir} is in projects, but there is no nili.toml in it");
+                }
+                add_work(&mut out, &at, &project.read(&at)?)?;
+            }
+            if len(p.projects) == 0 {
+                add_work(&mut out, &found, &p)?;
+            }
+            return Ok(out);
+        }
+    }
+    out.push(Work { root: if found == "" { String.from(".") } else { found }, path: project_main()?, is_program: true });
+    return Ok(out);
+}
+
+// check, build and test without a file
+func check_work(all: &Vec[Work], as_json: bool) -> int {
+    checks_many = len(all) > 1;
+    mut status = 0;
+    if !as_json {
+        for w in all {
+            status = max(status, check(w.path, "c", ""));
+        }
+        return status;
+    }
+    mut errors: Vec[Diag] = Vec.new();
+    mut warnings: Vec[Diag] = Vec.new();
+    for w in all {
+        status = max(status, check_kept(w.path, "c", ""));
+        add_new(&mut errors, &collected);
+        add_new(&mut warnings, &warned);
+    }
+    collected = errors;
+    warned = warnings;
+    report = check_status_json(status);
+    print(report.text);
+    return report.status;
+}
+
+func add_new(all: &mut Vec[Diag], more: &Vec[Diag]) {
+    for d in more {
+        if !vec.any(all, func(a: &Diag) -> bool { return a.path == d.path && a.line == d.line && a.column == d.column && a.message == d.message; }) {
+            all.push(d.clone());
+        }
+    }
+}
+
+func build_work(all: &Vec[Work], out: &String) -> int {
+    checks_many = len(all) > 1;
+    if checks_many && out != "" {
+        put(2, "error: -o is for one program, there are several projects here\n");
+        return 1;
+    }
+    programs = all.filter(func(w: &Work) -> bool { return w.is_program; });
+    if len(programs) == 0 {
+        put(2, f"error: there is no {project.join(all[0].root, "main.nili")}, so there is nothing to build\n");
+        return 1;
+    }
+    mut status = 0;
+    for i in 0..len(programs) {
+        // the last one ends without giving its memory back
+        status = max(status, build_project(&programs[i].root, &programs[i].path, out, i == len(programs) - 1));
+    }
+    return status;
+}
+
+// nili build without a file: the program of the project in root, in the build directory next to its nili.toml unless out
 // says where
-func build_project(path: &String, given: &String) -> int {
+func build_project(root: &String, path: &String, given: &String, is_last: bool) -> int {
     mut out = given.clone();
     mut name = String.from("main");
     if out == "" {
-        found = project.find(".");
-        mut root = String.from(".");
-        if found != "" {
-            root = found;
-            if let Ok(p) = project.read(&root) {
-                if p.name != "" {
-                    name = p.name.clone();
-                }
+        if let Ok(p) = project.read(root) {
+            if p.name != "" {
+                name = p.name.clone();
             }
         }
         dir = project.join(root, "build");
@@ -655,9 +763,13 @@ func build_project(path: &String, given: &String) -> int {
         }
         out = f"{dir}/{name}";
     }
-    leaves = true;
+    leaves = is_last;
     built_name = out.clone();
-    return check(path, "b", out);
+    status = check(path, "b", out);
+    if status == 0 {
+        print("built", built_name);
+    }
+    return status;
 }
 
 // the tree of the file and of everything it imports, or why there is none
@@ -686,9 +798,42 @@ func import_root(path: str, dir: &String) -> String {
     return dir.clone();
 }
 
+// the link of the nili.toml in dir counts for the program path is of
+func use_links(path: str, dir: &String, link: &Vec[String]) -> bool {
+    for flag in link {
+        if !is_link_input(flag) {
+            complain(path, f"{project.join(dir, "nili.toml")}: {flag} in link is no -L, -l, -Wl, -static, .a, .o or .c");
+            return false;
+        }
+        project_flags.push(from_project(dir, flag));
+    }
+    return true;
+}
+
+// the projects next to the one in root, and root itself, as packages that are there already
+func neighbours(space: &project.Space) -> Result[Vec[pkg.Pkg], String] {
+    mut out: Vec[pkg.Pkg] = Vec.new();
+    for i in 0..len(space.dirs) {
+        dir = space.dirs[i].clone();
+        if !platform.exists(&f"{dir}/nili.toml") {
+            return Err(f"{project.join(space.root, "nili.toml")}: {dir} is in projects, but there is no nili.toml in it");
+        }
+        p = project.read(&dir)?;
+        if len(p.packages) > 0 {
+            return Err(f"{project.join(dir, "nili.toml")}: the packages of this project belong into {project.join(space.root, "nili.toml")}\n  = help: all projects there share one version of each, move the lines");
+        }
+        out.push(pkg.Pkg { name: space.names[i].clone(), url: String.new(), tag: String.new(), commit: String.new(),
+                           here: dir_of(project.join(dir, p.main)) });
+    }
+    return Ok(out);
+}
+
 func load(path: str, builds: bool) -> Result[ast.Tree, int] {
     mut root = dir_of(path);
     mut listed = root.clone();
+    mut near: Vec[pkg.Pkg] = Vec.new();
+    mut near_dirs: Vec[String] = Vec.new();
+    mut own = String.new();
     project_flags = Vec.new();
     // a nili.pkg next to the file is of an older project, that one only looks there
     if platform.exists(&f"{root}/nili.toml") || !platform.exists(&f"{root}/nili.pkg") {
@@ -701,15 +846,32 @@ func load(path: str, builds: bool) -> Result[ast.Tree, int] {
             match project.read(&found) {
                 Ok(p) => {
                     listed = found.clone();
+                    own = found.clone();
                     root = dir_of(project.join(found, p.main));
-                    for flag in p.link {
-                        if !is_link_input(flag) {
-                            complain(path, f"{project.join(found, "nili.toml")}: {flag} in link is no -L, -l, -Wl, -static, .a, .o or .c");
-                            return Err(1);
-                        }
-                        project_flags.push(from_project(&found, flag));
+                    if !use_links(path, &found, &p.link) {
+                        return Err(1);
                     }
                 }
+                Err(e) => {
+                    complain(path, e);
+                    return Err(1);
+                }
+            }
+            match project.space(&found) {
+                Ok(Some(space)) => {
+                    listed = space.root.clone();
+                    match neighbours(&space) {
+                        Ok(n) => {
+                            near = n;
+                            near_dirs = space.dirs;
+                        }
+                        Err(e) => {
+                            complain(path, e);
+                            return Err(1);
+                        }
+                    }
+                }
+                Ok(None) => {}
                 Err(e) => {
                     complain(path, e);
                     return Err(1);
@@ -730,6 +892,12 @@ func load(path: str, builds: bool) -> Result[ast.Tree, int] {
     mut pkg_dirs: Vec[String] = Vec.new();
     for i in 0..len(pkgs) {
         pkg_dirs.push(pkg.dir(&pkgs[i]));
+        for n in near {
+            if n.name == pkgs[i].name {
+                complain(path, f"{project.join(listed, "nili.toml")}: {n.name} is a project and a package, import could mean both");
+                return Err(1);
+            }
+        }
         // the c libraries a package needs. nothing else of its link counts here, it could be anything for the linker
         if let Ok(p) = project.read(&pkg_dirs[i]) {
             for flag in p.link {
@@ -739,9 +907,14 @@ func load(path: str, builds: bool) -> Result[ast.Tree, int] {
             }
         }
     }
+    from_git = pkg_dirs.clone();
+    for n in near {
+        pkg_dirs.push(n.here.clone());
+        pkgs.push(n.clone());
+    }
     mut loader = Loader { root: root, parser: parser.new(), states: Vec.new(), pkgs: pkgs, pkg_dirs: pkg_dirs,
                               known: Map.new(), ahead: Map.new() };
-    loader.parser.tree.pkg_dirs = loader.pkg_dirs.clone();
+    loader.parser.tree.pkg_dirs = from_git;
     // a main file that happens to be called std/x.nili is still the one on disk
     mut main_path = String.from(path);
     if is_std(path) {
@@ -755,6 +928,17 @@ func load(path: str, builds: bool) -> Result[ast.Tree, int] {
     for path in sema.std_methods(&loader.parser.tree) {
         if loader.load(path) < 0 {
             return Err(1);
+        }
+    }
+    // what a project next to this one links, when something of it is in here
+    for i in 0..len(near) {
+        inside = f"{near[i].here}/";
+        if near_dirs[i] != own && vec.any(&loader.parser.tree.files, func(f: &ast.File) -> bool { return f.path.starts_with(inside); }) {
+            if let Ok(p) = project.read(&near_dirs[i]) {
+                if !use_links(path, &near_dirs[i], &p.link) {
+                    return Err(1);
+                }
+            }
         }
     }
     // a kernel has the runtime inside its one object, other programs link it
@@ -1278,13 +1462,22 @@ func check_entry(path: str, mode: str, out_path: str, entry: str) -> int {
 
 // nili run file args: builds a program next to the others in the temp dir, runs it with the args and its
 // exit code, then deletes it
-// where nili get and nili add work: here when there is an old nili.pkg, else at the nearest nili.toml, or here
-func packages_root() -> String {
-    found = project.find(".");
-    if found == "" || platform.exists(&String.from("nili.pkg")) {
-        return String.from(".");
+// where nili get and nili add work: in dir when there is an old nili.pkg, else at the nearest nili.toml, or the one its
+// packages are in. empty when that can't be read, which is told
+func packages_root(dir: str) -> String {
+    found = project.find(dir);
+    if found == "" || platform.exists(&project.join(dir, "nili.pkg")) {
+        return String.from(dir);
     }
-    return found;
+    match project.space(&found) {
+        Ok(space) => {
+            return if let Some(s) = space { s.root } else { found };
+        }
+        Err(e) => {
+            put(2, f"error: {e}\n");
+            return String.new();
+        }
+    }
 }
 
 // nili replay rec app.nili: builds the program and runs it on the inputs NILI_RECORD kept, the arguments too
@@ -2843,7 +3036,7 @@ func project_files(path: &String) -> Vec[String] {
         for i in 1..len(tree.files) {
             file = tree.files[i].path.clone();
             if !is_std(file) && !file.starts_with(cache) {
-                out.push(if root == "." { file.slice(2, len(file)) } else { file });
+                out.push(if file.starts_with("./") { file.slice(2, len(file)) } else { file });
             }
         }
         more = project.join(root, "tests.nili");
@@ -3970,20 +4163,20 @@ func main() -> int {
             }
         }
         if mode != "build" || build_options(count, 2, skip) {
-            match project_main() {
-                Ok(path) => {
-                    if mode == "run" {
+            if mode == "run" {
+                match project_main() {
+                    Ok(path) => {
                         return run(&path, 3);
                     }
-                    if mode == "build" {
-                        return build_project(&path, &given);
+                    Err(e) => {
+                        put(2, f"error: {e}\n");
+                        return 1;
                     }
-                    if count == 2 {
-                        return check(path, "c", "");
-                    }
-                    report = check_json(path);
-                    print(report.text);
-                    return report.status;
+                }
+            }
+            match work() {
+                Ok(all) => {
+                    return if mode == "build" { build_work(&all, &given) } else { check_work(&all, count == 3) };
                 }
                 Err(e) => {
                     put(2, f"error: {e}\n");
@@ -4033,7 +4226,10 @@ func main() -> int {
         return 0;
     }
     if (count == 2 || count == 3) && mode == "get" {
-        root = if count == 3 { arg(2) } else { packages_root() };
+        root = packages_root(&(if count == 3 { arg(2) } else { String.from(".") }));
+        if root == "" {
+            return 1;
+        }
         problem = pkg.get(&root);
         if len(problem) > 0 {
             put(2, f"error: {problem}\n");
@@ -4045,7 +4241,10 @@ func main() -> int {
         return 0;
     }
     if count == 3 && mode == "add" {
-        root = packages_root();
+        root = packages_root(".");
+        if root == "" {
+            return 1;
+        }
         problem = pkg.add(&root, &arg(2));
         if len(problem) > 0 {
             put(2, f"error: {problem}\n");
@@ -4145,9 +4344,15 @@ func main() -> int {
             if has_file {
                 paths.push(arg(first));
             } else {
-                match project_main() {
-                    Ok(path) => {
-                        paths = project_files(&path);
+                match work() {
+                    Ok(all) => {
+                        for w in all {
+                            for file in project_files(&w.path) {
+                                if !vec.contains(&paths, file) {
+                                    paths.push(file.clone());
+                                }
+                            }
+                        }
                     }
                     Err(e) => {
                         put(2, f"error: {e}\n");
