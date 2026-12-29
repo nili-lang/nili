@@ -268,5 +268,12 @@ for harm in 'head -c 5000' "tr 'a' 'b'" 'head -c 0'; do
     says "after $harm" two
 done
 
+# a program that is no longer big enough has nothing to do with them
+{ echo 'import pad;'; echo 'func two() -> int {'; echo '    return 2;'; echo '}'; echo 'func main() {'; echo '    print(two());'; echo '}'; } > main.nili
+says big 2
+sed 's/import pad;//' main.nili > next
+mv next main.nili
+says small 2
+
 [ $failed = 0 ] && echo "records tests passed"
 exit $failed
