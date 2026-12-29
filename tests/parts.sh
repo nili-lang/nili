@@ -122,6 +122,19 @@ grep -q "big.nili:$((line + 1)):" said || fail "a panic on line $((line + 1)) sa
 made=$(($(cached part | wc -l) - all))
 [ $made -le 3 ] || fail "$made new parts for one new line"
 
+# -lm has cc link it. its ld wants a thread local to be one in every part, also in those that never use it
+if [ "$(uname -s)" = Linux ]; then
+    cached '*' | while read -r f; do rm "$f"; done
+    program 400 > big.nili
+    sed 's/^func main() {/func deep(n: int) -> int { if n == 0 { return 0; } return 1 + deep(n - 1); }\n&\n    print(deep(50));/' big.nili > edited.nili
+    mv edited.nili big.nili
+    build with_cc -O0 -lm
+    [ "$(./with_cc | head -1)" = 50 ] || fail "with_cc prints something else"
+    if command -v readelf > /dev/null 2>&1; then
+        cached part | while read -r f; do readelf -sW "$f" 2> /dev/null; done | grep 'NOTYPE.*nili\.\(stack_limit\|glue_left\)' && fail "a part has a name without a type"
+    fi
+fi
+
 # four at once with an empty cache
 cached '*' | while read -r f; do rm "$f"; done
 program 60 > big.nili
