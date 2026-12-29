@@ -287,12 +287,15 @@ struct Ready {
     toks: parser.Tokens,
 }
 
-func read_ahead(path: &String) -> Ready {
+func read_ahead(path: &String, known: &Map[u64, bool]) -> Ready {
     mut out = Ready { path: path.clone(), source: read_file(path.clone()), bad: (0, 0), toks: parser.no_tokens() };
     if let Ok(source) = &out.source {
         out.bad = lexer.not_utf8(source);
         if out.bad.0 == 0 {
-            ikwid { out.toks = parser.tokens(source); }
+            mut toks = parser.no_tokens();
+            ikwid { toks = parser.tokens(source); }
+            parser.fold(&mut toks, source, known);
+            out.toks = toks;
         }
     }
     return out;
@@ -321,14 +324,14 @@ GIVE_BACK = 500000;
 impl Loader {
     // reads a file and all that it imports on all cores at once. load goes through them one by one after that and tells
     // what is wrong, here it does not matter
-    func look_ahead(mut self, path: &String) {
+    func look_ahead(mut self, path: &String, known: &Map[u64, bool]) {
         mut seen: Map[String, bool] = Map.new();
         mut paths = Vec.from([path.clone()]);
         mut count = 0;
         while len(paths) > 0 {
             mut files: Vec[Ready] = Vec.new();
             ikwid {
-                files = thread.map(len(paths), func(i: int) -> Ready { return read_ahead(&paths[i]); });
+                files = thread.map(len(paths), func(i: int) -> Ready { return read_ahead(&paths[i], known); });
             }
             paths = Vec.new();
             while let Some(file) = files.pop() {
@@ -340,11 +343,12 @@ impl Loader {
                     }
                 }
                 count += len(file.toks.list);
+                self.count += file.toks.left;
                 self.ahead.insert(file.path.clone(), file);
             }
         }
         self.parser.tree.toks.reserve(count);
-        self.count = count;
+        self.count += count;
     }
 
     // import a.b names root/a/b.nili, whichever file the import is in. import std.name is std/name.nili from
@@ -964,11 +968,13 @@ func load(path: str, builds: bool) -> Result[ast.Tree, int] {
         main_path = String.from("./");
         main_path.push(path);
     }
-    loader.look_ahead(&String.from(main_path));
-    if records && loader.count >= RECORDS_FROM {
-        loader.parser.tree.keeps = true;
-        loader.parser.tree.records = record.open(records_key(&main_path), use_records);
+    mut store = record.no_store();
+    if records {
+        store = record.open(records_key(&main_path), use_records);
     }
+    loader.look_ahead(&String.from(main_path), &store.known());
+    loader.parser.tree.keeps = records && loader.count >= RECORDS_FROM;
+    loader.parser.tree.records = store;
     if loader.load(main_path) < 0 {
         return Err(1);
     }
@@ -994,8 +1000,8 @@ func load(path: str, builds: bool) -> Result[ast.Tree, int] {
     }
     if loader.parser.tree.keeps {
         outside = loader.parser.outside(records_key(&main_path));
-        if outside != loader.parser.tree.records.outside {
-            if loader.parser.skipped() {
+        if loader.parser.lost || outside != loader.parser.tree.records.outside {
+            if loader.parser.lost || loader.parser.skipped() {
                 use_records = false;
                 return load(path, builds);
             }

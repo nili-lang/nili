@@ -93,12 +93,14 @@ pub struct Parser {
     alone: bool,
     // in a generic impl or a trait, the bodies there are read for every type
     generic: bool,
+    // a body that is needed was left out by fold, all has to be read again
+    lost: bool,
 }
 
 pub func new() -> Parser {
     return Parser { tree: ast.new_tree(), file: -1, pos: 0, no_struct: false, gives_refs: false, no_try: false, gives: false, given: -1, looped: -1, depth: 0, expr_depth: Vec.new(),
                     bad: -1, fails: Vec.new(), end: 0, spans: Vec.new(), macros: Vec.new(), aliases: Vec.new(),
-                    tops: Map.new(), uses: Vec.new(), owner: Map.new(), made: 0, keep: -1, in_lambda: false, alone: false, generic: false };
+                    tops: Map.new(), uses: Vec.new(), owner: Map.new(), made: 0, keep: -1, in_lambda: false, alone: false, generic: false, lost: false };
 }
 
 // r"..." and """...""" become "...", so nothing after the parser has to know them. a line break in a text is \n in a
@@ -113,11 +115,11 @@ func plain_text(t: token.Token) -> token.Token {
 }
 
 // the tokens of a file, and whether it may declare macros or use some, most have neither
-// list is from the last one to the first, so they can be taken from its end
-pub struct Tokens { list: Vec[token.Token], has_macros: bool, has_uses: bool }
+// list is from the last one to the first, so they can be taken from its end. left is how many fold took out
+pub struct Tokens { list: Vec[token.Token], has_macros: bool, has_uses: bool, left: int }
 
 pub func no_tokens() -> Tokens {
-    return Tokens { list: Vec.new(), has_macros: false, has_uses: false };
+    return Tokens { list: Vec.new(), has_macros: false, has_uses: false, left: 0 };
 }
 
 // every token up to the end or the first bad one, the parser never gets past a bad token. they look into the source
@@ -137,6 +139,87 @@ pub ikwid func tokens(source: &String) -> Tokens {
             return out;
         }
     }
+}
+
+// the hash of a body: its text up to the }, where it starts and how far from the name of the function. 0 when the tokens
+// don't look into the source
+func text_hash(source: &String, name: &token.Token, open: &token.Token, close: &token.Token) -> u64 {
+    mut h: u64 = 0;
+    ikwid {
+        start = uint(open.text.as_ptr());
+        end = uint(close.text.as_ptr());
+        if start < uint(source.as_ptr()) || start >= end || end >= uint(source.as_ptr()) + uint(len(source)) {
+            return 0;
+        }
+        h = cache.bytes_hash(open.text.as_ptr(), int(end - start), cache.HASH_START);
+    }
+    h = wrapping_mul(h ^ u64((open.line - name.line) * 65536 + open.column), 0x9e3779b97f4a7c15);
+    return h ^ (h >> 32) | 1;
+}
+
+// the mark of a { whose body was left out
+FOLDED: u32 = 1;
+
+// leaves out the bodies there is a record of, before anybody has to look at their tokens. it only goes by their text, so
+// the parser still makes sure that each belongs to that function
+pub func fold(toks: &mut Tokens, source: &String, known: &Map[u64, bool]) {
+    if toks.has_macros || len(known) == 0 {
+        return;
+    }
+    // from the last one to the first, like the list
+    mut cut: Vec[(int, int)] = Vec.new();
+    mut name = -1;
+    mut i = len(toks.list) - 1;
+    while i > 0 {
+        k = toks.list[i].kind;
+        if k == token.Kind.KwFunc && toks.list[i - 1].kind == token.Kind.Identifier {
+            name = i - 1;
+        } else if k == token.Kind.LeftBrace && name >= 0 {
+            mut depth = 0;
+            mut close = i;
+            while close >= 0 {
+                if toks.list[close].kind == token.Kind.LeftBrace {
+                    depth += 1;
+                } else if toks.list[close].kind == token.Kind.RightBrace {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                close -= 1;
+            }
+            if close < 0 {
+                break;
+            }
+            h = text_hash(source, &toks.list[name], &toks.list[i], &toks.list[close]);
+            if h != 0 && known.contains(&h) && i > close + 1 {
+                toks.list[i].mark = FOLDED;
+                cut.push((i, close));
+                i = close;
+            }
+            name = -1;
+        }
+        i -= 1;
+    }
+    // the last ones of the list are kept as they are, the others move together over the holes
+    mut to = 0;
+    mut next = len(cut) - 1;
+    for at in 0..len(toks.list) {
+        while next >= 0 && at >= cut[next].0 {
+            next -= 1;
+        }
+        if next >= 0 && at > cut[next].1 && at < cut[next].0 {
+            continue;
+        }
+        if to != at {
+            toks.list.swap(to, at);
+        }
+        to += 1;
+    }
+    for one in cut {
+        toks.left += one.0 - one.1 - 1;
+    }
+    vec.truncate(&mut toks.list, to);
 }
 
 func is_type_token(kind: token.Kind) -> bool {
@@ -1020,6 +1103,7 @@ impl Parser {
     // after the '{'
     func block(mut self) -> Result[int, Fail] {
         open = self.pos - 1;
+        self.lost = self.lost || self.tree.toks[open].mark == FOLDED;
         mut stmts: Vec[int] = Vec.new();
         while !self.check(token.Kind.RightBrace) && !self.check(token.Kind.Eof) {
             stmts.push(self.statement()?);
@@ -1355,13 +1439,14 @@ impl Parser {
 
         // a c function ends at its signature, one with a body is nili code that c can call
         mut body = -1;
+        // a function in the body, which is wrong, comes after it
+        order = len(self.tree.bodies);
         if is_extern && self.eat(token.Kind.Semicolon) {
         } else if is_extern {
             self.expect(token.Kind.LeftBrace, "expected ';' or '{' after extern function")?;
             body = self.block()?;
         } else {
             self.expect(token.Kind.LeftBrace, "expected '{' before function body")?;
-            order = len(self.tree.bodies);
             if self.tree.keeps {
                 self.note_body(name, len(tps) > 0 || self.generic);
             }
@@ -1394,9 +1479,9 @@ impl Parser {
         if self.tree.keeps {
             if is_extern {
                 self.tree.bodies.push(ast.Body { decl: s, hash: 0, skipped: false, file: self.file, open: -1, close: -1 });
+            } else {
+                self.tree.bodies[order].decl = s;
             }
-            last = len(self.tree.bodies) - 1;
-            self.tree.bodies[last].decl = s;
         }
         return Ok(s);
     }
@@ -1442,24 +1527,18 @@ impl Parser {
     }
 
     func body_hash(&self, name: int, open: int, close: int) -> u64 {
-        mut h = cache.HASH_START;
-        first = self.tree.toks[name].line;
-        ikwid {
-            source = &self.tree.files[self.file].source;
-            start = uint(self.tree.toks[open].text.as_ptr());
-            end = uint(self.tree.toks[close].text.as_ptr());
-            // the tokens of a file with letters outside ascii have their own text
-            if start >= uint(source.as_ptr()) && start < end && end < uint(source.as_ptr()) + uint(len(source)) {
-                h = cache.bytes_hash(self.tree.toks[open].text.as_ptr(), int(end - start), h);
-            } else {
-                for i in open..close {
-                    text = &self.tree.toks[i].text;
-                    h = cache.bytes_hash(text.as_ptr(), len(text), wrapping_mul(h, 31) ^ u64((self.tree.toks[i].line - first) * 65536 + self.tree.toks[i].column));
-                }
-            }
+        h = text_hash(&self.tree.files[self.file].source, &self.tree.toks[name], &self.tree.toks[open], &self.tree.toks[close]);
+        if h != 0 {
+            return h;
         }
-        h = wrapping_mul(h ^ u64((self.tree.toks[open].line - first) * 65536 + self.tree.toks[open].column), 0x9e3779b97f4a7c15);
-        return h ^ (h >> 32) | 1;
+        // the tokens of a file with letters outside ascii have their own text
+        mut all = cache.HASH_START;
+        for i in open..close {
+            text = &self.tree.toks[i].text;
+            place = (self.tree.toks[i].line - self.tree.toks[name].line) * 65536 + self.tree.toks[i].column;
+            ikwid { all = cache.bytes_hash(text.as_ptr(), len(text), wrapping_mul(all, 31) ^ u64(place)); }
+        }
+        return all | 1;
     }
 
     // the hash of everything outside the bodies that have no types to be filled in, with the path of every file
