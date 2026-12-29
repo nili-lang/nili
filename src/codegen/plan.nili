@@ -256,9 +256,10 @@ func global_key(l: &lower.Lowerer, f: &Facts, start: u64, i: int) -> u64 {
     return h;
 }
 
-// all that the code of a function is made from. lines count from where it starts
-func func_key(l: &lower.Lowerer, f: &Facts, i: int, outer: &Vec[u64], paths: &Vec[u64]) -> u64 {
-    mut h = mix(outer[i], u64(int(f.outside[i])));
+// all that the code of a function is made from. the packed code counts lines from where it starts and has no number of this
+// program in it, what it refers to comes after it
+func func_key(l: &lower.Lowerer, f: &Facts, i: int, k: &Kept) -> u64 {
+    mut h = mix(k.outer[i], u64(int(f.outside[i])));
     h = mix(mix(h, u64(int(f.deep[i]))), u64(l.m.funcs[i].temp_count));
     h = mix(mix(h, u64(l.m.funcs[i].column)), u64(int(l.m.funcs[i].line == 0)));
     for p in 0..len(l.m.funcs[i].params) {
@@ -269,35 +270,35 @@ func func_key(l: &lower.Lowerer, f: &Facts, i: int, outer: &Vec[u64], paths: &Ve
     for slot in l.m.funcs[i].slots {
         h = mix(mix(h, type_key(f, slot.ty)), u64(slot.align));
     }
-    first = l.m.funcs[i].line;
-    for block in l.m.funcs[i].blocks {
-        h = mix(h, u64(len(block.instrs)));
-        for small in block.instrs {
-            at = small.open();
-            h = mix(mix(h, u64(int(at.op))), if at.line > 0 { u64(at.line - first) } else { u64(1) << 40 });
-            h = mix(mix(h, u64(at.column)), paths[at.file]);
-            h = operand_key(l, f, h, &at.dst);
-            h = operand_key(l, f, h, &at.a);
-            h = operand_key(l, f, h, &at.b);
-            h = operand_key(l, f, h, &at.c);
-            h = if at.slot.is_global { global_key(l, f, h, at.slot.index) } else { mix(h, u64(at.slot.index)) };
-            h = mix(mix(h, u64(at.then_block)), u64(at.else_block));
-            h = mix(mix(h, u64(int(at.is_builtin))), u64(int(at.builtin)));
-            h = mix(mix_text(h, at.runtime), u64(int(at.env_last)));
-            h = mix(h, u64(at.arg_count));
-            for n in 0..at.arg_count {
-                h = operand_key(l, f, h, &l.m.args[at.args + n].open());
-            }
-            names = at.op == ir.Op.FuncAddr || (at.op == ir.Op.Call && !at.is_builtin) || ir.is_map(at.op);
-            if names && at.target >= 0 && at.target < len(outer) {
-                h = mix(h, outer[at.target]);
-            } else {
-                h = mix(h, u64(int(at.target < 0)));
-            }
+    ikwid {
+        h = mix(h, cache.bytes_hash(l.m.funcs[i].code.as_ptr(), len(l.m.funcs[i].code), cache.HASH_START));
+    }
+    mut kind = 0;
+    for r in 0..len(l.m.funcs[i].refs) {
+        while r >= l.m.funcs[i].ends[kind] {
+            kind += 1;
+            h = mix(h, u64(r));
+        }
+        id = int(l.m.funcs[i].refs[r]);
+        if kind == ir.TYPES {
+            h = mix(h, type_key(f, id));
+        } else if kind == ir.FUNCS {
+            h = mix(h, k.outer[id]);
+        } else if kind == ir.GLOBALS {
+            h = mix(h, k.globals[id]);
+        } else if kind == ir.FILES {
+            h = mix(h, k.paths[id]);
+        } else if kind == ir.TEXTS {
+            h = mix_text(h, l.m.texts[id]);
+        } else {
+            h = mix_text(h, l.m.names[id]);
         }
     }
-    return h;
+    return mix(h, u64(kind));
 }
+
+// what the keys of the functions are made from, by function, global and file
+struct Kept { outer: Vec[u64], globals: Vec[u64], paths: Vec[u64] }
 
 // the constant every call gives for a param
 struct Given { value: ir.Operand, same: bool }
@@ -317,21 +318,20 @@ func same_operand(l: &lower.Lowerer, a: &ir.Operand, b: &ir.Operand) -> bool {
 }
 
 // what function i calls and uses
-func survey(l: &lower.Lowerer, looked: &Vec[ir.Looked], u: &mut Uses, i: int, left: &mut Vec[int], reached: &mut Vec[bool]) {
-    for mark in looked[i].marks {
-        at = l.m.funcs[i].blocks[mark.0].instrs[mark.1].open();
-        if at.slot.is_global {
-            if at.op == ir.Op.Store {
-                u.stores[at.slot.index] += 1;
-            } else if at.op != ir.Op.Load {
-                u.busy[at.slot.index] = true;
-            }
+func survey(l: &lower.Lowerer, u: &mut Uses, i: int, left: &mut Vec[int], reached: &mut Vec[bool]) {
+    for at in l.m.funcs[i].looked.globals {
+        if at.op == ir.Op.Store {
+            u.stores[int(at.slot)] += 1;
+        } else if at.op != ir.Op.Load {
+            u.busy[int(at.slot)] = true;
         }
+    }
+    for at in l.m.funcs[i].looked.calls {
         calls = at.op == ir.Op.Call && !at.is_builtin && at.target >= 0;
         if !calls && at.op != ir.Op.FuncAddr && !ir.is_map(at.op) || at.target < 0 {
             continue;
         }
-        g = at.target;
+        g = int(at.target);
         if !reached[g] {
             reached[g] = true;
             left.push(g);
@@ -344,8 +344,8 @@ func survey(l: &lower.Lowerer, looked: &Vec[ir.Looked], u: &mut Uses, i: int, le
         }
         count = len(l.m.funcs[g].params);
         first = len(u.given[g]) == 0;
-        for p in 0..min(count, at.arg_count) {
-            o = l.m.args[at.args + p].open();
+        for p in 0..min(count, int(at.arg_count)) {
+            o = l.m.funcs[i].looked.given[int(at.args) + p].open();
             if first {
                 u.given[g].push(Given { value: o, same: is_constant(&o, l.m.funcs[g].params[p]) });
             } else if u.given[g][p].same && !same_operand(l, &u.given[g][p].value, &o) {
@@ -361,12 +361,12 @@ func constants(l: &lower.Lowerer, u: &Uses, start: int, drops: &Vec[int], out: &
     early.resize(len(l.m.globals), false);
     mut been: Vec[bool] = Vec.new();
     been.resize(len(l.m.funcs), false);
-    if len(l.m.funcs[start].blocks) == 0 {
+    body = l.m.open(start);
+    if len(body.blocks) == 0 {
         return;
     }
     // what is in a branch may not run
-    for small in l.m.funcs[start].blocks[0].instrs {
-        at = small.open();
+    for at in body.blocks[0] {
         if at.slot.is_global && at.op == ir.Op.Store {
             g = at.slot.index;
             if u.stores[g] == 1 && !u.busy[g] && !early[g] && is_constant(&at.a, l.m.globals[g].ty) &&
@@ -392,12 +392,8 @@ func constants(l: &lower.Lowerer, u: &Uses, start: int, drops: &Vec[int], out: &
                 continue;
             }
             been[f] = true;
-            for block in l.m.funcs[f].blocks {
-                for inner in block.instrs {
-                    if inner.is_global {
-                        early[int(inner.slot)] = true;
-                    }
-                }
+            for touched in l.m.funcs[f].looked.globals {
+                early[int(touched.slot)] = true;
             }
             for g in u.funcs[f].calls {
                 left.push(g);
@@ -410,22 +406,12 @@ func constants(l: &lower.Lowerer, u: &Uses, start: int, drops: &Vec[int], out: &
 pub func is_big(l: &lower.Lowerer) -> bool {
     mut count = 0;
     for f in l.m.funcs {
-        for block in f.blocks {
-            count += len(block.instrs);
-        }
+        count += f.looked.size;
     }
     return split.is_big(count);
 }
 
-// every function is looked at on its own
-pub func look(m: &ir.Module) -> Vec[ir.Looked] {
-    ikwid {
-        return thread.map(len(m.funcs), func(i: int) -> ir.Looked { return m.look(i); });
-    }
-}
-
-pub func make(l: &lower.Lowerer, looked: &Vec[ir.Looked], entry: &String, deep: Vec[bool], raw: Vec[bool], limits: bool, later: bool, level: int,
-              seed: u64) -> Plan {
+pub func make(l: &lower.Lowerer, entry: &String, deep: Vec[bool], raw: Vec[bool], limits: bool, later: bool, level: int, seed: u64) -> Plan {
     count = len(l.m.funcs);
     mut p = Planner { facts: no_facts(), ids: Vec.new(), looks: Vec.new(), paths: Vec.new(), drops: Vec.new() };
     p.facts.level = level;
@@ -447,11 +433,10 @@ pub func make(l: &lower.Lowerer, looked: &Vec[ir.Looked], entry: &String, deep: 
     mut home: Vec[int] = Vec.new();
     home.resize(len(l.m.globals), -1);
     for i in 0..count {
-        files = looked[i].files.clone();
-        for mark in looked[i].marks {
-            if l.m.funcs[i].is_init {
-                at = &l.m.funcs[i].blocks[mark.0].instrs[mark.1];
-                if at.is_global && home[int(at.slot)] < 0 {
+        files = l.m.funcs[i].looked.files.clone();
+        if l.m.funcs[i].is_init {
+            for at in l.m.funcs[i].looked.globals {
+                if home[int(at.slot)] < 0 {
                     home[int(at.slot)] = int(at.file);
                 }
             }
@@ -481,10 +466,7 @@ pub func make(l: &lower.Lowerer, looked: &Vec[ir.Looked], entry: &String, deep: 
     p.drops.sort();
     main = if entry == "" { String.from("main") } else { entry.clone() };
     for i in 0..count {
-        mut size = 0;
-        for block in l.m.funcs[i].blocks {
-            size += len(block.instrs) * WEIGHT;
-        }
+        size = l.m.funcs[i].looked.size * WEIGHT;
         u.funcs.push(split.Func { name: p.facts.funcs[i].clone(), size: size, always: takes_func(l, i), calls: Vec.new(),
                                   users: Vec.new(), from_data: false, by_address: false, part: 0 });
         u.given.push(Vec.new());
@@ -496,7 +478,7 @@ pub func make(l: &lower.Lowerer, looked: &Vec[ir.Looked], entry: &String, deep: 
         }
     }
     while let Some(i) = left.pop() {
-        survey(l, looked, &mut u, i, &mut left, &mut reached);
+        survey(l, &mut u, i, &mut left, &mut reached);
     }
     for i in 0..count {
         if !reached[i] || l.m.funcs[i].is_extern {
@@ -556,15 +538,18 @@ pub func make(l: &lower.Lowerer, looked: &Vec[ir.Looked], entry: &String, deep: 
     for i in l.eq_called {
         apart[i] = true;
     }
-    mut outer: Vec[u64] = Vec.new();
+    mut kept = Kept { outer: Vec.new(), globals: Vec.new(), paths: p.paths.clone() };
     for i in 0..count {
-        outer.push(outer_key(l, &p.facts, cache.HASH_START, i, &apart));
+        kept.outer.push(outer_key(l, &p.facts, cache.HASH_START, i, &apart));
+    }
+    for i in 0..len(l.m.globals) {
+        kept.globals.push(global_key(l, &p.facts, cache.HASH_START, i));
     }
     base = mix(mix(mix(seed, u64(level)), u64(int(limits))), u64(int(later)));
     mut inside: Vec[u64] = Vec.new();
     ikwid {
         inside = thread.map(count, func(i: int) -> u64 {
-            return if reached[i] && !l.m.funcs[i].is_extern { func_key(l, &p.facts, i, &outer, &p.paths) } else { 0 };
+            return if reached[i] && !l.m.funcs[i].is_extern { func_key(l, &p.facts, i, &kept) } else { 0 };
         });
     }
     mut keys: Vec[u64] = Vec.new();
@@ -585,7 +570,7 @@ pub func make(l: &lower.Lowerer, looked: &Vec[ir.Looked], entry: &String, deep: 
     }
     for i in 0..count {
         if l.m.funcs[i].is_init || l.m.funcs[i].name == main {
-            h = mix(mix(h, outer[i]), u64(l.m.funcs[i].column));
+            h = mix(mix(h, kept.outer[i]), u64(l.m.funcs[i].column));
         }
         if reached[i] && !l.m.funcs[i].is_extern {
             h = mix(mix_text(h, p.facts.funcs[i]), u64(l.m.funcs[i].line));

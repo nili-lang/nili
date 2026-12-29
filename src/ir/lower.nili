@@ -5,6 +5,8 @@ import sema.sema;
 import sema.type;
 import ir.ir;
 import ir.number;
+import std.thread;
+import std.vec;
 
 // what sum_in finds: the statements that name things, the if and total += value
 struct Sum { names: Vec[int], cond: int, total: int, value: int }
@@ -73,6 +75,10 @@ func no_binding() -> Binding {
                      undo: -1, change: 0 };
 }
 
+// instructions that wait to be packed at most, about 120 bytes each, and how many are not worth asking other cores for
+PACK_AT = 200000;
+PACK_ALONE = 5000;
+
 pub struct Lowerer {
     // how many types there were before lowering, a pointer type among them is one the program uses itself.
     // stays the first number, codegen finds where the whole struct is through it
@@ -114,6 +120,9 @@ pub struct Lowerer {
     failing: bool,
     // the ir function of every func stmt, -1 for the other stmts
     ids: Vec[int],
+    // the functions whose code is not packed yet, and how many instructions that is
+    made: Vec[int],
+    made_size: int,
     // a token that says self, the ast keeps no name for it
     self_tok: int,
 }
@@ -148,6 +157,8 @@ pub func new(s: sema.Sema) -> Lowerer {
         sites: Vec.new(),
         failing: false,
         ids: Vec.new(),
+        made: Vec.new(),
+        made_size: 0,
         self_tok: 0,
     };
     for i in 0..len(l.s.tree.stmts) {
@@ -463,6 +474,9 @@ impl Lowerer {
     // blocks, instructions and slots
 
     func new_block(mut self) -> int {
+        if len(self.m.funcs[self.cur].blocks) == 0 {
+            self.made.push(self.cur);
+        }
         self.m.funcs[self.cur].blocks.push(ir.Block { instrs: Vec.new() });
         return len(self.m.funcs[self.cur].blocks) - 1;
     }
@@ -483,7 +497,9 @@ impl Lowerer {
             placed.line = self.stmt_line;
             placed.column = self.stmt_column;
         }
-        self.m.funcs[self.cur].blocks[self.block].instrs.push(ir.small(placed));
+        runtime = self.m.name_id(placed.runtime);
+        self.m.funcs[self.cur].blocks[self.block].instrs.push(ir.small(placed, runtime));
+        self.made_size += 1;
         // the room left over goes to the next block
         if ir.is_terminator(placed.op) {
             self.m.funcs[self.cur].blocks[self.block].instrs.shrink();
@@ -502,10 +518,10 @@ impl Lowerer {
     // an instruction with a list of operands, which go into the module's args
     func emit_args(mut self, i: ir.Instr, args: &Vec[ir.Operand]) {
         mut with = i;
-        with.args = len(self.m.args);
+        with.args = len(self.m.funcs[self.cur].args);
         with.arg_count = len(args);
         for k in 0..len(args) {
-            self.m.args.push(ir.small_operand(args[k]));
+            self.m.funcs[self.cur].args.push(ir.small_operand(args[k]));
         }
         self.emit(with);
     }
@@ -645,7 +661,7 @@ impl Lowerer {
         clear.slot = flag;
         clear.a = ir.bool_operand(false);
         clear.file = self.file;
-        self.m.funcs[self.cur].blocks[0].instrs.insert(0, ir.small(clear));
+        self.m.funcs[self.cur].blocks[0].instrs.insert(0, ir.small(clear, -1));
         return flag;
     }
 
@@ -5188,7 +5204,60 @@ impl Lowerer {
         }
     }
 
+    // one of parts even shares of what is done
+    func close(&self, done: &Vec[int], part: int, parts: int) -> Vec[ir.Closed] {
+        mut to = ir.new_packer();
+        mut out: Vec[ir.Closed] = Vec.new();
+        for i in len(done) * part / parts..len(done) * (part + 1) / parts {
+            out.push(self.m.close(&self.s.types, done[i], &mut to));
+        }
+        return out;
+    }
+
+    // packs the code that is done, all cores at once. nothing of it may be in the making, but the start of the program
+    // stays open to the end
+    func pack(mut self, all: bool) {
+        mut done: Vec[int] = Vec.new();
+        for f in self.made {
+            if all || !self.m.funcs[f].is_init {
+                done.push(f);
+            }
+        }
+        few = self.made_size < PACK_ALONE;
+        mut closed: Vec[Vec[ir.Closed]] = Vec.new();
+        if few {
+            closed.push(self.close(&done, 0, 1));
+        } else {
+            ikwid {
+                parts = thread.cores();
+                closed = thread.map(parts, func(part: int) -> Vec[ir.Closed] { return self.close(&done, part, parts); });
+            }
+        }
+        mut at = 0;
+        for part in 0..len(closed) {
+            vec.reverse(&mut closed[part]);
+            while let Some(c) = closed[part].pop() {
+                f = done[at];
+                self.m.funcs[f].looked = c.looked;
+                self.m.funcs[f].code = c.code;
+                self.m.funcs[f].refs = c.refs;
+                self.m.funcs[f].ends = c.ends;
+                self.m.funcs[f].blocks = Vec.new();
+                self.m.funcs[f].args = Vec.new();
+                at += 1;
+            }
+        }
+        self.made.clear();
+        self.made_size = 0;
+        if !all && self.has_init {
+            self.made.push(self.init_func);
+        }
+    }
+
     func lower_func(mut self, s: int) {
+        if self.made_size > PACK_AT {
+            self.pack(false);
+        }
         f = self.func_of(s);
         self.cur = self.ids[s];
         self.block = self.new_block();
@@ -5463,6 +5532,7 @@ impl Lowerer {
             self.enter_init();
             self.finish_func();
         }
+        self.pack(true);
     }
 
     func is_outside_var(&self, s: int) -> bool {
