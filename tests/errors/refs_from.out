@@ -1,0 +1,27 @@
+tests/errors/refs_from.nili:5:12: error: this looks into 'b', the function says its result is from 'a'
+ 5 |     return &b[0];
+   |            ^
+   = help: leave the from out when it can be any of them
+tests/errors/refs_from.nili:13:12: error: this looks into 'r', the function says its result is from 'a'
+ 13 |     return r;
+    |            ^
+    = help: leave the from out when it can be any of them
+tests/errors/refs_from.nili:16:40: error: there is no parameter 'c' a result can look into
+ 16 | func nobody(a: &Vec[int]) -> &int from c {
+    |                                        ^
+tests/errors/refs_from.nili:20:55: error: 'a' is a Vec[int], nothing can look into it after the function ends
+ 20 | func by_value(a: Vec[int], b: &Vec[int]) -> &int from a {
+    |                                                       ^
+tests/errors/refs_from.nili:24:45: error: from is for a result that is a reference, int is not one
+ 24 | func no_reference(a: &Vec[int]) -> int from a {
+    |                                             ^
+    = help: leave the from out
+tests/errors/refs_from.nili:29:51: error: a method always gives back what is in self
+ 29 |     func method(&self, a: &Vec[int]) -> &int from a {
+    |                                                   ^
+    = help: leave the from out
+tests/errors/refs_from.nili:43:11: error: 'r' looks into 'a', which changed or moved on line 42
+ 43 |     print(r);
+    |           ^
+    = help: use 'r' before that, or make a new reference after it
+exit 1

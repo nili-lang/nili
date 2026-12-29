@@ -1,0 +1,46 @@
+// -> &T from a, when it isn't
+struct Box2 { n: int }
+
+func other(a: &Vec[int], b: &Vec[int]) -> &int from a {
+    return &b[0];
+}
+
+func maybe(a: &Vec[int], b: &Vec[int]) -> &int from a {
+    mut r = &a[0];
+    if len(b) > 1 {
+        r = &b[0];
+    }
+    return r;
+}
+
+func nobody(a: &Vec[int]) -> &int from c {
+    return &a[0];
+}
+
+func by_value(a: Vec[int], b: &Vec[int]) -> &int from a {
+    return &b[0];
+}
+
+func no_reference(a: &Vec[int]) -> int from a {
+    return a[0];
+}
+
+impl Box2 {
+    func method(&self, a: &Vec[int]) -> &int from a {
+        return &a[0];
+    }
+}
+
+func fine(a: &Vec[int], b: &Vec[int]) -> &int from a {
+    return &a[len(b)];
+}
+
+func still_lent() {
+    mut a = Vec.from([1, 2]);
+    b = Vec.from([1]);
+    r = fine(&a, &b);
+    a.push(3);
+    print(r);
+}
+
+func main() {}

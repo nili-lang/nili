@@ -1,0 +1,81 @@
+// what a reference that moves on can't do
+struct Item { name: String, n: int }
+struct Bag { name: String, best: Item, items: Vec[Item] }
+
+func item(n: int) -> Item {
+    return Item { name: String.from("x"), n: n };
+}
+
+func bag() -> Bag {
+    return Bag { name: String.from("b"), best: item(1), items: Vec.from([item(1), item(2)]) };
+}
+
+func same_field() {
+    mut b = bag();
+    name = &b.best.name;
+    b.best = item(2);
+    print(name);
+}
+
+func whole() {
+    mut b = bag();
+    name = &b.name;
+    b = bag();
+    print(name);
+}
+
+func what_it_looked_at_before() {
+    a = item(1);
+    mut b = item(2);
+    mut r = &b;
+    if a.n == 2 {
+        r = &a;
+    }
+    b = item(3);
+    print(r.n);
+}
+
+func out_of_a_block() {
+    a = item(1);
+    mut b = bag();
+    mut r = &a;
+    if a.n == 1 {
+        r = &b.best;
+    }
+    b.best = item(3);
+    print(r.n);
+}
+
+func gone_with_the_block() {
+    a = item(1);
+    mut r = &a;
+    {
+        b = item(2);
+        r = &b;
+    }
+    print(r.n);
+}
+
+func next_round() {
+    a = item(1);
+    mut v = Vec.from([item(1), item(2)]);
+    mut r = &a;
+    for i in 0..3 {
+        v.push(item(i));
+        print(r.n);
+        r = &v[0];
+    }
+}
+
+func through_another() {
+    a = item(1);
+    mut v = Vec.from([item(1), item(2)]);
+    mut r = &a;
+    for x in v {
+        r = x;
+    }
+    v.clear();
+    print(r.n);
+}
+
+func main() {}

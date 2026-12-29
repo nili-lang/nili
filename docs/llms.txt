@@ -219,11 +219,15 @@ func main() {
 - `&x` and `&mut x` go into a call or a variable. A reference can't be stored in a field or a `Vec`. Write
   `func f(v: &Vec[int])` and call `f(&v)`.
 - `p = &mut v[i]; p.hp -= 5;` works, and so does `s = v[1..3];`. `p` is over once `v` is changed, moved or, after a `&mut`,
-  only read. Use `p` first and `v` after that, or make a new `p`. `p` can't be `mut` or reassigned.
+  only read. Use `p` first and `v` after that, or make a new `p`. Another field is free:
+  with `n = &p.name;`, `p.hp += 1` is fine.
+- `mut best = &v[0]; for x in v { if x.n > best.n { best = x; } }` works, for `&T`, slices and `mut found: Option[&T] = None;`,
+  not for `&mut`. Declare what it will look at before it, and don't change that in the same loop.
 - A function can return `&T`, `&mut T`, `[]T` or `Option[&T]`: `func find(v: &Vec[P], id: int) -> Option[&P]`. There are no
   lifetimes. The result looks into `self` for a method, else into every reference argument, and those can't change while it
   is used. Only what a reference parameter looks at can be returned, not a local or a global. The argument needs a name:
-  `v = make(); first(&v)`, not `first(&make())`.
+  `v = make(); first(&v)`, not `first(&make())`. `func pick(a: &Vec[P], b: &Vec[int]) -> &P from a` says that the result
+  looks into `a` only, then `b` is free after the call.
 - Nothing can be moved out of an index, a field of a non variable, or a box. `s = v[0];` is an error for a
   `Vec[String]`: use `v[0].clone()`, `v.remove(0)` or `v.pop()`. A field of a call result can't be moved
   either: `r = make(); x = r.field;`. Moving `r.field` out of a variable leaves the other fields usable; `r`

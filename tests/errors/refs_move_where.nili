@@ -1,0 +1,75 @@
+// where a reference can't start to look at something else
+struct Item { name: String, n: int }
+struct Bag { name: String, best: Item, items: Vec[Item] }
+
+mut shared: Item = Item { name: String.from("all"), n: 1 };
+
+func item(n: int) -> Item {
+    return Item { name: String.from("x"), n: n };
+}
+
+func bag() -> Bag {
+    return Bag { name: String.from("b"), best: item(1), items: Vec.from([item(1), item(2)]) };
+}
+
+func run(f: &func()) {
+    f();
+}
+
+func in_a_func_value() {
+    a = item(1);
+    b = item(2);
+    mut r = &a;
+    run(func() { r = &b; });
+    print(r.n);
+}
+
+func in_a_defer() {
+    a = item(1);
+    b = item(2);
+    mut r = &a;
+    defer r = &b;
+    print(r.n);
+}
+
+func in_an_undo() {
+    a = item(1);
+    b = item(2);
+    mut r = &a;
+    undo {
+        r = &b;
+    }
+    print(r.n);
+}
+
+func global() {
+    a = item(1);
+    mut r = &a;
+    r = &shared;
+    print(r.n);
+}
+
+func over_its_items() {
+    a = bag();
+    b = bag();
+    mut r = &a.items;
+    for x in r {
+        r = &b.items;
+        print(x.n);
+    }
+}
+
+func made_there() {
+    a = item(1);
+    mut r = &a;
+    r = &item(2);
+    print(r.n);
+}
+
+func through_it() {
+    a = item(1);
+    mut r = &a;
+    r.n = 2;
+}
+
+func main() {}

@@ -121,6 +121,28 @@ own.nili:12:11: error: 'p' looks into 'team', which was used on line 11
     = help: use 'p' before that, or make a new reference after it
 ```
 
+A `mut` variable can look at one thing first and at another later:
+
+```nili
+struct Player { name: String, hp: int }
+
+func main() {
+    team = Vec.from([Player { name: String.from("ada"), hp: 5 }, Player { name: String.from("bo"), hp: 9 }]);
+
+    mut best = &team[0];
+    for p in team {
+        if p.hp > best.hp {
+            best = p;
+        }
+    }
+    print(best.name);
+}
+```
+
+```output
+bo
+```
+
 A function can give back a reference too, or an `Option` of one:
 
 ```nili
@@ -160,7 +182,9 @@ ada 15
 ```
 
 What comes back looks into what went in, so `team` can't change while it is used. In a method it looks into `self`. A
-reference to a local variable can't be given back, that variable is gone when the function ends.
+reference to a local variable can't be given back, that variable is gone when the function ends. With two reference
+parameters both are taken, unless the function says which one it is: `func pick(team: &Vec[Player], order: &Vec[int]) ->
+&Player from team` leaves `order` free.
 
 A reference can't be put in a struct or a list. So the compiler always sees what it looks into, nothing can point at freed
 memory, and there are no lifetimes to write down. Inside one call, a value can be lent to change once, or to look at many
