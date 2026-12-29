@@ -230,7 +230,7 @@ pub func small(at: Instr, runtime: int) -> Small {
 }
 
 impl Small {
-    func open(&self, m: &Module) -> Instr {
+    func open(&self, names: &Vec[str]) -> Instr {
         return Instr {
             op: self.op,
             dst: self.dst.open(),
@@ -242,7 +242,7 @@ impl Small {
             else_block: int(self.else_block),
             is_builtin: self.is_builtin,
             builtin: self.builtin,
-            runtime: if self.runtime < 0 { "" } else { m.names[int(self.runtime)] },
+            runtime: if self.runtime < 0 { "" } else { names[int(self.runtime)] },
             target: int(self.target),
             args: int(self.args),
             arg_count: int(self.arg_count),
@@ -286,17 +286,28 @@ pub struct Function {
     line: int,
     column: int,
     params: Vec[int],
-    slots: Vec[Slot],
-    // the code, only while it is being made
-    blocks: Vec[Block],
-    args: Vec[SmallOperand] = Vec.new(),
-    temp_count: int,
+    slots: Vec[Slot] = Vec.new(),
+    temp_count: int = 0,
     // the code once it is done, Module.open reads it. it says nothing about the numbers things have in this program, those
     // are in refs: types up to ends[0], then functions, globals, files, texts and names
     code: Vec[u8] = Vec.new(),
     refs: Vec[i32] = Vec.new(),
     ends: [int; 6] = [0, 0, 0, 0, 0, 0],
     looked: Looked = no_look(),
+}
+
+// one whose code is being made
+pub struct Open {
+    // in Module.funcs, or one that is not in there yet
+    index: int,
+    params: Vec[int],
+    return_type: int,
+    // where the function starts
+    line: int,
+    slots: Vec[Slot] = Vec.new(),
+    blocks: Vec[Block] = Vec.new(),
+    args: Vec[SmallOperand] = Vec.new(),
+    temp_count: int = 0,
 }
 
 pub TYPES = 0;
@@ -376,12 +387,25 @@ pub struct Module {
     names: Vec[str],
 }
 
+pub func name_id(names: &mut Vec[str], name: str) -> int {
+    if name == "" {
+        return -1;
+    }
+    for i in 0..len(names) {
+        if names[i] == name {
+            return i;
+        }
+    }
+    names.push(name);
+    return len(names) - 1;
+}
+
 pub func new_module() -> Module {
     return Module { funcs: Vec.new(), globals: Vec.new(), asm_texts: Vec.new(), texts: Vec.new(), names: Vec.new() };
 }
 
 impl Module {
-    func operand_valid(&self, f: &Function, value: Operand) -> bool {
+    func operand_valid(&self, f: &Open, value: Operand, limits: (int, int)) -> bool {
         if value.kind == OperandKind.Temp {
             return value.index >= 0 && value.index < f.temp_count;
         }
@@ -389,12 +413,12 @@ impl Module {
             return value.index >= 0 && value.index < len(f.params);
         }
         if value.kind == OperandKind.Str {
-            return value.text >= 0 && value.text < len(self.texts);
+            return value.text >= 0 && value.text < limits.1;
         }
         return true;
     }
 
-    func instruction_error(&self, f: &Function, at: Instr) -> str {
+    func instruction_error(&self, f: &Open, at: Instr, limits: (int, int)) -> str {
         if at.op == Op.Br || at.op == Op.Jmp {
             n = len(f.blocks);
             if at.then_block < 0 || at.then_block >= n ||
@@ -412,18 +436,18 @@ impl Module {
             }
         }
         if (at.op == Op.FuncAddr || (at.op == Op.Call && !at.is_builtin && at.target >= 0)) &&
-           (at.target < 0 || at.target >= len(self.funcs)) {
+           (at.target < 0 || at.target >= limits.0) {
             return "invalid function reference";
         }
-        if !self.operand_valid(f, at.dst) || !self.operand_valid(f, at.a) ||
-           !self.operand_valid(f, at.b) || !self.operand_valid(f, at.c) {
+        if !self.operand_valid(f, at.dst, limits) || !self.operand_valid(f, at.a, limits) ||
+           !self.operand_valid(f, at.b, limits) || !self.operand_valid(f, at.c, limits) {
             return "invalid operand reference";
         }
         if at.args < 0 || at.arg_count < 0 || at.args > len(f.args) || at.arg_count > len(f.args) - at.args {
             return "invalid argument span";
         }
         for j in at.args..at.args + at.arg_count {
-            if !self.operand_valid(f, f.args[j].open()) {
+            if !self.operand_valid(f, f.args[j].open(), limits) {
                 return "invalid argument reference";
             }
         }
@@ -438,19 +462,6 @@ impl Module {
             }
         }
         return String.new();
-    }
-
-    func name_id(mut self, name: str) -> int {
-        if name == "" {
-            return -1;
-        }
-        for i in 0..len(self.names) {
-            if self.names[i] == name {
-                return i;
-            }
-        }
-        self.names.push(name);
-        return len(self.names) - 1;
     }
 
     func ref_of(&self, f: &Function, kind: int, i: int) -> int {
@@ -480,7 +491,7 @@ impl Module {
     }
 
     // what the instruction at says about its function
-    func note(&self, types: &type.Types, f: &Function, at: &Instr, out: &mut Looked) {
+    func note(&self, types: &type.Types, f: &Open, at: &Instr, out: &mut Looked) {
         if at.slot.is_global {
             out.globals.push(Touched { op: at.op, slot: i32(at.slot.index), file: i32(at.file) });
         }
@@ -505,7 +516,7 @@ impl Module {
         out.calls.push(Called { op: at.op, is_builtin: at.is_builtin, target: i32(at.target), ty: i32(at.a.ty), args: i32(first),
                                 arg_count: i32(at.arg_count) });
         // c has its own idea of what goes into a ...
-        if direct && (if at.target >= 0 { self.funcs[at.target].is_extern } else { types.kind(at.a.ty) == type.Kind.Ptr }) {
+        if direct && (if at.target >= 0 { at.target < len(self.funcs) && self.funcs[at.target].is_extern } else { types.kind(at.a.ty) == type.Kind.Ptr }) {
             for k in 0..at.arg_count {
                 if types.kind(int(f.args[at.args + k].ty)) == type.Kind.Struct {
                     out.raw.push(int(f.args[at.args + k].ty));
@@ -514,9 +525,9 @@ impl Module {
         }
     }
 
-    // looks at a function that is done and packs it, all in one walk
-    func close(&self, types: &type.Types, index: int, to: &mut Packer) -> Closed {
-        f = &self.funcs[index];
+    // looks at a function that is done and packs it, all in one walk. limits are how many functions and texts there are
+    // with those that are not in here yet, names the runtime functions
+    func close(&self, types: &type.Types, name: &String, f: &Open, limits: (int, int), names: &Vec[str], to: &mut Packer) -> Closed {
         mut out = Closed { looked: no_look(), code: Vec.new(), refs: Vec.new(), ends: [0, 0, 0, 0, 0, 0] };
         mut last = -1;
         to.start(f.line);
@@ -524,19 +535,19 @@ impl Module {
         for b in 0..len(f.blocks) {
             n = len(f.blocks[b].instrs);
             if n == 0 || !is_terminator(f.blocks[b].instrs[n - 1].op) {
-                out.looked.problem = f"invalid IR in {f.name}, block {b}: missing terminator";
+                out.looked.problem = f"invalid IR in {name}, block {b}: missing terminator";
                 return out;
             }
             to.number(u64(n));
             for i in 0..n {
-                at = f.blocks[b].instrs[i].open(self);
+                at = f.blocks[b].instrs[i].open(names);
                 if i < n - 1 && is_terminator(at.op) {
-                    out.looked.problem = f"invalid IR in {f.name}, block {b}, instruction {i}: instruction after terminator";
+                    out.looked.problem = f"invalid IR in {name}, block {b}, instruction {i}: instruction after terminator";
                     return out;
                 }
-                problem = self.instruction_error(f, at);
+                problem = self.instruction_error(f, at, limits);
                 if problem != "" {
-                    out.looked.problem = f"invalid IR in {f.name}, block {b}, instruction {i}: {problem}";
+                    out.looked.problem = f"invalid IR in {name}, block {b}, instruction {i}: {problem}";
                     return out;
                 }
                 if out.looked.size == 0 {
@@ -578,6 +589,58 @@ pub struct Closed {
     code: Vec[u8],
     refs: Vec[i32],
     ends: [int; 6],
+}
+
+// what numbers of a function that was made apart from the program are in it: types and functions from the first of each
+// list on, all texts and names
+pub struct Moved {
+    first_type: int,
+    types: Vec[int],
+    first_func: int,
+    funcs: Vec[int],
+    // is added
+    texts: int,
+    names: Vec[int],
+}
+
+impl Moved {
+    func ty(&self, t: int) -> int {
+        return if t >= self.first_type { self.types[t - self.first_type] } else { t };
+    }
+
+    func func_at(&self, f: int) -> int {
+        return if f >= self.first_func { self.funcs[f - self.first_func] } else { f };
+    }
+
+    func closed(&self, c: &mut Closed) {
+        for i in 0..c.ends[TYPES] {
+            c.refs[i] = i32(self.ty(int(c.refs[i])));
+        }
+        for i in c.ends[TYPES]..c.ends[FUNCS] {
+            c.refs[i] = i32(self.func_at(int(c.refs[i])));
+        }
+        for i in c.ends[FILES]..c.ends[TEXTS] {
+            c.refs[i] += i32(self.texts);
+        }
+        for i in c.ends[TEXTS]..c.ends[NAMES] {
+            c.refs[i] = i32(self.names[int(c.refs[i])]);
+        }
+        for i in 0..len(c.looked.calls) {
+            c.looked.calls[i].target = i32(self.func_at(int(c.looked.calls[i].target)));
+            c.looked.calls[i].ty = i32(self.ty(int(c.looked.calls[i].ty)));
+        }
+        for i in 0..len(c.looked.given) {
+            mut o = c.looked.given[i].open();
+            o.ty = self.ty(o.ty);
+            if o.kind == OperandKind.Str {
+                o.text += self.texts;
+            }
+            c.looked.given[i] = small_operand(o);
+        }
+        for i in 0..len(c.looked.raw) {
+            c.looked.raw[i] = self.ty(c.looked.raw[i]);
+        }
+    }
 }
 
 // the ids of one kind a function mentions, and the number each has in it
