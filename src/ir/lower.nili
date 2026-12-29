@@ -544,6 +544,11 @@ impl Lowerer {
             placed.line = self.stmt_line;
             placed.column = self.stmt_column;
         }
+        // the function for a type is the same whoever asks for it first
+        if self.open[self.cur].index >= self.first_helper {
+            placed.line = 0;
+            placed.column = 0;
+        }
         runtime = ir.name_id(&mut self.names, placed.runtime);
         self.open[self.cur].blocks[self.block].instrs.push(ir.small(placed, runtime));
         // the room left over goes to the next block
