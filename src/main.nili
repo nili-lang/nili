@@ -998,10 +998,15 @@ func load(path: str, builds: bool) -> Result[ast.Tree, int] {
     if freestanding && builds && loader.load(RUNTIME_PATH) < 0 {
         return Err(1);
     }
+    // also in a program that got too small for records
+    if loader.parser.lost {
+        use_records = false;
+        return load(path, builds);
+    }
     if loader.parser.tree.keeps {
         outside = loader.parser.outside(records_key(&main_path));
-        if loader.parser.lost || outside != loader.parser.tree.records.outside {
-            if loader.parser.lost || loader.parser.skipped() {
+        if outside != loader.parser.tree.records.outside {
+            if loader.parser.skipped() {
                 use_records = false;
                 return load(path, builds);
             }
