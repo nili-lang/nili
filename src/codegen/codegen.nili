@@ -236,6 +236,8 @@ pub struct Codegen {
     field_order: Vec[Vec[int]],
     // structs and enums that raw pointers reach, so c or hardware may know how they look
     seen_raw: Vec[bool],
+    // of every function in the ir
+    looked: Vec[ir.Looked],
     // one drop function per owned type, made the first time it is needed
     drop_types: Vec[int],
     drop_funcs: Vec[*u8],
@@ -582,6 +584,7 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         struct_types: Vec.new(),
         field_order: Vec.new(),
         seen_raw: Vec.new(),
+        looked: Vec.new(),
         drop_types: Vec.new(),
         drop_funcs: Vec.new(),
         glue_depth: 0,
@@ -900,26 +903,25 @@ impl Codegen {
             }
         }
         for f in 0..len(self.l.m.funcs) {
-            for b in 0..len(self.l.m.funcs[f].blocks) {
-                for i in 0..len(self.l.m.funcs[f].blocks[b].instrs) {
-                    op = self.l.m.funcs[f].blocks[b].instrs[i].op;
-                    if op != ir.Op.Call && op != ir.Op.Convert {
-                        continue;
-                    }
-                    at = self.l.m.funcs[f].blocks[b].instrs[i].open();
-                    // and the ones that go into a ...
-                    if at.op == ir.Op.Call && !at.is_builtin && (at.target < 0 || self.l.m.funcs[at.target].is_extern) {
-                        for k in 0..at.arg_count {
-                            if self.kind(int(self.l.m.args[at.args + k].ty)) == type.Kind.Struct && self.calls_c(at) {
-                                self.see_raw(int(self.l.m.args[at.args + k].ty));
-                            }
+            for k in 0..len(self.looked[f].marks) {
+                let (b, i) = self.looked[f].marks[k];
+                op = self.l.m.funcs[f].blocks[b].instrs[i].op;
+                if op != ir.Op.Call && op != ir.Op.Convert {
+                    continue;
+                }
+                at = self.l.m.funcs[f].blocks[b].instrs[i].open();
+                // and the ones that go into a ...
+                if at.op == ir.Op.Call && !at.is_builtin && (at.target < 0 || self.l.m.funcs[at.target].is_extern) {
+                    for k in 0..at.arg_count {
+                        if self.kind(int(self.l.m.args[at.args + k].ty)) == type.Kind.Struct && self.calls_c(at) {
+                            self.see_raw(int(self.l.m.args[at.args + k].ty));
                         }
                     }
-                    if at.op == ir.Op.Convert {
-                        t = self.l.m.funcs[f].blocks[b].instrs[i].open().a.ty;
-                        if self.kind(t) == type.Kind.Ref {
-                            self.see_raw(self.elem(t));
-                        }
+                }
+                if at.op == ir.Op.Convert {
+                    t = self.l.m.funcs[f].blocks[b].instrs[i].open().a.ty;
+                    if self.kind(t) == type.Kind.Ref {
+                        self.see_raw(self.elem(t));
                     }
                 }
             }
@@ -4941,29 +4943,28 @@ impl Codegen {
             calls.push(Vec.new());
         }
         for i in 0..count {
-            for b in 0..len(self.l.m.funcs[i].blocks) {
-                for n in 0..len(self.l.m.funcs[i].blocks[b].instrs) {
-                    op = self.l.m.funcs[i].blocks[b].instrs[n].op;
-                    if op != ir.Op.Call && op != ir.Op.FuncAddr && op != ir.Op.MapAt && op != ir.Op.MapInsert &&
-                       op != ir.Op.MapGet && op != ir.Op.MapContains && op != ir.Op.MapRemove {
-                        continue;
-                    }
-                    at = self.l.m.funcs[i].blocks[b].instrs[n].open();
-                    if at.op == ir.Op.FuncAddr {
-                        any = like(&mut calls, &mut kinds, len(self.l.m.funcs[at.target].params),
-                                   self.l.m.funcs[at.target].return_type);
-                        calls[any].push(at.target);
-                    } else if at.op == ir.Op.Call && !at.is_builtin && at.target >= 0 {
+            for k in 0..len(self.looked[i].marks) {
+                let (b, n) = self.looked[i].marks[k];
+                op = self.l.m.funcs[i].blocks[b].instrs[n].op;
+                if op != ir.Op.Call && op != ir.Op.FuncAddr && op != ir.Op.MapAt && op != ir.Op.MapInsert &&
+                   op != ir.Op.MapGet && op != ir.Op.MapContains && op != ir.Op.MapRemove {
+                    continue;
+                }
+                at = self.l.m.funcs[i].blocks[b].instrs[n].open();
+                if at.op == ir.Op.FuncAddr {
+                    any = like(&mut calls, &mut kinds, len(self.l.m.funcs[at.target].params),
+                               self.l.m.funcs[at.target].return_type);
+                    calls[any].push(at.target);
+                } else if at.op == ir.Op.Call && !at.is_builtin && at.target >= 0 {
+                    calls[i].push(at.target);
+                } else if at.op == ir.Op.MapAt || at.op == ir.Op.MapInsert || at.op == ir.Op.MapGet ||
+                          at.op == ir.Op.MapContains || at.op == ir.Op.MapRemove {
+                    if self.kind(self.l.s.types.infos[self.at(self.elem(at.a.ty))].key) != type.Kind.Basic {
                         calls[i].push(at.target);
-                    } else if at.op == ir.Op.MapAt || at.op == ir.Op.MapInsert || at.op == ir.Op.MapGet ||
-                              at.op == ir.Op.MapContains || at.op == ir.Op.MapRemove {
-                        if self.kind(self.l.s.types.infos[self.at(self.elem(at.a.ty))].key) != type.Kind.Basic {
-                            calls[i].push(at.target);
-                        }
-                    } else if at.op == ir.Op.Call && !at.is_builtin && self.kind(at.a.ty) != type.Kind.Ptr {
-                        any = like(&mut calls, &mut kinds, at.arg_count, self.elem(at.a.ty));
-                        calls[i].push(any);
                     }
+                } else if at.op == ir.Op.Call && !at.is_builtin && self.kind(at.a.ty) != type.Kind.Ptr {
+                    any = like(&mut calls, &mut kinds, at.arg_count, self.elem(at.a.ty));
+                    calls[i].push(any);
                 }
             }
         }
@@ -5836,10 +5837,21 @@ impl Codegen {
         return self.emit_entry();
     }
 
+    func all_fine(mut self) -> bool {
+        for i in 0..len(self.looked) {
+            if self.looked[i].problem != "" {
+                return self.fail(self.looked[i].problem.clone());
+            }
+        }
+        return true;
+    }
+
     func build_module(mut self) -> bool {
-        problem = if self.is_part { String.new() } else { self.l.m.validate() };
-        if problem != "" {
-            return self.fail(problem);
+        for i in 0..if self.is_part { 0 } else { len(self.l.m.funcs) } {
+            self.looked.push(self.l.m.look(i));
+        }
+        if !self.all_fine() {
+            return false;
         }
         ikwid {
             p = self.ptr_type();
@@ -6301,15 +6313,14 @@ impl Codegen {
 
     func check_all_asm(mut self, machine: *u8, triple: &String) -> bool {
         for f in 0..len(self.l.m.funcs) {
-            for b in 0..len(self.l.m.funcs[f].blocks) {
-                for i in 0..len(self.l.m.funcs[f].blocks[b].instrs) {
-                    if self.l.m.funcs[f].blocks[b].instrs[i].op != ir.Op.Asm {
-                        continue;
-                    }
-                    at = self.l.m.funcs[f].blocks[b].instrs[i].open();
-                    if !self.check_asm_alone(machine, triple, at) {
-                        return false;
-                    }
+            for k in 0..len(self.looked[f].marks) {
+                let (b, i) = self.looked[f].marks[k];
+                if self.l.m.funcs[f].blocks[b].instrs[i].op != ir.Op.Asm {
+                    continue;
+                }
+                at = self.l.m.funcs[f].blocks[b].instrs[i].open();
+                if !self.check_asm_alone(machine, triple, at) {
+                    return false;
                 }
             }
         }
@@ -6555,9 +6566,9 @@ impl Codegen {
 
     // the program as many objects, into parts. those with a key the cache knows come from there
     func in_parts(mut self, machine: *u8, target: &Target, level: int) -> bool {
-        problem = self.l.m.validate();
-        if problem != "" {
-            return self.fail(problem);
+        self.looked = plan.look(&self.l.m);
+        if !self.all_fine() {
+            return false;
         }
         ikwid {
             llvm_failed = false;
@@ -6573,7 +6584,7 @@ impl Codegen {
             self.deep.push(false);
         }
         entry = self.entry_name.clone();
-        p = plan.make(&self.l, &entry, self.deep.clone(), self.seen_raw.clone(), !is_null(self.stack_limit),
+        p = plan.make(&self.l, &self.looked, &entry, self.deep.clone(), self.seen_raw.clone(), !is_null(self.stack_limit),
                       !is_null(self.glue_left), level, self.parts_seed);
         how = split.Plan { triple: target.triple.clone(), cpu: target.cpu.clone(), features: target.features.clone(),
                            level: level, seed: self.parts_seed, on_diagnostic: self.diagnostics() };

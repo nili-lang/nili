@@ -103,12 +103,6 @@ func is_constant(o: &ir.Operand, t: int) -> bool {
     return o.kind == ir.OperandKind.Int || o.kind == ir.OperandKind.Bool || (o.kind == ir.OperandKind.Str && t == type.STR);
 }
 
-func is_map(op: ir.Op) -> bool {
-    return op == ir.Op.MapInsert || op == ir.Op.MapGet || op == ir.Op.MapContains || op == ir.Op.MapRemove ||
-           op == ir.Op.MapKeys || op == ir.Op.MapClear || op == ir.Op.MapShrink || op == ir.Op.MapAt ||
-           op == ir.Op.MapEntries || op == ir.Op.MapZero;
-}
-
 struct Planner {
     facts: Facts,
     // by type: who it is, what it is on its own, and by file its path
@@ -294,7 +288,7 @@ func func_key(l: &lower.Lowerer, f: &Facts, i: int, outer: &Vec[u64], paths: &Ve
             for n in 0..at.arg_count {
                 h = operand_key(l, f, h, &l.m.args[at.args + n].open());
             }
-            names = at.op == ir.Op.FuncAddr || (at.op == ir.Op.Call && !at.is_builtin) || is_map(at.op);
+            names = at.op == ir.Op.FuncAddr || (at.op == ir.Op.Call && !at.is_builtin) || ir.is_map(at.op);
             if names && at.target >= 0 && at.target < len(outer) {
                 h = mix(h, outer[at.target]);
             } else {
@@ -323,44 +317,39 @@ func same_operand(l: &lower.Lowerer, a: &ir.Operand, b: &ir.Operand) -> bool {
 }
 
 // what function i calls and uses
-func survey(l: &lower.Lowerer, u: &mut Uses, i: int, left: &mut Vec[int], reached: &mut Vec[bool]) {
-    for block in l.m.funcs[i].blocks {
-        for small in block.instrs {
-            if !small.is_global && small.op != ir.Op.Call && small.op != ir.Op.FuncAddr && !is_map(small.op) {
-                continue;
+func survey(l: &lower.Lowerer, looked: &Vec[ir.Looked], u: &mut Uses, i: int, left: &mut Vec[int], reached: &mut Vec[bool]) {
+    for mark in looked[i].marks {
+        at = l.m.funcs[i].blocks[mark.0].instrs[mark.1].open();
+        if at.slot.is_global {
+            if at.op == ir.Op.Store {
+                u.stores[at.slot.index] += 1;
+            } else if at.op != ir.Op.Load {
+                u.busy[at.slot.index] = true;
             }
-            at = small.open();
-            if at.slot.is_global {
-                if at.op == ir.Op.Store {
-                    u.stores[at.slot.index] += 1;
-                } else if at.op != ir.Op.Load {
-                    u.busy[at.slot.index] = true;
-                }
-            }
-            calls = at.op == ir.Op.Call && !at.is_builtin && at.target >= 0;
-            if !calls && at.op != ir.Op.FuncAddr && !is_map(at.op) || at.target < 0 {
-                continue;
-            }
-            g = at.target;
-            if !reached[g] {
-                reached[g] = true;
-                left.push(g);
-            }
-            u.funcs[i].calls.push(g);
-            u.funcs[g].users.push(i);
-            if !calls {
-                u.funcs[g].by_address = true;
-                continue;
-            }
-            count = len(l.m.funcs[g].params);
-            first = len(u.given[g]) == 0;
-            for p in 0..min(count, at.arg_count) {
-                o = l.m.args[at.args + p].open();
-                if first {
-                    u.given[g].push(Given { value: o, same: is_constant(&o, l.m.funcs[g].params[p]) });
-                } else if u.given[g][p].same && !same_operand(l, &u.given[g][p].value, &o) {
-                    u.given[g][p].same = false;
-                }
+        }
+        calls = at.op == ir.Op.Call && !at.is_builtin && at.target >= 0;
+        if !calls && at.op != ir.Op.FuncAddr && !ir.is_map(at.op) || at.target < 0 {
+            continue;
+        }
+        g = at.target;
+        if !reached[g] {
+            reached[g] = true;
+            left.push(g);
+        }
+        u.funcs[i].calls.push(g);
+        u.funcs[g].users.push(i);
+        if !calls {
+            u.funcs[g].by_address = true;
+            continue;
+        }
+        count = len(l.m.funcs[g].params);
+        first = len(u.given[g]) == 0;
+        for p in 0..min(count, at.arg_count) {
+            o = l.m.args[at.args + p].open();
+            if first {
+                u.given[g].push(Given { value: o, same: is_constant(&o, l.m.funcs[g].params[p]) });
+            } else if u.given[g][p].same && !same_operand(l, &u.given[g][p].value, &o) {
+                u.given[g][p].same = false;
             }
         }
     }
@@ -390,7 +379,7 @@ func constants(l: &lower.Lowerer, u: &Uses, start: int, drops: &Vec[int], out: &
             early[at.slot.index] = true;
         }
         mut left: Vec[int] = Vec.new();
-        if at.op == ir.Op.Call || at.op == ir.Op.FuncAddr || is_map(at.op) || at.op == ir.Op.Drop {
+        if at.op == ir.Op.Call || at.op == ir.Op.FuncAddr || ir.is_map(at.op) || at.op == ir.Op.Drop {
             if at.target >= 0 && !at.is_builtin {
                 left.push(at.target);
             }
@@ -428,7 +417,14 @@ pub func is_big(l: &lower.Lowerer) -> bool {
     return split.is_big(count);
 }
 
-pub func make(l: &lower.Lowerer, entry: &String, deep: Vec[bool], raw: Vec[bool], limits: bool, later: bool, level: int,
+// every function is looked at on its own
+pub func look(m: &ir.Module) -> Vec[ir.Looked] {
+    ikwid {
+        return thread.map(len(m.funcs), func(i: int) -> ir.Looked { return m.look(i); });
+    }
+}
+
+pub func make(l: &lower.Lowerer, looked: &Vec[ir.Looked], entry: &String, deep: Vec[bool], raw: Vec[bool], limits: bool, later: bool, level: int,
               seed: u64) -> Plan {
     count = len(l.m.funcs);
     mut p = Planner { facts: no_facts(), ids: Vec.new(), looks: Vec.new(), paths: Vec.new(), drops: Vec.new() };
@@ -451,13 +447,11 @@ pub func make(l: &lower.Lowerer, entry: &String, deep: Vec[bool], raw: Vec[bool]
     mut home: Vec[int] = Vec.new();
     home.resize(len(l.m.globals), -1);
     for i in 0..count {
-        mut files: Vec[int] = Vec.new();
-        for block in l.m.funcs[i].blocks {
-            for at in block.instrs {
-                if (at.line > 0 || len(files) == 0) && !files.contains(int(at.file)) {
-                    files.push(int(at.file));
-                }
-                if l.m.funcs[i].is_init && at.is_global && home[int(at.slot)] < 0 {
+        files = looked[i].files.clone();
+        for mark in looked[i].marks {
+            if l.m.funcs[i].is_init {
+                at = &l.m.funcs[i].blocks[mark.0].instrs[mark.1];
+                if at.is_global && home[int(at.slot)] < 0 {
                     home[int(at.slot)] = int(at.file);
                 }
             }
@@ -502,7 +496,7 @@ pub func make(l: &lower.Lowerer, entry: &String, deep: Vec[bool], raw: Vec[bool]
         }
     }
     while let Some(i) = left.pop() {
-        survey(l, &mut u, i, &mut left, &mut reached);
+        survey(l, looked, &mut u, i, &mut left, &mut reached);
     }
     for i in 0..count {
         if !reached[i] || l.m.funcs[i].is_extern {
