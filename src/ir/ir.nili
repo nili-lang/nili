@@ -1,5 +1,5 @@
 // the ir and the text -i prints.
-// operands and instrs hold no memory of their own: call arguments live in Module.args and text in Module.texts
+// operands and instrs hold no memory of their own: call arguments live in the args of the function and text in Module.texts
 import sema.type;
 import ir.number;
 
@@ -101,7 +101,7 @@ pub struct Instr {
     runtime: str,
     // the called function, or the one func_addr names
     target: int,
-    // in Module.args
+    // in Body.args
     args: int,
     arg_count: int,
     line: int,
@@ -143,12 +143,14 @@ pub struct SmallOperand {
     flag: bool,
 }
 
+// an instruction while its function is being made. once that is done all of them are packed, see close
 pub struct Small {
     dst: SmallOperand,
     a: SmallOperand,
     b: SmallOperand,
     c: SmallOperand,
-    runtime: str,
+    // into Module.names, -1 for none
+    runtime: i32,
     slot: i32,
     then_block: i32,
     else_block: i32,
@@ -203,13 +205,13 @@ impl SmallOperand {
     }
 }
 
-pub func small(at: Instr) -> Small {
+pub func small(at: Instr, runtime: int) -> Small {
     return Small {
         dst: small_operand(at.dst),
         a: small_operand(at.a),
         b: small_operand(at.b),
         c: small_operand(at.c),
-        runtime: at.runtime,
+        runtime: i32(runtime),
         slot: i32(at.slot.index),
         then_block: i32(at.then_block),
         else_block: i32(at.else_block),
@@ -228,7 +230,7 @@ pub func small(at: Instr) -> Small {
 }
 
 impl Small {
-    func open(&self) -> Instr {
+    func open(&self, m: &Module) -> Instr {
         return Instr {
             op: self.op,
             dst: self.dst.open(),
@@ -240,7 +242,7 @@ impl Small {
             else_block: int(self.else_block),
             is_builtin: self.is_builtin,
             builtin: self.builtin,
-            runtime: self.runtime,
+            runtime: if self.runtime < 0 { "" } else { m.names[int(self.runtime)] },
             target: int(self.target),
             args: int(self.args),
             arg_count: int(self.arg_count),
@@ -285,15 +287,78 @@ pub struct Function {
     column: int,
     params: Vec[int],
     slots: Vec[Slot],
+    // the code, only while it is being made
     blocks: Vec[Block],
+    args: Vec[SmallOperand] = Vec.new(),
     temp_count: int,
+    // the code once it is done, Module.open reads it. it says nothing about the numbers things have in this program, those
+    // are in refs: types up to ends[0], then functions, globals, files, texts and names
+    code: Vec[u8] = Vec.new(),
+    refs: Vec[i32] = Vec.new(),
+    ends: [int; 6] = [0, 0, 0, 0, 0, 0],
+    looked: Looked = no_look(),
 }
 
-// what look found: the files the code comes from, and where there is something the rest of the program matters for
+pub TYPES = 0;
+pub FUNCS = 1;
+pub GLOBALS = 2;
+pub FILES = 3;
+pub TEXTS = 4;
+pub NAMES = 5;
+
+// a call, a function's address or a map op, which calls the hash of its key
+pub struct Called {
+    op: Op,
+    is_builtin: bool,
+    // -1 for a func value
+    target: i32,
+    // of the first operand
+    ty: i32,
+    // in Looked.given
+    args: i32,
+    arg_count: i32,
+}
+
+// a global that is loaded, stored to, or something else
+pub struct Touched {
+    op: Op,
+    slot: i32,
+    file: i32,
+}
+
+// what the rest of the program has to know of a function without reading its code
 pub struct Looked {
     problem: String,
+    // the files the code comes from
     files: Vec[int],
-    marks: Vec[(int, int)],
+    // how many instructions there are
+    size: int,
+    calls: Vec[Called],
+    // the arguments of the calls to functions, NoOperand for those that are no constant
+    given: Vec[SmallOperand],
+    globals: Vec[Touched],
+    // types a raw pointer or c sees
+    raw: Vec[int],
+    has_asm: bool,
+    // its file by the first instruction, and by the first one that has a line, -1 when none has
+    file: int,
+    line_file: int,
+}
+
+pub func no_look() -> Looked {
+    return Looked { problem: String.new(), files: Vec.new(), size: 0, calls: Vec.new(), given: Vec.new(), globals: Vec.new(),
+                    raw: Vec.new(), has_asm: false, file: 0, line_file: -1 };
+}
+
+// the code of a function to work with
+pub struct Body {
+    blocks: Vec[Vec[Instr]],
+    // Instr.args is where its own start
+    args: Vec[Operand],
+}
+
+pub func no_body() -> Body {
+    return Body { blocks: Vec.new(), args: Vec.new() };
 }
 
 pub func is_map(op: Op) -> bool {
@@ -306,12 +371,13 @@ pub struct Module {
     globals: Vec[Slot],
     // module assembly as written between the quotes, escapes still in
     asm_texts: Vec[String],
-    args: Vec[SmallOperand],
     texts: Vec[String],
+    // of the runtime functions that are called
+    names: Vec[str],
 }
 
 pub func new_module() -> Module {
-    return Module { funcs: Vec.new(), globals: Vec.new(), asm_texts: Vec.new(), args: Vec.new(), texts: Vec.new() };
+    return Module { funcs: Vec.new(), globals: Vec.new(), asm_texts: Vec.new(), texts: Vec.new(), names: Vec.new() };
 }
 
 impl Module {
@@ -353,70 +419,479 @@ impl Module {
            !self.operand_valid(f, at.b) || !self.operand_valid(f, at.c) {
             return "invalid operand reference";
         }
-        if at.args < 0 || at.arg_count < 0 || at.args > len(self.args) ||
-           at.arg_count > len(self.args) - at.args {
+        if at.args < 0 || at.arg_count < 0 || at.args > len(f.args) || at.arg_count > len(f.args) - at.args {
             return "invalid argument span";
         }
         for j in at.args..at.args + at.arg_count {
-            if !self.operand_valid(f, self.args[j].open()) {
+            if !self.operand_valid(f, f.args[j].open()) {
                 return "invalid argument reference";
             }
         }
         return "";
     }
 
-    // Structural checks before printing or translating the slot IR. LLVM still checks typed SSA.
+    // what is wrong with the code when something is. llvm still checks typed ssa
     func validate(&self) -> String {
-        for i in 0..len(self.funcs) {
-            found = self.look(i);
-            if found.problem != "" {
-                return found.problem.clone();
+        for f in self.funcs {
+            if f.looked.problem != "" {
+                return f.looked.problem.clone();
             }
         }
         return String.new();
     }
 
-    // one walk over a function for all that is asked about each instruction
-    func look(&self, index: int) -> Looked {
+    func name_id(mut self, name: str) -> int {
+        if name == "" {
+            return -1;
+        }
+        for i in 0..len(self.names) {
+            if self.names[i] == name {
+                return i;
+            }
+        }
+        self.names.push(name);
+        return len(self.names) - 1;
+    }
+
+    func ref_of(&self, f: &Function, kind: int, i: int) -> int {
+        return int(f.refs[(if kind == 0 { 0 } else { f.ends[kind - 1] }) + i]);
+    }
+
+    // the code of a function that is done
+    func open(&self, index: int) -> Body {
         f = &self.funcs[index];
-        mut out = Looked { problem: String.new(), files: Vec.new(), marks: Vec.new() };
-        if f.is_extern {
+        mut out = no_body();
+        if len(f.code) == 0 {
             return out;
         }
-        if len(f.blocks) == 0 {
-            out.problem = f"invalid IR in {f.name}: missing entry block";
-            return out;
+        ikwid {
+            mut from = Reader { code: f.code.as_ptr(), at: 0, line: f.line, file: -1 };
+            for b in 0..int(from.number()) {
+                mut block: Vec[Instr] = Vec.new();
+                count = int(from.number());
+                block.reserve(count);
+                for i in 0..count {
+                    block.push(from.instr(self, f, &mut out.args));
+                }
+                out.blocks.push(block);
+            }
         }
+        return out;
+    }
+
+    // what the instruction at says about its function
+    func note(&self, types: &type.Types, f: &Function, at: &Instr, out: &mut Looked) {
+        if at.slot.is_global {
+            out.globals.push(Touched { op: at.op, slot: i32(at.slot.index), file: i32(at.file) });
+        }
+        if at.op == Op.Asm {
+            out.has_asm = true;
+        }
+        if at.op == Op.Convert && types.kind(at.a.ty) == type.Kind.Ref {
+            out.raw.push(types.elem(at.a.ty));
+        }
+        if at.op != Op.Call && at.op != Op.FuncAddr && !is_map(at.op) {
+            return;
+        }
+        first = len(out.given);
+        direct = at.op == Op.Call && !at.is_builtin;
+        if direct && at.target >= 0 {
+            for k in 0..at.arg_count {
+                o = f.args[at.args + k];
+                constant = o.kind == OperandKind.Int || o.kind == OperandKind.Float || o.kind == OperandKind.Bool || o.kind == OperandKind.Str;
+                out.given.push(if constant { o } else { small_operand(none()) });
+            }
+        }
+        out.calls.push(Called { op: at.op, is_builtin: at.is_builtin, target: i32(at.target), ty: i32(at.a.ty), args: i32(first),
+                                arg_count: i32(at.arg_count) });
+        // c has its own idea of what goes into a ...
+        if direct && (if at.target >= 0 { self.funcs[at.target].is_extern } else { types.kind(at.a.ty) == type.Kind.Ptr }) {
+            for k in 0..at.arg_count {
+                if types.kind(int(f.args[at.args + k].ty)) == type.Kind.Struct {
+                    out.raw.push(int(f.args[at.args + k].ty));
+                }
+            }
+        }
+    }
+
+    // looks at a function that is done and packs it, all in one walk
+    func close(&self, types: &type.Types, index: int, to: &mut Packer) -> Closed {
+        f = &self.funcs[index];
+        mut out = Closed { looked: no_look(), code: Vec.new(), refs: Vec.new(), ends: [0, 0, 0, 0, 0, 0] };
         mut last = -1;
+        to.start(f.line);
+        to.number(u64(len(f.blocks)));
         for b in 0..len(f.blocks) {
             n = len(f.blocks[b].instrs);
             if n == 0 || !is_terminator(f.blocks[b].instrs[n - 1].op) {
-                out.problem = f"invalid IR in {f.name}, block {b}: missing terminator";
+                out.looked.problem = f"invalid IR in {f.name}, block {b}: missing terminator";
                 return out;
             }
+            to.number(u64(n));
             for i in 0..n {
-                at = f.blocks[b].instrs[i].open();
+                at = f.blocks[b].instrs[i].open(self);
                 if i < n - 1 && is_terminator(at.op) {
-                    out.problem = f"invalid IR in {f.name}, block {b}, instruction {i}: instruction after terminator";
+                    out.looked.problem = f"invalid IR in {f.name}, block {b}, instruction {i}: instruction after terminator";
                     return out;
                 }
                 problem = self.instruction_error(f, at);
                 if problem != "" {
-                    out.problem = f"invalid IR in {f.name}, block {b}, instruction {i}: {problem}";
+                    out.looked.problem = f"invalid IR in {f.name}, block {b}, instruction {i}: {problem}";
                     return out;
                 }
-                if at.file != last && (at.line > 0 || len(out.files) == 0) {
+                if out.looked.size == 0 {
+                    out.looked.file = at.file;
+                }
+                if out.looked.line_file < 0 && at.line > 0 {
+                    out.looked.line_file = at.file;
+                }
+                out.looked.size += 1;
+                if at.file != last && (at.line > 0 || len(out.looked.files) == 0) {
                     last = at.file;
-                    if !out.files.contains(last) {
-                        out.files.push(last);
+                    if !out.looked.files.contains(last) {
+                        out.looked.files.push(last);
                     }
                 }
-                if at.slot.is_global || at.op == Op.Call || at.op == Op.FuncAddr || at.op == Op.Convert || at.op == Op.Asm || is_map(at.op) {
-                    out.marks.push((b, i));
+                self.note(types, f, &at, &mut out.looked);
+                to.instr(&at, int(f.blocks[b].instrs[i].runtime));
+                for k in 0..at.arg_count {
+                    to.operand(&f.args[at.args + k].open());
                 }
             }
         }
+        out.code = to.out.clone();
+        for kind in 0..6 {
+            for id in to.seen[kind].list {
+                out.refs.push(id);
+            }
+            out.ends[kind] = len(out.refs);
+        }
+        out.refs.shrink();
         return out;
+    }
+}
+
+// ---- packed code. a number takes seven bits of each byte, small ones are one byte
+
+pub struct Closed {
+    looked: Looked,
+    code: Vec[u8],
+    refs: Vec[i32],
+    ends: [int; 6],
+}
+
+// the ids of one kind a function mentions, and the number each has in it
+struct Seen {
+    list: Vec[i32],
+    at: Vec[i32],
+    // the function that at is from
+    of: Vec[i32],
+}
+
+impl Seen {
+    func number(mut self, id: int, round: int) -> int {
+        if id >= len(self.at) {
+            self.at.resize(max(id + 1, 2 * len(self.at)), 0);
+            self.of.resize(len(self.at), 0);
+        }
+        if int(self.of[id]) != round {
+            self.of[id] = i32(round);
+            self.at[id] = i32(len(self.list));
+            self.list.push(i32(id));
+        }
+        return int(self.at[id]);
+    }
+}
+
+pub struct Packer {
+    out: Vec[u8],
+    seen: Vec[Seen],
+    // goes up with every function
+    round: int,
+    // of the instruction before
+    line: int,
+    file: int,
+}
+
+pub func new_packer() -> Packer {
+    mut seen: Vec[Seen] = Vec.new();
+    for i in 0..6 {
+        seen.push(Seen { list: Vec.new(), at: Vec.new(), of: Vec.new() });
+    }
+    return Packer { out: Vec.new(), seen: seen, round: 0, line: 0, file: 0 };
+}
+
+// by the number of each
+OPS = [
+    Op.Load, Op.Store, Op.Neg, Op.Not, Op.Convert, Op.Add, Op.Sub, Op.Mul, Op.Div, Op.Rem, Op.And, Op.Or, Op.Xor,
+    Op.Shl, Op.Shr, Op.WrapAdd, Op.WrapSub, Op.WrapMul, Op.Eq, Op.Ne, Op.Lt, Op.Le, Op.Gt, Op.Ge, Op.Addr, Op.Index,
+    Op.Read, Op.Write, Op.Field, Op.Array, Op.Struct, Op.Fill, Op.Slice, Op.Len, Op.Box, Op.Drop, Op.VecPush,
+    Op.VecPop, Op.VecInsert, Op.VecRemove, Op.VecClear, Op.VecContains, Op.VecFrom, Op.VecClone, Op.VecPtr,
+    Op.VecReserve, Op.VecShrink, Op.StrFrom, Op.PtrRead, Op.PtrWrite, Op.PtrOffset, Op.PtrCopy, Op.SliceFrom,
+    Op.CopyItems, Op.AtomicLoad, Op.AtomicStore, Op.AtomicSwap, Op.AtomicAdd, Op.AtomicSub, Op.AtomicAnd,
+    Op.AtomicOr, Op.AtomicXor, Op.AtomicCas, Op.CountOnes, Op.LeadingZeros, Op.TrailingZeros, Op.RotateLeft,
+    Op.RotateRight, Op.SwapBytes, Op.FuncAddr, Op.SizeOf, Op.AlignOf, Op.Asm, Op.MapInsert, Op.MapGet,
+    Op.MapContains, Op.MapRemove, Op.MapKeys, Op.MapClear, Op.MapShrink, Op.MapAt, Op.MapEntries, Op.MapZero,
+    Op.Call, Op.Ret, Op.Jmp, Op.Br, Op.Unreachable, Op.VecSwap, Op.Copy, Op.PutBack, Op.Cut
+];
+KINDS = [OperandKind.NoOperand, OperandKind.Temp, OperandKind.Param, OperandKind.Int, OperandKind.Float, OperandKind.Bool,
+         OperandKind.Str, OperandKind.Zero];
+BUILTINS = [Builtin.Print, Builtin.PrintInline, Builtin.Panic, Builtin.Runtime];
+
+// which parts of an instruction are written down, the others are as instr() makes them
+HAS_DST = 1;
+HAS_A = 2;
+HAS_B = 4;
+HAS_C = 8;
+HAS_SLOT = 16;
+HAS_THEN = 32;
+HAS_ELSE = 64;
+HAS_TARGET = 128;
+HAS_ARGS = 256;
+HAS_NO_LINE = 512;
+HAS_FILE = 1024;
+IS_GLOBAL = 2048;
+IS_BUILTIN = 4096;
+IS_ENV_LAST = 8192;
+IS_INDIRECT = 16384;
+HAS_NAME = 32768;
+// two bits
+BUILTIN_AT = 65536;
+
+func is_none(o: &Operand) -> bool {
+    return o.kind == OperandKind.NoOperand && o.ty == type.UNKNOWN && !o.flag;
+}
+
+// small on both sides of 0
+func folded(x: int) -> u64 {
+    return if x < 0 { u64(-(x + 1)) * 2 + 1 } else { u64(x) * 2 };
+}
+
+func unfolded(x: u64) -> int {
+    return if x & 1 == 1 { -int(x >> 1) - 1 } else { int(x >> 1) };
+}
+
+impl Packer {
+    func start(mut self, line: int) {
+        self.out.clear();
+        for i in 0..6 {
+            self.seen[i].list.clear();
+        }
+        self.round += 1;
+        self.line = line;
+        self.file = -1;
+    }
+
+    func number(mut self, x: u64) {
+        mut left = x;
+        while left >= 128 {
+            self.out.push(u8(left & 127 | 128));
+            left = left >> 7;
+        }
+        self.out.push(u8(left));
+    }
+
+    func ref(mut self, kind: int, id: int) {
+        round = self.round;
+        self.number(u64(self.seen[kind].number(id, round)));
+    }
+
+    func operand(mut self, o: &Operand) {
+        self.out.push(u8(int(o.kind) + if o.flag { 8 } else { 0 } + if o.ty == type.UNKNOWN { 16 } else { 0 }));
+        if o.ty != type.UNKNOWN {
+            self.ref(TYPES, o.ty);
+        }
+        if o.kind == OperandKind.Temp || o.kind == OperandKind.Param {
+            self.number(u64(o.index));
+        } else if o.kind == OperandKind.Int {
+            // a negative number has all its high bits set
+            self.number(if o.bits >> 63 == 1 { (!o.bits << 1) | 1 } else { o.bits << 1 });
+        } else if o.kind == OperandKind.Str {
+            self.ref(TEXTS, o.text);
+        } else if o.kind == OperandKind.Float {
+            mut value = o.value;
+            ikwid {
+                bits: *u64 = ptr_from(uint(ptr_to(value)));
+                for i in 0..8 {
+                    self.out.push(u8(bits.read() >> u64(8 * i) & 255));
+                }
+            }
+        }
+    }
+
+    // the arguments go after it
+    func instr(mut self, at: &Instr, runtime: int) {
+        assert(OPS[int(at.op)] == at.op);
+        names = at.target >= 0 && (at.target > 0 || at.op == Op.FuncAddr || (at.op == Op.Call && !at.is_builtin) || is_map(at.op));
+        mut has = int(at.builtin) * BUILTIN_AT;
+        has += if is_none(&at.dst) { 0 } else { HAS_DST };
+        has += if is_none(&at.a) { 0 } else { HAS_A };
+        has += if is_none(&at.b) { 0 } else { HAS_B };
+        has += if is_none(&at.c) { 0 } else { HAS_C };
+        has += if at.slot.is_global { HAS_SLOT + IS_GLOBAL } else if at.slot.index != 0 { HAS_SLOT } else { 0 };
+        has += if at.then_block != 0 { HAS_THEN } else { 0 };
+        has += if at.else_block != 0 { HAS_ELSE } else { 0 };
+        has += if names { HAS_TARGET } else if at.target < 0 { IS_INDIRECT } else { 0 };
+        has += if at.arg_count > 0 { HAS_ARGS } else { 0 };
+        has += if at.line == 0 { HAS_NO_LINE } else { 0 };
+        has += if at.file != self.file { HAS_FILE } else { 0 };
+        has += if at.is_builtin { IS_BUILTIN } else { 0 };
+        has += if at.env_last { IS_ENV_LAST } else { 0 };
+        has += if runtime >= 0 { HAS_NAME } else { 0 };
+        self.out.push(u8(int(at.op)));
+        self.number(u64(has));
+        if at.line != 0 {
+            self.number(folded(at.line - self.line));
+            self.line = at.line;
+        }
+        self.number(u64(at.column));
+        if at.file != self.file {
+            self.ref(FILES, at.file);
+            self.file = at.file;
+        }
+        if !is_none(&at.dst) {
+            self.operand(&at.dst);
+        }
+        if !is_none(&at.a) {
+            self.operand(&at.a);
+        }
+        if !is_none(&at.b) {
+            self.operand(&at.b);
+        }
+        if !is_none(&at.c) {
+            self.operand(&at.c);
+        }
+        if at.slot.is_global {
+            self.ref(GLOBALS, at.slot.index);
+        } else if at.slot.index != 0 {
+            self.number(u64(at.slot.index));
+        }
+        if at.then_block != 0 {
+            self.number(u64(at.then_block));
+        }
+        if at.else_block != 0 {
+            self.number(u64(at.else_block));
+        }
+        if names {
+            self.ref(FUNCS, at.target);
+        }
+        if runtime >= 0 {
+            self.ref(NAMES, runtime);
+        }
+        if at.arg_count > 0 {
+            self.number(u64(at.arg_count));
+        }
+    }
+}
+struct Reader {
+    // of a function that stays while this reads
+    code: *u8,
+    at: int,
+    line: int,
+    file: int,
+}
+
+impl Reader {
+    func byte(mut self) -> int {
+        self.at += 1;
+        ikwid { return int(self.code.offset(self.at - 1).read()); }
+    }
+
+    func number(mut self) -> u64 {
+        mut out: u64 = 0;
+        mut shift: u64 = 0;
+        while true {
+            byte = u64(self.byte());
+            out = out | ((byte & 127) << shift);
+            if byte < 128 {
+                break;
+            }
+            shift += 7;
+        }
+        return out;
+    }
+
+    func operand(mut self, m: &Module, f: &Function) -> Operand {
+        head = self.byte();
+        kind = KINDS[head & 7];
+        mut o = Operand { kind: kind, ty: type.UNKNOWN, index: 0, bits: 0, value: 0.0, flag: head & 8 != 0, text: -1 };
+        if head & 16 == 0 {
+            o.ty = m.ref_of(f, TYPES, int(self.number()));
+        }
+        if kind == OperandKind.Temp || kind == OperandKind.Param {
+            o.index = int(self.number());
+        } else if kind == OperandKind.Int {
+            folded = self.number();
+            o.bits = uint(if folded & 1 == 1 { !(folded >> 1) } else { folded >> 1 });
+        } else if kind == OperandKind.Str {
+            o.text = m.ref_of(f, TEXTS, int(self.number()));
+        } else if kind == OperandKind.Float {
+            mut bits: u64 = 0;
+            for i in 0..8 {
+                bits = bits | (u64(self.byte()) << u64(8 * i));
+            }
+            ikwid {
+                value: *float = ptr_from(uint(ptr_to(bits)));
+                o.value = value.read();
+            }
+        }
+        return o;
+    }
+
+    func instr(mut self, m: &Module, f: &Function, args: &mut Vec[Operand]) -> Instr {
+        mut at = instr(OPS[self.byte()]);
+        has = int(self.number());
+        at.builtin = BUILTINS[has / BUILTIN_AT];
+        at.is_builtin = has & IS_BUILTIN != 0;
+        at.env_last = has & IS_ENV_LAST != 0;
+        if has & HAS_NO_LINE == 0 {
+            self.line += unfolded(self.number());
+            at.line = self.line;
+        }
+        at.column = int(self.number());
+        if has & HAS_FILE != 0 {
+            self.file = m.ref_of(f, FILES, int(self.number()));
+        }
+        at.file = self.file;
+        if has & HAS_DST != 0 {
+            at.dst = self.operand(m, f);
+        }
+        if has & HAS_A != 0 {
+            at.a = self.operand(m, f);
+        }
+        if has & HAS_B != 0 {
+            at.b = self.operand(m, f);
+        }
+        if has & HAS_C != 0 {
+            at.c = self.operand(m, f);
+        }
+        if has & IS_GLOBAL != 0 {
+            at.slot = SlotRef { is_global: true, index: m.ref_of(f, GLOBALS, int(self.number())) };
+        } else if has & HAS_SLOT != 0 {
+            at.slot.index = int(self.number());
+        }
+        if has & HAS_THEN != 0 {
+            at.then_block = int(self.number());
+        }
+        if has & HAS_ELSE != 0 {
+            at.else_block = int(self.number());
+        }
+        if has & HAS_TARGET != 0 {
+            at.target = m.ref_of(f, FUNCS, int(self.number()));
+        } else if has & IS_INDIRECT != 0 {
+            at.target = -1;
+        }
+        if has & HAS_NAME != 0 {
+            at.runtime = m.names[m.ref_of(f, NAMES, int(self.number()))];
+        }
+        at.args = len(args);
+        if has & HAS_ARGS != 0 {
+            at.arg_count = int(self.number());
+            for k in 0..at.arg_count {
+                args.push(self.operand(m, f));
+            }
+        }
+        return at;
     }
 }
 
@@ -595,7 +1070,7 @@ impl Printer {
         self.operand(m, b);
     }
 
-    func instr(mut self, m: &Module, types: &type.Types, f: int, i: Instr) {
+    func instr(mut self, m: &Module, types: &type.Types, f: int, i: Instr, args: &Vec[Operand]) {
         self.out.push("  ");
         if i.dst.kind != OperandKind.NoOperand {
             self.operand(m, i.dst);
@@ -646,7 +1121,7 @@ impl Printer {
                 if k > 0 {
                     self.out.push(", ");
                 }
-                self.operand(m, m.args[i.args + k].open());
+                self.operand(m, args[i.args + k]);
             }
             self.out.push_char(')');
         } else if op == Op.Slice {
@@ -657,7 +1132,7 @@ impl Printer {
             self.pair(m, i.a, i.b);
             for k in 0..i.arg_count {
                 self.out.push(", ");
-                self.operand(m, m.args[i.args + k].open());
+                self.operand(m, args[i.args + k]);
             }
         } else if op == Op.Array || op == Op.Struct {
             for k in 0..i.arg_count {
@@ -666,7 +1141,7 @@ impl Printer {
                 } else {
                     self.out.push_char(' ');
                 }
-                self.operand(m, m.args[i.args + k].open());
+                self.operand(m, args[i.args + k]);
             }
         } else if op == Op.SizeOf || op == Op.AlignOf {
             self.out.push_char(' ');
@@ -733,12 +1208,13 @@ impl Printer {
             self.out.push(types.name(m.funcs[f].slots[i].ty));
             self.out.push_char('\n');
         }
-        for b in 0..len(m.funcs[f].blocks) {
+        body = m.open(f);
+        for b in 0..len(body.blocks) {
             self.out.push("bb");
             self.out.push(to_string(b));
             self.out.push(":\n");
-            for i in 0..len(m.funcs[f].blocks[b].instrs) {
-                self.instr(m, types, f, m.funcs[f].blocks[b].instrs[i].open());
+            for i in 0..len(body.blocks[b]) {
+                self.instr(m, types, f, body.blocks[b][i], &body.args);
             }
         }
     }

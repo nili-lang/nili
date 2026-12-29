@@ -13,6 +13,7 @@ import cache;
 import platform;
 import std.os;
 import std.thread;
+import std.vec;
 
 AVAILABLE_EXTERNALLY_LINKAGE: i32 = 1;
 LINK_ONCE_ODR_LINKAGE: i32 = 3;
@@ -237,7 +238,9 @@ pub struct Codegen {
     // structs and enums that raw pointers reach, so c or hardware may know how they look
     seen_raw: Vec[bool],
     // of every function in the ir
-    looked: Vec[ir.Looked],
+    // the code of the function that is made, and which one that is
+    body: ir.Body,
+    body_of: int,
     // one drop function per owned type, made the first time it is needed
     drop_types: Vec[int],
     drop_funcs: Vec[*u8],
@@ -584,7 +587,8 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         struct_types: Vec.new(),
         field_order: Vec.new(),
         seen_raw: Vec.new(),
-        looked: Vec.new(),
+        body: ir.no_body(),
+        body_of: -1,
         drop_types: Vec.new(),
         drop_funcs: Vec.new(),
         glue_depth: 0,
@@ -903,33 +907,10 @@ impl Codegen {
             }
         }
         for f in 0..len(self.l.m.funcs) {
-            for k in 0..len(self.looked[f].marks) {
-                let (b, i) = self.looked[f].marks[k];
-                op = self.l.m.funcs[f].blocks[b].instrs[i].op;
-                if op != ir.Op.Call && op != ir.Op.Convert {
-                    continue;
-                }
-                at = self.l.m.funcs[f].blocks[b].instrs[i].open();
-                // and the ones that go into a ...
-                if at.op == ir.Op.Call && !at.is_builtin && (at.target < 0 || self.l.m.funcs[at.target].is_extern) {
-                    for k in 0..at.arg_count {
-                        if self.kind(int(self.l.m.args[at.args + k].ty)) == type.Kind.Struct && self.calls_c(at) {
-                            self.see_raw(int(self.l.m.args[at.args + k].ty));
-                        }
-                    }
-                }
-                if at.op == ir.Op.Convert {
-                    t = self.l.m.funcs[f].blocks[b].instrs[i].open().a.ty;
-                    if self.kind(t) == type.Kind.Ref {
-                        self.see_raw(self.elem(t));
-                    }
-                }
+            for t in self.l.m.funcs[f].looked.raw.clone() {
+                self.see_raw(t);
             }
         }
-    }
-
-    func calls_c(&self, at: ir.Instr) -> bool {
-        return at.target >= 0 || self.kind(at.a.ty) == type.Kind.Ptr;
     }
 
     func see_raw(mut self, t: int) {
@@ -3033,9 +3014,9 @@ impl Codegen {
         self.returns.clear();
         self.in_func = f;
         mut any = false;
-        for b in 0..len(self.l.m.funcs[f].blocks) {
-            for i in 0..len(self.l.m.funcs[f].blocks[b].instrs) {
-                at = self.l.m.funcs[f].blocks[b].instrs[i].open();
+        for b in 0..len(self.body.blocks) {
+            for i in 0..len(self.body.blocks[b]) {
+                at = self.body.blocks[b][i];
                 if at.dst.kind == ir.OperandKind.Temp && self.big(at.dst.ty) {
                     if !any {
                         any = true;
@@ -3050,14 +3031,14 @@ impl Codegen {
         if !any {
             return;
         }
-        for b in 0..len(self.l.m.funcs[f].blocks) {
-            for i in 0..len(self.l.m.funcs[f].blocks[b].instrs) {
-                at = self.l.m.funcs[f].blocks[b].instrs[i].open();
+        for b in 0..len(self.body.blocks) {
+            for i in 0..len(self.body.blocks[b]) {
+                at = self.body.blocks[b][i];
                 self.use(at.a, b, i);
                 self.use(at.b, b, i);
                 self.use(at.c, b, i);
                 for n in at.args..at.args + at.arg_count {
-                    self.use(self.l.m.args[n].open(), b, i);
+                    self.use(self.body.args[n], b, i);
                 }
             }
         }
@@ -3075,13 +3056,13 @@ impl Codegen {
     // which nothing can read any more by then
     func room_for(mut self, t: int, to_next: bool) -> *u8 {
         ikwid {
-            at = self.l.m.funcs[self.in_func].blocks[self.in_block].instrs[self.in_instr].open();
+            at = self.body.blocks[self.in_block][self.in_instr];
             mut use = Use { block: self.in_block, last: self.in_instr, count: 0 };
             if at.dst.kind == ir.OperandKind.Temp && at.dst.ty == t {
                 use = self.uses[at.dst.index];
             }
             if to_next && use.count == 1 && use.block == self.in_block && use.last == self.in_instr + 1 {
-                next = self.l.m.funcs[self.in_func].blocks[self.in_block].instrs[self.in_instr + 1].open();
+                next = self.body.blocks[self.in_block][self.in_instr + 1];
                 if next.op == ir.Op.Store {
                     return self.slot_ptr(next.slot);
                 }
@@ -3162,13 +3143,13 @@ impl Codegen {
             return false;
         }
         for i in self.in_instr + 1..use.last {
-            op = self.l.m.funcs[self.in_func].blocks[self.in_block].instrs[i].op;
+            op = self.body.blocks[self.in_block][i].op;
             if op != ir.Op.Load && op != ir.Op.Addr && op != ir.Op.Field && op != ir.Op.Index && op != ir.Op.Read &&
                op != ir.Op.Add && op != ir.Op.Sub && op != ir.Op.Mul {
                 return false;
             }
         }
-        at = self.l.m.funcs[self.in_func].blocks[self.in_block].instrs[use.last].open();
+        at = self.body.blocks[self.in_block][use.last];
         return at.op == ir.Op.Store || at.op == ir.Op.Write || at.op == ir.Op.Struct || at.op == ir.Op.Array ||
                at.op == ir.Op.Fill || at.op == ir.Op.Ret || (at.op == ir.Op.Call && !at.is_builtin);
     }
@@ -4105,13 +4086,13 @@ impl Codegen {
         ikwid {
             // None fills the box with zero, which is the null pointer
             if self.niche(at.dst.ty) {
-                return self.operand(self.l.m.args[at.args + 1].open());
+                return self.operand(self.body.args[at.args + 1]);
             }
             if self.count_niche(at.dst.ty) > 0 || self.tag_niche(at.dst.ty) {
-                if self.l.m.args[at.args].open().bits == 0 {
+                if self.body.args[at.args].bits == 0 {
                     return self.none(at.dst.ty);
                 }
-                return self.operand(self.l.m.args[at.args + 1].open());
+                return self.operand(self.body.args[at.args + 1]);
             }
             if self.is_hidden(at.dst.ty) {
                 return self.hidden_enum(at);
@@ -4125,7 +4106,7 @@ impl Codegen {
             }
             mut whole = llvm.LLVMGetPoison(self.llvm_type(at.dst.ty));
             for i in 0..at.arg_count {
-                mut item = self.operand(self.l.m.args[at.args + i].open());
+                mut item = self.operand(self.body.args[at.args + i]);
                 mut place = i;
                 if k == type.Kind.Struct {
                     place = self.place_of(at.dst.ty, i);
@@ -4145,11 +4126,11 @@ impl Codegen {
             mut items: Vec[*u8] = Vec.new();
             mut constant = true;
             for i in 0..at.arg_count {
-                mut item = self.operand(self.l.m.args[at.args + i].open());
+                mut item = self.operand(self.body.args[at.args + i]);
                 if k == type.Kind.Enum && i == 0 {
                     item = llvm.LLVMBuildIntCast2(self.builder, item, self.tag_type(t), 0, "");
                 }
-                constant = constant && llvm.LLVMIsConstant(item) != 0 && !(self.big(int(self.l.m.args[at.args + i].ty)) && self.is_place(item));
+                constant = constant && llvm.LLVMIsConstant(item) != 0 && !(self.big(self.body.args[at.args + i].ty) && self.is_place(item));
                 items.push(item);
             }
             if constant && k == type.Kind.Array {
@@ -4170,7 +4151,7 @@ impl Codegen {
                 } else {
                     self.part(ty, to, if k == type.Kind.Struct { self.place_of(t, i) } else { i })
                 };
-                self.put(int(self.l.m.args[at.args + i].ty), items[i], here);
+                self.put(self.body.args[at.args + i].ty, items[i], here);
             }
             return to;
         }
@@ -4179,7 +4160,7 @@ impl Codegen {
     // a big part may still lie where the whole goes
     func has_big(mut self, at: ir.Instr) -> bool {
         for i in at.args..at.args + at.arg_count {
-            if self.l.m.args[i].kind == ir.OperandKind.Temp && self.big(int(self.l.m.args[i].ty)) {
+            if self.body.args[i].kind == ir.OperandKind.Temp && self.big(self.body.args[i].ty) {
                 return true;
             }
         }
@@ -4190,7 +4171,7 @@ impl Codegen {
         ikwid {
             t = at.dst.ty;
             whole = self.llvm_type(t);
-            v = int(self.l.m.args[at.args].open().bits);
+            v = int(self.body.args[at.args].bits);
             start = self.l.s.types.infos[self.at(t)].variant_starts[v];
             size = self.l.s.types.infos[self.at(t)].variant_sizes[v];
             mut value = llvm.LLVMConstNull(whole);
@@ -4198,7 +4179,7 @@ impl Codegen {
                 slot = self.entry_alloca(whole);
                 llvm.LLVMBuildStore(self.builder, value, slot);
                 for f in start..start + size {
-                    part = self.l.m.args[at.args + 1 + f].open();
+                    part = self.body.args[at.args + 1 + f];
                     self.put(part.ty, self.operand(part), self.enum_part(t, slot, f));
                 }
                 value = llvm.LLVMBuildLoad2(self.builder, whole, slot, "");
@@ -4212,14 +4193,14 @@ impl Codegen {
         ikwid {
             t = at.dst.ty;
             whole = self.llvm_type(t);
-            tag = self.l.m.args[at.args].open();
+            tag = self.body.args[at.args];
             big = self.big(t);
             slot = if big { self.room_for(t, !self.has_big(at)) } else { self.entry_alloca(whole) };
             self.put(t, llvm.LLVMConstNull(whole), slot);
             llvm.LLVMBuildStore(self.builder, self.operand(tag), slot);
             start = self.l.s.types.infos[self.at(t)].variant_starts[int(tag.bits)];
             for f in start..start + self.l.s.types.infos[self.at(t)].variant_sizes[int(tag.bits)] {
-                part = self.l.m.args[at.args + 1 + f].open();
+                part = self.body.args[at.args + 1 + f];
                 self.put(part.ty, self.operand(part), self.enum_part(t, slot, f));
             }
             return if big { slot } else { llvm.LLVMBuildLoad2(self.builder, whole, slot, "") };
@@ -4363,7 +4344,7 @@ impl Codegen {
             start: Vec[*u8] = Vec.new();
             self.call_print("nili_print_start", start);
             for i in 0..at.arg_count {
-                o = self.l.m.args[at.args + i].open();
+                o = self.body.args[at.args + i];
                 mut value = self.operand(o);
                 if i > 0 {
                     self.print_bytes(" ");
@@ -4459,7 +4440,7 @@ impl Codegen {
                 args.push(out);
             }
             for i in 0..at.arg_count {
-                o = self.l.m.args[at.args + i].open();
+                o = self.body.args[at.args + i];
                 value = self.operand(o);
                 if o.ty == type.STR || o.ty == type.STRING {
                     args.push(llvm.LLVMBuildExtractValue(bu, value, 0, ""));
@@ -4528,7 +4509,7 @@ impl Codegen {
                 outputs.push(self.llvm_type(at.dst.ty));
             }
             for i in 0..places {
-                outputs.push(self.llvm_type(self.elem(int(self.l.m.args[at.args + i].ty))));
+                outputs.push(self.llvm_type(self.elem(self.body.args[at.args + i].ty)));
             }
             mut params: Vec[*u8] = Vec.new();
             mut inputs: Vec[*u8] = Vec.new();
@@ -4569,7 +4550,7 @@ impl Codegen {
     func emit_asm(mut self, at: ir.Instr) -> bool {
         mut args: Vec[*u8] = Vec.new();
         for i in 0..at.arg_count {
-            args.push(self.operand(self.l.m.args[at.args + i].open()));
+            args.push(self.operand(self.body.args[at.args + i]));
         }
         result = self.build_asm(self.builder, at, &args);
         if at.dst.kind == ir.OperandKind.Temp {
@@ -4589,7 +4570,7 @@ impl Codegen {
             ty = self.func_type(&mut params, self.elem(t));
             mut args: Vec[*u8] = Vec.new();
             for i in 0..at.arg_count {
-                o = self.l.m.args[at.args + i].open();
+                o = self.body.args[at.args + i];
                 args.push(if self.big(o.ty) { self.place(o.ty, self.operand(o)) } else { self.operand(o) });
             }
             result = self.call(ty, self.operand(at.a), &mut args, self.elem(t), 0);
@@ -4612,7 +4593,7 @@ impl Codegen {
         ikwid {
             bu = self.builder;
             if at.is_builtin && at.builtin == ir.Builtin.Panic {
-                message = self.operand(self.l.m.args[at.args].open());
+                message = self.operand(self.body.args[at.args]);
                 self.emit_panic(at, llvm.LLVMBuildExtractValue(bu, message, 0, ""),
                                 llvm.LLVMBuildExtractValue(bu, message, 1, ""));
                 return true;
@@ -4641,7 +4622,7 @@ impl Codegen {
             }
             mut args: Vec[*u8] = Vec.new();
             for i in 0..at.arg_count {
-                o = self.l.m.args[at.args + i].open();
+                o = self.body.args[at.args + i];
                 mut value = self.operand(o);
                 param = self.l.m.funcs[callee].params[i];
                 // a String lent to a str passes its text, ptr and len come first in both
@@ -4713,12 +4694,7 @@ impl Codegen {
 
     // the file function f is written in
     func file_of(&self, f: int) -> int {
-        for b in 0..len(self.l.m.funcs[f].blocks) {
-            for i in 0..len(self.l.m.funcs[f].blocks[b].instrs) {
-                return int(self.l.m.funcs[f].blocks[b].instrs[i].file);
-            }
-        }
-        return 0;
+        return self.l.m.funcs[f].looked.file;
     }
 
     func emit_instr(mut self, f: int, at: ir.Instr) -> bool {
@@ -4943,27 +4919,21 @@ impl Codegen {
             calls.push(Vec.new());
         }
         for i in 0..count {
-            for k in 0..len(self.looked[i].marks) {
-                let (b, n) = self.looked[i].marks[k];
-                op = self.l.m.funcs[i].blocks[b].instrs[n].op;
-                if op != ir.Op.Call && op != ir.Op.FuncAddr && op != ir.Op.MapAt && op != ir.Op.MapInsert &&
-                   op != ir.Op.MapGet && op != ir.Op.MapContains && op != ir.Op.MapRemove {
-                    continue;
-                }
-                at = self.l.m.funcs[i].blocks[b].instrs[n].open();
+            for at in self.l.m.funcs[i].looked.calls {
+                target = int(at.target);
                 if at.op == ir.Op.FuncAddr {
-                    any = like(&mut calls, &mut kinds, len(self.l.m.funcs[at.target].params),
-                               self.l.m.funcs[at.target].return_type);
-                    calls[any].push(at.target);
-                } else if at.op == ir.Op.Call && !at.is_builtin && at.target >= 0 {
-                    calls[i].push(at.target);
+                    any = like(&mut calls, &mut kinds, len(self.l.m.funcs[target].params),
+                               self.l.m.funcs[target].return_type);
+                    calls[any].push(target);
+                } else if at.op == ir.Op.Call && !at.is_builtin && target >= 0 {
+                    calls[i].push(target);
                 } else if at.op == ir.Op.MapAt || at.op == ir.Op.MapInsert || at.op == ir.Op.MapGet ||
                           at.op == ir.Op.MapContains || at.op == ir.Op.MapRemove {
-                    if self.kind(self.l.s.types.infos[self.at(self.elem(at.a.ty))].key) != type.Kind.Basic {
-                        calls[i].push(at.target);
+                    if self.kind(self.l.s.types.infos[self.at(self.elem(int(at.ty)))].key) != type.Kind.Basic {
+                        calls[i].push(target);
                     }
-                } else if at.op == ir.Op.Call && !at.is_builtin && self.kind(at.a.ty) != type.Kind.Ptr {
-                    any = like(&mut calls, &mut kinds, at.arg_count, self.elem(at.a.ty));
+                } else if at.op == ir.Op.Call && !at.is_builtin && self.kind(int(at.ty)) != type.Kind.Ptr {
+                    any = like(&mut calls, &mut kinds, int(at.arg_count), self.elem(int(at.ty)));
                     calls[i].push(any);
                 }
             }
@@ -5044,19 +5014,12 @@ impl Codegen {
         if self.level < 2 || self.debug || self.freestanding || self.is_runtime || self.l.m.funcs[index].is_export {
             return false;
         }
-        mut size = 0;
-        mut again = false;
-        for b in 0..len(self.l.m.funcs[index].blocks) {
-            count = len(self.l.m.funcs[index].blocks[b].instrs);
-            size += count;
-            if size > UNROLL_SIZE {
-                return false;
-            }
-            for i in 0..count {
-                at = self.l.m.funcs[index].blocks[b].instrs[i].open();
-                again = again || (at.op == ir.Op.Call && !at.is_builtin && at.target == index);
-            }
+        if self.l.m.funcs[index].looked.size > UNROLL_SIZE {
+            return false;
         }
+        again = vec.any(&self.l.m.funcs[index].looked.calls, func(at: &ir.Called) -> bool {
+            return at.op == ir.Op.Call && !at.is_builtin && int(at.target) == index;
+        });
         // one that is handed a func has to go into its callers
         return again && !self.takes_func(index);
     }
@@ -5082,10 +5045,18 @@ impl Codegen {
         }
     }
 
+    func open(mut self, index: int) {
+        if self.body_of != index {
+            self.body = self.l.m.open(index);
+            self.body_of = index;
+        }
+    }
+
     // the body of a function, into f
     func emit_func(mut self, index: int, f: *u8) -> bool {
         ikwid {
             self.in_func = index;
+            self.open(index);
             self.cur = f;
             if self.steady_lines {
                 self.lines_of = index;
@@ -5103,7 +5074,7 @@ impl Codegen {
                 self.tag_of.push(-1);
             }
 
-            block_count = len(self.l.m.funcs[index].blocks);
+            block_count = len(self.body.blocks);
             for b in 0..block_count {
                 self.blocks.push(llvm.LLVMAppendBasicBlockInContext(self.context, self.cur, ""));
             }
@@ -5143,9 +5114,9 @@ impl Codegen {
                     llvm.LLVMPositionBuilderAtEnd(self.builder, self.blocks[b]);
                 }
                 self.in_block = b;
-                for i in 0..len(self.l.m.funcs[index].blocks[b].instrs) {
+                for i in 0..len(self.body.blocks[b]) {
                     self.in_instr = i;
-                    if !self.emit_instr(index, self.l.m.funcs[index].blocks[b].instrs[i].open()) {
+                    if !self.emit_instr(index, self.body.blocks[b][i]) {
                         return false;
                     }
                 }
@@ -5364,7 +5335,7 @@ impl Codegen {
             mut values: Vec[*u8] = Vec.new();
             mut texts: Vec[*u8] = Vec.new();
             for i in 0..at.arg_count {
-                o = self.l.m.args[at.args + i].open();
+                o = self.body.args[at.args + i];
                 mut value = self.operand(o);
                 is_text = o.ty == type.STRING || o.ty == type.STR;
                 if i >= len(params) {
@@ -5846,19 +5817,12 @@ impl Codegen {
     }
 
     func all_fine(mut self) -> bool {
-        for i in 0..len(self.looked) {
-            if self.looked[i].problem != "" {
-                return self.fail(self.looked[i].problem.clone());
-            }
-        }
-        return true;
+        problem = self.l.m.validate();
+        return problem == "" || self.fail(problem);
     }
 
     func build_module(mut self) -> bool {
-        for i in 0..if self.is_part { 0 } else { len(self.l.m.funcs) } {
-            self.looked.push(self.l.m.look(i));
-        }
-        if !self.all_fine() {
+        if !self.is_part && !self.all_fine() {
             return false;
         }
         ikwid {
@@ -6012,16 +5976,7 @@ impl Codegen {
     // the function's file is the one its code comes from, set on every instruction
     func debug_func(mut self, index: int) {
         ikwid {
-            mut file = 0;
-            mut found = false;
-            for block in self.l.m.funcs[index].blocks {
-                for at in block.instrs {
-                    if !found && at.line > 0 {
-                        file = int(at.file);
-                        found = true;
-                    }
-                }
-            }
+            file = max(self.l.m.funcs[index].looked.line_file, 0);
             name = self.l.m.funcs[index].name.clone();
             line = u32(self.l.m.funcs[index].line);
             f = self.funcs[index];
@@ -6281,7 +6236,7 @@ impl Codegen {
             llvm.LLVMSetModuleDataLayout(module, llvm.LLVMGetModuleDataLayout(self.module));
             mut params: Vec[*u8] = Vec.new();
             for i in 0..at.arg_count {
-                params.push(self.llvm_type(int(self.l.m.args[at.args + i].ty)));
+                params.push(self.llvm_type(self.body.args[at.args + i].ty));
             }
             ty = llvm.LLVMFunctionType(self.void_type(), params.as_ptr(), u32(at.arg_count), 0);
             f = llvm.LLVMAddFunction(module, "asm", ty);
@@ -6321,14 +6276,15 @@ impl Codegen {
 
     func check_all_asm(mut self, machine: *u8, triple: &String) -> bool {
         for f in 0..len(self.l.m.funcs) {
-            for k in 0..len(self.looked[f].marks) {
-                let (b, i) = self.looked[f].marks[k];
-                if self.l.m.funcs[f].blocks[b].instrs[i].op != ir.Op.Asm {
-                    continue;
-                }
-                at = self.l.m.funcs[f].blocks[b].instrs[i].open();
-                if !self.check_asm_alone(machine, triple, at) {
-                    return false;
+            if !self.l.m.funcs[f].looked.has_asm {
+                continue;
+            }
+            self.open(f);
+            for b in 0..len(self.body.blocks) {
+                for i in 0..len(self.body.blocks[b]) {
+                    if self.body.blocks[b][i].op == ir.Op.Asm && !self.check_asm_alone(machine, triple, self.body.blocks[b][i]) {
+                        return false;
+                    }
                 }
             }
         }
@@ -6574,7 +6530,6 @@ impl Codegen {
 
     // the program as many objects, into parts. those with a key the cache knows come from there
     func in_parts(mut self, machine: *u8, target: &Target, level: int) -> bool {
-        self.looked = plan.look(&self.l.m);
         if !self.all_fine() {
             return false;
         }
@@ -6592,7 +6547,7 @@ impl Codegen {
             self.deep.push(false);
         }
         entry = self.entry_name.clone();
-        p = plan.make(&self.l, &self.looked, &entry, self.deep.clone(), self.seen_raw.clone(), !is_null(self.stack_limit),
+        p = plan.make(&self.l, &entry, self.deep.clone(), self.seen_raw.clone(), !is_null(self.stack_limit),
                       !is_null(self.glue_left), level, self.parts_seed);
         how = split.Plan { triple: target.triple.clone(), cpu: target.cpu.clone(), features: target.features.clone(),
                            level: level, seed: self.parts_seed, on_diagnostic: self.diagnostics() };
