@@ -637,6 +637,14 @@ func load(path: str, builds: bool) -> Result[ast.Tree, int] {
     mut pkg_dirs: Vec[String] = Vec.new();
     for i in 0..len(pkgs) {
         pkg_dirs.push(pkg.dir(&pkgs[i]));
+        // the c libraries a package needs. nothing else of its link counts here, it could be anything for the linker
+        if let Ok(p) = project.read(&pkg_dirs[i]) {
+            for flag in p.link {
+                if flag.starts_with("-l") && project.is_name(&flag.slice(2, len(flag))) && !project_flags.contains(flag) {
+                    project_flags.push(flag.clone());
+                }
+            }
+        }
     }
     mut loader = Loader { root: root, parser: parser.new(), states: Vec.new(), pkgs: pkgs, pkg_dirs: pkg_dirs };
     loader.parser.tree.pkg_dirs = loader.pkg_dirs.clone();
@@ -3907,13 +3915,20 @@ func main() -> int {
             put(2, f"error: {problem}\n");
             return 1;
         }
+        for q in pkg.quarrels(&root) {
+            put(2, f"warning: {q}\n");
+        }
         return 0;
     }
     if count == 3 && mode == "add" {
-        problem = pkg.add(&packages_root(), &arg(2));
+        root = packages_root();
+        problem = pkg.add(&root, &arg(2));
         if len(problem) > 0 {
             put(2, f"error: {problem}\n");
             return 1;
+        }
+        for q in pkg.quarrels(&root) {
+            put(2, f"warning: {q}\n");
         }
         return 0;
     }

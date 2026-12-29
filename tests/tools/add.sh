@@ -92,3 +92,17 @@ say "$nili" run main.nili
 rm words.nili
 sed -i.old 's/^commit.*/commit = "123"/' ../list/packages/words.toml && (cd ../list && git commit -qam short)
 say "$nili" add words 2>&1 | sed 's/index-[0-9a-f]*/index/'
+# two packages that want different versions of a third
+mkdir ../loud && cd ../loud
+printf 'pub X = 1;\n' > loud.nili
+printf 'link = ["-lnosuchlib", "-Wl,--nosuchflag"]\n\n[packages]\nwords = { url = "%s", version = "v0.10.0" }\n' "$here/words" > nili.toml
+repo . && git tag v1.0.0
+mkdir ../both && cd ../both
+say "$nili" add "$here/words@v0.9.0"
+say "$nili" add "$here/loud"
+say "$nili" get
+say "$nili" add "$here/words@v0.10.0"
+# the c libraries of a package are linked, its other flags are not
+printf 'import loud;\n\nfunc main() {\n    print(loud.X);\n}\n' > main.nili
+"$nili" build main.nili -o out > said 2>&1
+echo "exit $? $(grep -c nosuchlib said) $(grep -c nosuchflag said)"

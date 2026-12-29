@@ -229,11 +229,11 @@ $ cd seals
 $ nili add sealkit
 ```
 
-A package can't change how your program is linked. The libraries it needs go into your own `nili.toml`, above
-`[packages]`:
+The two libraries are linked into your program because the package names them in its `link`. When they are in a folder
+the linker doesn't look in, like that of Homebrew, say so in your own `nili.toml`, above `[packages]`:
 
 ```
-link = ["-lSDL3", "-lSDL3_ttf"]
+link = ["-L/opt/homebrew/lib"]
 ```
 
 And this is `main.nili`:
