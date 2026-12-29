@@ -1,5 +1,5 @@
 # nili lsp on a project of a few files: where a name is used, a new name for it, parameter hints and the outline
-import json, os, pathlib, subprocess, sys, tempfile
+import json, os, pathlib, subprocess, sys, tempfile, time
 
 d = tempfile.TemporaryDirectory()
 root = pathlib.Path(d.name).resolve() / 'my çalışma'
@@ -231,7 +231,13 @@ for line in ['print(f"{dog.', 'print(f"a {dog.name} {dog.']:
     assert {i['label'] for i in got} == {'name', 'shout', 'twice'}, (line, got)
 
 # without a nili.toml a file in a folder still finds what the program has
-(root / 'nili.toml').unlink()
+# windows keeps it while the other open files are still being checked
+for _ in range(100):
+    try:
+        (root / 'nili.toml').unlink()
+        break
+    except PermissionError:
+        time.sleep(0.1)
 (root / 'src/deep').mkdir()
 (root / 'src/deep/far.nili').write_text('import shapes;\n\npub func far(b: shapes.Box) -> int { return b.width; }\n')
 send({'jsonrpc': '2.0', 'method': 'textDocument/didOpen', 'params': {'textDocument': {'uri': uri('src/deep/far.nili'), 'text': (root / 'src/deep/far.nili').read_text()}}})

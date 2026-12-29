@@ -2676,3 +2676,10 @@ pub func write_module() -> Result[Vec[u8], String] {
     }
     return Ok(out);
 }
+pub func LLVMSetVisibility(global: *u8, visibility: i32) { }
+pub func LLVMSetFunctionCallConv(function: *u8, convention: u32) { }
+pub func LLVMSetInstructionCallConv(call: *u8, convention: u32) { }
+pub func LLVMGetOrInsertComdat(module: *u8, name: str) -> *u8 { return give(0); }
+pub func LLVMSetComdat(global: *u8, comdat: *u8) { }
+pub func LLVMGetBufferStart(buffer: *u8) -> *u8 { return give(0); }
+pub func LLVMGetBufferSize(buffer: *u8) -> u64 { return 0; }
