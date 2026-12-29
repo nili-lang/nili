@@ -217,3 +217,44 @@ as you. Run `nili add colors` again to update it.
 
 The code of a package can do what yours can. `nili caps main.nili` shows whether your program can reach files, the
 network or other programs, and through which calls.
+
+## A window from a package
+
+[sealkit](https://www.nili-lang.org/packages/sealkit) is a package for programs with windows, buttons, lists and charts.
+It draws with SDL3, so install SDL3 and SDL3_ttf first, its page says how on each system. Then, in a new project:
+
+```
+$ nili new seals
+$ cd seals
+$ nili add sealkit
+```
+
+A package can't change how your program is linked. The libraries it needs go into your own `nili.toml`, above
+`[packages]`:
+
+```
+link = ["-lSDL3", "-lSDL3_ttf"]
+```
+
+And this is `main.nili`:
+
+```
+import sealkit;
+
+func main() {
+    mut ui = sealkit.open("Seals", 420, 240);
+    mut count = 0;
+    while ui.frame() {
+        ui.column(pad: 20, gap: 12);
+        ui.heading("How many seals?");
+        if ui.button("One more", kind: sealkit.Kind.Primary, icon: sealkit.Icon.Plus) {
+            count += 1;
+        }
+        ui.label(f"{count} seals so far");
+        ui.end();
+    }
+}
+```
+
+`nili run` opens the window. The loop says what is in it right now, and `button` is true in the frame it was clicked, so
+the count is a plain variable. When nothing happens, the program sleeps in `ui.frame()`.
