@@ -14,12 +14,6 @@ import platform;
 import std.os;
 import std.thread;
 
-extern func LLVMSetVisibility(global: *u8, visibility: i32);
-extern func LLVMSetFunctionCallConv(function: *u8, convention: u32);
-extern func LLVMSetInstructionCallConv(call: *u8, convention: u32);
-extern func LLVMGetOrInsertComdat(module: *u8, name: str) -> *u8;
-extern func LLVMSetComdat(global: *u8, comdat: *u8);
-
 AVAILABLE_EXTERNALLY_LINKAGE: i32 = 1;
 LINK_ONCE_ODR_LINKAGE: i32 = 3;
 HIDDEN: i32 = 1;
@@ -2515,10 +2509,10 @@ impl Codegen {
     func shared(&self, f: *u8, name: &String) {
         ikwid {
             llvm.LLVMSetLinkage(f, LINK_ONCE_ODR_LINKAGE);
-            LLVMSetVisibility(f, HIDDEN);
+            llvm.LLVMSetVisibility(f, HIDDEN);
             // mach-o has none and does without
             if self.has_comdats {
-                LLVMSetComdat(f, LLVMGetOrInsertComdat(self.module, name));
+                llvm.LLVMSetComdat(f, llvm.LLVMGetOrInsertComdat(self.module, name));
             }
         }
     }
@@ -2616,7 +2610,7 @@ impl Codegen {
                 llvm.LLVMSetInitializer(global, llvm.LLVMConstNull(ty));
             }
             if self.is_part {
-                LLVMSetVisibility(global, HIDDEN);
+                llvm.LLVMSetVisibility(global, HIDDEN);
             } else {
                 llvm.LLVMSetLinkage(global, i32(llvm.INTERNAL_LINKAGE));
             }
@@ -3269,7 +3263,7 @@ impl Codegen {
             }
             made = llvm.LLVMBuildCall2(self.builder, ty, f, args.as_ptr(), u32(len(args)), "");
             if convention != 0 {
-                LLVMSetInstructionCallConv(made, convention);
+                llvm.LLVMSetInstructionCallConv(made, convention);
             }
             return if is_null(to) { made } else { to };
         }
@@ -4702,7 +4696,7 @@ impl Codegen {
             value = llvm.LLVMConstStructInContext(self.context, fields.as_ptr(), 3, 0);
             // seen from outside, else llvm looks into it and every part has its number again
             global = llvm.LLVMAddGlobal(self.module, llvm.LLVMTypeOf(value), f"{split.LINES}{file_place(&self.facts.files[f], file)}.{self.facts.funcs[f]}");
-            LLVMSetVisibility(global, HIDDEN);
+            llvm.LLVMSetVisibility(global, HIDDEN);
             if self.has_globals {
                 llvm.LLVMSetInitializer(global, value);
             }
@@ -5064,7 +5058,7 @@ impl Codegen {
             for i in 0..2 {
                 copy = llvm.LLVMAddFunction(self.module, name_of("nili.", &self.l.m.funcs[index].name), self.func_types[index]);
                 llvm.LLVMSetLinkage(copy, i32(llvm.INTERNAL_LINKAGE));
-                LLVMSetFunctionCallConv(copy, self.convention(index));
+                llvm.LLVMSetFunctionCallConv(copy, self.convention(index));
                 self.funcs[index] = next;
                 if !self.emit_func(index, copy) {
                     return false;
@@ -5558,12 +5552,12 @@ impl Codegen {
             if !self.is_part || self.roles[i] == OWN && !self.facts.outside[i] {
                 llvm.LLVMSetLinkage(f, i32(llvm.INTERNAL_LINKAGE));
             } else {
-                LLVMSetVisibility(f, HIDDEN);
+                llvm.LLVMSetVisibility(f, HIDDEN);
                 if self.roles[i] == COPIED {
                     llvm.LLVMSetLinkage(f, AVAILABLE_EXTERNALLY_LINKAGE);
                 }
             }
-            LLVMSetFunctionCallConv(f, self.convention(i));
+            llvm.LLVMSetFunctionCallConv(f, self.convention(i));
             // one that is handed a func goes into each caller, where the func is known and its calls
             // become direct, like a copy per func value
             if self.takes_func(i) {
@@ -5593,7 +5587,7 @@ impl Codegen {
                 llvm.LLVMSetInitializer(global, llvm.LLVMConstNull(ty));
             }
             if is_ours && self.is_part {
-                LLVMSetVisibility(global, HIDDEN);
+                llvm.LLVMSetVisibility(global, HIDDEN);
             } else if is_ours {
                 llvm.LLVMSetLinkage(global, i32(llvm.INTERNAL_LINKAGE));
             }
