@@ -140,3 +140,4 @@ words v0.10.0 <commit>
 loud v1.0.0 <commit>
 exit 0
 exit 1 1 0
+exit 0
