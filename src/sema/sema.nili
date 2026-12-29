@@ -653,8 +653,10 @@ pub struct Sema {
     // the top statements in program order and their files
     prog: Vec[int],
     prog_module: Vec[int],
-    // which of them are imports
-    imports: Vec[int],
+    // for each file which of them are its imports
+    imports: Vec[Vec[int]],
+    // the file an import found, by its stmt
+    import_to: Map[int, int],
     // the trait a name means, only for names more than one file declares and shapes.Shape without one
     trait_of: Map[int, int],
     // the file of every top statement and method, -1 for the rest
@@ -800,6 +802,7 @@ pub func new(tree: ast.Tree) -> Sema {
         prog: Vec.new(),
         prog_module: Vec.new(),
         imports: Vec.new(),
+        import_to: Map.new(),
         trait_of: Map.new(),
         stmt_module: Vec.new(),
         func_owner: Vec.new(),
@@ -990,30 +993,38 @@ impl Sema {
         }
         for i in 0..len(self.tree.files) {
             self.module_names.push(-1);
+            self.imports.push(Vec.new());
         }
-        for n in 0..len(self.tree.order) {
-            for i in 0..len(self.tree.top) {
-                if self.tree.top_file[i] == self.tree.order[n] {
-                    s = self.tree.top[i];
-                    if let ast.Stmt.Import(start, count) = self.tree.stmts[s] {
-                        self.imports.push(len(self.prog));
-                    }
-                    self.prog.push(s);
-                    self.prog_module.push(self.tree.order[n]);
-                    self.stmt_module[s] = self.tree.order[n];
-                    match self.tree.stmts[s] {
-                        ast.Stmt.Impl(name, tp, tp_count, start, count) => {
-                            for k in 0..count {
-                                self.stmt_module[self.tree.lists[start + k]] = self.tree.order[n];
-                            }
+        for i in 0..len(self.tree.imports) {
+            self.import_to.insert(self.tree.imports[i], self.tree.import_files[i]);
+        }
+        mut of_file: Vec[Vec[int]] = Vec.new();
+        for i in 0..len(self.tree.files) {
+            of_file.push(Vec.new());
+        }
+        for i in 0..len(self.tree.top) {
+            of_file[self.tree.top_file[i]].push(self.tree.top[i]);
+        }
+        for file in self.tree.order.clone() {
+            for s in of_file[file] {
+                if let ast.Stmt.Import(start, count) = self.tree.stmts[s] {
+                    self.imports[file].push(len(self.prog));
+                }
+                self.prog.push(s);
+                self.prog_module.push(file);
+                self.stmt_module[s] = file;
+                match self.tree.stmts[s] {
+                    ast.Stmt.Impl(name, tp, tp_count, start, count) => {
+                        for k in 0..count {
+                            self.stmt_module[self.tree.lists[start + k]] = file;
                         }
-                        ast.Stmt.Trait(is_pub, name, tp, tp_count, start, count) => {
-                            for k in 0..count {
-                                self.stmt_module[self.tree.lists[start + k]] = self.tree.order[n];
-                            }
-                        }
-                        _ => {}
                     }
+                    ast.Stmt.Trait(is_pub, name, tp, tp_count, start, count) => {
+                        for k in 0..count {
+                            self.stmt_module[self.tree.lists[start + k]] = file;
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1031,12 +1042,7 @@ impl Sema {
     }
 
     func import_target(&self, s: int) -> int {
-        for i in 0..len(self.tree.imports) {
-            if self.tree.imports[i] == s {
-                return self.tree.import_files[i];
-            }
-        }
-        return 0;
+        return self.import_to.get(s).unwrap_or(0);
     }
 
     func add_expr(mut self, e: ast.Expr, at: int) -> int {
@@ -1949,16 +1955,11 @@ impl Sema {
         if self.tree.toks[name].text.starts_with("file.") {
             return parse_int(self.tree.toks[name].text.slice(5, len(self.tree.toks[name].text))).unwrap_or(-1);
         }
-        for i in self.imports {
-            if self.prog_module[i] == self.module {
-                match self.tree.stmts[self.prog[i]] {
-                    ast.Stmt.Import(start, count) => {
-                        if self.same(self.list(start + count), name) {
-                            means(name, self.list(start + count));
-                            return self.import_target(self.prog[i]);
-                        }
-                    }
-                    _ => {}
+        for i in self.imports[self.module] {
+            if let ast.Stmt.Import(start, count) = self.tree.stmts[self.prog[i]] {
+                if self.same(self.list(start + count), name) {
+                    means(name, self.list(start + count));
+                    return self.import_target(self.prog[i]);
                 }
             }
         }
@@ -14432,10 +14433,8 @@ impl Sema {
             if own >= 0 {
                 return own;
             }
-            for i in self.imports {
-                if self.prog_module[i] == self.module {
-                    from.push(self.import_target(self.prog[i]));
-                }
+            for i in self.imports[self.module] {
+                from.push(self.import_target(self.prog[i]));
             }
         }
         mut found = -1;
@@ -14854,8 +14853,8 @@ impl Sema {
         if s == -2 {
             self.fail_tok(name, f1("more than one of the files imported here has a trait '", self.text(name), "'"));
             mut ways: Vec[String] = Vec.new();
-            for i in self.imports {
-                if self.prog_module[i] == self.module && self.trait_in(self.import_target(self.prog[i]), name) >= 0 {
+            for i in self.imports[self.module] {
+                if self.trait_in(self.import_target(self.prog[i]), name) >= 0 {
                     if let ast.Stmt.Import(start, count) = self.tree.stmts[self.prog[i]] {
                         ways.push(f"{self.text(self.list(start + count))}.{self.text(name)}");
                     }
