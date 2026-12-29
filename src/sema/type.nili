@@ -93,13 +93,15 @@ pub struct Info {
 struct Shape { kind: int, generic: int, elem: int, error: int, key: int, length: int, mutable: bool, name: String }
 
 pub struct Types {
+    // 1 when this has the bits of another one, which stays as it is and has the memory
+    lent: int,
     infos: Vec[Info],
     // the first type of each shape, see intern
     shapes: Map[Shape, int],
 }
 
 pub func new_types() -> Types {
-    return Types { infos: Vec.new(), shapes: Map.new() };
+    return Types { lent: 0, infos: Vec.new(), shapes: Map.new() };
 }
 
 func info_of(kind: Kind, name: String) -> Info {
@@ -261,6 +263,19 @@ impl Types {
     }
 
     func add(mut self, info: Info) -> int {
+        // shortcut: a type nobody asked for before copies the whole table, make it two levels when that shows up
+        if self.lent == 1 {
+            infos = self.infos.clone();
+            shapes = self.shapes.clone();
+            empty = new_types();
+            ikwid {
+                // what was lent is not freed
+                place: *u8 = ptr_from(uint(ptr_to(self.lent)));
+                place.copy_from(ptr_from(uint(ptr_to(empty.lent))), int(size_of(Types)));
+            }
+            self.infos = infos;
+            self.shapes = shapes;
+        }
         if let Some(shape) = shape_of(&info) {
             if !self.shapes.contains(&shape) {
                 self.shapes.insert(shape, FIRST_COMPOUND + len(self.infos));

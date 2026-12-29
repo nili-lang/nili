@@ -75,9 +75,39 @@ func no_binding() -> Binding {
                      undo: -1, change: 0 };
 }
 
-// instructions that wait to be packed at most, about 120 bytes each, and how many are not worth asking other cores for
-PACK_AT = 200000;
-PACK_ALONE = 5000;
+// a function for a type: how it is shown, compared or hashed. deep are those too deep to be put into their caller
+struct Helper {
+    kind: str,
+    ty: int,
+    deep: bool,
+    code: ir.Function,
+}
+
+struct Made {
+    index: int,
+    slots: Vec[ir.Slot],
+    temp_count: int,
+    code: ir.Closed,
+}
+
+// some of the functions, one after the other, as one core made them. what is new is numbered on from what the program had,
+// and from what this core made before
+struct Batch {
+    number: int,
+    worker: int,
+    made: Vec[Made],
+    helpers: Vec[Helper],
+    types: Vec[type.Info],
+    texts: Vec[String],
+    // how many texts there were before them
+    first_text: int,
+    names: Vec[str],
+}
+
+// fewer functions than this are not worth asking other cores for
+ALONE = 400;
+// more batches than cores, so that nobody waits long for the last one
+BATCHES = 8;
 
 pub struct Lowerer {
     // how many types there were before lowering, a pointer type among them is one the program uses itself.
@@ -85,18 +115,37 @@ pub struct Lowerer {
     own_types: int,
     s: sema.Sema,
     m: ir.Module,
-    // the ir function being lowered into
+    // the globals of each file by name
+    globals: Vec[Map[String, Binding]],
+    // the ir function of every func stmt, -1 for the other stmts
+    ids: Vec[int],
+    // the func value written as this func stmt
+    lambda_at: Map[int, int],
+    // the pointer to each type there was before lowering
+    pointers: Vec[int],
+    // what is above this all cores look at while the functions are lowered, and nobody changes it. the rest each has
+    // for itself
+    lent_end: int,
+    // the functions being made, one for a type can come up in the middle of another. the start of the program is the first
+    open: Vec[ir.Open],
+    // the one being lowered into
     cur: int,
+    // what is done and not in m yet. helpers are numbered from first_helper on, texts from first_text
+    made: Vec[Made],
+    helpers: Vec[Helper],
+    first_helper: int,
+    texts: Vec[String],
+    first_text: int,
+    names: Vec[str],
+    // the one that packs them, out of here while it does
+    packers: Vec[ir.Packer],
     // the file of the code being lowered, its globals are the ones its plain names mean
     file: int,
-    // the show function made for a struct or enum without its own Show, by type, and the same for ==
-    show_funcs: Map[int, int],
-    eq_funcs: Map[int, int],
+    // the function of each helper by kind and type
+    helper_at: Map[(str, int), int],
     // how many of them are being made inside each other, and those too deep to be put into their caller
     eq_depth: int,
     eq_called: Vec[int],
-    hash_funcs: Map[int, int],
-    key_funcs: Map[int, int],
     // where the statement being lowered starts, for instructions with no place of their own
     stmt_line: int,
     stmt_column: int,
@@ -105,11 +154,9 @@ pub struct Lowerer {
     // bindings from here on belong to the current function and are dropped by return
     func_mark: int,
     has_init: bool,
-    init_func: int,
     init_block: int,
     bindings: Vec[Binding],
-    // the globals of each file by name, and how many there are of each name
-    globals: Vec[Map[String, Binding]],
+    // how many globals there are of each name
     versions: Map[String, int],
     loops: Vec[Loop],
     // where each if or match value around here goes
@@ -118,11 +165,8 @@ pub struct Lowerer {
     sites: Vec[Site],
     // the code being made leaves the function with an Err or a None, so the undos on the way put things back
     failing: bool,
-    // the ir function of every func stmt, -1 for the other stmts
-    ids: Vec[int],
-    // the functions whose code is not packed yet, and how many instructions that is
-    made: Vec[int],
-    made_size: int,
+    // the array that is lowered for the slice of it, -1 for none
+    whole: int,
     // a token that says self, the ast keeps no name for it
     self_tok: int,
 }
@@ -133,32 +177,38 @@ pub func new(s: sema.Sema) -> Lowerer {
         own_types: own_types,
         s: s,
         m: ir.new_module(),
+        globals: Vec.new(),
+        ids: Vec.new(),
+        lambda_at: Map.new(),
+        pointers: Vec.new(),
+        lent_end: 0,
+        open: Vec.new(),
         cur: 0,
+        made: Vec.new(),
+        helpers: Vec.new(),
+        first_helper: 0,
+        texts: Vec.new(),
+        first_text: 0,
+        names: Vec.new(),
+        packers: Vec.new(),
         file: 0,
-        show_funcs: Map.new(),
-        eq_funcs: Map.new(),
+        helper_at: Map.new(),
         eq_depth: 0,
         eq_called: Vec.new(),
-        hash_funcs: Map.new(),
-        key_funcs: Map.new(),
         stmt_line: 0,
         stmt_column: 0,
         block: 0,
         scope_depth: 0,
         func_mark: 0,
         has_init: false,
-        init_func: 0,
         init_block: 0,
         bindings: Vec.new(),
-        globals: Vec.new(),
         versions: Map.new(),
         loops: Vec.new(),
         gives: Vec.new(),
         sites: Vec.new(),
         failing: false,
-        ids: Vec.new(),
-        made: Vec.new(),
-        made_size: 0,
+        whole: -1,
         self_tok: 0,
     };
     for i in 0..len(l.s.tree.stmts) {
@@ -335,7 +385,7 @@ impl Lowerer {
     }
 
     func ptr(mut self, t: int) -> int {
-        return self.s.types.ptr(t);
+        return if t >= 0 && t < len(self.pointers) { self.pointers[t] } else { self.s.types.ptr(t) };
     }
 
     func func_of(&self, s: int) -> int {
@@ -474,16 +524,13 @@ impl Lowerer {
     // blocks, instructions and slots
 
     func new_block(mut self) -> int {
-        if len(self.m.funcs[self.cur].blocks) == 0 {
-            self.made.push(self.cur);
-        }
-        self.m.funcs[self.cur].blocks.push(ir.Block { instrs: Vec.new() });
-        return len(self.m.funcs[self.cur].blocks) - 1;
+        self.open[self.cur].blocks.push(ir.Block { instrs: Vec.new() });
+        return len(self.open[self.cur].blocks) - 1;
     }
 
     func terminated(&self) -> bool {
-        n = len(self.m.funcs[self.cur].blocks[self.block].instrs);
-        return n > 0 && ir.is_terminator(self.m.funcs[self.cur].blocks[self.block].instrs[n - 1].op);
+        n = len(self.open[self.cur].blocks[self.block].instrs);
+        return n > 0 && ir.is_terminator(self.open[self.cur].blocks[self.block].instrs[n - 1].op);
     }
 
     func emit(mut self, i: ir.Instr) {
@@ -497,12 +544,11 @@ impl Lowerer {
             placed.line = self.stmt_line;
             placed.column = self.stmt_column;
         }
-        runtime = self.m.name_id(placed.runtime);
-        self.m.funcs[self.cur].blocks[self.block].instrs.push(ir.small(placed, runtime));
-        self.made_size += 1;
+        runtime = ir.name_id(&mut self.names, placed.runtime);
+        self.open[self.cur].blocks[self.block].instrs.push(ir.small(placed, runtime));
         // the room left over goes to the next block
         if ir.is_terminator(placed.op) {
-            self.m.funcs[self.cur].blocks[self.block].instrs.shrink();
+            self.open[self.cur].blocks[self.block].instrs.shrink();
         }
     }
 
@@ -518,18 +564,18 @@ impl Lowerer {
     // an instruction with a list of operands, which go into the module's args
     func emit_args(mut self, i: ir.Instr, args: &Vec[ir.Operand]) {
         mut with = i;
-        with.args = len(self.m.funcs[self.cur].args);
+        with.args = len(self.open[self.cur].args);
         with.arg_count = len(args);
         for k in 0..len(args) {
-            self.m.funcs[self.cur].args.push(ir.small_operand(args[k]));
+            self.open[self.cur].args.push(ir.small_operand(args[k]));
         }
         self.emit(with);
     }
 
     func temp(mut self, t: int) -> ir.Operand {
         mut o = ir.operand(ir.OperandKind.Temp, t);
-        o.index = self.m.funcs[self.cur].temp_count;
-        self.m.funcs[self.cur].temp_count += 1;
+        o.index = self.open[self.cur].temp_count;
+        self.open[self.cur].temp_count += 1;
         return o;
     }
 
@@ -586,8 +632,8 @@ impl Lowerer {
         if global {
             n = self.versions.get(name).unwrap_or(0);
         } else {
-            for i in 0..len(self.m.funcs[self.cur].slots) {
-                if self.m.funcs[self.cur].slots[i].name == name {
+            for i in 0..len(self.open[self.cur].slots) {
+                if self.open[self.cur].slots[i].name == name {
                     n += 1;
                 }
             }
@@ -606,8 +652,8 @@ impl Lowerer {
             self.m.globals.push(slot);
             self.versions.insert(self.s.tree.toks[name].text.clone(), v + 1);
         } else {
-            r.index = len(self.m.funcs[self.cur].slots);
-            self.m.funcs[self.cur].slots.push(slot);
+            r.index = len(self.open[self.cur].slots);
+            self.open[self.cur].slots.push(slot);
         }
         mut b = no_binding();
         b.name = name;
@@ -624,8 +670,8 @@ impl Lowerer {
     func hidden_slot(mut self, t: int) -> ir.SlotRef {
         v = self.version(false, ".tmp");
         hidden = ir.Slot { name: String.from(".tmp"), version: v, ty: t, align: 0, section: String.new(), is_extern: false, outside: false };
-        self.m.funcs[self.cur].slots.push(hidden);
-        return ir.SlotRef { is_global: false, index: len(self.m.funcs[self.cur].slots) - 1 };
+        self.open[self.cur].slots.push(hidden);
+        return ir.SlotRef { is_global: false, index: len(self.open[self.cur].slots) - 1 };
     }
 
     // f() in f()[i] or f().x lives in a hidden slot until its statement is done. its flag starts false at the
@@ -661,7 +707,7 @@ impl Lowerer {
         clear.slot = flag;
         clear.a = ir.bool_operand(false);
         clear.file = self.file;
-        self.m.funcs[self.cur].blocks[0].instrs.insert(0, ir.small(clear, -1));
+        self.open[self.cur].blocks[0].instrs.insert(0, ir.small(clear, -1));
         return flag;
     }
 
@@ -877,7 +923,7 @@ impl Lowerer {
         if r.is_global {
             return self.m.globals[r.index].ty;
         }
-        return self.m.funcs[self.cur].slots[r.index].ty;
+        return self.open[self.cur].slots[r.index].ty;
     }
 
     func truncate(mut self, mark: int) {
@@ -1278,8 +1324,8 @@ impl Lowerer {
 
     func message(mut self, text: str) -> ir.Operand {
         mut o = ir.operand(ir.OperandKind.Str, type.STR);
-        o.text = len(self.m.texts);
-        self.m.texts.push(String.from(text));
+        o.text = self.first_text + len(self.texts);
+        self.texts.push(String.from(text));
         return o;
     }
 
@@ -2914,34 +2960,11 @@ impl Lowerer {
 
     // a function of its own for each struct and enum, so one that holds itself through a box can be shown
     func show_func(mut self, e: int, t: int) -> int {
-        if self.show_funcs.contains(t) {
-            return self.show_funcs[t];
+        if let Some(known) = self.helper_at.get(&("show", t)) {
+            return known;
         }
-        mut params: Vec[int] = Vec.new();
-        params.push(self.ptr(t));
-        params.push(self.ptr(type.STRING));
-        mut name = String.from("show.");
-        name.push(to_string(t));
-        self.m.funcs.push(ir.Function {
-            name: name,
-            is_init: false,
-            is_extern: false,
-            is_export: false,
-            rest: false,
-            return_type: type.VOID,
-            line: 0,
-            column: 0,
-            params: params,
-            slots: Vec.new(),
-            blocks: Vec.new(),
-            temp_count: 0,
-        });
-        f = len(self.m.funcs) - 1;
-        self.show_funcs.insert(t, f);
-        outer = self.cur;
-        outer_block = self.block;
-        self.cur = f;
-        self.block = self.new_block();
+        outer = self.block;
+        f = self.helper("show", t, Vec.from([self.ptr(t), self.ptr(type.STRING)]), type.VOID);
         mut p = ir.operand(ir.OperandKind.Param, self.ptr(t));
         p.index = 0;
         mut out = ir.operand(ir.OperandKind.Param, self.ptr(type.STRING));
@@ -3028,8 +3051,8 @@ impl Lowerer {
             self.block = done;
         }
         self.emit(ir.instr(ir.Op.Ret));
-        self.cur = outer;
-        self.block = outer_block;
+        self.close();
+        self.block = outer;
         return f;
     }
 
@@ -3228,23 +3251,37 @@ impl Lowerer {
         return self.load(all, type.BOOL);
     }
 
-    // a new function to write into, with its params as operands
-    func helper_func(mut self, name: String, params: Vec[int], result: int) -> int {
-        self.m.funcs.push(ir.Function {
-            name: name,
-            is_init: false,
-            is_extern: false,
-            is_export: false,
-            rest: false,
-            return_type: result,
-            line: 0,
-            column: 0,
-            params: params,
-            slots: Vec.new(),
-            blocks: Vec.new(),
-            temp_count: 0,
-        });
-        return len(self.m.funcs) - 1;
+    // a new function for a type to write into. close goes back to the one around it, the block is up to the caller
+    func helper(mut self, kind: str, t: int, params: Vec[int], result: int) -> int {
+        f = self.first_helper + len(self.helpers);
+        self.helper_at.insert((kind, t), f);
+        self.helpers.push(Helper { kind: kind, ty: t, deep: false, code: ir.Function {
+            name: f"{kind}.{t}", is_init: false, is_extern: false, is_export: false, rest: false, return_type: result,
+            line: 0, column: 0, params: params.clone(),
+        } });
+        self.begin(ir.Open { index: f, params: params, return_type: result, line: 0 });
+        return f;
+    }
+
+    func begin(mut self, f: ir.Open) {
+        self.open.push(f);
+        self.cur = len(self.open) - 1;
+        self.block = self.new_block();
+    }
+
+    // the function being made is done
+    func close(mut self) {
+        let Some(f) = self.open.pop() else {
+            return;
+        }
+        self.cur = len(self.open) - 1;
+        helper = f.index - self.first_helper;
+        limits = (self.first_helper + len(self.helpers), self.first_text + len(self.texts));
+        name = if helper < 0 { self.m.funcs[f.index].name.clone() } else { self.helpers[helper].code.name.clone() };
+        mut to = self.packers.pop().unwrap_or(ir.new_packer());
+        code = self.m.close(&self.s.types, &name, &f, limits, &self.names, &mut to);
+        self.packers.push(to);
+        self.made.push(Made { index: f.index, slots: f.slots, temp_count: f.temp_count, code: code });
     }
 
     func param(&self, i: int, t: int) -> ir.Operand {
@@ -3258,15 +3295,11 @@ impl Lowerer {
         if self.kind(t) == type.Kind.Basic {
             return 0;
         }
-        if self.key_funcs.contains(t) {
-            return self.key_funcs[t];
+        if let Some(known) = self.helper_at.get(&("key", t)) {
+            return known;
         }
-        f = self.helper_func(f"key.{t}", Vec.from([self.ptr(t), self.ptr(t), type.INT]), type.INT);
-        self.key_funcs.insert(t, f);
-        outer = self.cur;
-        outer_block = self.block;
-        self.cur = f;
-        self.block = self.new_block();
+        outer = self.block;
+        f = self.helper("key", t, Vec.from([self.ptr(t), self.ptr(t), type.INT]), type.INT);
         a = self.param(0, self.ptr(t));
         hash = self.new_block();
         compare = self.new_block();
@@ -3283,8 +3316,8 @@ impl Lowerer {
         self.op1(ir.Op.Ret, ir.int_operand(type.INT, 1));
         self.block = no;
         self.op1(ir.Op.Ret, ir.int_operand(type.INT, 0));
-        self.cur = outer;
-        self.block = outer_block;
+        self.close();
+        self.block = outer;
         return f;
     }
 
@@ -3370,15 +3403,11 @@ impl Lowerer {
 
     // hash(h, a) for a struct or an enum, made once per type
     func hash_func(mut self, e: int, t: int) -> int {
-        if self.hash_funcs.contains(t) {
-            return self.hash_funcs[t];
+        if let Some(known) = self.helper_at.get(&("hash", t)) {
+            return known;
         }
-        f = self.helper_func(f"hash.{t}", Vec.from([type.INT, self.ptr(t)]), type.INT);
-        self.hash_funcs.insert(t, f);
-        outer = self.cur;
-        outer_block = self.block;
-        self.cur = f;
-        self.block = self.new_block();
+        outer = self.block;
+        f = self.helper("hash", t, Vec.from([type.INT, self.ptr(t)]), type.INT);
         a = self.param(1, self.ptr(t));
         mut hash = self.param(0, type.INT);
         info = self.at(t);
@@ -3418,8 +3447,8 @@ impl Lowerer {
             }
         }
         self.op1(ir.Op.Ret, hash);
-        self.cur = outer;
-        self.block = outer_block;
+        self.close();
+        self.block = outer;
         return f;
     }
 
@@ -3431,38 +3460,13 @@ impl Lowerer {
 
     // eq(a, b) for a struct or an enum, made once per type
     func eq_func(mut self, e: int, t: int) -> int {
-        if self.eq_funcs.contains(t) {
-            return self.eq_funcs[t];
+        if let Some(known) = self.helper_at.get(&("eq", t)) {
+            return known;
         }
-        mut params: Vec[int] = Vec.new();
-        params.push(self.ptr(t));
-        params.push(self.ptr(t));
-        mut name = String.from("eq.");
-        name.push(to_string(t));
-        self.m.funcs.push(ir.Function {
-            name: name,
-            is_init: false,
-            is_extern: false,
-            is_export: false,
-            rest: false,
-            return_type: type.BOOL,
-            line: 0,
-            column: 0,
-            params: params,
-            slots: Vec.new(),
-            blocks: Vec.new(),
-            temp_count: 0,
-        });
-        f = len(self.m.funcs) - 1;
-        self.eq_funcs.insert(t, f);
+        outer = self.block;
+        f = self.helper("eq", t, Vec.from([self.ptr(t), self.ptr(t)]), type.BOOL);
         self.eq_depth += 1;
-        if self.eq_depth > 8 {
-            self.eq_called.push(f);
-        }
-        outer = self.cur;
-        outer_block = self.block;
-        self.cur = f;
-        self.block = self.new_block();
+        self.helpers[f - self.first_helper].deep = self.eq_depth > 8;
         mut a = ir.operand(ir.OperandKind.Param, self.ptr(t));
         a.index = 0;
         mut b = ir.operand(ir.OperandKind.Param, self.ptr(t));
@@ -3528,8 +3532,8 @@ impl Lowerer {
             self.op1(ir.Op.Ret, ir.bool_operand(true));
         }
         self.eq_depth -= 1;
-        self.cur = outer;
-        self.block = outer_block;
+        self.close();
+        self.block = outer;
         return f;
     }
 
@@ -3649,9 +3653,8 @@ impl Lowerer {
     // an array given for a []T: kept in a hidden slot until the statement ends, and a slice of all of it
     func lower_as_slice(mut self, e: int, slice_type: int) -> ir.Operand {
         t = self.ty(e);
-        self.s.notes[e].to_slice = false;
+        self.whole = e;
         addr = self.keep_fresh(e);
-        self.s.notes[e].to_slice = true;
         mut i = self.at_expr(ir.Op.Slice, e);
         i.a = addr;
         i.b = ir.int_operand(type.INT, 0);
@@ -3663,7 +3666,9 @@ impl Lowerer {
 
     func lower_expr(mut self, e: int) -> ir.Operand {
         t = self.ty(e);
-        if self.s.notes[e].to_slice {
+        if self.whole == e {
+            self.whole = -1;
+        } else if self.s.notes[e].to_slice {
             return self.lower_as_slice(e, self.s.types.slice(self.s.types.elem(t)));
         }
         match self.s.tree.exprs[e] {
@@ -3681,8 +3686,8 @@ impl Lowerer {
                     text = self.s.tree.toks[tok].text.slice(1, len(self.s.tree.toks[tok].text) - 1);
                     // a str, or the [u8; N] it fills
                     mut o = ir.operand(ir.OperandKind.Str, t);
-                    o.text = len(self.m.texts);
-                    self.m.texts.push(text);
+                    o.text = self.first_text + len(self.texts);
+                    self.texts.push(text);
                     return o;
                 }
                 if k == token.Kind.Char {
@@ -3956,7 +3961,7 @@ impl Lowerer {
             if slot.is_global {
                 self.m.globals[slot.index].align = n;
             } else {
-                self.m.funcs[self.cur].slots[slot.index].align = n;
+                self.open[self.cur].slots[slot.index].align = n;
             }
         }
         if slot.is_global {
@@ -4704,7 +4709,7 @@ impl Lowerer {
         self.br(test, ok_block, fail_block);
 
         self.block = fail_block;
-        ret_type = self.m.funcs[self.cur].return_type;
+        ret_type = self.open[self.cur].return_type;
         r = self.at(ret_type);
         mut args: Vec[ir.Operand] = Vec.new();
         if is_option {
@@ -5197,70 +5202,165 @@ impl Lowerer {
             return;
         }
         // sema made sure non void functions return on every path
-        if self.m.funcs[self.cur].return_type == type.VOID {
+        if self.open[self.cur].return_type == type.VOID {
             self.emit(ir.instr(ir.Op.Ret));
         } else {
             self.emit(ir.instr(ir.Op.Unreachable));
         }
     }
 
-    // one of parts even shares of what is done
-    func close(&self, done: &Vec[int], part: int, parts: int) -> Vec[ir.Closed] {
-        mut to = ir.new_packer();
-        mut out: Vec[ir.Closed] = Vec.new();
-        for i in len(done) * part / parts..len(done) * (part + 1) / parts {
-            out.push(self.m.close(&self.s.types, done[i], &mut to));
-        }
-        return out;
+    // what was made since the last time
+    func batch(mut self, number: int, worker: int, types: Vec[type.Info]) -> Batch {
+        first = self.first_text;
+        self.first_text += len(self.texts);
+        self.first_helper += len(self.helpers);
+        return Batch { number: number, worker: worker, made: all_of(&mut self.made), helpers: all_of(&mut self.helpers), types: types,
+                       texts: all_of(&mut self.texts), first_text: first, names: self.names.clone() };
     }
 
-    // packs the code that is done, all cores at once. nothing of it may be in the making, but the start of the program
-    // stays open to the end
-    func pack(mut self, all: bool) {
-        mut done: Vec[int] = Vec.new();
-        for f in self.made {
-            if all || !self.m.funcs[f].is_init {
-                done.push(f);
+    // puts what a core made into the program. in the order of the batches that is what one core alone would have made, a
+    // helper that is there already comes from an earlier one
+    func take(mut self, batch: Batch, moved: &mut ir.Moved, own: bool) {
+        mut b = batch;
+        for info in b.types {
+            moved.types.push(self.s.types.intern(moved_info(info, moved)));
+        }
+        moved.texts = len(self.m.texts) - b.first_text;
+        moved.names.clear();
+        for name in b.names {
+            moved.names.push(ir.name_id(&mut self.m.names, name));
+        }
+        vec.extend(&mut self.m.texts, b.texts);
+        vec.reverse(&mut b.helpers);
+        while let Some(h) = b.helpers.pop() {
+            t = moved.ty(h.ty);
+            known = if own { -1 } else { self.helper_at.get(&(h.kind, t)).unwrap_or(-1) };
+            if known >= 0 {
+                moved.funcs.push(known);
+                continue;
             }
-        }
-        few = self.made_size < PACK_ALONE;
-        mut closed: Vec[Vec[ir.Closed]] = Vec.new();
-        if few {
-            closed.push(self.close(&done, 0, 1));
-        } else {
-            ikwid {
-                parts = thread.cores();
-                closed = thread.map(parts, func(part: int) -> Vec[ir.Closed] { return self.close(&done, part, parts); });
+            mut code = h.code;
+            code.name = f"{h.kind}.{t}";
+            code.return_type = moved.ty(code.return_type);
+            for i in 0..len(code.params) {
+                code.params[i] = moved.ty(code.params[i]);
             }
-        }
-        mut at = 0;
-        for part in 0..len(closed) {
-            vec.reverse(&mut closed[part]);
-            while let Some(c) = closed[part].pop() {
-                f = done[at];
-                self.m.funcs[f].looked = c.looked;
-                self.m.funcs[f].code = c.code;
-                self.m.funcs[f].refs = c.refs;
-                self.m.funcs[f].ends = c.ends;
-                self.m.funcs[f].blocks = Vec.new();
-                self.m.funcs[f].args = Vec.new();
-                at += 1;
+            f = len(self.m.funcs);
+            moved.funcs.push(f);
+            self.helper_at.insert((h.kind, t), f);
+            if h.deep {
+                self.eq_called.push(f);
             }
+            self.m.funcs.push(code);
         }
-        self.made.clear();
-        self.made_size = 0;
-        if !all && self.has_init {
-            self.made.push(self.init_func);
+        vec.reverse(&mut b.made);
+        while let Some(one) = b.made.pop() {
+            mut made = one;
+            f = moved.func_at(made.index);
+            // it came with an earlier batch
+            if len(self.m.funcs[f].code) > 0 {
+                continue;
+            }
+            mut code = made.code;
+            moved.closed(&mut code);
+            for i in 0..len(made.slots) {
+                made.slots[i].ty = moved.ty(made.slots[i].ty);
+            }
+            self.m.funcs[f].slots = made.slots;
+            self.m.funcs[f].temp_count = made.temp_count;
+            self.m.funcs[f].looked = code.looked;
+            self.m.funcs[f].code = code.code;
+            self.m.funcs[f].refs = code.refs;
+            self.m.funcs[f].ends = code.ends;
         }
+    }
+
+    // what this one made itself goes in as it is
+    func take_own(mut self) {
+        mut same = ir.Moved { first_type: len(self.s.types.infos) + type.FIRST_COMPOUND, types: Vec.new(), first_func: len(self.m.funcs),
+                              funcs: Vec.new(), texts: 0, names: Vec.new() };
+        self.take(self.batch(0, 0, Vec.new()), &mut same, true);
+    }
+
+    // all functions with a body, and their files
+    func lower_all(mut self, all: &Vec[(int, int)]) {
+        self.first_helper = len(self.m.funcs);
+        workers = if len(all) < ALONE { 1 } else { thread.cores() };
+        if workers == 1 {
+            for f in all {
+                self.file = f.1;
+                self.lower_func(f.0);
+            }
+            self.take_own();
+            return;
+        }
+        count = workers * BATCHES;
+        mut next: int = 0;
+        mut done: Vec[Vec[Batch]] = Vec.new();
+        ikwid {
+            lent: *u8 = ptr_from(uint(ptr_to(self.own_types)));
+            size = int(uint(ptr_to(self.lent_end)) - uint(ptr_to(self.own_types)));
+            done = thread.map(workers, func(worker: int) -> Vec[Batch] {
+                mut out: Vec[Batch] = Vec.new();
+                ikwid {
+                    mut l = new(sema.new(ast.new_tree()));
+                    place: *u8 = ptr_from(uint(ptr_to(l.own_types)));
+                    kept = bits_of(place, size);
+                    place.copy_from(lent, size);
+                    l.s.types.lent = 1;
+                    l.first_helper = len(l.m.funcs);
+                    l.first_text = len(l.m.texts);
+                    l.helper_at = self.helper_at.clone();
+                    l.self_tok = self.self_tok;
+                    mut known = len(l.s.types.infos);
+                    while true {
+                        i = ptr_to(next).atomic_add(1);
+                        if i >= count {
+                            break;
+                        }
+                        for k in len(all) * i / count..len(all) * (i + 1) / count {
+                            l.file = all[k].1;
+                            l.lower_func(all[k].0);
+                        }
+                        mut types: Vec[type.Info] = Vec.new();
+                        for t in known..len(l.s.types.infos) {
+                            types.push(l.s.types.infos[t].clone());
+                        }
+                        known = len(l.s.types.infos);
+                        out.push(l.batch(i, worker, types));
+                    }
+                    if l.s.types.lent == 0 {
+                        l.s.types = type.new_types();
+                    }
+                    place.copy_from(kept.as_ptr(), size);
+                }
+                return out;
+            });
+        }
+        mut moved: Vec[ir.Moved] = Vec.new();
+        for w in 0..workers {
+            moved.push(ir.Moved { first_type: len(self.s.types.infos) + type.FIRST_COMPOUND, types: Vec.new(),
+                                  first_func: len(self.m.funcs), funcs: Vec.new(), texts: 0, names: Vec.new() });
+        }
+        mut order: Vec[Batch] = Vec.new();
+        while let Some(some) = done.pop() {
+            vec.extend(&mut order, some);
+        }
+        order.sort_by_key(func(b: &Batch) -> int { return -b.number; });
+        while let Some(b) = order.pop() {
+            w = b.worker;
+            self.take(b, &mut moved[w], false);
+        }
+        // what comes now is numbered on from all of it
+        self.first_text = len(self.m.texts);
+        self.first_helper = len(self.m.funcs);
     }
 
     func lower_func(mut self, s: int) {
-        if self.made_size > PACK_AT {
-            self.pack(false);
-        }
         f = self.func_of(s);
-        self.cur = self.ids[s];
-        self.block = self.new_block();
+        id = self.ids[s];
+        self.begin(ir.Open { index: id, params: self.m.funcs[id].params.clone(), return_type: self.m.funcs[id].return_type,
+                             line: self.m.funcs[id].line });
         mark = len(self.bindings);
         self.scope_depth = 1;
         self.func_mark = mark;
@@ -5275,7 +5375,7 @@ impl Lowerer {
         // a closure reaches what it uses through its last argument, params declared after them hide them
         l = self.lambda_of(s);
         if l >= 0 && self.s.lambdas[l].closure {
-            mut env = ir.operand(ir.OperandKind.Param, self.m.funcs[self.cur].params[count]);
+            mut env = ir.operand(ir.OperandKind.Param, self.open[self.cur].params[count]);
             env.index = count;
             for k in 0..len(self.s.lambdas[l].syms) {
                 sym = self.s.lambdas[l].syms[k];
@@ -5291,7 +5391,7 @@ impl Lowerer {
             }
         }
         for i in 0..count + has_self {
-            mut arg = ir.operand(ir.OperandKind.Param, self.m.funcs[self.cur].params[i]);
+            mut arg = ir.operand(ir.OperandKind.Param, self.open[self.cur].params[i]);
             arg.index = i;
             mut name = self.self_tok;
             if i >= has_self {
@@ -5312,6 +5412,7 @@ impl Lowerer {
             self.drop_from(mark);
         }
         self.finish_func();
+        self.close();
         self.scope_depth = 0;
         self.truncate(mark);
     }
@@ -5365,9 +5466,6 @@ impl Lowerer {
             line: self.s.tree.toks[self.s.tree.funcs[f].name].line,
             column: self.s.tree.toks[self.s.tree.funcs[f].name].column,
             params: params,
-            slots: Vec.new(),
-            blocks: Vec.new(),
-            temp_count: 0,
         });
     }
 
@@ -5384,17 +5482,13 @@ impl Lowerer {
                 line: 0,
                 column: 0,
                 params: Vec.new(),
-                slots: Vec.new(),
-                blocks: Vec.new(),
-                temp_count: 0,
             });
             self.has_init = true;
-            self.init_func = len(self.m.funcs) - 1;
-            self.cur = self.init_func;
-            self.block = self.new_block();
+            self.first_helper = len(self.m.funcs);
+            self.begin(ir.Open { index: len(self.m.funcs) - 1, params: Vec.new(), return_type: type.VOID, line: 0 });
             return;
         }
-        self.cur = self.init_func;
+        self.cur = 0;
         self.block = self.init_block;
     }
 
@@ -5427,12 +5521,7 @@ impl Lowerer {
 
     // the func value written as this func statement, -1 for any other function
     func lambda_of(&self, s: int) -> int {
-        for i in 0..len(self.s.lambdas) {
-            if self.s.lambdas[i].decl == s {
-                return i;
-            }
-        }
-        return -1;
+        return self.lambda_at.get(&s).unwrap_or(-1);
     }
 
     func impl_count(&self, s: int) -> int {
@@ -5449,6 +5538,14 @@ impl Lowerer {
     func program(mut self) {
         while len(self.ids) < len(self.s.tree.stmts) {
             self.ids.push(-1);
+        }
+
+        for i in 0..len(self.s.lambdas) {
+            self.lambda_at.insert(self.s.lambdas[i].decl, i);
+        }
+        // nearly all types that code asks for are pointers to those of the program
+        for t in 0..type.FIRST_COMPOUND + len(self.s.types.infos) {
+            self.pointers.push(self.s.types.ptr(t));
         }
 
         // the program's own functions, then the generic copies
@@ -5499,40 +5596,41 @@ impl Lowerer {
                 self.init_block = self.block;
             }
         }
+        self.take_own();
+        mut all: Vec[(int, int)] = Vec.new();
         for i in 0..len(self.s.prog) {
             s = self.s.prog[i];
-            self.file = self.s.prog_module[i];
+            file = self.s.prog_module[i];
             if self.is_template(s) {
                 continue;
             }
             f = self.func_of(s);
             if f >= 0 && self.s.tree.funcs[f].body >= 0 {
-                self.lower_func(s);
+                all.push((s, file));
             }
             start = self.impl_start(s);
             for k in 0..self.impl_count(s) {
                 if !self.is_template(self.list(start + k)) {
-                    self.lower_func(self.list(start + k));
+                    all.push((self.list(start + k), file));
                 }
             }
         }
         for i in 0..len(self.s.instances) {
-            decl = self.s.instances[i].decl;
-            if decl >= 0 {
-                self.file = self.s.stmt_module[self.s.instances[i].origin];
-                self.lower_func(decl);
+            if self.s.instances[i].decl >= 0 {
+                all.push((self.s.instances[i].decl, self.s.stmt_module[self.s.instances[i].origin]));
             }
         }
         for i in 0..len(self.s.lambdas) {
-            self.file = self.s.lambdas[i].module;
-            self.lower_func(self.s.lambdas[i].decl);
+            all.push((self.s.lambdas[i].decl, self.s.lambdas[i].module));
         }
+        self.lower_all(&all);
 
         if self.has_init {
             self.enter_init();
             self.finish_func();
+            self.close();
+            self.take_own();
         }
-        self.pack(true);
     }
 
     func is_outside_var(&self, s: int) -> bool {
@@ -5600,4 +5698,37 @@ func type_name(name: &String) -> String {
             return name.clone();
         }
     }
+}
+
+// moves everything out of v
+func all_of[T](v: &mut Vec[T]) -> Vec[T] {
+    mut out: Vec[T] = Vec.new();
+    out.reserve(len(v));
+    while let Some(x) = v.pop() {
+        out.push(x);
+    }
+    vec.reverse(&mut out);
+    return out;
+}
+
+// the types in it as the program numbers them
+func moved_info(info: &type.Info, moved: &ir.Moved) -> type.Info {
+    mut out = info.clone();
+    out.elem = moved.ty(out.elem);
+    out.key = moved.ty(out.key);
+    out.error = moved.ty(out.error);
+    for i in 0..len(out.field_types) {
+        out.field_types[i] = moved.ty(out.field_types[i]);
+    }
+    for i in 0..len(out.args) {
+        out.args[i] = moved.ty(out.args[i]);
+    }
+    return out;
+}
+
+ikwid func bits_of(from: *u8, size: int) -> Vec[u8] {
+    mut bits: Vec[u8] = Vec.new();
+    bits.resize(size, 0);
+    bits.as_ptr().copy_from(from, size);
+    return bits;
 }
