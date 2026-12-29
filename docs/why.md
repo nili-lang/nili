@@ -11,8 +11,8 @@ That one rule removes a whole layer of the language.
 
 - **No lifetimes.** What a reference looks into is always in the same function, or came in through a reference
   parameter. A method gives back what is in `self`, other functions what is in their arguments, so there is nothing
-  to say with an `'a`. The price: with two reference parameters the caller has to leave both alone, even when only one of
-  them is given back.
+  to say with an `'a`. With two reference parameters the caller leaves both alone, unless the function says which one it
+  gives back: `-> &Item from items`.
 - **A small borrow checker.** It looks at one function at a time, and its errors point at the exact place:
 
   ```

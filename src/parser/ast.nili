@@ -310,6 +310,8 @@ pub struct Tree {
     // extern("name"): the token with the name c has for a function or variable, by its name token here
     c_names: Map[int, int],
     // the extern functions with a ... at the end, by name token
+    // -> &T from a: the name of a function to the parameter its result looks into
+    looks_from: Map[int, int],
     c_rest: Map[int, bool],
     // the func types written as extern func(...), and whether they end with a ...
     c_funcs: Map[int, bool],
@@ -377,6 +379,7 @@ pub func new_tree() -> Tree {
         unions: Map.new(),
         aligns: Map.new(),
         c_names: Map.new(),
+        looks_from: Map.new(),
         c_rest: Map.new(),
         c_funcs: Map.new(),
         sections: Map.new(),
@@ -753,6 +756,10 @@ impl Printer {
         if f.ret >= 0 {
             self.out.push(" -> ");
             self.type_node(t, f.ret);
+        }
+        if let Some(from) = t.looks_from.get(&f.name) {
+            self.out.push(" from ");
+            self.tok(t, from);
         }
         self.out.push("\n");
         if f.body >= 0 {

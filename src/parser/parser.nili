@@ -1007,7 +1007,7 @@ impl Parser {
         mut align_tok = -1;
         mut section_tok = -1;
         if self.eat(token.Kind.Colon) {
-            type_at = self.parse_type()?;
+            type_at = if is_extern { self.parse_type()? } else { self.return_type()? };
             // align(4096) after a variable's type, for page tables and stacks the cpu wants on a boundary
             if self.check(token.Kind.Identifier) && self.tree.toks[self.pos].text == "align" {
                 self.advance();
@@ -1086,7 +1086,7 @@ impl Parser {
         return Ok(self.add_type(ast.Type.Ref(is_mut, elem)));
     }
 
-    // a function can give back a reference, or an Option of one
+    // a function can give back a reference, or an Option of one. a variable can hold one
     func return_type(mut self) -> Result[int, Fail] {
         if self.check(token.Kind.Amp) {
             return self.param_type();
@@ -1313,6 +1313,11 @@ impl Parser {
         mut ret = -1;
         if self.eat(token.Kind.Arrow) {
             ret = if is_extern { self.parse_type()? } else { self.return_type()? };
+            // -> &T from a: what comes back looks into a and into no other parameter
+            if !is_extern && self.check(token.Kind.Identifier) && self.tree.toks[self.pos].text == "from" {
+                self.advance();
+                self.tree.looks_from.insert(name, self.expect(token.Kind.Identifier, "expected the name of a parameter after from")?);
+            }
         }
 
         // a c function ends at its signature, one with a body is nili code that c can call

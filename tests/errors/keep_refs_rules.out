@@ -6,10 +6,10 @@ tests/errors/keep_refs_rules.nili:24:11: error: 's' looks into 'n', which change
  24 |     print(s);
     |           ^
     = help: use 's' before that, or make a new reference after it
-tests/errors/keep_refs_rules.nili:29:9: error: 'p' is a reference, it can't be mut
- 29 |     mut p = &v[0];
+tests/errors/keep_refs_rules.nili:29:9: error: 'p' is a &mut reference, it can't be mut
+ 29 |     mut p = &mut v[0];
     |         ^
-    = help: it looks at the same thing all its life, &mut is what lets it change that
+    = help: it looks at the same thing all its life, only a & one can look at something else later
 tests/errors/keep_refs_rules.nili:36:5: error: cannot assign to immutable 'p'
  36 |     p = &v[0];
     |     ^

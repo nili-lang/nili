@@ -1,0 +1,119 @@
+// a mut variable with a reference looks at something else later, and fields don't get in each other's way
+struct Item { name: String, n: int }
+struct Bag { name: String, count: int, items: Vec[Item], best: Item, pair: (String, int) }
+struct Link { n: int, next: Option[Box[Link]] }
+
+func item(n: int) -> Item {
+    return Item { name: f"item number {n}, too long for a short text", n: n };
+}
+
+func bag() -> Bag {
+    return Bag { name: String.from("a bag"), count: 0, items: Vec.from([item(3), item(7), item(5)]), best: item(9),
+                 pair: (String.from("left"), 1) };
+}
+
+func add(n: &mut int) {
+    *n += 1;
+}
+
+func biggest(items: &Vec[Item]) -> &Item {
+    mut best = &items[0];
+    for x in items {
+        if x.n > best.n {
+            best = x;
+        }
+    }
+    return best;
+}
+
+func find(items: &Vec[Item], n: int) -> Option[&Item] {
+    mut found: Option[&Item] = None;
+    for x in items {
+        if x.n == n {
+            found = Some(x);
+        }
+    }
+    return found;
+}
+
+func last(list: &Link) -> int {
+    mut at = list;
+    mut going = true;
+    while going {
+        match &at.next {
+            Some(next) => { at = next; }
+            None => { going = false; }
+        }
+    }
+    return at.n;
+}
+
+func fields() {
+    mut b = bag();
+    name = &b.name;
+    b.count += 1;
+    b.items.push(item(1));
+    add(&mut b.count);
+    print(name, b.count);
+
+    inner = &mut b.best.name;
+    b.best.n = 10;
+    b.name.push("!");
+    inner.push("?");
+    print(b.name, b.best.name, b.best.n);
+
+    left = &b.pair.0;
+    b.pair.1 += 1;
+    print(left, b.pair.1);
+
+    r = &mut b;
+    first = &r.items[0];
+    r.count = 0;
+    print(first.name);
+}
+
+func moves() {
+    all = bag();
+    mut v = all.items;
+    print(biggest(&v).name);
+    print(find(&v, 5).unwrap().n, find(&v, 6).is_none());
+
+    other = item(20);
+
+    // it is good again once it looks at something that is there
+    mut r = &v[0];
+    v.push(item(8));
+    r = &v[3];
+    print(r.n);
+
+    if r.n == 8 {
+        r = &other;
+    }
+    print(r.n);
+
+    // the match around it took the reference out
+    mut o = Some(&v[0]);
+    match &o {
+        Some(x) => {
+            o = Some(&v[1]);
+            print(x.n);
+        }
+        None => {}
+    }
+    if let Some(x) = o {
+        print(x.n);
+    }
+
+    mut part = v[..2];
+    part = v[1..];
+    print(len(part));
+
+    typed: &Item = &v[2];
+    print(typed.n);
+}
+
+func main() {
+    fields();
+    moves();
+    print(last(&Link { n: 1, next: Some(box(Link { n: 2, next: Some(box(Link { n: 3, next: None })) })) }));
+}

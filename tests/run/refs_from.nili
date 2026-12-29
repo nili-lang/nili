@@ -1,0 +1,51 @@
+// -> &T from a: the result looks into a only, the other parameters are free after the call
+struct Shelf { books: Vec[String] }
+
+func pick(books: &Vec[String], order: &Vec[int]) -> &String from books {
+    return &books[order[0]];
+}
+
+func counted(v: &mut Vec[int], calls: &mut int) -> &mut int from v {
+    *calls += 1;
+    return &mut v[0];
+}
+
+func at[T, U](v: &Vec[T], u: &Vec[U]) -> Option[&T] from v {
+    if len(u) >= len(v) {
+        return None;
+    }
+    return Some(&v[len(u)]);
+}
+
+impl Shelf {
+    func either(a: &Shelf, b: &Shelf) -> &String from b {
+        assert(len(a.books) > 0);
+        return &b.books[0];
+    }
+}
+
+func main() {
+    books = Vec.from([String.from("dune"), String.from("emma")]);
+    mut order = Vec.from([1, 0]);
+    first = pick(&books, &order);
+    order.clear();
+    print(first);
+
+    mut v = Vec.from([1, 2]);
+    mut calls = 0;
+    n = counted(&mut v, &mut calls);
+    calls += 1;
+    *n = 5;
+    print(v, calls);
+
+    got = at(&books, &order);
+    order.push(3);
+    print(got.unwrap());
+
+    b = Shelf { books: books.clone() };
+    print(Shelf.either(&b, &b));
+
+    // only a word after a result
+    from = 3;
+    print(from);
+}

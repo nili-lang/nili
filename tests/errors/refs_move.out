@@ -1,0 +1,29 @@
+tests/errors/refs_move.nili:17:11: error: 'name' looks into 'b', which changed or moved on line 16
+ 17 |     print(name);
+    |           ^
+    = help: use 'name' before that, or make a new reference after it
+tests/errors/refs_move.nili:24:11: error: 'name' looks into 'b', which changed or moved on line 23
+ 24 |     print(name);
+    |           ^
+    = help: use 'name' before that, or make a new reference after it
+tests/errors/refs_move.nili:35:11: error: 'r' looks into 'b', which changed or moved on line 34
+ 35 |     print(r.n);
+    |           ^
+    = help: use 'r' before that, or make a new reference after it
+tests/errors/refs_move.nili:46:11: error: 'r' looks into 'b', which changed or moved on line 45
+ 46 |     print(r.n);
+    |           ^
+    = help: use 'r' before that, or make a new reference after it
+tests/errors/refs_move.nili:54:13: error: 'b' may be gone while 'r' still looks into it
+ 54 |         r = &b;
+    |             ^
+    = help: declare it before 'r'
+tests/errors/refs_move.nili:66:13: error: the loop changes 'v', and 'r' would still look into it on the next round
+ 66 |         r = &v[0];
+    |             ^
+    = help: keep an index, or the value itself, instead of a reference
+tests/errors/refs_move.nili:78:11: error: 'r' looks into 'v', which changed or moved on line 77
+ 78 |     print(r.n);
+    |           ^
+    = help: use 'r' before that, or make a new reference after it
+exit 1

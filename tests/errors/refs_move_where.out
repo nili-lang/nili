@@ -1,0 +1,28 @@
+tests/errors/refs_move_where.nili:23:18: error: cannot make 'r' look at something else inside this func value
+ 23 |     run(func() { r = &b; });
+    |                  ^
+    = help: it is from outside of it, do it before or after the func value
+tests/errors/refs_move_where.nili:31:11: error: cannot make 'r' look at something else inside this defer
+ 31 |     defer r = &b;
+    |           ^
+    = help: it is from outside of it, do it before or after the defer
+tests/errors/refs_move_where.nili:40:9: error: cannot make 'r' look at something else inside this undo
+ 40 |         r = &b;
+    |         ^
+    = help: it is from outside of it, do it before or after the undo
+tests/errors/refs_move_where.nili:48:9: error: cannot look into the global 'shared' here
+ 48 |     r = &shared;
+    |         ^
+    = help: any function may change it, make a new variable for this one
+tests/errors/refs_move_where.nili:57:9: error: cannot change 'r' while a for loop goes over its items
+ 57 |         r = &b.items;
+    |         ^
+    = help: use another variable for what comes next
+tests/errors/refs_move_where.nili:65:9: error: this looks into a value that is gone after the line
+ 65 |     r = &item(2);
+    |         ^
+    = help: keep that value in a variable first, and look into the variable
+tests/errors/refs_move_where.nili:72:5: error: cannot change anything through 'r', it is not a &mut reference
+ 72 |     r.n = 2;
+    |     ^
+exit 1

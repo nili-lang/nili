@@ -667,9 +667,23 @@ A reference or a slice in a variable is good as long as what it looks into stays
      = help: use 'p' before that, or make a new reference after it
   ```
 - `players[i]` is worked out once, where the reference is made. Changing `i` later doesn't move it.
-- It counts for the whole variable. A reference into `game.players` is over when `game.score` changes too.
+- Another field of the same variable is free: with a reference into `game.players`, `game.score += 1` is fine. An index
+  isn't told apart, `v[0]` and `v[1]` count as the same. A method takes all of its `self`, and so does a union.
 - `q = &p.name` looks through `p`, so it ends with it. `q = p` is another reference to the same place.
-- The variable can't be `mut` or get another reference. In a loop, make a new one in the body.
+- A `mut` variable with a `&` reference, a slice or an `Option[&T]` can look at something else later:
+
+  ```
+  mut best = &players[0];
+  for p in players {
+      if p.hp > best.hp {
+          best = p;
+      }
+  }
+  print(best.name);
+  ```
+
+  From then on it counts as looking into everything it ever looked into. What it gets has to be declared before it, and
+  the loop around it can't change that thing. A `&mut` one looks at the same place all its life.
 - Any function may change a global, so a reference into a mutable global that owns memory lends it until its block ends.
 
 ### Returning references
@@ -695,10 +709,18 @@ if let Some(p) = find(&team, "ada") {
 }
 ```
 
-There is nothing to annotate, the rule is always the same:
+There is nothing you have to annotate, the rule is always the same:
 
 - What a method gives back looks into `self`. What another function gives back looks into all of its reference
   arguments that could hold such a value. Those are lent for as long as the result is used.
+- `-> &T from a` says that it looks into `a` only, so the others are free right after the call. The function is checked
+  against it:
+
+  ```
+  func pick(books: &Vec[String], order: &Vec[int]) -> &String from books {
+      return &books[order[0]];
+  }
+  ```
 - The function has to give back something that a reference parameter looks at, in a method something in `self`. A local, a
   parameter passed by value, a `...T` or a global doesn't compile.
 - A `defer` that changes what is given back doesn't compile either, it would run before the caller sees it.
