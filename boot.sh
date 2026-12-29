@@ -2,13 +2,13 @@
 # the nili compiler is written in nili, so building it takes a nili that already runs. this fetches the released
 # one named here into build/boot and checks its sha256.
 # every release moves this one to it
-version=0.8.2
+version=0.8.3
 name=nili-v$version
 case "$(uname -s)-$(uname -m)" in
-    Linux-x86_64) base=$name-linux-x86_64; file=$base.tar.gz; sum=0a2d33dab7d1bdca895bf8f6d67687a732765d873042bab7e5b5c196782a6aff ;;
-    Linux-aarch64) base=$name-linux-arm64; file=$base.tar.gz; sum=f557a5f1103ab6504612b34f61d0bf29b93185f746e8509e91d9c01328aa7d0c ;;
-    Darwin-arm64) base=$name-macos-arm64; file=$base.tar.gz; sum=048f837f1801e1260f76838d42d0bc1b107c13e49c1c18cd1712db1cf03e8373 ;;
-    *_NT-*-x86_64) base=$name-windows-x86_64; file=$base.zip; sum=ca11d0a2c8065c4d770748d3548b5823070c8a83d25f32b8ffce49bc29ac7986 ;;
+    Linux-x86_64) base=$name-linux-x86_64; file=$base.tar.gz; sum=ebf10b76c5185393b16e5a4a3746fbd15cc2d46c70e6c5a0092df9c3a88db54e ;;
+    Linux-aarch64) base=$name-linux-arm64; file=$base.tar.gz; sum=79039aac20ddb654f7ba68e61e7d925e4f3f2fa085b1164d3f4693e054043f37 ;;
+    Darwin-arm64) base=$name-macos-arm64; file=$base.tar.gz; sum=aa5062552fbaeb1ce2181ac412283e6e348517366cf0393aaa08e8e3a5586c61 ;;
+    *_NT-*-x86_64) base=$name-windows-x86_64; file=$base.zip; sum=f27cf58585138b317e38e0c31394f90d8595c6d4b2044ba97b5f7a2c9972c5ee ;;
     *)
         echo "there is no nili $version release for this system to start from. build one from the v0.3.0 tag, which" >&2
         echo "still has a compiler in c, build each tag after it with the one before up to v$version, and pass it:" >&2
