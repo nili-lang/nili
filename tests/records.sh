@@ -236,6 +236,13 @@ func main() {
 }
 E2
 
+change nested "1" "x = 1;" "func inside() { } x = 1;" "top level" <<'E2'
+func main() {
+    x = 1;
+    print(x);
+}
+E2
+
 # a warning is there in every build, not only in the first
 { echo 'import pad;'; echo 'func odd() {'; echo '    left = 1;'; echo '}'; echo 'func main() { odd(); print(pad.pad1(1)); }'; } > main.nili
 says warning "unused variable 'left'"

@@ -152,6 +152,17 @@ impl Store {
         return if order < len(self.entries) { self.entries[order].hash } else { 0 };
     }
 
+    // the hashes of all bodies there is something of
+    func known(&self) -> Map[u64, bool] {
+        mut out: Map[u64, bool] = Map.new();
+        for e in self.entries {
+            if e.hash != 0 {
+                out.insert(e.hash, true);
+            }
+        }
+        return out;
+    }
+
     func reader(&self, order: int) -> Reader {
         e = self.entries[order];
         ikwid { return Reader { from: self.files[e.file].as_ptr().offset(e.at), at: 0 }; }
