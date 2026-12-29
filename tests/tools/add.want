@@ -25,6 +25,8 @@ words v0.9.0 <commit>
 HI, nili!
 exit 0
 > nili add words
+warning: shout needs words v0.9.0, here it is v0.10.0
+  = help: nili add words@v0.9.0 takes that one, if the others work with it
 shout v1 <commit>
 words v0.10.0 <commit>
 exit 0
@@ -118,4 +120,23 @@ exit 0
 > nili add words
 error: <dir>/cache/nili/index/packages/words.toml needs a url, a version and the commit of that version
 exit 1
+> nili add file://<dir>/words@v0.9.0
+words v0.9.0 <commit>
 exit 0
+> nili add file://<dir>/loud
+warning: loud needs words v0.10.0, here it is v0.9.0
+  = help: nili add words@v0.10.0 takes that one, if the others work with it
+words v0.9.0 <commit>
+loud v1.0.0 <commit>
+exit 0
+> nili get
+warning: loud needs words v0.10.0, here it is v0.9.0
+  = help: nili add words@v0.10.0 takes that one, if the others work with it
+words v0.9.0 <commit>
+loud v1.0.0 <commit>
+exit 0
+> nili add file://<dir>/words@v0.10.0
+words v0.10.0 <commit>
+loud v1.0.0 <commit>
+exit 0
+exit 1 1 0

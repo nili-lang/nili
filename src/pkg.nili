@@ -568,6 +568,12 @@ func missing(root: &String) -> Result[Vec[Pkg], String] {
                     for name in names {
                         known = known || *name == n.name;
                     }
+                    for i in 0..len(out) {
+                        // two of them need it, the newer version is for both
+                        if out[i].name == n.name && out[i].url == n.url && newer(&version(&n.tag), &version(&out[i].tag)) {
+                            out[i].tag = n.tag.clone();
+                        }
+                    }
                     if !known {
                         names.push(n.name.clone());
                         out.push(Pkg { name: n.name.clone(), url: n.url.clone(), tag: n.tag.clone(), commit: String.new() });
@@ -581,6 +587,39 @@ func missing(root: &String) -> Result[Vec[Pkg], String] {
         }
     }
     return Ok(out);
+}
+
+// whether code written for the version need works with have: the same or newer, with the same first number. before
+// 1.0.0 it is the second one that says what changed
+func suits(have: &String, need: &String) -> bool {
+    h = version(have);
+    n = version(need);
+    if *have == *need || len(h) == 0 || len(n) == 0 {
+        return *have == *need;
+    }
+    second = func(v: &Vec[int]) -> int { return if len(v) > 1 { v[1] } else { 0 }; };
+    return h[0] == n[0] && (h[0] > 0 || second(&h) == second(&n)) && !newer(&n, &h);
+}
+
+// a program has one version of each package. what needs another one than that, a line each
+pub func quarrels(root: &String) -> Vec[String] {
+    mut out: Vec[String] = Vec.new();
+    listed = read(root).unwrap_or(Vec.new());
+    for p in listed {
+        for n in read(&dir(p)).unwrap_or(Vec.new()) {
+            for have in listed {
+                if have.name != n.name {
+                    continue;
+                }
+                if have.url != n.url {
+                    out.push(f"{p.name} needs {n.name} from {n.url}, here it is from {have.url}");
+                } else if !suits(&have.tag, &n.tag) {
+                    out.push(f"{p.name} needs {n.name} {n.tag}, here it is {have.tag}\n  = help: nili add {n.name}@{n.tag} takes that one, if the others work with it");
+                }
+            }
+        }
+    }
+    return out;
 }
 
 // nili add: puts a package into nili.toml, or the nili.pkg that is there, and fetches it, with what it needs. what is a name of the list or a url,

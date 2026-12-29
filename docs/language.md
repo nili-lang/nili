@@ -78,8 +78,12 @@ imports are found from its own top directory. `import colors;` is `colors.nili` 
 package of one module needs its name only once. A package wins over a directory of the same name next to the main
 file, but a file `colors.nili` there wins over `import colors;`. A package that needs another one has it listed in the program's `nili.toml` too, `nili add` does that.
 
-The `link` of a package is not passed on. When a package needs a C library, put that into the `link` of your program:
-[sealkit](https://www.nili-lang.org/packages/sealkit), for windows, buttons and lists, wants `link = ["-lSDL3", "-lSDL3_ttf"]`.
+The C libraries a package names in its `link`, like `-lSDL3`, are linked into your program too. Everything else in there is
+not, so when a library is in a folder of its own, put its `-L` into the `link` of your program.
+
+A program has one version of each package. When two packages need different ones of a third, `nili add` takes the newer
+one, and it and `nili get` warn when that is not what a package was written for: another first number, before `1.0.0`
+another second one, or an older version.
 
 Older projects have a `nili.pkg` instead, a line `name url tag` each. It is still read, only next to the file that
 is built, and `nili add` keeps using it. A project can't have both.
