@@ -103,6 +103,15 @@ func link_with(sdk: str, objects: &Vec[String], runtime: &String, inputs: &Vec[S
     args.push(String.from("macos"));
     args.push(String.from("11.0.0"));
     args.push(if sdk == "" { String.from("11.0.0") } else { sdk_version(&String.from(sdk)) });
+    if dest.is_library() {
+        args.push(String.from("-dylib"));
+        args.push(String.from("-install_name"));
+        args.push(f"@rpath/{dest.file_name(out)}");
+        for name in dest.exports() {
+            args.push(String.from("-exported_symbol"));
+            args.push(f"_{name}");
+        }
+    }
     args.push(String.from("-o"));
     args.push(out.clone());
     for object in objects {

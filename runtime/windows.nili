@@ -258,6 +258,23 @@ ikwid func split_command(line: *u8, values: *uint) -> int {
     }
 }
 
+extern func nili_load();
+extern func GetModuleHandleExW(flags: u32, of: *u8, out: *uint) -> i32;
+
+// where windows tells a library what happens. it stays until the program ends, threads that used it give something back
+// when they end. the name is the one the start of clang calls
+extern func DllMain(module: *u8, why: u32, reserved: *u8) -> i32 {
+    if why == 1 {
+        ikwid {
+            mut itself: uint = 0;
+            // PIN and FROM_ADDRESS
+            GetModuleHandleExW(5, ptr_from(uint(DllMain)), ptr_to(itself));
+            nili_load();
+        }
+    }
+    return 1;
+}
+
 extern func QueryPerformanceCounter(out: *int) -> i32;
 extern func QueryPerformanceFrequency(out: *int) -> i32;
 

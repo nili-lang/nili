@@ -11,6 +11,7 @@ import dest;
 import link.host;
 import link.program;
 import fmt.fmt;
+import header;
 import lsp.lsp;
 import std.fs;
 import std.json;
@@ -815,6 +816,10 @@ func build_project(root: &String, path: &String, given: &String, is_last: bool) 
         }
         // those for other systems don't take the place of the one that runs here
         out = if named_target == "" { f"{dir}/{name}" } else { f"{dir}/{name}-{named_target}" };
+        // the way they are named so that -lname finds them
+        if dest.is_library() && !dest.is_windows() {
+            out = f"{dir}/lib{dest.file_name(out)}";
+        }
     }
     leaves = is_last;
     built_name = out.clone();
@@ -1083,7 +1088,7 @@ func print_tree(path: str) -> int {
 // than the system's c library, then cc does. the link inputs come last
 func link_object(objects: &Vec[String], runtime_path: &String, out_path: str) -> int {
     mut out = String.from(out_path);
-    suffix = dest.exe_suffix();
+    suffix = dest.suffix();
     if len(out_path) < len(suffix) || out_path.slice(len(out_path) - len(suffix), len(out_path)) != suffix {
         out.push(suffix);
     }
@@ -1160,6 +1165,16 @@ func link_inputs(objects: &Vec[String], runtime_path: &String, inputs: &Vec[Stri
         return 1;
     }
     mut argv = platform.link_command();
+    if dest.is_library() {
+        argv.push(String.from("-shared"));
+        if !dest.is_windows() && !dest.is_macos() {
+            argv.push(String.from("-Wl,-init=nili_load,--defsym=main=0"));
+        }
+    }
+    if dest.is_windows() {
+        // as in link/windows.nili
+        argv.push(String.from("-Wl,-Xlink=-alternatename:nili_load=nili_no_start,-Xlink=-alternatename:main=nili_no_start"));
+    }
     for object in objects {
         argv.push(object.clone());
     }
@@ -1222,7 +1237,7 @@ func cached_runtime() -> String {
     if dir == "" {
         return String.new();
     }
-    path = cache.path_of("runtime", cache.text_hash(runtime_text.BUILD, cache.text_hash(runtime_source(), cache.HASH_START)));
+    path = cache.path_of("runtime", cache.text_hash(f"{runtime_text.BUILD} {dest.is_library()}", cache.text_hash(runtime_source(), cache.HASH_START)));
     if cache.whole(&path) != "" {
         return path;
     }
@@ -1250,7 +1265,7 @@ func flags_hash() -> u64 {
         h = cache.text_hash(codegen.host_cpu(), h);
         h = cache.text_hash(codegen.host_cpu_features(), h);
     }
-    return cache.text_hash(f"{opt_level} {march_native} {debug_info} {covering} {profiling}", h);
+    return cache.text_hash(f"{opt_level} {march_native} {debug_info} {covering} {profiling} {dest.is_library()}", h);
 }
 
 // what this program's object is named after in the cache. it has every file the program is made of with its path, so a
@@ -1449,6 +1464,36 @@ func link_cached(key: u64, out_path: str) -> Option[int] {
     return Some(status);
 }
 
+// the .h next to a library, which also says what the library shows
+func write_header(s: &sema.Sema, path: &String, out_path: str) -> bool {
+    mut own: Vec[bool] = Vec.new();
+    for file in s.tree.files {
+        own.push(is_own(file.path));
+    }
+    funcs = header.exported(&s.tree, &own);
+    if len(funcs) == 0 {
+        complain(path, "a library needs an extern func with a body, that is what others can call");
+        return false;
+    }
+    mut names: Vec[String] = Vec.new();
+    for f in funcs {
+        names.push(header.name_of(&s.tree, f));
+    }
+    dest.export(names);
+    base = if out_path.ends_with(dest.suffix()) { out_path.slice(0, len(out_path) - len(dest.suffix())) } else { String.from(out_path) };
+    if let Err(e) = write_file(f"{base}.h", header.text(s, &funcs, dest.file_name(f"{base}{dest.suffix()}"))) {
+        put(2, f"error: {e}\n");
+        return false;
+    }
+    return true;
+}
+
+// whether a file is the program's, and not of std or a package
+func is_own(path: str) -> bool {
+    outside = platform.cache_dir();
+    return !is_std(path) && (outside == "" || !path.starts_with(outside));
+}
+
 // the objects go through cc with the runtime next to them, they only live in the temp dir until then. key is where the
 // cache keeps them
 func build(g: &mut codegen.Codegen, out_path: str, key: u64) -> int {
@@ -1520,9 +1565,10 @@ func check_entry(path: str, mode: str, out_path: str, entry: str) -> int {
             if covering {
                 plan_cover(&tree);
             }
-            // a program that was built before with the same files and flags only has to be linked
+            // a program that was built before with the same files and flags only has to be linked. a library also gets its
+            // header, which needs the types
             mut key: u64 = 0;
-            if mode == "b" && !freestanding && !keeps_object() {
+            if mode == "b" && !freestanding && !keeps_object() && !dest.is_library() {
                 key = program_key(&tree, entry);
                 if let Some(status) = link_cached(key, out_path) {
                     leave(status);
@@ -1551,6 +1597,9 @@ func check_entry(path: str, mode: str, out_path: str, entry: str) -> int {
                 if let Some(status) = link_cached(key, out_path) {
                     return status;
                 }
+            }
+            if dest.is_library() && mode == "b" && !write_header(&s, &String.from(path), out_path) {
+                return 1;
             }
             mut checked = s;
             checked.settle();
@@ -3308,16 +3357,15 @@ struct Covered {
 
 // which lines of the program could run, those of the tests themselves aside
 func plan_cover(tree: &ast.Tree) {
-    outside = platform.cache_dir();
     cover_files = Vec.new();
     cover_starts = Vec.new();
     cover_count = 0;
     for file in tree.files {
-        is_own = !is_std(file.path) && (outside == "" || !file.path.starts_with(outside));
-        cover_starts.push(if is_own { cover_count } else { -1 });
+        ours = is_own(file.path);
+        cover_starts.push(if ours { cover_count } else { -1 });
         shown = if file.path.starts_with("./") { file.path.slice(2, len(file.path)) } else { file.path.clone() };
         cover_files.push(Covered { path: shown, start: cover_count, lines: Vec.new(), ran: Map.new() });
-        if is_own {
+        if ours {
             cover_count += len(file.source.split("\n")) + 1;
         }
     }
@@ -4739,6 +4787,7 @@ func build_options(count: int, first: int, skip: int) -> bool {
         match flag {
             "-g" => { debug_info = true; }
             "--march=native" => { march_native = true; }
+            "--lib" => { dest.make_library(); }
             "-O0" => { opt_level = 0; }
             "-O1" => { opt_level = 1; }
             "-O2" => { opt_level = 2; }
@@ -4750,6 +4799,10 @@ func build_options(count: int, first: int, skip: int) -> bool {
                 link_flags.push(flag);
             }
         }
+    }
+    if dest.is_library() && link_flags.contains("-static") {
+        put(2, "error: a library can't be -static, the program that loads it has the c library already\n");
+        os.exit(1);
     }
     if march_native && dest.is_named() {
         put(2, "error: --march=native is for programs that run on this machine, not for a --target\n");
@@ -5195,6 +5248,7 @@ func main() -> int {
     put(2, "       nili -t|-p|-c|-i|-l <file>\n");
     put(2, "       nili build <file> -o <out> [-O0..-O3] [-g] [--march=native] [-Ldir -lname -Wl,opt -static lib.a part.c...]\n");
     put(2, "       nili build <file> -o <out> --target linux|linux-arm|macos|windows, a program for another system\n");
+    put(2, "       nili build <file> -o <out> --lib, a library with its extern funcs for c, python and others, and a .h next to it\n");
     put(2, "       nili build <file> -o <out.o> --freestanding [--target x86_64|aarch64|riscv64]\n");
     put(2, "       nili run <file> [args...]\n");
     put(2, "       nili run|build|test|check, without a file they work on the project: main in nili.toml, or main.nili\n");

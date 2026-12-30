@@ -1,0 +1,68 @@
+// a library for c and python, built by tests/library.sh and tests/cross.sh
+import std.math;
+import std.thread;
+import more;
+
+struct Point { x: float, y: float }
+struct Seal { name: *u8, at: Point, ages: [i32; 3], next: *Seal }
+struct Tight packed { small: u8, big: u32 }
+struct Either union { whole: u32, half: f32 }
+
+START = "ready".to_upper();
+mut calls = 0;
+
+// adds two numbers,
+// and counts how often
+extern func seal_add(a: int, b: int) -> int {
+    calls += 1;
+    return a + b;
+}
+
+extern func seal_calls() -> int {
+    return calls;
+}
+
+extern func seal_far(p: Point) -> float {
+    return math.sqrt(p.x * p.x + p.y * p.y);
+}
+
+extern func seal_move(p: Point, by: f32) -> Point {
+    return Point { x: p.x + float(by), y: p.y };
+}
+
+extern func seal_oldest(s: *Seal) -> i32 {
+    ikwid {
+        return max(s.ages.read()[0], s.next.read().ages.read()[2]);
+    }
+}
+
+extern func seal_tight(t: *Tight, e: Either) -> u32 {
+    ikwid {
+        return t.read().big + e.whole;
+    }
+}
+
+// how many bytes it wrote into out. the text is made on several threads
+extern func seal_text(n: int, out: *u8, room: int) -> int {
+    parts = thread.map(n, func(i: int) -> String { return f"{START}{i}"; });
+    text = parts.join(",");
+    count = min(len(text), room);
+    ikwid {
+        out.copy_from(text.as_ptr(), count);
+    }
+    return count;
+}
+
+extern func seal_each(n: i32, f: extern func(i32) -> i32) -> i32 {
+    mut sum: i32 = 0;
+    for i in 0..int(n) {
+        ikwid {
+            sum += f(i32(i));
+        }
+    }
+    return sum;
+}
+
+extern func seal_divide(a: int, b: int) -> int {
+    return a / b;
+}

@@ -1403,6 +1403,34 @@ extern func kmain(info: *u8) -> u32 {
 }
 ```
 
+`nili build seal.nili -o libseal.so --lib` makes a library of such functions, for C, C++, Python and all else that can load
+one: a `.so`, on Windows a `.dll` with the `.lib` for its linker, on macOS a `.dylib`. It holds the `extern func`s with a
+body of the file and of the modules it imports from its own project, and nothing else can be seen from outside. The `.h`
+next to it declares them, with their structs and the comments above them. No `main` is needed, and `--target` works
+too. In a project `nili build --lib` makes `build/libname.so`.
+
+```
+// adds two numbers
+extern func seal_add(a: int, b: int) -> int {
+    return a + b;
+}
+```
+
+```python
+import ctypes
+seal = ctypes.CDLL("./libseal.so")
+seal.seal_add.argtypes = [ctypes.c_int64, ctypes.c_int64]
+seal.seal_add.restype = ctypes.c_int64
+print(seal.seal_add(2, 3))
+```
+
+- Globals get their values when the library is loaded. They can't wait for a thread there, Windows doesn't allow it.
+- Any thread of the program can call the functions, also several at once. Globals that change then need a lock, like
+  always.
+- A panic ends the whole program, with its message. What can go wrong for the caller goes back as a value.
+- Too deep recursion is only noticed on threads that Nili started. On others the program crashes.
+- `args()` is empty, and a library can't be recorded for `nili replay`.
+
 `extern func(i32) -> i32` is also a type: the address of a function that C can call, or that came from C. The name of any
 `extern func` is a value of it, which is how callbacks are handed over. Calling through one needs `ikwid`:
 
@@ -1624,6 +1652,7 @@ without `ikwid` is an error.
 nili build app.nili -o app [-O0..-O3] [-g] [--march=native] [-Ldir -lname -Wl,opt -static lib.a...]
                                            build a program
 nili build app.nili -o app --target windows  build it for another system, see below
+nili build seal.nili -o libseal.so --lib       a library for C, Python and others, see [Talking to C](#talking-to-c)
 nili build k.nili -o k.o --freestanding [--target cpu]
                                            build an object for a kernel
 nili run app.nili [args...]                build it, run it with the args and give back its exit code

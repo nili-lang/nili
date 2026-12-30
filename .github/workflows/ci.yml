@@ -182,9 +182,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: windows, runner: windows-latest, program: main-windows.exe }
-          - { name: macos, runner: macos-latest, program: main-macos }
-          - { name: linux-arm, runner: ubuntu-22.04-arm, program: main-linux-arm }
+          - { name: windows, runner: windows-latest, program: main-windows.exe, library: seal-windows.dll }
+          - { name: macos, runner: macos-latest, program: main-macos, library: seal-macos.dylib }
+          - { name: linux-arm, runner: ubuntu-22.04-arm, program: main-linux-arm, library: seal-linux-arm.so }
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -198,7 +198,7 @@ jobs:
 
       - run: |
           tar xzf cross.tar.gz
-          sh tests/cross/run.sh cross/${{ matrix.program }}
+          sh tests/cross/run.sh cross/${{ matrix.program }} cross/${{ matrix.library }}
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

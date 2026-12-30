@@ -108,8 +108,19 @@ pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out
     args.push(String.from("-lldmingw"));
     args.push(String.from("-machine:x64"));
     args.push(String.from("-subsystem:console"));
+    // the runtime has the start of a program and that of a library, one of them has nobody to call
+    args.push(String.from("-alternatename:nili_load=nili_no_start"));
+    args.push(String.from("-alternatename:main=nili_no_start"));
+    if dest.is_library() {
+        args.push(String.from("-dll"));
+        for name in dest.exports() {
+            args.push(f"-export:{name}");
+        }
+        // what other linkers want to see of it
+        args.push(f"-implib:{out.slice(0, len(out) - 4)}.lib");
+    }
     if lib == "" {
-        args.push(String.from("-entry:nili_start"));
+        args.push(String.from(if dest.is_library() { "-entry:DllMain" } else { "-entry:nili_start" }));
         // llvm has main call this first, for c++ constructors that only the libraries of clang can run
         args.push(String.from("-alternatename:__main=nili_no_constructors"));
         // the same for thread locals, the runtime has its own
@@ -122,9 +133,9 @@ pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out
         args.push(String.from("-delayload:ws2_32.dll"));
     } else {
         // what clang starts every program with
-        args.push(String.from("-entry:mainCRTStartup"));
+        args.push(String.from(if dest.is_library() { "-entry:DllMainCRTStartup" } else { "-entry:mainCRTStartup" }));
         args.push(String.from("-alternatename:__image_base__=__ImageBase"));
-        args.push(f"{lib}\\crt2.o");
+        args.push(f"{lib}\\{if dest.is_library() { "dllcrt2.o" } else { "crt2.o" }}");
         args.push(f"{lib}\\crtbegin.o");
     }
     // the 8 MB programs have on linux, windows gives 1 MB

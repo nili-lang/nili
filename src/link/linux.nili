@@ -78,15 +78,14 @@ pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out
 
     mut args: Vec[String] = Vec.new();
     args.push(String.from("ld.lld"));
-    args.push(String.from("-pie"));
+    script = if dest.is_library() { lld.exports_script() } else { String.new() };
+    args.extend(lld.shape(out, &script));
     args.push(String.from("-z"));
     args.push(String.from("now"));
     args.push(String.from("--hash-style=gnu"));
     args.push(String.from("--eh-frame-hdr"));
     args.push(String.from("-dynamic-linker"));
     args.push(loader.clone());
-    args.push(String.from("-e"));
-    args.push(String.from("nili_start"));
     args.push(String.from("-o"));
     args.push(out.clone());
     for object in objects {
@@ -106,7 +105,7 @@ pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out
     args.push(libc);
     args.push(String.from("--as-needed"));
     args.push(libm);
-    if len(inputs) > 0 {
+    if len(inputs) > 0 || dest.is_library() {
         // what c++ code unwinds with, and what cc takes for libc: a few of its functions are in a small archive, and the
         // guard of gcc's stack checks on arm is in the loader
         for name in ["libgcc_s.so.1", "libc_nonshared.a"] {
@@ -122,7 +121,9 @@ pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out
     if pthread != "" {
         args.push(pthread);
     }
-    return lld.run(&args, loud);
+    ok = lld.run(&args, loud);
+    lld.delete_all(&Vec.from([script]));
+    return ok;
 }
 
 // a library with the names of name in it and nothing else, for a program that is linked here and runs elsewhere. empty
@@ -145,9 +146,11 @@ func stand_in(name: str, machine: str) -> String {
 // for nili build --target. the symbols get no versions, then the oldest one a glibc has is taken, and a glibc from
 // before 2.34 has threads and dlopen in libraries of their own
 func link_named(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out: &String, loader: str, machine: str) -> bool {
-    mut args = Vec.from([String.from("ld.lld"), String.from("-m"), String.from(machine), String.from("-pie"), String.from("-z"), String.from("now"),
+    mut args = Vec.from([String.from("ld.lld"), String.from("-m"), String.from(machine), String.from("-z"), String.from("now"),
                          String.from("--hash-style=gnu"), String.from("--eh-frame-hdr"), String.from("-dynamic-linker"), String.from(loader),
-                         String.from("-e"), String.from("nili_start"), String.from("-o"), out.clone()]);
+                         String.from("-o"), out.clone()]);
+    script = if dest.is_library() { lld.exports_script() } else { String.new() };
+    args.extend(lld.shape(out, &script));
     for object in objects {
         args.push(object.clone());
     }
@@ -169,7 +172,13 @@ func link_named(objects: &Vec[String], runtime: &String, inputs: &Vec[String], o
         made.push(stand_in(name, machine));
         args.push(made[len(made) - 1].clone());
     }
+    if dest.is_library() {
+        // where thread locals of a library are asked for
+        made.push(stand_in(if machine == "elf_x86_64" { "ld-linux-x86-64.so.2" } else { "ld-linux-aarch64.so.1" }, machine));
+        args.push(made[len(made) - 1].clone());
+    }
     ok = !made.contains("") && lld.run(&args, true);
+    made.push(script);
     lld.delete_all(&made);
     return ok;
 }

@@ -65,6 +65,9 @@ Divided { whole: 3, rest: 2 }
 [10, 20, 30, 40]
 ```
 
+`nili build seal.nili -o libseal.so --lib` makes a library of those functions and a `.h` next to it. C, C++, Python and
+anything else that can load a library can then call them, and the program they are in needs no `main`.
+
 Nobody has to write that down for a whole library. `nili bind` reads its headers and makes a module of them:
 
 ```

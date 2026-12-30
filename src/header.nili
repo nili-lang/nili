@@ -1,0 +1,153 @@
+// the .h of a library that nili build --lib makes: what c has to know of its extern funcs. nili bind goes the other way
+import parser.ast;
+import sema.sema;
+import sema.type;
+import std.vec;
+
+struct Header {
+    // structs that are written already, and in what order
+    known: Vec[int],
+    structs: String,
+}
+
+// the extern funcs with a body in the program's own files, by their stmts. files says which are its own
+pub func exported(tree: &ast.Tree, own: &Vec[bool]) -> Vec[int] {
+    mut out: Vec[int] = Vec.new();
+    for s in tree.top {
+        if let Func(f) = tree.stmts[s] {
+            file = ast.file_of(tree, tree.funcs[f].name);
+            if tree.funcs[f].is_extern && tree.funcs[f].body >= 0 && file >= 0 && own[file] {
+                out.push(s);
+            }
+        }
+    }
+    return out;
+}
+
+// what c calls it, an extern("name") says so
+pub func name_of(tree: &ast.Tree, s: int) -> String {
+    if let Func(f) = tree.stmts[s] {
+        name = tree.funcs[f].name;
+        if let Some(tok) = tree.c_names.get(&name) {
+            raw = tree.toks[tok].text.clone();
+            return raw.slice(1, len(raw) - 1);
+        }
+        return tree.toks[name].text.clone();
+    }
+    return String.new();
+}
+
+pub func text(s: &sema.Sema, funcs: &Vec[int], library: str) -> String {
+    mut h = Header { known: Vec.new(), structs: String.new() };
+    mut protos = String.new();
+    for stmt in funcs {
+        if let Func(f) = s.tree.stmts[stmt] {
+            fun = s.tree.funcs[f];
+            sym = s.func_sym[f];
+            mut params: Vec[String] = Vec.new();
+            for i in 0..fun.param_count {
+                name = s.tree.toks[s.tree.lists[fun.params + 2 * i]].text.clone();
+                params.push(h.declare(s, s.pool[s.symbols[sym].params + i], name));
+            }
+            if len(params) == 0 {
+                params.push(String.from("void"));
+            }
+            protos.push(comment_above(&s.tree, stmt));
+            protos.push(f"{h.declare(s, s.symbols[sym].return_type, f"{name_of(&s.tree, stmt)}({params.join(", ")})")};\n");
+        }
+    }
+    return f"// made by nili build --lib, for {library}\n#pragma once\n#include <stdbool.h>\n#include <stdint.h>\n\n#ifdef __cplusplus\nextern \"C\" {{\n#endif\n\n{h.structs}{protos}\n#ifdef __cplusplus\n}}\n#endif\n";
+}
+
+// the lines of comment right above it, c has the same ones
+func comment_above(tree: &ast.Tree, s: int) -> String {
+    tok = tree.stmt_at[s];
+    lines = tree.files[ast.file_of(tree, tok)].source.split("\n");
+    mut from = tree.toks[tok].line - 1;
+    while from > 0 && lines[from - 1].starts_with("//") {
+        from -= 1;
+    }
+    mut out = String.new();
+    for i in from..tree.toks[tok].line - 1 {
+        out.push(f"{lines[i]}\n");
+    }
+    return out;
+}
+
+impl Header {
+    // name with its type around it, c writes some of that behind the name
+    func declare(mut self, s: &sema.Sema, t: int, name: String) -> String {
+        given = s.types.name(t);
+        plain = match given {
+            "void" => "void",
+            "int" => "int64_t",
+            "uint" => "uint64_t",
+            "float" => "double",
+            "bool" => "bool",
+            "char" => "uint32_t",
+            "i8" => "int8_t",
+            "i16" => "int16_t",
+            "i32" => "int32_t",
+            "u8" => "uint8_t",
+            "u16" => "uint16_t",
+            "u32" => "uint32_t",
+            "f32" => "float",
+            "i128" => "__int128",
+            "u128" => "unsigned __int128",
+            _ => "",
+        };
+        if plain != "" {
+            return f"{plain} {name}";
+        }
+        info = &s.types.infos[t - type.FIRST_COMPOUND];
+        if info.kind == type.Kind.Struct {
+            self.define(s, t);
+            return f"{info.name} {name}";
+        }
+        if info.kind == type.Kind.Array {
+            return self.declare(s, info.elem, f"{name}[{info.length}]");
+        }
+        if info.kind == type.Kind.Ptr {
+            to = info.elem;
+            if to >= type.FIRST_COMPOUND {
+                about = &s.types.infos[to - type.FIRST_COMPOUND];
+                if about.kind == type.Kind.Func && about.is_c {
+                    mut params: Vec[String] = Vec.new();
+                    for p in about.field_types {
+                        params.push(self.declare(s, p, String.new()).trim());
+                    }
+                    return self.declare(s, about.elem, f"(*{name})({if len(params) == 0 { "void".clone() } else { params.join(", ") }})");
+                }
+                // what c can't look into is only an address there
+                if about.kind != type.Kind.Struct && about.kind != type.Kind.Ptr {
+                    return f"void *{name}";
+                }
+            }
+            return self.declare(s, to, f"*{name}");
+        }
+        return f"void *{name}";
+    }
+
+    // the struct, after those it holds
+    func define(mut self, s: &sema.Sema, t: int) {
+        if vec.contains(&self.known, &t) {
+            return;
+        }
+        self.known.push(t);
+        info = &s.types.infos[t - type.FIRST_COMPOUND];
+        // one that points at itself is known by its name inside
+        self.structs.push(f"typedef {if info.is_union { "union" } else { "struct" }} {info.name} {info.name};\n");
+        mut fields = String.new();
+        for i in 0..len(info.field_types) {
+            fields.push(f"    {self.declare(s, info.field_types[i], info.field_names[i].clone())};\n");
+        }
+        mut about = String.new();
+        if info.is_packed {
+            about.push(" __attribute__((packed))");
+        }
+        if info.align > 0 {
+            about.push(f" __attribute__((aligned({info.align})))");
+        }
+        self.structs.push(f"{if info.is_union { "union" } else { "struct" }}{about} {info.name} {{\n{fields}}};\n\n");
+    }
+}
