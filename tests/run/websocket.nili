@@ -1,0 +1,128 @@
+// websockets: a server that tells everybody, and a client that sends and receives at the same time, plain and over tls
+import std.fs;
+import std.http;
+import std.net;
+import std.os;
+import std.secret;
+import std.thread;
+import std.websocket;
+
+CERTIFICATE = include_str("lib/localhost.pem");
+KEY = include_str("lib/localhost_key.pem");
+
+struct Guest {
+    req: http.Request,
+    room: thread.Mutex[Vec[websocket.Sender]],
+}
+
+func talk(g: Guest) {
+    let Guest { req, room } = g;
+    alone = req.path == "/echo";
+    let Ok(got) = websocket.accept(req) else { return; };
+    mut s = got;
+    if !alone {
+        out = s.sender();
+        room.change(func(all: &mut Vec[websocket.Sender]) { all.push(out.share()); });
+        s.send("welcome").expect("send");
+    }
+    while let Ok(Some(m)) = s.receive() {
+        match m {
+            Text(t) => {
+                if alone {
+                    if s.send(t).is_err() { return; }
+                } else {
+                    room.change(func(all: &mut Vec[websocket.Sender]) {
+                        for to in all { _ = to.send(f"somebody says {t}"); }
+                    });
+                }
+            }
+            Bytes(b) => { s.send_bytes(&b).expect("send"); }
+        }
+    }
+}
+
+func serve(s: http.Server) {
+    room: thread.Mutex[Vec[websocket.Sender]] = thread.mutex(Vec.new());
+    for req in s {
+        thread.start(Guest { req: req, room: room.share() }, talk);
+    }
+}
+
+func text_of(m: Result[Option[websocket.Message], String]) -> String {
+    return match m {
+        Ok(Some(Text(t))) => t,
+        Ok(Some(Bytes(b))) => f"{len(b)} bytes",
+        Ok(None) => String.from("closed"),
+        Err(e) => f"error {e}",
+    };
+}
+
+func flood(out: websocket.Sender) -> int {
+    for i in 0..1000 {
+        out.send(f"{i} {"x".repeat(i * 7)}").expect("send");
+    }
+    return 1000;
+}
+
+func both_ways(link: str) {
+    mut s = websocket.connect(link).expect("connect");
+    sends = thread.spawn(s.sender(), flood);
+    mut right = 0;
+    for i in 0..1000 {
+        right += int(text_of(s.receive()) == f"{i} {"x".repeat(i * 7)}");
+    }
+    print(sends.join(), right);
+    s.send_bytes(&Vec.from([1, 2, 3])).expect("send");
+    print(text_of(s.receive()));
+    s.close(4000, "enough");
+    print(s.send("late").is_err());
+}
+
+func main() {
+    s = http.listen("127.0.0.1", 0).expect("listen");
+    at = f"ws://127.0.0.1:{s.port}";
+    port = s.port;
+    thread.start(s, serve);
+
+    mut all: Vec[websocket.Socket] = Vec.new();
+    for _ in 0..3 {
+        mut one = websocket.connect(f"{at}/chat").expect("connect");
+        print(text_of(one.receive()));
+        all.push(one);
+    }
+    all[1].send("hello").expect("send");
+    for i in 0..3 {
+        print(text_of(all[i].receive()));
+    }
+    both_ways(f"{at}/echo?a=1");
+
+    // a page of another site, a path without one, and no websocket at all
+    print(websocket.connect(f"{at}/echo", &Vec.from([String.from("Origin: http://evil.example")])).is_err());
+    print(websocket.connect("http://127.0.0.1/").is_err(), websocket.connect(f"{at}/echo", &Vec.from([String.from("a: b\nc: d")])).is_err());
+    match http.get(f"http://127.0.0.1:{port}/echo", &Vec.new()) {
+        Ok(a) => { print(a.status, a.body); }
+        Err(e) => { print(e); }
+    }
+
+    // a frame that breaks the rules
+    mut raw = net.connect("127.0.0.1", port).expect("connect");
+    raw.write(f"GET /echo HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n").expect("write");
+    raw.write("Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").expect("write");
+    while let Ok(Some(line)) = raw.read_line() {
+        if line == "" { break; }
+        print(line);
+    }
+    raw.write("\u{1}\u{1}x").expect("write");
+    print(raw.read(2).expect("read").bytes(), raw.read(2).expect("read").bytes(), raw.read(100));
+
+    dir = f"{os.temp_dir()}/nili_ws_{secret.token(8)}";
+    fs.make_dir(dir).expect("dir");
+    write_file(f"{dir}/cert.pem", CERTIFICATE).expect("write");
+    write_file(f"{dir}/key.pem", KEY).expect("write");
+    os.set_env("SSL_CERT_FILE", f"{dir}/cert.pem").expect("env");
+    safe = http.listen_tls("127.0.0.1", 0, f"{dir}/cert.pem", f"{dir}/key.pem").expect("listen");
+    link = f"wss://localhost:{safe.port}/echo";
+    thread.start(safe, serve);
+    both_ways(link);
+    fs.remove_all(dir).expect("remove");
+}

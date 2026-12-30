@@ -1,0 +1,450 @@
+// a connection that stays open and takes messages both ways, what a browser has as WebSocket
+import std.base64;
+import std.hash;
+import std.http;
+import std.net;
+import std.secret;
+import std.text;
+import std.thread;
+import std.tls;
+import std.url;
+
+pub enum Message {
+    Text(String),
+    Bytes(Vec[u8]),
+}
+
+// one end of it, for the thread that receives. sender() makes handles for others
+pub struct Socket {
+    private conn: net.Conn,
+    private out: thread.Mutex[Out],
+    // the server's end gets masked frames, the client's end plain ones
+    private is_server: bool,
+    private most: int,
+    // the code and the words the other end closed it with
+    private ending: Option[(int, String)],
+    private over: bool,
+}
+
+// sends on the same connection from any thread, each message whole
+pub struct Sender {
+    private out: thread.Mutex[Out],
+}
+
+struct Out {
+    writer: net.Writer,
+    masks: bool,
+    // our goodbye is sent, nothing may follow it
+    closed: bool,
+}
+
+TEXT = 1;
+BYTES = 2;
+CLOSE = 8;
+PING = 9;
+PONG = 10;
+
+// how long close waits for the other end's goodbye
+PATIENCE = 5000;
+
+// takes a request that asks for a websocket, from an http server. one that does not gets a 400 and is an Err. a page of
+// another site can ask too, with the cookies of whoever looks at it: that is refused unless any_origin is true.
+// a message over most bytes ends the connection
+pub func accept(req: http.Request, any_origin: bool = false, most: int = 10000000) -> Result[Socket, String] {
+    key = req.header("sec-websocket-key").unwrap_or(String.new());
+    mut problem = "";
+    mut status = 400;
+    if req.method != "GET" || !has_word(&req, "upgrade", "websocket") || !has_word(&req, "connection", "upgrade") {
+        problem = "this is for a websocket";
+        status = 426;
+    } else if req.header("sec-websocket-version").unwrap_or(String.new()) != "13" {
+        problem = "only version 13 of websocket";
+        status = 426;
+    } else if len(base64.decode(key).unwrap_or(Vec.new())) != 16 {
+        problem = "not a websocket key";
+    } else if let Some(origin) = req.header("origin") {
+        // an origin is scheme://host:port, the host header has no scheme
+        let (_scheme, place) = text.split_once(origin, "://").unwrap_or((String.new(), String.new()));
+        if !any_origin && place.to_lower() != req.header("host").unwrap_or(String.new()).to_lower() {
+            problem = "a page of another site";
+            status = 403;
+        }
+    }
+    if problem != "" {
+        req.reply(status, &Vec.from([String.from("Upgrade: websocket"), String.from("Sec-WebSocket-Version: 13")]), problem);
+        return Err(String.from(problem));
+    }
+    answer = f"Sec-WebSocket-Accept: {answer_to(key)}";
+    conn = req.take_over(&Vec.from([String.from("Upgrade: websocket"), String.from("Connection: Upgrade"), answer]))?;
+    return Ok(socket(conn, true, most));
+}
+
+func socket(conn: net.Conn, is_server: bool, most: int) -> Socket {
+    out = thread.mutex(Out { writer: conn.writer(), masks: !is_server, closed: false });
+    return Socket { conn: conn, out: out, is_server: is_server, most: most, ending: None, over: false };
+}
+
+// whether word is in a header that is a list, like Connection: keep-alive, Upgrade
+func has_word(req: &http.Request, name: str, word: str) -> bool {
+    for part in req.header(name).unwrap_or(String.new()).split(",") {
+        if part.trim().to_lower() == word {
+            return true;
+        }
+    }
+    return false;
+}
+
+func answer_to(key: str) -> String {
+    return base64.encode(&hash.sha1_bytes(&f"{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11".bytes()));
+}
+
+// to ws://host/path or wss://host/path. a header is "Name: value"
+pub func connect(link: str, headers: &Vec[String] = &Vec.new(), most: int = 10000000) -> Result[Socket, String] {
+    at = url.parse(link)?;
+    secure = at.scheme == "wss";
+    host = at.host.clone().unwrap_or(String.new());
+    if (!secure && at.scheme != "ws") || host == "" {
+        return Err(f"a websocket is at ws:// or wss://, not {link}");
+    }
+    for h in headers {
+        if h.contains("\n") || h.contains("\r") || !h.contains(":") {
+            return Err(f"not a header: {h}");
+        }
+    }
+    port = at.port.unwrap_or(if secure { 443 } else { 80 });
+    mut conn = if secure { tls.connect(host, port)? } else { net.connect(host, port)? };
+    key = base64.encode(&secret.bytes(16));
+    path = if at.path == "" { String.from("/") } else { at.path.clone() };
+    query = if let Some(q) = &at.query { f"?{q}" } else { String.new() };
+    mut shown = if host.contains(":") { f"[{host}]" } else { host.clone() };
+    if let Some(p) = at.port {
+        shown.push(f":{p}");
+    }
+    mut head = f"GET {path}{query} HTTP/1.1\r\nHost: {shown}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n";
+    head.push("Sec-WebSocket-Version: 13\r\n");
+    for h in headers {
+        head.push(f"{h}\r\n");
+    }
+    conn.write(f"{head}\r\n")?;
+    first = conn.read_line(16384)?.unwrap_or(String.new());
+    mut fits = false;
+    mut lines = 0;
+    while true {
+        let Some(line) = conn.read_line(16384)? else {
+            return Err(f"{host} closed the connection without an answer");
+        };
+        if line == "" {
+            break;
+        }
+        lines += 1;
+        if lines > 100 {
+            return Err(f"{host} sends too many headers");
+        }
+        let (name, value) = text.split_once(line, ":").unwrap_or((String.new(), String.new()));
+        if name.to_lower() == "sec-websocket-accept" {
+            fits = value.trim() == answer_to(key);
+        }
+    }
+    if !first.starts_with("HTTP/1.1 101") || !fits {
+        return Err(f"{host} does not take a websocket there, it says {first}");
+    }
+    return Ok(socket(conn, false, most));
+}
+
+struct Frame {
+    last: bool,
+    kind: int,
+    content: Vec[u8],
+}
+
+// what ends a connection: a close code for the other end and what is wrong. a code of 0 is nothing to tell it
+struct Trouble {
+    code: int,
+    what: String,
+}
+
+func trouble(code: int, what: str) -> Trouble {
+    return Trouble { code: code, what: String.from(what) };
+}
+
+impl Socket {
+    // the next message, it waits for one. None when the other end closed it in the proper way, closed_with says why
+    func receive(mut self) -> Result[Option[Message], String] {
+        if self.over {
+            return Ok(None);
+        }
+        match self.message() {
+            Ok(m) => { return Ok(m); }
+            Err(t) => {
+                self.over = true;
+                if t.code != 0 {
+                    say_goodbye(&self.out, t.code, t.what);
+                }
+                self.hang_up();
+                return Err(t.what);
+            }
+        }
+    }
+
+    func send(&self, text: str) -> Result[bool, String] {
+        return send_on(&self.out, TEXT, text);
+    }
+
+    func send_bytes(&self, bytes: &Vec[u8]) -> Result[bool, String] {
+        ikwid { return send_on(&self.out, BYTES, str_from(bytes.as_ptr(), len(bytes))); }
+    }
+
+    // asks whether the other end is still there. its answer comes while receive waits, which then goes on waiting: with
+    // a timeout longer than the time between two of these a receive only fails when nobody is there any more
+    func ping(&self) -> Result[bool, String] {
+        return send_on(&self.out, PING, "");
+    }
+
+    // for a thread that sends while this one receives
+    func sender(&self) -> Sender {
+        return Sender { out: self.out.share() };
+    }
+
+    // how many ms receive waits for the next sign of the other end before it is an Err, 0 for as long as it takes
+    func timeout(mut self, ms: int) {
+        self.conn.timeout(ms);
+    }
+
+    // the code and the words the other end closed it with. 1000 is a normal end, 1001 somebody who goes away, 1005 none
+    func closed_with(&self) -> Option[(int, String)] {
+        return self.ending.clone();
+    }
+
+    // says goodbye and waits up to 5 seconds for the other end's. a code of a program's own is from 4000 to 4999
+    func close(mut self, code: int = 1000, reason: str = "") {
+        if !self.over {
+            say_goodbye(&self.out, code, reason);
+            self.conn.timeout(PATIENCE);
+            // what comes until then is not looked at
+            for _ in 0..1000 {
+                match self.message() {
+                    Ok(Some(_)) => {}
+                    _ => { break; }
+                }
+            }
+            self.over = true;
+        }
+        self.hang_up();
+    }
+
+    func hang_up(&self) {
+        self.out.change(func(o: &mut Out) {
+            o.closed = true;
+            o.writer.end();
+        });
+    }
+
+    // puts the frames together. pings are answered on the way
+    func message(mut self) -> Result[Option[Message], Trouble] {
+        mut kind = 0;
+        mut content: Vec[u8] = Vec.new();
+        while true {
+            f = self.frame(self.most - len(content))?;
+            if f.kind == PING {
+                ikwid { _ = send_on(&self.out, PONG, str_from(f.content.as_ptr(), len(f.content))); }
+            } else if f.kind == CLOSE {
+                return self.goodbye(&f.content);
+            } else if f.kind != PONG {
+                if (f.kind == 0) == (kind == 0) {
+                    return Err(trouble(1002, "the frames of two messages are mixed up"));
+                }
+                if f.kind != 0 {
+                    kind = f.kind;
+                    content = f.content;
+                } else {
+                    content.extend(f.content);
+                }
+                if f.last {
+                    if kind == BYTES {
+                        return Ok(Some(Message.Bytes(content)));
+                    }
+                    return match text.from_bytes(&content) {
+                        Ok(t) => Ok(Some(Message.Text(t))),
+                        Err(_) => Err(trouble(1007, "a text that is not utf-8")),
+                    };
+                }
+            }
+        }
+        return Ok(None);
+    }
+
+    func goodbye(mut self, content: &Vec[u8]) -> Result[Option[Message], Trouble] {
+        mut code = 1005;
+        mut words = String.new();
+        if len(content) > 0 {
+            if len(content) == 1 {
+                return Err(trouble(1002, "a close without its code"));
+            }
+            code = int(content[0]) * 256 + int(content[1]);
+            if code < 1000 || code > 4999 || (code > 1014 && code < 3000) || code == 1004 || code == 1005 || code == 1006 {
+                return Err(trouble(1002, "a close with a code there is not"));
+            }
+            rest: Vec[u8] = Vec.from(content[2..]);
+            let Ok(said) = text.from_bytes(&rest) else {
+                return Err(trouble(1007, "a text that is not utf-8"));
+            };
+            words = said;
+        }
+        self.ending = Some((code, words));
+        self.over = true;
+        say_goodbye(&self.out, if code == 1005 { 1000 } else { code }, "");
+        self.hang_up();
+        return Ok(None);
+    }
+
+    func exactly(mut self, count: int) -> Result[Vec[u8], Trouble] {
+        mut out: Vec[u8] = Vec.new();
+        while len(out) < count {
+            match self.conn.read(min(count - len(out), 65536)) {
+                Ok(part) => {
+                    if part == "" {
+                        return Err(trouble(0, "the connection ended without a goodbye"));
+                    }
+                    if len(out) == 0 {
+                        out = part.bytes();
+                    } else {
+                        out.extend(part.bytes());
+                    }
+                }
+                Err(e) => { return Err(Trouble { code: 0, what: e }); }
+            }
+        }
+        return Ok(out);
+    }
+
+    func frame(mut self, room: int) -> Result[Frame, Trouble] {
+        head = self.exactly(2)?;
+        kind = int(head[0] & 15);
+        last = head[0] & 128 != 0;
+        masked = head[1] & 128 != 0;
+        mut size = int(head[1] & 127);
+        if head[0] & 0x70 != 0 || (kind > 2 && kind < 8) || kind > 10 {
+            return Err(trouble(1002, "a frame of a kind there is not"));
+        }
+        if kind >= 8 && (size > 125 || !last) {
+            return Err(trouble(1002, "a ping or a close that is too long"));
+        }
+        if masked != self.is_server {
+            return Err(trouble(1002, if masked { "a server does not mask" } else { "a client has to mask" }));
+        }
+        if size >= 126 {
+            more = self.exactly(if size == 126 { 2 } else { 8 })?;
+            least = if size == 126 { 126 } else { 65536 };
+            if more[0] > 127 && size == 127 {
+                return Err(trouble(1002, "a frame of a length there is not"));
+            }
+            size = 0;
+            for b in &more {
+                size = size << 8 | int(b);
+            }
+            if size < least {
+                return Err(trouble(1002, "a length written longer than it has to be"));
+            }
+        }
+        if kind < 8 && size > room {
+            return Err(trouble(1009, f"a message over {self.most} bytes"));
+        }
+        mask = if masked { self.exactly(4)? } else { Vec.new() };
+        mut content = self.exactly(size)?;
+        if masked {
+            for i in 0..size {
+                content[i] = content[i] ^ mask[i & 3];
+            }
+        }
+        return Ok(Frame { last: last, kind: kind, content: content });
+    }
+}
+
+impl Drop for Socket {
+    func drop(mut self) {
+        // one that nobody closed
+        if !self.over {
+            say_goodbye(&self.out, 1001, "");
+            self.hang_up();
+        }
+    }
+}
+
+impl Sender {
+    func send(&self, text: str) -> Result[bool, String] {
+        return send_on(&self.out, TEXT, text);
+    }
+
+    func send_bytes(&self, bytes: &Vec[u8]) -> Result[bool, String] {
+        ikwid { return send_on(&self.out, BYTES, str_from(bytes.as_ptr(), len(bytes))); }
+    }
+
+    func ping(&self) -> Result[bool, String] {
+        return send_on(&self.out, PING, "");
+    }
+
+    // says goodbye. the other end answers it, and then the receive of the Socket gives None
+    func close(&self, code: int = 1000, reason: str = "") {
+        say_goodbye(&self.out, code, reason);
+    }
+
+    // one more handle, for another thread
+    func share(&self) -> Sender {
+        return Sender { out: self.out.share() };
+    }
+}
+
+func say_goodbye(out: &thread.Mutex[Out], code: int, reason: str) {
+    mut content: Vec[u8] = Vec.from([u8(code >> 8 & 255), u8(code & 255)]);
+    // a whole number of characters, and not more than fits
+    mut words = String.from(reason);
+    while len(words) > 123 {
+        text.pop(&mut words);
+    }
+    content.extend(words.bytes());
+    ikwid { _ = send_on(out, CLOSE, str_from(content.as_ptr(), len(content))); }
+}
+
+// one frame with all of content, a message is never split
+func send_on(out: &thread.Mutex[Out], kind: int, content: str) -> Result[bool, String] {
+    mut problem = String.new();
+    out.change(func(o: &mut Out) {
+        if o.closed {
+            problem = String.from("the websocket is closed");
+            return;
+        }
+        n = len(content);
+        mut bytes: Vec[u8] = Vec.from([u8(128 + kind)]);
+        flag = if o.masks { 128 } else { 0 };
+        if n < 126 {
+            bytes.push(u8(flag + n));
+        } else {
+            size = if n < 65536 { 2 } else { 8 };
+            bytes.push(u8(flag + if size == 2 { 126 } else { 127 }));
+            for i in 0..size {
+                bytes.push(u8(n >> (8 * (size - 1 - i)) & 255));
+            }
+        }
+        if o.masks {
+            // nobody may guess it, so that a page can't make a proxy on the way see a request in what it sends
+            mask = secret.bytes(4);
+            bytes.extend(mask.clone());
+            plain = content.bytes();
+            for i in 0..n {
+                bytes.push(plain[i] ^ mask[i & 3]);
+            }
+        } else {
+            bytes.extend(content.bytes());
+        }
+        ikwid {
+            if let Err(e) = o.writer.write(str_from(bytes.as_ptr(), len(bytes))) {
+                problem = e;
+                o.closed = true;
+            }
+        }
+        if kind == CLOSE {
+            o.closed = true;
+        }
+    });
+    return if problem == "" { Ok(true) } else { Err(problem) };
+}

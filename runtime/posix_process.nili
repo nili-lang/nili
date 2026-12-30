@@ -580,6 +580,12 @@ ikwid func socket_timeout(socket: int, ms: int) {
     setsockopt(i32(socket), SOCKET_LEVEL, SEND_TIMEOUT, ptr_from(uint(ptr_to(time[0]))), 16);
 }
 
+extern func shutdown(socket: i32, how: i32) -> i32;
+
+ikwid func socket_end(socket: int) {
+    shutdown(i32(socket), 2);
+}
+
 ikwid func socket_close(socket: int) {
     close(i32(socket));
 }

@@ -393,6 +393,11 @@ struct Side {
     header: int,
     trailer: int,
     most: int,
+    // one thread may read while another one writes: in_lock is for who has coded and plain, out_lock for who sends, and
+    // inside one of those lock is for the context itself
+    in_lock: *u8,
+    out_lock: *u8,
+    lock: *u8,
 }
 
 ikwid func new_side(lib: Library, handle: *u8, is_server: bool, credential: [u64; 2], host: *u8) -> *Side {
@@ -406,7 +411,8 @@ ikwid func new_side(lib: Library, handle: *u8, is_server: bool, credential: [u64
                     lib: lib, handle: handle, is_server: is_server, credential: credential, context: [0; 2], started: false,
                     ready: false, over: false, broken: false, host: host, owns_host: false,
                     identity: nothing(), coded: coded, coded_count: 0, plain: plain, plain_at: 0,
-                    plain_end: 0, header: 0, trailer: 0, most: 0 });
+                    plain_end: 0, header: 0, trailer: 0, most: 0,
+                    in_lock: c.nili_shared_new(0), out_lock: c.nili_shared_new(0), lock: c.nili_shared_new(0) });
     return at;
 }
 
@@ -482,6 +488,8 @@ ikwid func step(s: *Side, has_input: bool, code: &mut u32) -> int {
     facts_at: *u8 = ptr_from(uint(ptr_to(facts)));
     mut time: u64 = 0;
     time_at: *u8 = ptr_from(uint(ptr_to(time)));
+    c.nili_lock(s.out_lock.read());
+    c.nili_lock(s.lock.read());
     // replay and sequence detect, confidentiality, memory from windows, an answer to errors, a stream
     if s.is_server.read() {
         accept = s.lib.accept.read();
@@ -496,6 +504,7 @@ ikwid func step(s: *Side, has_input: bool, code: &mut u32) -> int {
     if has_input && *code != INCOMPLETE && *code != WANTS_CERTIFICATE {
         keep_rest(s, input_at, 2);
     }
+    c.nili_unlock(s.lock.read());
     count = int(get32(output_at, 0));
     from: *u8 = ptr_from(get64(output_at, 8));
     mut sent = 0;
@@ -506,6 +515,7 @@ ikwid func step(s: *Side, has_input: bool, code: &mut u32) -> int {
         free_buffer = s.lib.free_buffer.read();
         free_buffer(from);
     }
+    c.nili_unlock(s.out_lock.read());
     return sent;
 }
 
@@ -561,6 +571,15 @@ ikwid func shake(s: *Side, reads: bool, code: &mut u32) -> int {
 pub extern func nili_schannel_receive(state: *u8, out: *u8, room: int) -> int {
     ikwid {
         s: *Side = ptr_from(uint(state));
+        c.nili_lock(s.in_lock.read());
+        got = receive(s, out, room);
+        c.nili_unlock(s.in_lock.read());
+        return got;
+    }
+}
+
+func receive(s: *Side, out: *u8, room: int) -> int {
+    ikwid {
         mut code: u32 = 0;
         while true {
             at = s.plain_at.read();
@@ -594,7 +613,9 @@ pub extern func nili_schannel_receive(state: *u8, out: *u8, room: int) -> int {
                 put32(whole_at, 4, 4);
                 put64(whole_at, 8, uint(list_at));
                 decrypt = s.lib.decrypt.read();
+                c.nili_lock(s.lock.read());
                 code = decrypt(ptr_from(uint(s.context)), whole_at, 0, nothing());
+                c.nili_unlock(s.lock.read());
                 if code == INCOMPLETE {
                     waits = true;
                 } else if code == DONE || code == GREET_AGAIN || code == EXPIRED {
@@ -639,8 +660,11 @@ pub extern func nili_schannel_send(state: *u8, bytes: *u8, count: int) -> int {
             return BROKEN;
         }
         if !s.ready.read() {
+            // a thread that reads may be at it, then it is done after the lock
+            c.nili_lock(s.in_lock.read());
             mut code: u32 = 0;
-            problem = shake(s, s.coded_count.read() == 0, &mut code);
+            problem = if s.ready.read() { 0 } else { shake(s, s.coded_count.read() == 0, &mut code) };
+            c.nili_unlock(s.in_lock.read());
             if problem < 0 {
                 return problem;
             }
@@ -650,6 +674,7 @@ pub extern func nili_schannel_send(state: *u8, bytes: *u8, count: int) -> int {
         room = c.malloc(uint(header + s.most.read() + trailer));
         mut done = 0;
         mut result = 0;
+        c.nili_lock(s.out_lock.read());
         while done < count && result == 0 {
             n = min(count - done, s.most.read());
             text = room.offset(header);
@@ -665,7 +690,10 @@ pub extern func nili_schannel_send(state: *u8, bytes: *u8, count: int) -> int {
             put32(whole_at, 4, 4);
             put64(whole_at, 8, uint(list_at));
             encrypt = s.lib.encrypt.read();
-            if encrypt(ptr_from(uint(s.context)), 0, whole_at, 0) != DONE {
+            c.nili_lock(s.lock.read());
+            code = encrypt(ptr_from(uint(s.context)), 0, whole_at, 0);
+            c.nili_unlock(s.lock.read());
+            if code != DONE {
                 result = BROKEN;
             } else {
                 size = int(get32(list_at, 0)) + int(get32(list_at, 16)) + int(get32(list_at, 32));
@@ -673,6 +701,7 @@ pub extern func nili_schannel_send(state: *u8, bytes: *u8, count: int) -> int {
             }
             done += n;
         }
+        c.nili_unlock(s.out_lock.read());
         c.free(room);
         if result < 0 {
             s.broken.write(true);
@@ -713,6 +742,9 @@ pub extern func nili_schannel_close(state: *u8) {
         }
         if s.owns_host.read() {
             c.free(s.host.read());
+        }
+        for lock in [s.in_lock.read(), s.out_lock.read(), s.lock.read()] {
+            c.nili_shared_free(lock);
         }
         c.free(s.coded.read());
         c.free(s.plain.read());
