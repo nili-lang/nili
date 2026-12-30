@@ -193,6 +193,32 @@ nowhere
 `match` still makes sure that every value has an arm, also deep inside. An arm with a condition doesn't count,
 since the condition may be false.
 
+Lists have patterns too. `[a, b]` fits a list of just two items, and `..` stands for any number of them. A name right
+after it is a slice of what is there:
+
+```nili
+func run(words: Vec[String]) {
+    match words {
+        ["add", what] => print("adding", what),
+        ["say", ..rest] => print(len(rest), "words"),
+        [other, ..] => print("what is", other),
+        [] => print("say something"),
+    }
+}
+
+func main() {
+    run("add milk".split(" "));
+    run("say hello to the seal".split(" "));
+    run("dance".split(" "));
+}
+```
+
+```output
+adding milk
+4 words
+what is dance
+```
+
 A `match` is also a value. Each arm gives what comes after its `=>`, or the last thing in its block when that has
 no `;`. The same goes for `if` and `if let`. A side may also leave with `return` instead of giving a value:
 

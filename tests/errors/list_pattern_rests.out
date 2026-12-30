@@ -1,0 +1,4 @@
+tests/errors/list_pattern_rests.nili:3:17: error: a list pattern has room for one ..
+ 3 |         [.., 2, ..] => {}
+   |                 ^
+exit 1

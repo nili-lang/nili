@@ -1647,7 +1647,35 @@ impl Parser {
         return Ok(self.add_pat(ast.Pat.Or(self.list(alts), count), at));
     }
 
-    // _, name, 1, 'a'..='z', module.Enum.Variant(pattern, ...) or module.Struct { field: pattern, ... }
+    // [first, .., last], a name right after the .. gets what is between them
+    func list_pattern(mut self, at: int) -> Result[int, Fail] {
+        mut items: Vec[int] = Vec.new();
+        mut split = -1;
+        mut rest = -1;
+        while !self.check(token.Kind.RightBracket) {
+            if self.check(token.Kind.DotDot) {
+                if split >= 0 {
+                    return Err(self.fail("a list pattern has room for one .."));
+                }
+                self.advance();
+                split = len(items);
+                if self.check(token.Kind.Identifier) && self.tree.toks[self.pos].text != "_" {
+                    self.advance();
+                    rest = self.add_pat(ast.Pat.Name(self.pattern_name(self.pos - 1)), self.pos - 1);
+                }
+            } else {
+                items.push(self.pattern()?);
+            }
+            if !self.eat(token.Kind.Comma) {
+                break;
+            }
+        }
+        self.expect(token.Kind.RightBracket, "expected ']' after the patterns")?;
+        count = len(items);
+        return Ok(self.add_pat(ast.Pat.List(self.list(items), count, split, rest), at));
+    }
+
+    // _, name, 1, 'a'..='z', [a, ..], module.Enum.Variant(pattern, ...) or module.Struct { field: pattern, ... }
     func one_pattern(mut self) -> Result[int, Fail] {
         at = self.pos;
         if self.is_value_pattern() {
@@ -1658,6 +1686,9 @@ impl Parser {
                 high = self.pattern_value()?;
             }
             return Ok(self.add_pat(ast.Pat.Value(low, high, inclusive), at));
+        }
+        if self.eat(token.Kind.LeftBracket) {
+            return self.list_pattern(at);
         }
         if self.eat(token.Kind.LeftParen) {
             first = self.pattern()?;
@@ -2230,7 +2261,7 @@ impl Parser {
             return self.expr_stmt(gives);
         }
         if self.is_let() && (self.next_kind() == token.Kind.Identifier || self.next_kind() == token.Kind.KwMut ||
-                              self.next_kind() == token.Kind.LeftParen) {
+                              self.next_kind() == token.Kind.LeftParen || self.next_kind() == token.Kind.LeftBracket) {
             return self.let_stmt(start);
         }
         if self.is_word_then("trait", token.Kind.Identifier) {

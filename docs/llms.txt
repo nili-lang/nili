@@ -74,6 +74,8 @@ It prints `tea, cake cost 75`. `main` returns nothing or an `int` exit code from
 - `if a { } else if b { } else { }`, `while c { }`, `for i in 0..n { }` (`..=` includes n, `0..n step 2`, `n..0 step -1`), `break`,
   `continue`, `do { } while c;`. `if`, `if let` and `match` are also expressions, each side
   ends with a value without a `;` or leaves: `n = match o { Some(x) => x, None => return };`.
+- Lists in patterns: `match args { [] => .. ["add", what] => .. [first, .., last] => .. [one, ..others] => .. }`, `others` is a
+  slice. `let [name, age] = line.split(",") else { return; }` gives Strings. A `match` only lends the items, `clone()` to keep.
 - `match x { 1 | 2 => { } 'a'..='z' => { } _ => { } }`. `1 => f(),` works without braces. On an enum, cover every variant or
   end with `_`. Patterns nest and take names and conditions: `Some(Some(n)) if n > 2 =>`, `Point { x: 0, .. } =>`,
   `Ok(1 | 2) =>`, `other =>`. A name is always a new one, compare with a variable in the condition.

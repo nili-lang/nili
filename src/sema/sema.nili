@@ -3470,6 +3470,14 @@ impl Sema {
                 }
                 copy = ast.Pat.Or(self.add_list(&inside), count);
             }
+            ast.Pat.List(start, count, split, rest) => {
+                mut inside: Vec[int] = Vec.new();
+                for i in 0..count {
+                    inside.push(self.clone_pat(self.list(start + i)));
+                }
+                more = if rest < 0 { -1 } else { self.clone_pat(rest) };
+                copy = ast.Pat.List(self.add_list(&inside), count, split, more);
+            }
             _ => {}
         }
         return self.add_pat(copy, self.tree.pat_at[p]);
@@ -11514,9 +11522,23 @@ impl Sema {
                     }
                 }
             }
+            ast.Pat.List(start, count, split, rest) => {
+                for i in 0..count {
+                    if self.pat_binds(self.list(start + i), self.elem(t), owned) {
+                        return true;
+                    }
+                }
+                // what is between looks into the list
+                return rest >= 0;
+            }
             _ => {}
         }
         return false;
+    }
+
+    func is_list(&self, t: int) -> bool {
+        k = self.kind(t);
+        return k == type.Kind.Vec || k == type.Kind.Slice || k == type.Kind.Array;
     }
 
     // part i of variant v of an enum, or of a struct when v is -1
@@ -11661,6 +11683,36 @@ impl Sema {
                 }
                 return true;
             }
+            ast.Pat.List(start, count, split, rest) => {
+                if !self.is_list(t) {
+                    return self.fail_tok(at, f1("expected a ", self.tname(t), " pattern, found a list"));
+                }
+                if self.kind(t) == type.Kind.Array {
+                    size = self.types.infos[self.at(t)].length;
+                    if count > size || (split < 0 && count != size) {
+                        return self.fail_tok(at, f2("", self.tname(t), " has another length than this pattern of ", to_string(count), ""));
+                    }
+                }
+                elem = self.elem(t);
+                for i in 0..count {
+                    if !self.check_pat(scope, self.list(start + i), elem, by_ref, inner) {
+                        return false;
+                    }
+                }
+                if rest < 0 {
+                    return true;
+                }
+                if let ast.Pat.Name(name) = self.tree.pats[rest] {
+                    if !by_ref {
+                        self.fail_tok(name, f1("'", self.text(name), "' would look into a list that is taken apart here"));
+                        return self.help(String.from("match on a reference, like `match &x`"));
+                    }
+                    mut sym = symbol(name, self.types.slice(elem));
+                    sym.is_param = true;
+                    return self.scope_add_symbol(scope, sym) >= 0;
+                }
+                return true;
+            }
             ast.Pat.Or(start, count) => {
                 mark = len(self.scopes[scope].syms);
                 if !self.check_pat(scope, self.list(start), t, by_ref, in_box) {
@@ -11760,6 +11812,9 @@ impl Sema {
             ast.Pat.Struct(module, name, start, count, rest) => {
                 return 0;
             }
+            ast.Pat.List(start, count, split, rest) => {
+                return if count == 0 && split == 0 { -1 } else { -2 };
+            }
             _ => {
                 return self.pat_variant(p, t);
             }
@@ -11846,6 +11901,94 @@ impl Sema {
         return out;
     }
 
+    // the row with its last pattern replaced by the ones for the items of a list, the first last. an open one stands for
+    // every longer list too, its items are the ones from the front and the ones from the end. false when none of them fit
+    func open_list(&self, row: &mut Vec[int], size: int, is_open: bool, parts: int) -> bool {
+        p = row.pop().unwrap();
+        mut items: Vec[int] = Vec.new();
+        for i in 0..parts {
+            items.push(-1);
+        }
+        if p >= 0 {
+            if let ast.Pat.List(start, count, split, rest) = self.tree.pats[p] {
+                if split < 0 && (is_open || count != size) || count > size {
+                    return false;
+                }
+                front = if split < 0 { count } else { split };
+                for i in 0..count {
+                    items[if i < front { i } else { parts - count + i }] = self.list(start + i);
+                }
+            }
+        }
+        for i in 0..parts {
+            row.push(items[parts - 1 - i]);
+        }
+        return true;
+    }
+
+    // left_over for a list: one case for each length a pattern names, and one for all that are longer
+    func left_of_list(&self, rows: &Vec[Vec[int]], q: &Vec[int], t: int, rest: &Vec[int]) -> Option[Vec[String]] {
+        mut front = 0;
+        mut back = 0;
+        mut most = -1;
+        for i in 0..=len(rows) {
+            p = if i == len(rows) { q[len(q) - 1] } else { rows[i][len(rows[i]) - 1] };
+            if p < 0 {
+                continue;
+            }
+            if let ast.Pat.List(start, count, split, name) = self.tree.pats[p] {
+                if split < 0 {
+                    most = max(most, count);
+                } else {
+                    front = max(front, split);
+                    back = max(back, count - split);
+                }
+            }
+        }
+        longer = max(front + back, most + 1);
+        fixed = if self.kind(t) == type.Kind.Array { self.types.infos[self.at(t)].length } else { -1 };
+        for size in 0..=longer {
+            is_open = size == longer;
+            if fixed >= 0 && size != min(fixed, longer) {
+                continue;
+            }
+            parts = if is_open { front + back } else { size };
+            mut asked = q.clone();
+            if !self.open_list(&mut asked, size, is_open, parts) {
+                continue;
+            }
+            mut opened: Vec[Vec[int]] = Vec.new();
+            for row in rows {
+                mut one = row.clone();
+                if self.open_list(&mut one, size, is_open, parts) {
+                    opened.push(one);
+                }
+            }
+            mut inner = rest.clone();
+            for i in 0..parts {
+                inner.push(self.elem(t));
+            }
+            if let Some(found) = self.left_over(&opened, &asked, &inner) {
+                mut w = found;
+                mut texts: Vec[String] = Vec.new();
+                for i in 0..parts {
+                    texts.push(w.pop().unwrap());
+                    if is_open && i == front - 1 {
+                        for k in parts..size { texts.push(String.from("_")); }
+                        texts.push(String.from(".."));
+                    }
+                }
+                if is_open && front == 0 {
+                    texts.insert(0, String.from(".."));
+                    for k in parts..size { texts.insert(0, String.from("_")); }
+                }
+                w.push(f"[{texts.join(", ")}]");
+                return Some(w);
+            }
+        }
+        return None;
+    }
+
     // whether values fit q and none of the rows, and what one looks like. every row is a pattern for each of
     // types, worked through from the last. -1 is a pattern that takes any
     func left_over(&self, rows: &Vec[Vec[int]], q: &Vec[int], types: &Vec[int]) -> Option[Vec[String]] {
@@ -11894,6 +12037,10 @@ impl Sema {
         mut t = whole;
         if self.kind(t) == type.Kind.Box {
             t = self.elem(t);
+        }
+
+        if self.is_list(t) {
+            return self.left_of_list(&all, q, t, &rest);
         }
 
         mut from = self.pat_case(last, t);
@@ -12034,6 +12181,14 @@ impl Sema {
             ast.Pat.Or(start, count) => {
                 self.poison(self.list(start));
             }
+            ast.Pat.List(start, count, split, rest) => {
+                for i in 0..count {
+                    self.poison(self.list(start + i));
+                }
+                if rest >= 0 {
+                    self.poison(rest);
+                }
+            }
             _ => {}
         }
     }
@@ -12051,7 +12206,7 @@ impl Sema {
             }
             self.stmt_flag[s] = false;
         } else {
-            t = self.check_matched(scope, s, value);
+            t = self.check_matched(scope, s, value, true);
             if t == FAIL {
                 return false;
             }
@@ -12101,8 +12256,9 @@ impl Sema {
 
     // the type patterns meet. through a & they only look, so nothing moves and owned parts are lent, and text that
     // is kept somewhere is only looked at too: stmt_flag says so. shortcut: through a &mut no arm can get an owned
-    // part, it could change the value its names look into
-    func check_matched(mut self, scope: int, s: int, value: int) -> int {
+    // part, it could change the value its names look into. a list is only looked at as well, a let takes one with owned
+    // items apart
+    func check_matched(mut self, scope: int, s: int, value: int, is_let: bool) -> int {
         if !self.check_expr(scope, value, type.UNKNOWN) {
             return FAIL;
         }
@@ -12112,9 +12268,10 @@ impl Sema {
         if is_ref {
             t = self.elem(vt);
         }
-        by_ref = is_ref || (t == type.STRING && !self.is_fresh(value));
         k = self.kind(t);
-        if (self.types.is_compound(t) && k != type.Kind.Enum && k != type.Kind.Struct) || t == type.VOID {
+        by_ref = is_ref || (t == type.STRING && !self.is_fresh(value)) || k == type.Kind.Slice ||
+                 (self.is_list(t) && !(is_let && self.types.owned(self.elem(t))));
+        if (self.types.is_compound(t) && k != type.Kind.Enum && k != type.Kind.Struct && !self.is_list(t)) || t == type.VOID {
             self.fail_expr(value, f1("cannot match on ", self.tname(vt), ""));
             return FAIL;
         }
@@ -12178,7 +12335,7 @@ impl Sema {
     // the arms are tried from the top. an enum or struct needs one for every value it can have, a match on numbers
     // or text goes on after it when no arm fits
     func check_match(mut self, scope: int, s: int, value: int, start: int, count: int, current: int) -> bool {
-        t = self.check_matched(scope, s, value);
+        t = self.check_matched(scope, s, value, false);
         if t == FAIL {
             return false;
         }
@@ -12194,6 +12351,10 @@ impl Sema {
             if lent.sym < 0 && self.is_look(vt) && self.place_root(value) >= 0 {
                 lent = Loan { sym: self.root_sym(scope, value), place: value, loose: true };
             }
+        }
+        // the names look into what a slice looks into, the slice itself can become another one
+        if self.kind(vt) == type.Kind.Slice {
+            lent.sym = -1;
         }
         moves = self.save_moves(scope);
         mut moved = self.no_moves(&moves);

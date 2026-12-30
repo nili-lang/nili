@@ -633,10 +633,17 @@ match user {
     User { mail: Some(m), .. } if m != "" => { ... }     // patterns go inside patterns, if adds a condition
     other => { ... }                                     // a name takes the whole value
 }
+match words {
+    [] => { ... }                                        // a Vec, slice or array with nothing in it
+    ["add", what] => { ... }                             // as many items as there are patterns
+    [first, .., last] => { ... }                         // .. is for any number of items
+    [one, ..others] => { ... }                           // and a name after it is a slice of them
+}
 if let Some(at) = find(x) { ... } else { ... }      // one pattern, its names only in the first block
 while let Some(top) = stack.pop() { ... }           // until the value stops matching
 let Some(at) = find(x) else { return; }             // the names stay after it, the else has to leave
 let P { x, y } = p;                                 // no else when the pattern takes every value
+let [name, age] = line.split(",") else { return; }  // a Vec with owned items is taken apart, so both are Strings
 defer cleanup();                // runs when the block ends, however it ends
 ```
 
@@ -671,6 +678,8 @@ same way.
   through `&` only looks, and owned parts are lent to the arm. Text that is kept in a variable is only looked at too.
 - A pattern looks into a `Box` by itself: `Expr.Neg(Num(n))`. Owned values can't be moved out of a box this way, match
   on a reference and `clone()` them.
+- A `match` only looks at a list, so owned items are lent and the list stays. As a value and inside an enum every length
+  has to be covered: `[]` and `[x, ..]` do that together.
 - Every side of a `|` gives the same names with the same types. A condition after `if` can't move anything or use `?`,
   and an arm with one doesn't count as covering its pattern.
 - A lowercase name in a pattern is always a new name. To compare with a variable write `n if n == limit`.

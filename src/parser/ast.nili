@@ -216,6 +216,8 @@ pub enum Pat {
     Struct(int, int, int, int, bool),
     // a | b, start, count
     Or(int, int),
+    // [a, .., b], start, count, how many of them are before the .. or -1 without one, the name after the .. or -1
+    List(int, int, int, int),
 }
 
 pub struct Arm {
@@ -863,6 +865,24 @@ impl Printer {
                     self.out.push(" ..");
                 }
                 self.out.push(" }");
+            }
+            Pat.List(start, count, split, rest) => {
+                self.out.push("[");
+                for i in 0..=count {
+                    if i == split {
+                        self.out.push(if i > 0 { ", .." } else { ".." });
+                        if rest >= 0 {
+                            self.pat(t, rest);
+                        }
+                    }
+                    if i < count {
+                        if i > 0 || split == 0 {
+                            self.out.push(", ");
+                        }
+                        self.pat(t, t.lists[start + i]);
+                    }
+                }
+                self.out.push("]");
             }
             Pat.Or(start, count) => {
                 for i in 0..count {

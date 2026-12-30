@@ -1,0 +1,19 @@
+tests/errors/list_patterns.nili:4:9: error: [int; 3] has another length than this pattern of 2
+ 4 |     let [a, b] = [1, 2, 3];
+   |         ^
+tests/errors/list_patterns.nili:6:5: error: match is missing variant 'Many([_])'
+ 6 |     match tree {
+   |     ^
+   = help: add an arm for Many([_]), or a _ arm for the rest
+tests/errors/list_patterns.nili:13:26: error: cannot change this, the match around it lends a part of 'words'
+ 13 |         [first, ..] => { words.clear(); }
+    |                          ^
+    = help: note what to change and do it after the match
+tests/errors/list_patterns.nili:16:17: error: 'others' would look into a list that is taken apart here
+ 16 |     let [one, ..others] = words else { return; }
+    |                 ^
+    = help: match on a reference, like `match &x`
+tests/errors/list_patterns.nili:18:9: error: expected a int pattern, found a list
+ 18 |         [five] => {}
+    |         ^
+exit 1
