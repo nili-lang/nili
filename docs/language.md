@@ -1061,6 +1061,18 @@ own imports can use.
     the end
   - `udp(host, port) -> Result[Udp, String]` takes packets, port 0 for one that is free. `u.send(text, host, port)?`,
     `u.receive()? -> Packet` with `text`, `host` and `port`, and `u.timeout(ms)`. Packets can get lost
+- `std.big`, whole numbers of any size. `big.from(5)`, `big.from_i128(n)`, `big.parse(text)` and `big.parse(text, 16)` make an `Int`,
+  and `+ - * / %`, `==` and `<` work between two of them, with the signs `int` has. `text(base)`, `to_int()` and
+  `to_i128()`, which are `None` when it doesn't fit, `to_float()`, `to_bytes()` and `big.from_bytes(&bytes)` with the highest
+  byte first. `pow(n)`, `sqrt()`, `gcd(&b)`, `div_rem(&b)`, `mod(&b)` that is never below zero, `pow_mod(&n, &m)`,
+  `inverse_mod(&m)`, `shift_left(n)`, `shift_right(n)`, `bits()`, `abs()`, `negated()`. Not for keys and other secrets: how long
+  it takes tells about the numbers
+- `std.decimal`, numbers with a point that are exact, for money: `decimal.parse("19.99")` or `decimal.new(1999, 2)`.
+  - `+ - * %` are exact, `/` is until 34 digits. `2.50` stays `2.50` and is `==` to `2.5`, `trimmed()` takes the zeros away
+  - `d.round(2)` and `d.divide(&by, 2)` round to the nearest and a 5 to the even digit. The last argument is another way:
+    `decimal.Rounding.HalfUp`, `Cut`, `Away`, `Floor`, `Ceil`
+  - `d.split(3)` gives parts that together are exactly `d`: 10.00 is 3.34, 3.33 and 3.33
+  - `to_int()`, `to_float()`, `pow(n)`, `abs()`, `negated()`, `places_of()`
 - `std.cli`, command line options. `mut a = cli.new("what the program does");`, then ask for each one with its help:
   - `a.flag("verbose", "v", "say more")` is a `bool`, `a.text("out", "o", "where to", "-")` and
     `a.number("jobs", "j", "how many", 4)` have a fallback, `a.value(name, short, help)` is an `Option[String]` and

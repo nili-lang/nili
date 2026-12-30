@@ -1,0 +1,651 @@
+// whole numbers of any size
+import std.math;
+
+// + - * / % and the comparisons work between two of them, like for int but without an end
+pub struct Int {
+    private negative: bool,
+    // the lowest 64 bits first, no zeros at the end. 0 has none
+    private parts: Vec[u64],
+}
+
+// the biggest i128, and the lower half of a u128
+MOST: i128 = 170141183460469231731687303715884105727;
+LOW: u128 = 0xFFFFFFFFFFFFFFFF;
+
+// ---- making one
+
+pub func from(n: int) -> Int {
+    return from_i128(i128(n));
+}
+
+pub func from_i128(n: i128) -> Int {
+    // the lowest one has no i128 without its sign
+    size = if n < 0 { u128(-(n + 1)) + 1 } else { u128(n) };
+    return whole(n < 0, cut(Vec.from([u64(size & LOW), u64(size >> 64)])));
+}
+
+// digits with a - or + in front, no spaces. base is from 2 to 36
+pub func parse(digits: str, base: int = 10) -> Option[Int] {
+    if base < 2 || base > 36 {
+        panic("a base is from 2 to 36");
+    }
+    minus = digits.starts_with("-");
+    start = int(minus || digits.starts_with("+"));
+    bytes = digits.bytes();
+    if len(bytes) == start {
+        return None;
+    }
+    mut values: Vec[u64] = Vec.new();
+    for i in start..len(bytes) {
+        b = int(bytes[i]);
+        d = if b >= 48 && b < 58 { b - 48 } else if b >= 97 && b < 123 { b - 87 } else if b >= 65 && b < 91 { b - 55 } else { 99 };
+        if d >= base {
+            return None;
+        }
+        values.push(u64(d));
+    }
+    return Some(whole(minus, joined(values[..], base)));
+}
+
+// how many digits of a base fit into 64 bits, and the base to that power
+func group(base: int) -> (int, u64) {
+    mut n = 1;
+    mut power = u128(base);
+    while power * u128(base) <= LOW {
+        power *= u128(base);
+        n += 1;
+    }
+    return (n, u64(power));
+}
+
+// the number its digits stand for, halves first when there are many
+func joined(digits: []u64, base: int) -> Vec[u64] {
+    if len(digits) <= 400 {
+        let (n, _power) = group(base);
+        mut out: Vec[u64] = Vec.new();
+        mut at = 0;
+        while at < len(digits) {
+            end = min(at + n, len(digits));
+            mut value: u64 = 0;
+            mut power: u64 = 1;
+            for i in at..end {
+                value = wrapping_add(wrapping_mul(value, u64(base)), digits[i]);
+                power = if i == at { u64(base) } else { wrapping_mul(power, u64(base)) };
+            }
+            times_plus(&mut out, power, value);
+            at = end;
+        }
+        return cut(out);
+    }
+    low = len(digits) / 2;
+    high = joined(digits[..len(digits) - low], base);
+    power = power_of(&Vec.from([u64(base)]), low);
+    return sum(&times(high[..], power[..]), &joined(digits[len(digits) - low..], base));
+}
+
+// out * by + plus
+func times_plus(out: &mut Vec[u64], by: u64, plus: u64) {
+    mut carry = u128(plus);
+    for i in 0..len(out) {
+        t = u128(out[i]) * u128(by) + carry;
+        out[i] = u64(t & LOW);
+        carry = t >> 64;
+    }
+    if carry > 0 {
+        out.push(u64(carry));
+    }
+}
+
+// from bytes with the highest one first, never below zero
+pub func from_bytes(bytes: &Vec[u8]) -> Int {
+    mut parts: Vec[u64] = Vec.new();
+    n = len(bytes);
+    for i in 0..n {
+        if i % 8 == 0 {
+            parts.push(0);
+        }
+        parts[i / 8] = parts[i / 8] | u64(bytes[n - 1 - i]) << u64(8 * (i % 8));
+    }
+    return whole(false, cut(parts));
+}
+
+// ---- with sizes alone, the sign is up to who calls
+
+func whole(negative: bool, parts: Vec[u64]) -> Int {
+    return Int { negative: negative && len(parts) > 0, parts: parts };
+}
+
+func cut(parts: Vec[u64]) -> Vec[u64] {
+    mut out = parts;
+    while len(out) > 0 && out[len(out) - 1] == 0 {
+        out.pop();
+    }
+    return out;
+}
+
+func compare(a: &Vec[u64], b: &Vec[u64]) -> int {
+    if len(a) != len(b) {
+        return if len(a) < len(b) { -1 } else { 1 };
+    }
+    mut i = len(a) - 1;
+    while i >= 0 {
+        if a[i] != b[i] {
+            return if a[i] < b[i] { -1 } else { 1 };
+        }
+        i -= 1;
+    }
+    return 0;
+}
+
+func sum(a: &Vec[u64], b: &Vec[u64]) -> Vec[u64] {
+    if len(a) < len(b) {
+        return sum(b, a);
+    }
+    mut out = a.clone();
+    add_at(&mut out, b[..], 0);
+    return out;
+}
+
+// adds b to out from part at on
+func add_at(out: &mut Vec[u64], b: []u64, at: int) {
+    mut carry: u64 = 0;
+    mut i = 0;
+    while i < len(b) || carry > 0 {
+        if at + i == len(out) {
+            out.push(0);
+        }
+        old = out[at + i];
+        more = if i < len(b) { b[i] } else { 0 };
+        half = wrapping_add(old, more);
+        now = wrapping_add(half, carry);
+        carry = u64(int(half < old) + int(now < half));
+        out[at + i] = now;
+        i += 1;
+    }
+}
+
+// a - b, where a is not smaller
+func difference(a: &Vec[u64], b: &Vec[u64]) -> Vec[u64] {
+    mut out = a.clone();
+    mut borrow: u64 = 0;
+    mut i = 0;
+    while i < len(b) || borrow > 0 {
+        old = out[i];
+        less = if i < len(b) { b[i] } else { 0 };
+        half = wrapping_sub(old, less);
+        now = wrapping_sub(half, borrow);
+        borrow = u64(int(half > old) + int(now > half));
+        out[i] = now;
+        i += 1;
+    }
+    return cut(out);
+}
+
+// from here on two halves of each are quicker than all with all
+KARATSUBA = 40;
+
+func times(a: []u64, b: []u64) -> Vec[u64] {
+    if len(a) < len(b) {
+        return times(b, a);
+    }
+    mut out: Vec[u64] = Vec.new();
+    if len(b) == 0 {
+        return out;
+    }
+    out.resize(len(a) + len(b), 0);
+    if len(b) < KARATSUBA {
+        for i in 0..len(b) {
+            by = u128(b[i]);
+            mut carry: u128 = 0;
+            for k in 0..len(a) {
+                t = u128(a[k]) * by + u128(out[i + k]) + carry;
+                out[i + k] = u64(t & LOW);
+                carry = t >> 64;
+            }
+            out[i + len(a)] = u64(carry);
+        }
+        return cut(out);
+    }
+    if len(a) >= 2 * len(b) {
+        // pieces as long as b
+        mut at = 0;
+        while at < len(a) {
+            end = min(at + len(b), len(a));
+            piece = times(a[at..end], b);
+            add_at(&mut out, piece[..], at);
+            at = end;
+        }
+        return cut(out);
+    }
+    // (h1 x + l1) (h2 x + l2), with three products and not four
+    half = (len(a) + 1) / 2;
+    if len(b) <= half {
+        low = times(a[..half], b);
+        high = times(a[half..], b);
+        add_at(&mut out, low[..], 0);
+        add_at(&mut out, high[..], half);
+        return cut(out);
+    }
+    low = times(a[..half], b[..half]);
+    high = times(a[half..], b[half..]);
+    one = sum(&cut(Vec.from(a[..half])), &cut(Vec.from(a[half..])));
+    two = sum(&cut(Vec.from(b[..half])), &cut(Vec.from(b[half..])));
+    middle = difference(&difference(&times(one[..], two[..]), &low), &high);
+    add_at(&mut out, low[..], 0);
+    add_at(&mut out, middle[..], half);
+    add_at(&mut out, high[..], 2 * half);
+    return cut(out);
+}
+
+func power_of(a: &Vec[u64], n: int) -> Vec[u64] {
+    mut out: Vec[u64] = Vec.from([1]);
+    mut square = a.clone();
+    mut left = n;
+    while left > 0 {
+        if left & 1 == 1 {
+            out = times(out[..], square[..]);
+        }
+        left = left >> 1;
+        if left > 0 {
+            square = times(square[..], square[..]);
+        }
+    }
+    return out;
+}
+
+func moved_up(a: &Vec[u64], bits: int) -> Vec[u64] {
+    if len(a) == 0 {
+        return Vec.new();
+    }
+    mut out: Vec[u64] = Vec.new();
+    out.resize(bits / 64, 0);
+    by = u64(bits % 64);
+    mut carry: u64 = 0;
+    for p in a {
+        out.push(p << by | carry);
+        carry = if by == 0 { 0 } else { p >> (64 - by) };
+    }
+    out.push(carry);
+    return cut(out);
+}
+
+func moved_down(a: &Vec[u64], bits: int) -> Vec[u64] {
+    mut out: Vec[u64] = Vec.new();
+    by = u64(bits % 64);
+    for i in bits / 64..len(a) {
+        next = if i + 1 < len(a) && by > 0 { a[i + 1] << (64 - by) } else { 0 };
+        out.push(a[i] >> by | next);
+    }
+    return cut(out);
+}
+
+// a / b and what is left
+func quotient(a: &Vec[u64], b: &Vec[u64]) -> (Vec[u64], Vec[u64]) {
+    if len(b) == 0 {
+        panic("division by zero");
+    }
+    if compare(a, b) < 0 {
+        return (Vec.new(), a.clone());
+    }
+    mut out: Vec[u64] = Vec.new();
+    if len(b) == 1 {
+        out.resize(len(a), 0);
+        by = u128(b[0]);
+        mut left: u128 = 0;
+        mut i = len(a) - 1;
+        while i >= 0 {
+            left = left << 64 | u128(a[i]);
+            out[i] = u64(left / by);
+            left = left % by;
+            i -= 1;
+        }
+        return (cut(out), cut(Vec.from([u64(left)])));
+    }
+    // long division, knuth's algorithm d. the highest bit of the divisor is set first, so each guess is off by 2 at most
+    n = len(b);
+    up = int(b[n - 1].leading_zeros());
+    d = moved_up(b, up);
+    mut left = moved_up(a, up);
+    while len(left) < len(a) + 1 {
+        left.push(0);
+    }
+    out.resize(len(a) - n + 1, 0);
+    top = u128(d[n - 1]);
+    next = u128(d[n - 2]);
+    mut at = len(a) - n;
+    while at >= 0 {
+        two = u128(left[at + n]) << 64 | u128(left[at + n - 1]);
+        mut guess = two / top;
+        mut rest = two % top;
+        while guess > LOW || guess * next > (rest << 64 | u128(left[at + n - 2])) {
+            guess -= 1;
+            rest += top;
+            if rest > LOW {
+                break;
+            }
+        }
+        // takes guess times the divisor away
+        mut carry: u128 = 0;
+        mut borrow: u64 = 0;
+        for i in 0..n {
+            t = guess * u128(d[i]) + carry;
+            carry = t >> 64;
+            old = left[at + i];
+            half = wrapping_sub(old, u64(t & LOW));
+            now = wrapping_sub(half, borrow);
+            borrow = u64(int(half > old) + int(now > half));
+            left[at + i] = now;
+        }
+        old = left[at + n];
+        half = wrapping_sub(old, u64(carry));
+        now = wrapping_sub(half, borrow);
+        left[at + n] = now;
+        if half > old || now > half {
+            // one too many
+            guess -= 1;
+            mut more: u64 = 0;
+            for i in 0..n {
+                t = u128(left[at + i]) + u128(d[i]) + u128(more);
+                left[at + i] = u64(t & LOW);
+                more = u64(t >> 64);
+            }
+            left[at + n] = wrapping_add(left[at + n], more);
+        }
+        out[at] = u64(guess);
+        at -= 1;
+    }
+    return (cut(out), moved_down(&cut(left), up));
+}
+
+// ---- the methods
+
+impl Int {
+    func is_zero(&self) -> bool {
+        return len(self.parts) == 0;
+    }
+
+    func is_negative(&self) -> bool {
+        return self.negative;
+    }
+
+    func abs(&self) -> Int {
+        return whole(false, self.parts.clone());
+    }
+
+    func negated(&self) -> Int {
+        return whole(!self.negative, self.parts.clone());
+    }
+
+    // self times itself n times
+    func pow(&self, n: int) -> Int {
+        if n < 0 {
+            panic("a whole number to a power below zero is none");
+        }
+        return whole(self.negative && n & 1 == 1, power_of(&self.parts, n));
+    }
+
+    // both / and % with one division
+    func div_rem(&self, by: &Int) -> (Int, Int) {
+        let (q, r) = quotient(&self.parts, &by.parts);
+        return (whole(self.negative != by.negative, q), whole(self.negative, r));
+    }
+
+    // what is left of a division, from 0 up to by also when self is below zero
+    func mod(&self, by: &Int) -> Int {
+        left = self % by;
+        return if left.negative { left + by.abs() } else { left };
+    }
+
+    // self to the power of n, and of that what is left after a division by by. not for secrets, how long it takes tells
+    // about the numbers
+    func pow_mod(&self, n: &Int, by: &Int) -> Int {
+        if n.negative {
+            panic("a whole number to a power below zero is none");
+        }
+        mut out = from(1).mod(by);
+        mut square = self.mod(by);
+        for i in 0..n.bits() {
+            if n.parts[i / 64] >> u64(i % 64) & 1 == 1 {
+                out = (out * square).mod(by);
+            }
+            square = (square * square).mod(by);
+        }
+        return out;
+    }
+
+    // what gives 1 with self after a division by by, None when there is none
+    func inverse_mod(&self, by: &Int) -> Option[Int] {
+        mut a = self.mod(by);
+        mut b = by.abs();
+        mut x = from(1);
+        mut y = from(0);
+        while !b.is_zero() {
+            let (q, r) = a.div_rem(&b);
+            z = x - q * y;
+            a = b;
+            b = r;
+            x = y;
+            y = z;
+        }
+        return if a == from(1) { Some(x.mod(by)) } else { None };
+    }
+
+    // the biggest number both can be divided by
+    func gcd(&self, other: &Int) -> Int {
+        mut a = self.abs();
+        mut b = other.abs();
+        while !b.is_zero() {
+            left = a % b;
+            a = b;
+            b = left;
+        }
+        return a;
+    }
+
+    // the biggest number that is not over self when it is multiplied with itself
+    func sqrt(&self) -> Int {
+        if self.negative {
+            panic("the square root of a number below zero");
+        }
+        if self.is_zero() {
+            return from(0);
+        }
+        mut x = from(1).shift_left((self.bits() + 1) / 2);
+        while true {
+            y = (x + self / x).shift_right(1);
+            if y >= x {
+                return x;
+            }
+            x = y;
+        }
+        return x;
+    }
+
+    // times 2 to the power of n
+    func shift_left(&self, n: int) -> Int {
+        if n < 0 {
+            return self.shift_right(-n);
+        }
+        return whole(self.negative, moved_up(&self.parts, n));
+    }
+
+    // divided by 2 to the power of n, below zero it rounds down like >> does
+    func shift_right(&self, n: int) -> Int {
+        if n < 0 {
+            return self.shift_left(-n);
+        }
+        out = whole(self.negative, moved_down(&self.parts, n));
+        exact = !self.negative || compare(&moved_up(&out.parts, n), &self.parts) == 0;
+        return if exact { out } else { out - from(1) };
+    }
+
+    // how many bits it takes without the sign, 0 for 0
+    func bits(&self) -> int {
+        n = len(self.parts);
+        return if n == 0 { 0 } else { n * 64 - int(self.parts[n - 1].leading_zeros()) };
+    }
+
+    // None when it does not fit
+    func to_int(&self) -> Option[int] {
+        n = self.to_i128()?;
+        return if n >= i128(-9223372036854775807 - 1) && n <= i128(9223372036854775807) { Some(int(n)) } else { None };
+    }
+
+    func to_i128(&self) -> Option[i128] {
+        if len(self.parts) > 2 {
+            return None;
+        }
+        mut size: u128 = 0;
+        for i in 0..len(self.parts) {
+            size = size | u128(self.parts[i]) << u128(64 * i);
+        }
+        if self.negative && size == u128(MOST) + 1 {
+            return Some(-MOST - 1);
+        }
+        if size > u128(MOST) {
+            return None;
+        }
+        return Some(if self.negative { -i128(size) } else { i128(size) });
+    }
+
+    // the nearest float, inf when it is too big for one
+    func to_float(&self) -> float {
+        n = self.bits();
+        if n > 1024 {
+            return if self.negative { -1e308 * 10.0 } else { 1e308 * 10.0 };
+        }
+        // 64 bits are more than a float keeps. what is cut off only counts when it would be a tie without it
+        down = max(n - 64, 0);
+        top = moved_down(&self.parts, down);
+        mut bits: u64 = if len(top) == 0 { u64(0) } else { top[0] };
+        if down > 0 && compare(&moved_up(&top, down), &self.parts) != 0 {
+            bits = bits | 1;
+        }
+        out = float(bits) * math.pow(2.0, float(down));
+        return if self.negative { -out } else { out };
+    }
+
+    // the highest byte first and without the sign, none for 0
+    func to_bytes(&self) -> Vec[u8] {
+        mut out: Vec[u8] = Vec.new();
+        n = (self.bits() + 7) / 8;
+        for i in 0..n {
+            at = n - 1 - i;
+            out.push(u8(self.parts[at / 8] >> u64(8 * (at % 8)) & 255));
+        }
+        return out;
+    }
+
+    // its digits in a base from 2 to 36, with small letters
+    func text(&self, base: int = 10) -> String {
+        if base < 2 || base > 36 {
+            panic("a base is from 2 to 36");
+        }
+        if self.is_zero() {
+            return String.from("0");
+        }
+        mut out = String.from(if self.negative { "-" } else { "" });
+        let (n, power) = group(base);
+        // the powers to cut it with, each the square of the one before
+        mut powers: Vec[Vec[u64]] = Vec.from([Vec.from([power])]);
+        while len(powers[len(powers) - 1]) * 2 <= len(self.parts) + 1 {
+            last = len(powers) - 1;
+            powers.push(times(powers[last][..], powers[last][..]));
+        }
+        push_digits(&self.parts, &powers, len(powers) - 1, base, n, false, &mut out);
+        return out;
+    }
+}
+
+// the digits of a, which is below the square of powers[level]. full puts zeros in front up to that
+func push_digits(a: &Vec[u64], powers: &Vec[Vec[u64]], level: int, base: int, n: int, full: bool, out: &mut String) {
+    if level < 0 {
+        mut digits: Vec[u8] = Vec.new();
+        mut left = if len(a) == 0 { u64(0) } else { a[0] };
+        while left > 0 || (full && len(digits) < n) {
+            d = u8(left % u64(base));
+            digits.push(if d < 10 { d + 48 } else { d + 87 });
+            left = left / u64(base);
+        }
+        mut i = len(digits) - 1;
+        while i >= 0 {
+            out.push_char(char(digits[i]));
+            i -= 1;
+        }
+        return;
+    }
+    if !full && compare(a, &powers[level]) < 0 {
+        push_digits(a, powers, level - 1, base, n, false, out);
+        return;
+    }
+    let (high, low) = quotient(a, &powers[level]);
+    push_digits(&high, powers, level - 1, base, n, full, out);
+    push_digits(&low, powers, level - 1, base, n, true, out);
+}
+
+impl Show for Int {
+    func show(&self) -> String {
+        return self.text();
+    }
+}
+
+impl Eq for Int {
+    func eq(&self, other: &Int) -> bool {
+        return self.negative == other.negative && compare(&self.parts, &other.parts) == 0;
+    }
+}
+
+impl Ord for Int {
+    func cmp(&self, other: &Int) -> int {
+        if self.negative != other.negative {
+            return if self.negative { -1 } else { 1 };
+        }
+        c = compare(&self.parts, &other.parts);
+        return if self.negative { -c } else { c };
+    }
+}
+
+impl Add for Int {
+    func add(&self, other: &Int) -> Int {
+        return signed_sum(self, other, other.negative);
+    }
+}
+
+impl Sub for Int {
+    func sub(&self, other: &Int) -> Int {
+        return signed_sum(self, other, !other.negative);
+    }
+}
+
+// a and the size of b with this sign
+func signed_sum(a: &Int, b: &Int, negative: bool) -> Int {
+    if a.negative == negative {
+        return whole(negative, sum(&a.parts, &b.parts));
+    }
+    if compare(&a.parts, &b.parts) >= 0 {
+        return whole(a.negative, difference(&a.parts, &b.parts));
+    }
+    return whole(negative, difference(&b.parts, &a.parts));
+}
+
+impl Mul for Int {
+    func mul(&self, other: &Int) -> Int {
+        return whole(self.negative != other.negative, times(self.parts[..], other.parts[..]));
+    }
+}
+
+// rounds towards zero like / of int does, and panics for 0
+impl Div for Int {
+    func div(&self, by: &Int) -> Int {
+        let (q, _r) = self.div_rem(by);
+        return q;
+    }
+}
+
+// has the sign of the left side, like % of int
+impl Rem for Int {
+    func rem(&self, by: &Int) -> Int {
+        let (_q, r) = self.div_rem(by);
+        return r;
+    }
+}
