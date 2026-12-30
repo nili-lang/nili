@@ -1,2 +1,7 @@
-5 dbg 2
+5
+5 6
+2.5
+1 bob hi
+5 dbg 5 49
+{"ann": 40} {0: 'ç'} Node(Leaf, 3, Leaf) None Some('x') Ok(4) (1, "two") [Rect(1, 2)] -5
 exit 0

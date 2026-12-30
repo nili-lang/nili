@@ -1643,6 +1643,7 @@ nili get [dir]                             fetch the packages dir/nili.toml list
 nili install [name|url|directory]          build a program and put it where the shell finds it, see Programs
 nili uninstall <name>                      take it away
 nili publish ["what it is"]                put the package here on the list, or its new version
+nili debug app.nili [args]                 run it in gdb or lldb, stopped at the first line of main
 nili replay crash.rec app.nili             run it again on what NILI_RECORD kept, see Panics
 nili caps [--json] [--deny list] app.nili  what outside the program it can reach, see below
 nili --version
@@ -1662,12 +1663,23 @@ That memory serves later boxes of the same size and goes back to the system when
 start on an older cpu, so leave it out for one that you give to others.
 
 `-g` adds DWARF debug info, so gdb and lldb can stop at a line of the nili source, step through it, show a
-backtrace with file and line, and print the variables of a function. A struct shows its fields, an enum its `tag`
-and the values of every variant side by side (`Rect.0`, `Rect.1`), arrays their items. `String`, `str` and `Vec`
-show `ptr`, `len` and `cap`: `print *s.ptr@s.len` gives the text or the items. Maps, func values and an `Option` of
-a box show nothing yet. Use it with `-O0`, otherwise lines and variables get optimized away. Functions
-are named `nili.name` in the debugger, `break app.nili:12` works too. On macOS the object file stays next to the
-program as `app.o`, lldb reads the debug info from there.
+backtrace with file and line, and print the variables that can be seen there and the globals. Use it with `-O0`,
+otherwise lines and variables get optimized away. Functions are named `nili.name` in the debugger, `break app.nili:12`
+works too. On macOS the object file stays next to the program as `app.o`, lldb reads the debug info from there.
+
+`nili debug app.nili` does all of it: it builds the program that way and opens it in gdb, or lldb on macOS, stopped at the
+first line of `main`. What comes after the file are arguments of the program. `NILI_DEBUGGER` names another gdb or lldb.
+Values look like `print` shows them:
+
+```
+(gdb) info locals
+ages = {"ann": 40}
+shape = Rect(1, 2)
+boss = Some(Person { name: "ann", tags: ["a", "b"] })
+```
+
+For an editor or a debugger you start yourself, `nili debug --views > views.py` gives the file that does this. gdb loads it
+with `source views.py`, lldb with `command script import views.py`, and both can do so from their init file.
 
 Errors show the line with a caret under the problem. Most of them also have a `help:` line that says how to fix
 it. A syntax error doesn't hide the next ones: the parser goes on at the next line that starts at column 1.

@@ -121,7 +121,19 @@ struct Layout {
 // a field of a struct in the debug info
 struct Member {
     name: String,
-    ty: int,
+    offset: int,
+    layout: Layout,
+    ty: *u8,
+}
+
+// what a function's names from line and column on are seen in, up to its end. inside is the one around it, -1 for the function
+struct Seen {
+    line: int,
+    column: int,
+    to_line: int,
+    to_column: int,
+    inside: int,
+    scope: *u8,
 }
 
 // a pointer and a length, from a vec, a slice or a key
@@ -197,9 +209,11 @@ pub struct Codegen {
     di_type: *u8,
     // the function being emitted, null outside one
     di_scope: *u8,
-    // the debug type made for each nili type, and the ones being made, which a box inside them points at as void
+    // the parts of it that names are seen in, by where they start
+    di_seen: Vec[Seen],
+    // the debug type made for each nili type, and the ones being made with what stands for one that comes up inside itself
     di_types: Map[int, *u8],
-    di_making: Vec[int],
+    di_making: Map[int, Option[*u8]],
     // the first error, and where it is when line > 0
     error: String,
     error_line: int,
@@ -558,7 +572,8 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         di_type: nothing,
         di_scope: nothing,
         di_types: Map.new(),
-        di_making: Vec.new(),
+        di_making: Map.new(),
+        di_seen: Vec.new(),
         error: String.new(),
         error_line: 0,
         error_column: 0,
@@ -631,6 +646,13 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
     };
     g.start();
     return g;
+}
+
+// no cap, count, address or tag is ever this one
+NEVER = 1 << 63;
+
+func is_after(a: (int, int), b: (int, int)) -> bool {
+    return a.0 > b.0 || (a.0 == b.0 && a.1 > b.1);
 }
 
 impl Codegen {
@@ -6084,6 +6106,7 @@ impl Codegen {
                 }
             }
             if self.debug {
+                self.debug_globals();
                 llvm.LLVMDIBuilderFinalize(self.di);
             }
 
@@ -6142,25 +6165,110 @@ impl Codegen {
                                                              u64(len(linkage)), self.di_files[file], line, self.di_type,
                                                              1, 1, line, 0, self.optimized());
             llvm.LLVMSetSubprogram(f, self.di_scope);
+            self.debug_seen(index);
             self.locate(self.l.m.funcs[index].line, self.l.m.funcs[index].column);
         }
     }
 
-    // shortcut: only number, bool and char variables can be printed, each said to start at its function's line.
-    // strings and structs need dwarf types of their own, add them when someone debugs those
+    // the parts of the function its names are seen in. a name is in there from the end of its statement on, so one that hides
+    // another takes over there
+    func debug_seen(mut self, index: int) {
+        self.di_seen.clear();
+        start = self.l.m.funcs[index].line;
+        mut views = self.l.m.funcs[index].views.clone();
+        views.sort_by(func(a: &ir.View, b: &ir.View) -> bool {
+            return if a.line != b.line { a.line < b.line } else if a.column != b.column { a.column < b.column } else { is_after((int(a.to_line), int(a.to_column)), (int(b.to_line), int(b.to_column))) };
+        });
+        mut around = -1;
+        for v in &views {
+            if v.to_line < 0 {
+                continue;
+            }
+            from = (start + int(v.line), int(v.column));
+            to = (start + int(v.to_line), int(v.to_column));
+            while around >= 0 && !is_after((self.di_seen[around].to_line, self.di_seen[around].to_column), from) {
+                around = self.di_seen[around].inside;
+            }
+            if around >= 0 && (self.di_seen[around].line, self.di_seen[around].column) == from {
+                continue;
+            }
+            ikwid {
+                parent = if around < 0 { self.di_scope } else { self.di_seen[around].scope };
+                scope = llvm.LLVMDIBuilderCreateLexicalBlock(self.di, parent, llvm.LLVMDIScopeGetFile(self.di_scope), u32(from.0), u32(from.1));
+                self.di_seen.push(Seen { line: from.0, column: from.1, to_line: to.0, to_column: to.1, inside: around, scope: scope });
+            }
+            around = len(self.di_seen) - 1;
+        }
+    }
+
+    // the innermost of them at a place, the function itself when there is none
+    func seen_at(&self, line: int, column: int) -> *u8 {
+        mut low = 0;
+        mut high = len(self.di_seen);
+        while low < high {
+            middle = (low + high) / 2;
+            if is_after((self.di_seen[middle].line, self.di_seen[middle].column), (line, column)) {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        mut at = low - 1;
+        while at >= 0 && is_after((line, column), (self.di_seen[at].to_line, self.di_seen[at].to_column)) {
+            at = self.di_seen[at].inside;
+        }
+        return if at < 0 { self.di_scope } else { self.di_seen[at].scope };
+    }
+
     func debug_slots(mut self, index: int) {
         ikwid {
-            line = u32(self.l.m.funcs[index].line);
+            start = self.l.m.funcs[index].line;
             file = llvm.LLVMDIScopeGetFile(self.di_scope);
-            where = llvm.LLVMDIBuilderCreateDebugLocation(self.context, line, 0, self.di_scope, self.nothing);
-            expr = llvm.LLVMDIBuilderCreateExpression(self.di, self.nothing, 0);
-            for s in 0..len(self.l.m.funcs[index].slots) {
-                name = self.l.m.funcs[index].slots[s].name.clone();
-                ty = self.debug_type(self.l.m.funcs[index].slots[s].ty);
-                if !is_null(ty) && !name.starts_with(".") && name != "" {
-                    v = llvm.LLVMDIBuilderCreateAutoVariable(self.di, self.di_scope, name, u64(len(name)), file, line, ty,
-                                                             1, 0, 0);
-                    llvm.LLVMDIBuilderInsertDeclareRecordAtEnd(self.di, self.slots[s], v, expr, where, self.blocks[0]);
+            plain = llvm.LLVMDIBuilderCreateExpression(self.di, self.nothing, 0);
+            // DW_OP_deref
+            mut follow: Vec[u64] = Vec.from([6]);
+            behind = llvm.LLVMDIBuilderCreateExpression(self.di, ptr_from(uint(follow.as_ptr())), 1);
+            for i in 0..len(self.l.m.funcs[index].views) {
+                v = self.l.m.funcs[index].views[i];
+                slot = int(v.slot);
+                name = self.l.m.funcs[index].slots[slot].name.clone();
+                t = self.l.m.funcs[index].slots[slot].ty;
+                ty = self.debug_type(if v.lent { self.elem(t) } else { t });
+                if is_null(ty) {
+                    continue;
+                }
+                line = if v.to_line < 0 { start } else { start + int(v.line) };
+                scope = if v.to_line < 0 { self.di_scope } else { self.seen_at(line, int(v.column)) };
+                mut variable = self.nothing;
+                if v.param > 0 {
+                    variable = llvm.LLVMDIBuilderCreateParameterVariable(self.di, scope, name, u64(len(name)), u32(v.param), file,
+                                                                         u32(line), ty, 1, 0);
+                } else {
+                    variable = llvm.LLVMDIBuilderCreateAutoVariable(self.di, scope, name, u64(len(name)), file, u32(line), ty, 1, 0, 0);
+                }
+                where = llvm.LLVMDIBuilderCreateDebugLocation(self.context, u32(line), u32(v.column), scope, self.nothing);
+                llvm.LLVMDIBuilderInsertDeclareRecordAtEnd(self.di, self.slots[slot], variable, if v.lent { behind } else { plain },
+                                                           where, self.blocks[0]);
+            }
+        }
+    }
+
+    // the globals this module defines, by the names they have in their files
+    func debug_globals(mut self) {
+        ikwid {
+            plain = llvm.LLVMDIBuilderCreateExpression(self.di, self.nothing, 0);
+            for i in 0..len(self.globals) {
+                name = self.l.m.globals[i].name.clone();
+                if is_null(self.globals[i]) || name == "" || name.starts_with(".") || llvm.LLVMIsDeclaration(self.globals[i]) != 0 {
+                    continue;
+                }
+                ty = self.debug_type(self.l.m.globals[i].ty);
+                if !is_null(ty) {
+                    file = self.di_files[0];
+                    shown = llvm.LLVMDIBuilderCreateGlobalVariableExpression(self.di, file, name, u64(len(name)), "", 0, file, 0, ty,
+                                                                             1, plain, self.nothing, 0);
+                    // 0 is !dbg
+                    llvm.LLVMGlobalSetMetadata(self.globals[i], 0, shown);
                 }
             }
         }
@@ -6173,121 +6281,211 @@ impl Codegen {
         }
     }
 
+    func member(mut self, name: str, offset: int, t: int) -> Member {
+        ty = self.debug_type(t);
+        return Member { name: String.from(name), offset: offset, layout: self.abi_layout(self.llvm_type(t)), ty: ty };
+    }
+
     // a struct in the debug info. members with a type that has none are left out
-    func debug_struct(mut self, t: int, name: &String, members: &Vec[Member]) -> *u8 {
+    func debug_struct(mut self, t: int, name: str, whole: Layout, members: &Vec[Member]) -> *u8 {
         ikwid {
-            data = llvm.LLVMGetModuleDataLayout(self.module);
-            aggregate = self.llvm_type(t);
-            packed = self.l.s.types.infos[self.at(t)].is_packed;
-            mut elements: Vec[*u8] = Vec.new();
-            for i in 0..len(members) {
-                ty = self.debug_type(members[i].ty);
-                if is_null(ty) {
-                    continue;
+            // two files can each have a struct of this name, a debugger tells them apart by where they are
+            mut file = self.nothing;
+            mut line = 0;
+            if self.l.s.types.is_compound(t) {
+                info = &self.l.s.types.infos[self.at(t)];
+                if info.line > 0 {
+                    file = self.di_files[info.home];
+                    line = info.line;
                 }
-                field = self.llvm_type(members[i].ty);
-                l = self.abi_layout(field);
-                mut offset: u64 = 0;
-                if self.is_hidden(t) {
-                    offset = u64(self.hidden_offset(t, i));
-                } else if self.l.s.types.is_union(t) {
-                    offset = 0;
-                } else if i == 0 || !self.shares(t) {
-                    offset = llvm.LLVMOffsetOfElement(data, aggregate, u32(self.place_of(t, i)));
-                } else {
-                    v = self.variant_of(t, i - 1);
-                    offset = llvm.LLVMOffsetOfElement(data, self.variant_type(t, v),
-                                                      u32(i - self.l.s.types.infos[self.at(t)].variant_starts[v]));
-                }
-                mut align = l.align;
-                if packed {
-                    align = 1;
-                }
-                m = members[i].name.clone();
-                elements.push(llvm.LLVMDIBuilderCreateMemberType(self.di, self.nothing, m, u64(len(m)), self.nothing, 0,
-                                                                 u64(l.size * 8), u32(align * 8), offset * 8, 0, ty));
             }
-            whole = self.abi_layout(aggregate);
-            return llvm.LLVMDIBuilderCreateStructType(self.di, self.nothing, name, u64(len(name)), self.nothing, 0,
+            mut elements: Vec[*u8] = Vec.new();
+            for m in members {
+                if !is_null(m.ty) {
+                    elements.push(llvm.LLVMDIBuilderCreateMemberType(self.di, self.nothing, m.name, u64(len(m.name)), self.nothing, 0,
+                                                                     u64(m.layout.size * 8), 0, u64(m.offset * 8), 0, m.ty));
+                }
+            }
+            return llvm.LLVMDIBuilderCreateStructType(self.di, self.nothing, name, u64(len(name)), file, u32(line),
                                                       u64(whole.size * 8), u32(whole.align * 8), 0, self.nothing,
                                                       elements.as_ptr(), u32(len(elements)), 0, self.nothing, "", 0);
         }
     }
 
-    func debug_pointer(mut self, to: int) -> *u8 {
+    // a pointer to what has the debug type inner, with a name of its own when it is not a plain one
+    func debug_pointer(mut self, inner: *u8, name: str) -> *u8 {
         ikwid {
             l = self.abi_layout(self.ptr_type());
-            inner = self.debug_type(to);
-            return llvm.LLVMDIBuilderCreatePointerType(self.di, inner, u64(l.size * 8), u32(l.align * 8), 0, "", 0);
+            made = llvm.LLVMDIBuilderCreatePointerType(self.di, inner, u64(l.size * 8), u32(l.align * 8), 0, "", 0);
+            if name == "" {
+                return made;
+            }
+            return llvm.LLVMDIBuilderCreateTypedef(self.di, made, name, u64(len(name)), self.di_files[0], 0, self.nothing, 0);
         }
     }
 
-    // ptr, len and cap, like String and Vec are laid out. items is the type ptr points at
-    func debug_seq(mut self, t: int, items: int, cap: bool) -> *u8 {
+    // ptr, len and cap, like String, Vec and Map are laid out. inner is the debug type of what ptr points at
+    func debug_seq(mut self, t: int, inner: *u8, cap: bool) -> *u8 {
         name = self.l.s.types.name(t);
+        address = self.abi_layout(self.ptr_type());
+        pointer = self.debug_pointer(inner, "");
+        mut members = Vec.from([Member { name: String.from("ptr"), offset: 0, layout: address, ty: pointer }]);
+        members.push(self.member("len", 8, type.INT));
+        if cap {
+            members.push(self.member("cap", 16, type.INT));
+        }
+        whole = self.abi_layout(self.llvm_type(t));
+        return self.debug_struct(t, name, whole, &members);
+    }
+
+    // a used of 0 is an empty place. bare keys have none, there the key 0 is one, but for the place whose number comes after
+    // the last entry
+    func debug_entry(mut self, t: int) -> *u8 {
+        entry = self.entry_type(t);
+        key = self.l.s.types.infos[self.at(t)].key;
+        at = self.key_part(t);
+        mut offsets: Vec[int] = Vec.new();
         ikwid {
             data = llvm.LLVMGetModuleDataLayout(self.module);
-            aggregate = self.llvm_type(t);
-            whole = self.abi_layout(aggregate);
-            pointer = self.debug_pointer(items);
-            ptr_layout = self.abi_layout(self.ptr_type());
-            ptr_member = llvm.LLVMDIBuilderCreateMemberType(self.di, self.nothing, "ptr", 3, self.nothing, 0,
-                                                            u64(ptr_layout.size * 8), u32(ptr_layout.align * 8), 0, 0, pointer);
-            mut fields = one(ptr_member);
-            integer = self.debug_type(type.INT);
-            int_layout = self.abi_layout(self.i64_type());
-            names = ["len", "cap"];
-            for i in 0..1 + int(cap) {
-                offset = llvm.LLVMOffsetOfElement(data, aggregate, u32(i + 1));
-                fields.push(llvm.LLVMDIBuilderCreateMemberType(self.di, self.nothing, names[i], 3, self.nothing, 0,
-                                                               u64(int_layout.size * 8), u32(int_layout.align * 8),
-                                                               offset * 8, 0, integer));
+            for i in 0..at + 2 {
+                offsets.push(int(llvm.LLVMOffsetOfElement(data, entry, u32(i))));
             }
-            return llvm.LLVMDIBuilderCreateStructType(self.di, self.nothing, name, u64(len(name)), self.nothing, 0,
-                                                      u64(whole.size * 8), u32(whole.align * 8), 0, self.nothing,
-                                                      fields.as_ptr(), u32(len(fields)), 0, self.nothing, "", 0);
+        }
+        mut members: Vec[Member] = Vec.new();
+        if at == 1 {
+            members.push(self.member("used", 0, type.INT));
+        }
+        members.push(self.member("key", offsets[at], key));
+        members.push(self.member("value", offsets[at + 1], self.elem(t)));
+        whole = self.abi_layout(entry);
+        // lldb takes two types with one name for the same
+        return self.debug_struct(type.INT, f"entry of {self.l.s.types.name(t)}", whole, &members);
+    }
+
+    // tag says the variant by its name, whatever way the enum keeps it, and the values of every variant follow as Rect.0.
+    // one that is told by a number its own values never have gets a number that never comes up
+    func debug_enum(mut self, t: int) -> *u8 {
+        a = self.at(t);
+        name = self.l.s.types.name(t);
+        names = self.l.s.types.infos[a].variant_names.clone();
+        count = self.count_niche(t);
+        lone = self.niche(t) || count > 0 || self.tag_niche(t);
+        mut offset = 0;
+        mut bits = 64;
+        mut values: Vec[int] = Vec.new();
+        if self.is_hidden(t) {
+            h = self.hidden(t);
+            offset = h.spare.at;
+            for v in 0..len(names) {
+                number = h.spare.used + if v < h.main { v } else { v - 1 };
+                values.push(if v == h.main { NEVER } else if h.spare.is_ptr { number + 1 } else { -1 - number });
+            }
+        } else if self.niche(t) {
+            values = Vec.from([0, NEVER]);
+        } else if count > 0 {
+            offset = count * 8;
+            values = Vec.from([-1, NEVER]);
+        } else if lone {
+            inside = self.l.s.types.infos[a].field_types[0];
+            bits = if inside == type.CHAR { 32 } else { type.bits(self.tag_kind(inside)) };
+            most = if bits == 64 { -1 } else { (1 << bits) - 1 };
+            values = Vec.from([most, if bits == 64 { NEVER } else { most - 1 }]);
+        } else {
+            bits = type.bits(self.tag_kind(t));
+            for v in 0..len(names) {
+                values.push(v);
+            }
+        }
+        ikwid {
+            data = llvm.LLVMGetModuleDataLayout(self.module);
+            mut elements: Vec[*u8] = Vec.new();
+            for v in 0..len(names) {
+                elements.push(llvm.LLVMDIBuilderCreateEnumerator(self.di, names[v], u64(len(names[v])), i64(values[v]), 0));
+            }
+            tag = llvm.LLVMDIBuilderCreateEnumerationType(self.di, self.nothing, "", 0, self.di_files[0], 0, u64(bits), 0,
+                                                          elements.as_ptr(), u32(len(elements)), self.nothing);
+            mut members = Vec.from([Member { name: String.from("tag"), offset: offset, layout: Layout { size: bits / 8, align: bits / 8 }, ty: tag }]);
+            for f in 0..len(self.l.s.types.infos[a].field_types) {
+                v = self.variant_of(t, f);
+                first = self.l.s.types.infos[a].variant_starts[v];
+                mut from = 0;
+                if self.is_hidden(t) {
+                    from = self.hidden_offset(t, f);
+                } else if self.shares(t) {
+                    from = int(llvm.LLVMOffsetOfElement(data, self.variant_type(t, v), u32(f - first + 1)));
+                } else if !lone {
+                    from = int(llvm.LLVMOffsetOfElement(data, self.llvm_type(t), u32(f + 1)));
+                }
+                members.push(self.member(f"{names[v]}.{f - first}", from, self.l.s.types.infos[a].field_types[f]));
+            }
+            whole = self.abi_layout(self.llvm_type(t));
+            return self.debug_struct(t, name, whole, &members);
         }
     }
 
-    // the debug type of t, made once. structs and enums show their fields, an enum its tag and the values of every
-    // variant side by side, String, str and Vec their ptr, len and cap. a map and a func value have none
+    // the debug type of t, made once. the names of the members and of a box, a reference and a func are what
+    // `nili debug` tells them by, see src/debug
     func debug_type(mut self, t: int) -> *u8 {
         if self.di_types.contains(t) {
             return self.di_types[t];
         }
-        if self.di_making.contains(t) {
-            return self.nothing;
+        ikwid {
+            if let Some(found) = self.di_making.get(t) {
+                if let Some(standing) = found {
+                    return standing;
+                }
+                name = self.l.s.types.name(t);
+                // 0x13 is a struct
+                standing = llvm.LLVMDIBuilderCreateReplaceableCompositeType(self.di, 0x13, name, u64(len(name)), self.nothing,
+                                                                            self.nothing, 0, 0, 0, 0, 0, "", 0);
+                self.di_making.insert(t, Some(standing));
+                return standing;
+            }
+            self.di_making.insert(t, None);
+            made = self.make_debug_type(t);
+            if let Some(Some(standing)) = self.di_making.remove(t) {
+                llvm.LLVMMetadataReplaceAllUsesWith(standing, made);
+            }
+            self.di_types.insert(t, made);
+            return made;
         }
-        self.di_making.push(t);
-        made = self.make_debug_type(t);
-        self.di_making.pop();
-        self.di_types.insert(t, made);
-        return made;
     }
 
     func make_debug_type(mut self, t: int) -> *u8 {
         if t == type.STRING || t == type.STR {
-            return self.debug_seq(t, type.U8, t == type.STRING);
+            byte = self.debug_type(type.U8);
+            return self.debug_seq(t, byte, t == type.STRING);
         }
-        if self.l.s.types.is_compound(t) {
-            k = self.kind(t);
-            a = self.at(t);
-            if k == type.Kind.Vec {
-                return self.debug_seq(t, self.elem(t), true);
+        if !self.l.s.types.is_compound(t) {
+            return self.debug_basic(t);
+        }
+        a = self.at(t);
+        name = self.l.s.types.name(t);
+        match self.kind(t) {
+            type.Kind.Vec | type.Kind.Slice => {
+                inner = self.debug_type(self.elem(t));
+                return self.debug_seq(t, inner, self.kind(t) == type.Kind.Vec);
             }
-            if k == type.Kind.Slice {
-                return self.debug_seq(t, self.elem(t), false);
+            type.Kind.Map => {
+                inner = self.debug_entry(t);
+                return self.debug_seq(t, inner, true);
             }
-            if k == type.Kind.Ptr || k == type.Kind.Box || k == type.Kind.Ref {
-                return self.debug_pointer(self.elem(t));
+            type.Kind.Ptr => {
+                inner = self.debug_type(self.elem(t));
+                return self.debug_pointer(inner, "");
             }
-            if k == type.Kind.Array {
+            type.Kind.Box | type.Kind.Ref => {
+                inner = self.debug_type(self.elem(t));
+                return self.debug_pointer(inner, name);
+            }
+            // the address of its code. a lent or boxed one points at that, and at what it uses after it
+            type.Kind.Func => { return self.debug_pointer(self.nothing, name); }
+            type.Kind.Array => {
                 inner = self.debug_type(self.elem(t));
                 if is_null(inner) {
                     return self.nothing;
                 }
-                array = self.llvm_type(t);
-                l = self.abi_layout(array);
+                l = self.abi_layout(self.llvm_type(t));
                 ikwid {
                     range = llvm.LLVMDIBuilderGetOrCreateSubrange(self.di, 0, i64(self.l.s.types.infos[a].length));
                     ranges = one(range);
@@ -6295,37 +6493,28 @@ impl Codegen {
                                                              ranges.as_ptr(), 1);
                 }
             }
-            // a cap, len or tag of -1 is the None
-            if self.count_niche(t) > 0 || self.tag_niche(t) {
-                return self.debug_type(self.l.s.types.infos[a].field_types[0]);
+            type.Kind.Enum => {
+                return self.debug_enum(t);
             }
-            if (k == type.Kind.Struct || k == type.Kind.Enum) && !self.niche(t) {
+            type.Kind.Struct => {
+                ty = self.llvm_type(t);
                 mut members: Vec[Member] = Vec.new();
-                if k == type.Kind.Enum {
-                    if !self.is_hidden(t) {
-                        members.push(Member { name: String.from("tag"), ty: self.tag_kind(t) });
-                    }
-                    for v in 0..len(self.l.s.types.infos[a].variant_names) {
-                        for i in 0..self.l.s.types.infos[a].variant_sizes[v] {
-                            mut name = self.l.s.types.infos[a].variant_names[v].clone();
-                            name.push(".");
-                            name.push(to_string(i));
-                            members.push(Member { name: name,
-                                                  ty: self.l.s.types.infos[a].field_types[self.l.s.types.infos[a].variant_starts[v] + i] });
+                for i in 0..len(self.l.s.types.infos[a].field_types) {
+                    mut offset = 0;
+                    if !self.l.s.types.is_union(t) {
+                        ikwid {
+                            data = llvm.LLVMGetModuleDataLayout(self.module);
+                            offset = int(llvm.LLVMOffsetOfElement(data, ty, u32(self.place_of(t, i))));
                         }
                     }
-                } else {
-                    for i in 0..len(self.l.s.types.infos[a].field_types) {
-                        members.push(Member { name: self.l.s.types.infos[a].field_names[i].clone(),
-                                              ty: self.l.s.types.infos[a].field_types[i] });
-                    }
+                    field = self.l.s.types.infos[a].field_names[i].clone();
+                    members.push(self.member(field, offset, self.l.s.types.infos[a].field_types[i]));
                 }
-                name = self.l.s.types.name(t);
-                return self.debug_struct(t, &name, &members);
+                whole = self.abi_layout(ty);
+                return self.debug_struct(t, name, whole, &members);
             }
-            return self.nothing;
+            _ => { return self.nothing; }
         }
-        return self.debug_basic(t);
     }
 
     // dwarf's own numbers: boolean 2, float 4, signed 5, unsigned 7, unsigned char 8, utf 16
@@ -6370,7 +6559,7 @@ impl Codegen {
     func locate(mut self, line: int, column: int) {
         ikwid {
             if !is_null(self.di_scope) {
-                at = llvm.LLVMDIBuilderCreateDebugLocation(self.context, u32(line), u32(column), self.di_scope,
+                at = llvm.LLVMDIBuilderCreateDebugLocation(self.context, u32(line), u32(column), self.seen_at(line, column),
                                                            self.nothing);
                 llvm.LLVMSetCurrentDebugLocation2(self.builder, at);
             }

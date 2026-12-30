@@ -6,6 +6,7 @@ usage: nili check [--json] <file>, the errors without building
        nili run <file> [args...]
        nili run|build|test|check, without a file they work on the project: main in nili.toml, or main.nili
        nili run -- <args...>, the project with arguments. nili build puts it into build/, or -o <out>
+       nili debug [file] [args...], in gdb or lldb, stopped at the first line of main. --views prints how they show the values
        nili fmt [--check] <file>...
        nili bind <header.h>... [-o out.nili] [-Idir] [-Dname], a module that calls a c library, needs clang
        nili lsp, a language server on stdin and stdout

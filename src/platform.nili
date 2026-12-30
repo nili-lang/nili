@@ -103,7 +103,7 @@ mut counter: u64 = 0;
 // a new file nobody else has, x makes fopen fail when the name is taken. empty when there is none.
 // shortcut: the file gets the umask's permissions, not only the owner's like mkstemps, fine for an object
 // and a copy of the runtime that are deleted right after
-pub ikwid func create_new(dir: &String, suffix: str) -> String {
+pub ikwid func create_new(dir: &String, suffix: str, start: str = "nili-") -> String {
     // the address of a fresh allocation differs from run to run where the os randomizes them
     mut spot: Vec[u8] = Vec.new();
     spot.push(0);
@@ -111,7 +111,8 @@ pub ikwid func create_new(dir: &String, suffix: str) -> String {
     for tries in 0..100 {
         counter += 1;
         mut path = dir.clone();
-        path.push("/nili-");
+        path.push("/");
+        path.push(start);
         path.push(hex8(seed + 2654435761 * counter));
         path.push(suffix);
         file = fopen(path, "wbx");
@@ -257,6 +258,17 @@ func quote_windows(arg: &String) -> String {
     }
     out.push("\"");
     return out;
+}
+
+// whether the shell would find a program of this name
+pub func finds(program: str) -> bool {
+    windows = is_windows();
+    for dir in env("PATH").split(if windows { ";" } else { ":" }) {
+        if dir != "" && exists(&f"{dir}/{program}{exe_suffix()}") {
+            return true;
+        }
+    }
+    return false;
 }
 
 // runs a program and waits for it, 0 when it worked.
