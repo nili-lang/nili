@@ -278,6 +278,19 @@ pub struct Slot {
     outside: bool,
 }
 
+// where a variable can be seen, for the debug info. lines count from the function's, and a to_line of -1 is all of it
+pub struct View {
+    slot: i32,
+    line: i32,
+    column: i32,
+    to_line: i32,
+    to_column: i32,
+    // 1 for the first param, 0 for a variable
+    param: i32,
+    // the slot has the address of what the name stands for
+    lent: bool,
+}
+
 pub struct Function {
     name: String,
     is_init: bool,
@@ -292,6 +305,8 @@ pub struct Function {
     column: int,
     params: Vec[int],
     slots: Vec[Slot] = Vec.new(),
+    // only in a build with -g
+    views: Vec[View] = Vec.new(),
     temp_count: int = 0,
     // the code once it is done, Module.open reads it. it says nothing about the numbers things have in this program, those
     // are in refs: types up to ends[0], then functions, globals, files, texts and names
@@ -310,6 +325,7 @@ pub struct Open {
     // where the function starts
     line: int,
     slots: Vec[Slot] = Vec.new(),
+    views: Vec[View] = Vec.new(),
     blocks: Vec[Block] = Vec.new(),
     args: Vec[SmallOperand] = Vec.new(),
     temp_count: int = 0,

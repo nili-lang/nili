@@ -40,7 +40,7 @@ RUNTIME_TEXT = src/codegen/runtime_text.nili
 LINK_HOST = src/link/host.nili
 LINK_OS = $(if $(WINDOWS),windows,$(if $(MACOS),macos,linux))
 COMPILER_SRC = $(sort $(filter-out $(RUNTIME_TEXT) $(LINK_HOST),$(shell find src -name '*.nili')))
-NILI_SRC = $(COMPILER_SRC) $(RUNTIME_TEXT) $(LINK_HOST)
+NILI_SRC = $(COMPILER_SRC) $(RUNTIME_TEXT) $(LINK_HOST) src/debug/views.py
 # nili drives llvm through its c api
 NILI_LIBS = $(LLVM_LIBS) $(WIN_RES)
 TOOLCHAIN = build/toolchain.conf
@@ -82,9 +82,9 @@ STD_SRC = $(sort $(wildcard std/*.nili))
 RUNTIME_SRC = $(sort $(wildcard runtime/*.nili))
 
 # BUILD tells compilers apart, so one never links a runtime another one left in the cache
-$(RUNTIME_TEXT): $(COMPILER_SRC) $(RUNTIME_SRC) $(STD_SRC) docs/llms.txt skills/nili/SKILL.md runtime/text.sh
+$(RUNTIME_TEXT): $(COMPILER_SRC) src/debug/views.py $(RUNTIME_SRC) $(STD_SRC) docs/llms.txt skills/nili/SKILL.md runtime/text.sh
 	{ echo '// made by make from runtime/ and std/, edit those instead'; \
-	  echo "pub BUILD = \"$$(cat $(COMPILER_SRC) | cksum)\";"; \
+	  echo "pub BUILD = \"$$(cat $(COMPILER_SRC) src/debug/views.py | cksum)\";"; \
 	  sh runtime/text.sh runtime_source $(RUNTIME_SRC); \
 	  sh runtime/text.sh std_source $(STD_SRC); \
 	  sh runtime/text.sh doc_source docs/llms.txt skills/nili/SKILL.md; } > $(RUNTIME_TEXT)

@@ -87,6 +87,7 @@ struct Helper {
 struct Made {
     index: int,
     slots: Vec[ir.Slot],
+    views: Vec[ir.View],
     temp_count: int,
     code: ir.Closed,
     // the helpers it asked for itself, only for a record
@@ -177,11 +178,20 @@ pub struct Lowerer {
     whole: int,
     // a token that says self, the ast keeps no name for it
     self_tok: int,
+    // -g: says where each variable can be seen
+    debug: bool,
+    // where the next declared name can be seen: the first token of its body, or one of the SEEN_ below
+    seen_in: int,
     // what each function asked for, by its number, and what is to be written down of this build
     all_asked: Map[int, Vec[(str, int)]],
     decl_of: Map[int, int],
     fresh: Vec[record.Fresh],
 }
+
+// after its statement up to the end of the block, everywhere, and in the first { } after it
+SEEN_AFTER = -1;
+SEEN_ALWAYS = -2;
+SEEN_IN_LOOP = -3;
 
 pub func new(s: sema.Sema) -> Lowerer {
     own_types = len(s.types.infos);
@@ -225,6 +235,8 @@ pub func new(s: sema.Sema) -> Lowerer {
         failing: false,
         whole: -1,
         self_tok: 0,
+        debug: false,
+        seen_in: SEEN_AFTER,
         all_asked: Map.new(),
         decl_of: Map.new(),
         fresh: Vec.new(),
@@ -238,6 +250,15 @@ pub func new(s: sema.Sema) -> Lowerer {
     l.s.tree.toks.push(token.Token { kind: token.Kind.Identifier, text: String.from("self"), line: 0, column: 0 });
     l.self_tok = len(l.s.tree.toks) - 1;
     return l;
+}
+
+// 1 for what opens a pair, -1 for what ends it
+func nesting(k: token.Kind) -> int {
+    match k {
+        token.Kind.LeftBrace | token.Kind.LeftParen | token.Kind.LeftBracket => { return 1; }
+        token.Kind.RightBrace | token.Kind.RightParen | token.Kind.RightBracket => { return -1; }
+        _ => { return 0; }
+    }
 }
 
 func binary_op(op: token.Kind) -> ir.Op {
@@ -672,6 +693,61 @@ impl Lowerer {
         return n;
     }
 
+    func view(&self, name: int, slot: int) -> ir.View {
+        mut v = ir.View { slot: i32(slot), line: 0, column: 0, to_line: -1, to_column: 0, param: 0, lent: false };
+        toks = &self.s.tree.toks;
+        if self.seen_in == SEEN_ALWAYS || toks[name].line == 0 {
+            return v;
+        }
+        mut from = if self.seen_in >= 0 { self.seen_in } else { name };
+        mut depth = 0;
+        // a name in ( ) or { } of a pattern comes to their ends first
+        while self.seen_in < 0 {
+            if from >= len(toks) {
+                return v;
+            }
+            k = toks[from].kind;
+            if depth <= 0 && k == (if self.seen_in == SEEN_IN_LOOP { token.Kind.LeftBrace } else { token.Kind.Semicolon }) {
+                break;
+            }
+            depth = max(depth + nesting(k), 0);
+            from += 1;
+        }
+        // the body of an arm can do without { }
+        in_braces = self.seen_in != SEEN_AFTER && toks[from].kind == token.Kind.LeftBrace;
+        mut to = from + int(in_braces);
+        depth = 0;
+        while true {
+            // what a macro made can end without the end of its block
+            if to >= len(toks) {
+                return v;
+            }
+            k = toks[to].kind;
+            if depth == 0 && (nesting(k) < 0 || (self.seen_in >= 0 && !in_braces && k == token.Kind.Comma)) {
+                break;
+            }
+            depth += nesting(k);
+            to += 1;
+        }
+        start = self.open[self.cur].line;
+        v.line = i32(toks[from].line - start);
+        v.column = i32(toks[from].column);
+        v.to_line = i32(toks[to].line - start);
+        v.to_column = i32(toks[to].column);
+        return v;
+    }
+
+    // binding i stands for what its slot has the address of
+    func lend(mut self, i: int) {
+        self.bindings[i].is_ref = true;
+        slot = self.bindings[i].slot.index;
+        for v in 0..len(self.open[self.cur].views) {
+            if int(self.open[self.cur].views[v].slot) == slot {
+                self.open[self.cur].views[v].lent = true;
+            }
+        }
+    }
+
     func declare_slot(mut self, name: int, t: int) -> ir.SlotRef {
         global = self.scope_depth == 0;
         text = self.s.tree.toks[name].text.clone();
@@ -685,6 +761,10 @@ impl Lowerer {
         } else {
             r.index = len(self.open[self.cur].slots);
             self.open[self.cur].slots.push(slot);
+            if self.debug {
+                view = self.view(name, r.index);
+                self.open[self.cur].views.push(view);
+            }
         }
         mut b = no_binding();
         b.name = name;
@@ -2110,7 +2190,7 @@ impl Lowerer {
         }
         t = wide_type(amount.ty);
         name = if type.is_wide(t) { "nili_string_push_wide" } else if t == type.UINT { "nili_string_push_uint" }
-               else { "nili_string_push_int" };
+        else { "nili_string_push_int" };
         self.runtime(e, name, &args, type.VOID);
     }
 
@@ -3405,7 +3485,7 @@ impl Lowerer {
         mut to = self.packers.pop().unwrap_or(ir.new_packer());
         code = self.m.close(&self.s.types, &name, &f, limits, &self.names, &mut to);
         self.packers.push(to);
-        self.made.push(Made { index: f.index, slots: f.slots, temp_count: f.temp_count, code: code,
+        self.made.push(Made { index: f.index, slots: f.slots, views: f.views, temp_count: f.temp_count, code: code,
                               asked: if helper < 0 { all_of(&mut self.asked) } else { Vec.new() } });
     }
 
@@ -4293,7 +4373,9 @@ impl Lowerer {
         mark = len(self.bindings);
         self.scope_depth += 1;
         self.loops.push(Loop { label: self.s.label_of(loop), continue_block: cond_block, break_block: exit_block, mark: mark });
+        self.seen_in = SEEN_IN_LOOP;
         slot = self.declare_slot(word, self.s.stmt_ty[decl]);
+        self.seen_in = SEEN_AFTER;
         self.store(slot, if chars { self.load(piece, type.CHAR) } else { self.emit_addr(piece, type.STRING) });
         self.lower_stmt(self.list(parts + 1));
         self.loops.pop();
@@ -4537,7 +4619,9 @@ impl Lowerer {
     func short_loop(mut self, var: int, from: ir.SlotRef, to: ir.SlotRef, body: int, sum: &Sum, total: ir.SlotRef, bits: ir.SlotRef) {
         mark = len(self.bindings);
         self.scope_depth += 1;
+        self.seen_in = SEEN_IN_LOOP;
         at = self.declare_slot(var, type.INT);
+        self.seen_in = SEEN_AFTER;
         self.store(at, self.load(from, type.INT));
         cond_block = self.new_block();
         body_block = self.new_block();
@@ -4692,7 +4776,9 @@ impl Lowerer {
 
         mark = len(self.bindings);
         self.scope_depth += 1;
+        self.seen_in = SEEN_IN_LOOP;
         var_slot = self.declare_slot(var, t);
+        self.seen_in = SEEN_AFTER;
         self.scope_depth -= 1;
 
         // ..= and a step need a block that checks for the end before going on
@@ -5333,7 +5419,9 @@ impl Lowerer {
                 self.test_pat(arm.pat, t, &at, next, &mut sides);
             }
             self.scope_depth += 1;
+            self.seen_in = self.s.tree.stmt_at[arm.body];
             self.take_parts(arm.pat, t, &at, mark, false, &sides);
+            self.seen_in = SEEN_AFTER;
             if arm.guard >= 0 {
                 self.need(self.lower_condition(arm.guard), next);
             }
@@ -5531,6 +5619,7 @@ impl Lowerer {
                 made.slots[i].ty = moved.ty(made.slots[i].ty);
             }
             self.m.funcs[f].slots = made.slots;
+            self.m.funcs[f].views = made.views;
             self.m.funcs[f].temp_count = made.temp_count;
             self.m.funcs[f].looked = code.looked;
             self.m.funcs[f].code = code.code;
@@ -5582,6 +5671,7 @@ impl Lowerer {
                     l.first_text = len(l.m.texts);
                     l.helper_at = self.helper_at.clone();
                     l.self_tok = self.self_tok;
+                    l.debug = self.debug;
                     mut known = len(l.s.types.infos);
                     while true {
                         i = ptr_to(next).atomic_add(1);
@@ -5651,6 +5741,7 @@ impl Lowerer {
         if l >= 0 && self.s.lambdas[l].closure {
             mut env = ir.operand(ir.OperandKind.Param, self.open[self.cur].params[count]);
             env.index = count;
+            self.seen_in = SEEN_ALWAYS;
             for k in 0..len(self.s.lambdas[l].syms) {
                 sym = self.s.lambdas[l].syms[k];
                 t = self.ptr(self.s.symbols[sym].ty);
@@ -5666,9 +5757,10 @@ impl Lowerer {
                 }
                 slot = self.declare_slot(self.s.symbols[sym].name, t);
                 self.store(slot, convert.dst);
-                self.bindings[len(self.bindings) - 1].is_ref = true;
+                self.lend(len(self.bindings) - 1);
             }
         }
+        self.seen_in = SEEN_ALWAYS;
         for i in 0..count + has_self {
             mut arg = ir.operand(ir.OperandKind.Param, self.open[self.cur].params[i]);
             arg.index = i;
@@ -5677,13 +5769,17 @@ impl Lowerer {
                 name = self.list(self.s.tree.funcs[f].params + 2 * (i - has_self));
             }
             slot = self.declare_slot(name, arg.ty);
+            if self.debug {
+                self.open[self.cur].views[len(self.open[self.cur].views) - 1].param = i32(i + 1);
+            }
             self.store(slot, arg);
             self.own();
         }
+        self.seen_in = SEEN_AFTER;
 
         // mut self arrives as an address, reads and writes of self go through it
         if kind == ast.SelfKind.Mut {
-            self.bindings[len(self.bindings) - count - 1].is_ref = true;
+            self.lend(len(self.bindings) - count - 1);
         }
 
         self.lower_stmt(self.s.tree.funcs[f].body);
@@ -5947,6 +6043,11 @@ impl Lowerer {
             t = self.s.types.recorded(from.number(), &found, &own);
             slots.push(ir.Slot { name: name, version: version, ty: t, align: from.number(), section: String.new(), is_extern: false, outside: false });
         }
+        mut views: Vec[ir.View] = Vec.new();
+        for i in 0..from.number() {
+            views.push(ir.View { slot: i32(from.number()), line: i32(from.number()), column: i32(from.number()), to_line: i32(from.number()) - 1,
+                                 to_column: i32(from.number()), param: i32(from.number()), lent: from.number() == 1 });
+        }
         temp_count = from.number();
         mut out = ir.Closed { looked: ir.no_look(), code: from.bytes(), refs: Vec.new(), ends: [0, 0, 0, 0, 0, 0] };
         for i in 0..from.number() {
@@ -6007,7 +6108,7 @@ impl Lowerer {
         out.looked.has_asm = from.number() == 1;
         out.looked.file = from.number();
         out.looked.line_file = from.number() - 1;
-        self.made.push(Made { index: id, slots: slots, temp_count: temp_count, code: out, asked: Vec.new() });
+        self.made.push(Made { index: id, slots: slots, views: views, temp_count: temp_count, code: out, asked: Vec.new() });
     }
 
     // the records of the functions that were lowered from their bodies. one with a warning is left out, so that it is said
@@ -6288,6 +6389,12 @@ impl Recorder {
             to.number(slot.version);
             to.number(self.code_ty(s, slot.ty));
             to.number(slot.align);
+        }
+        to.number(len(code.views));
+        for v in code.views {
+            for n in [int(v.slot), int(v.line), int(v.column), int(v.to_line) + 1, int(v.to_column), int(v.param), int(v.lent)] {
+                to.number(n);
+            }
         }
         to.number(code.temp_count);
         to.bytes(&code.code);

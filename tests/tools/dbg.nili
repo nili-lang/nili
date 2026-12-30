@@ -8,12 +8,57 @@ struct Point {
     y: bool,
 }
 
+enum Shape { Dot, Circle(float), Rect(int, int) }
+
+enum Tree { Leaf, Node(Box[Tree], int, Box[Tree]) }
+
+struct Person { name: String, at: Point, tags: Vec[String], boss: Option[Box[Person]] }
+
+LIMIT = 7;
+
+impl Point {
+    func move(mut self, by: int) {
+        self.x += by;
+        print(self.x);
+    }
+}
+
+func look(p: &Person, s: Shape, word: str) {
+    n = 1;
+    for n in 5..6 {
+        total = n + 1;
+        print(n, total);
+    }
+    if let Circle(size) = s {
+        print(size);
+    }
+    print(n, p.name, word);
+}
+
 func main() {
     name = String.from("dbg");
-    p = Point { x: 2, y: true };
+    mut p = Point { x: 2, y: true };
     mut total = 0;
     for i in 0..3 {
         total += square(i);
     }
-    print(total, name, p.x);
+    p.move(3);
+    ann = Person { name: name.clone(), at: Point { x: 1, y: false }, tags: Vec.from([String.from("a\n"), String.from("b")]), boss: None };
+    bob = Person { name: String.from("bob"), at: Point { x: 1, y: false }, tags: Vec.new(), boss: Some(box(ann)) };
+    look(&bob, Shape.Circle(2.5), "hi");
+    mut ages: Map[String, int] = Map.new();
+    ages.insert(String.from("ann"), 40);
+    mut letters: Map[int, char] = Map.new();
+    letters.insert(0, 'ç');
+    shapes = [Shape.Dot, Shape.Rect(1, 2)];
+    tree = Tree.Node(box(Tree.Leaf), 3, box(Tree.Leaf));
+    none: Option[String] = None;
+    some: Option[char] = Some('x');
+    fine: Result[int, String] = Ok(4);
+    pair = (1, "two");
+    part = shapes[1..];
+    act = square;
+    wide: i128 = -5;
+    print(total, name, p.x, act(LIMIT));
+    print(ages, letters, tree, none, some, fine, pair, part, wide);
 }

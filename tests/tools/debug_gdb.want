@@ -1,9 +1,37 @@
 3	    return m;
-n = 0
 m = 0
-16	        total += square(i);
-p = {x = 2, y = true}
-total = 0
+43	        total += square(i);
 i = 0
+total = 0
+p = {x = 2, y = true}
 $1 = "dbg"
+21	        self.x += by;
+self = Point { x: 2, y: true }
+by = 3
+29	        total = n + 1;
+p = Person { name: "bob", at: Point { x: 1, y: false }, tags: [], boss: Some(Person { name: "dbg", at: Point { x: 1, y: false }, tags: ["a\n", "b"], boss: None }) }
+s = Circle(2.5)
+word = "hi"
+n = 5
+n = 1
+32	    if let Circle(size) = s {
+n = 1
+62	    print(total, name, p.x, act(LIMIT));
+wide = -5
+act = square
+part = [Rect(1, 2)]
+pair = (1, "two")
+fine = Ok(4)
+some = Some('x')
+none = None
+tree = Node(Leaf, 3, Leaf)
+shapes = [Dot, Rect(1, 2)]
+letters = {0: 'ç'}
+ages = {"ann": 40}
+bob = Person { name: "bob", at: Point { x: 1, y: false }, tags: [], boss: Some(Person { name: "dbg", at: Point { x: 1, y: false }, tags: ["a\n", "b"], boss: None }) }
+ann = Person { name: "dbg", at: Point { x: 1, y: false }, tags: ["a\n", "b"], boss: None }
+total = 5
+p = Point { x: 5, y: true }
+name = "dbg"
+$2 = 7
 exit 0

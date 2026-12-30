@@ -75,9 +75,10 @@ for t in packages install publish; do
 done
 case_ project sh -c 'NO_COLOR=1 sh project.sh "$1" "$2" 2>&1 | sed "s#> $1#> nili#"' x "$nili" "$tmp/project.d"
 case_ replay sh replay.sh "$nili" "$tmp/replay.d"
-case_ debug sh debug.sh "$nili" "$tmp/dbg.d"
-# shortcut: only where gdb is, the macos and windows runners have none
-command -v gdb > /dev/null && case_ debug_gdb sh debug.sh "$nili" "$tmp/dbg.d" gdb
+case_ debug sh debug.sh "$nili" "$tmp/dbg_d"
+# shortcut: only where they are, the macos runner has lldb and the windows one neither
+command -v gdb > /dev/null && case_ debug_gdb sh debug.sh "$nili" "$tmp/dbg_d" gdb
+command -v lldb > /dev/null && [ "$(uname)" = Darwin ] && case_ debug_lldb sh debug.sh "$nili" "$tmp/dbg_d" lldb
 case_ hook_bad sh -c 'echo "{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"bad.nili\"}}" | NO_COLOR=1 "$1" hook' x "$nili"
 case_ hook_good sh -c 'echo "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"tests.nili\"}}" | "$1" hook' x "$nili"
 case_ hook_other sh -c 'echo "{\"tool_input\":{\"file_path\":\"notes.md\"}}" | "$1" hook' x "$nili"

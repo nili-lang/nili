@@ -13777,6 +13777,9 @@ impl Sema {
         self.types.set_fields(t, names, types);
         info = self.at(t);
         self.types.infos[info].home = self.stmt_module[s];
+        if count > 0 {
+            self.types.infos[info].line = self.tree.toks[self.list(start)].line;
+        }
         for i in 0..count {
             self.types.infos[info].field_toks.push(self.list(start + 2 * i));
         }

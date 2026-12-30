@@ -287,6 +287,16 @@ func main() {
 panic at main.nili:5:5: not written yet: prices for the rest
 ```
 
+When reading isn't enough, `nili debug app.nili` opens the program in gdb, or lldb on macOS, stopped at the first line of
+`main`. `next` goes a line further, `break app.nili:12` stops there, `info locals` (`frame variable` in lldb) shows the
+variables, and they look like `print` shows them:
+
+```
+(gdb) info locals
+ages = {"ann": 40}
+shape = Rect(1, 2)
+```
+
 ## Testing
 
 A test is a function whose name starts with `test_`. It passes when it returns and fails when it panics, and

@@ -879,7 +879,7 @@ mut records_outside: u64 = 0;
 func records_key(path: &String) -> u64 {
     mut h = cache.text_hash(runtime_text.BUILD, cache.text_hash(codegen.host_triple(), cache.HASH_START));
     h = cache.text_hash(os.current_dir().unwrap_or(String.new()), h);
-    return cache.text_hash(path, h);
+    return cache.text_hash(f"{debug_info} {path}", h);
 }
 
 // writes down what this build found out, the next one starts from there
@@ -1529,6 +1529,7 @@ func check_entry(path: str, mode: str, out_path: str, entry: str) -> int {
             mut checked = s;
             checked.settle();
             mut l = lower.new(checked);
+            l.debug = debug_info;
             l.program();
             if l.s.tree.keeps {
                 keep_records(&mut l);
@@ -1642,6 +1643,54 @@ func run(path: &String, first: int) -> int {
     }
     status = platform.run_status(&argv);
     platform.delete(&exe);
+    return status;
+}
+
+// how gdb and lldb show the values of a nili program
+VIEWS = include_str("debug/views.py");
+
+// nili debug: the program built for a debugger, in gdb or lldb, stopped at the first line of main
+func debug(path: &String, first: int) -> int {
+    is_mac = codegen.host_triple().contains("apple");
+    mut tool = platform.env("NILI_DEBUGGER");
+    if tool == "" {
+        for name in if is_mac { ["lldb", "gdb"] } else { ["gdb", "lldb"] } {
+            if tool == "" && platform.finds(name) {
+                tool = String.from(name);
+            }
+        }
+    }
+    if tool == "" {
+        put(2, "error: there is no gdb and no lldb here\n  = help: install one of them, or name yours in NILI_DEBUGGER\n");
+        return 1;
+    }
+    dir = platform.temp_dir();
+    exe = platform.create_new(&dir, platform.exe_suffix());
+    // python wants no - in the name of a module
+    views = platform.create_new(&dir, ".py", "nili_");
+    if exe == "" || views == "" || write_file(views, VIEWS).is_err() {
+        put(2, "error: cannot make a file in the temp directory\n");
+        return 1;
+    }
+    debug_info = true;
+    opt_level = 0;
+    mut status = check(path, "b", exe.clone());
+    if status == 0 {
+        mut argv = Vec.from([tool.clone()]);
+        // main is what the c one is called too
+        load = if tool.contains("lldb") { f"-O|command script import {views}|-o|breakpoint set -n nili.main|-o|run|--" } else { f"-q|-iex|set debuginfod enabled off|-ex|source {views}|-ex|break nili.main|-ex|run|--args" };
+        argv.extend(load.split("|"));
+        argv.push(exe.clone());
+        for i in first..arg_count() {
+            argv.push(arg(i));
+        }
+        status = platform.run_status(&argv);
+    }
+    platform.delete(&exe);
+    platform.delete(&views);
+    if is_mac {
+        platform.delete(&f"{exe}.o");
+    }
     return status;
 }
 
@@ -4412,8 +4461,15 @@ func main() -> int {
     if count >= 3 && mode == "run" && arg(2) != "--" {
         return run(&arg(2), 3);
     }
+    if mode == "debug" && count == 3 && arg(2) == "--views" {
+        put(1, VIEWS);
+        return 0;
+    }
+    if count >= 3 && mode == "debug" && arg(2) != "--" {
+        return debug(&arg(2), 3);
+    }
     // the same without a file, for the project we are in
-    whole = (mode == "run" || (mode == "check" && (count == 2 || (count == 3 && arg(2) == "--json"))) ||
+    whole = (mode == "run" || mode == "debug" || (mode == "check" && (count == 2 || (count == 3 && arg(2) == "--json"))) ||
              (mode == "build" && (count == 2 || arg(2).starts_with("-"))));
     if whole {
         mut given = String.new();
@@ -4425,10 +4481,10 @@ func main() -> int {
             }
         }
         if mode != "build" || build_options(count, 2, skip) {
-            if mode == "run" {
+            if mode == "run" || mode == "debug" {
                 match project_main() {
                     Ok(path) => {
-                        return run(&path, 3);
+                        return if mode == "run" { run(&path, 3) } else { debug(&path, 3) };
                     }
                     Err(e) => {
                         put(2, f"error: {e}\n");
@@ -4614,6 +4670,7 @@ func main() -> int {
     put(2, "       nili run <file> [args...]\n");
     put(2, "       nili run|build|test|check, without a file they work on the project: main in nili.toml, or main.nili\n");
     put(2, "       nili run -- <args...>, the project with arguments. nili build puts it into build/, or -o <out>\n");
+    put(2, "       nili debug [file] [args...], in gdb or lldb, stopped at the first line of main. --views prints how they show the values\n");
     put(2, "       nili fmt [--check] <file>...\n       nili bind <header.h>... [-o out.nili] [-Idir] [-Dname], a module that calls a c library, needs clang\n");
     put(2, "       nili lsp, a language server on stdin and stdout\n");
     put(2, "       nili mcp, a model context protocol server on stdin and stdout, for coding agents\n");
