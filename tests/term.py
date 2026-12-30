@@ -45,11 +45,18 @@ with tempfile.TemporaryDirectory() as room:
         os.write(ours, typed.encode())
         seen = until(ours, b"\r\n", b"")
         assert seen == key.encode() + b"\r\n", (typed, key, seen)
-    # a key that comes in two pieces, and several at once
-    os.write(ours, b"\x1b[")
-    time.sleep(0.005)
-    os.write(ours, b"Aab")
-    assert until(ours, b"'b')\r\n", b"") == b"Up\r\nChar('a')\r\nChar('b')\r\n"
+    # a key that comes in two pieces, and several at once. a busy machine may pause for longer than the GAP of 40 ms in
+    # std.term, and then it is right to see two keys, so only a try that was fast enough counts
+    for _ in range(100):
+        start = time.monotonic()
+        os.write(ours, b"\x1b[")
+        time.sleep(0.005)
+        os.write(ours, b"Aab")
+        fast = time.monotonic() - start < 0.04
+        seen = until(ours, b"'b')\r\n", b"")
+        if fast:
+            break
+    assert fast and seen == b"Up\r\nChar('a')\r\nChar('b')\r\n", (fast, seen)
 
     # the panic is said on the screen from before, and the terminal is as it was
     os.write(ours, b"\x03")
