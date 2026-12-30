@@ -21,7 +21,9 @@ pub U8 = 13;
 pub U16 = 14;
 pub U32 = 15;
 pub F32 = 16;
-pub FIRST_COMPOUND = 17;
+pub I128 = 17;
+pub U128 = 18;
+pub FIRST_COMPOUND = 19;
 
 pub enum Kind {
     Basic,
@@ -148,10 +150,12 @@ pub func from_word(word: str) -> int {
     if word == "i16" { return I16; }
     if word == "i32" { return I32; }
     if word == "i64" { return INT; }
+    if word == "i128" { return I128; }
     if word == "u8" { return U8; }
     if word == "u16" { return U16; }
     if word == "u32" { return U32; }
     if word == "u64" { return UINT; }
+    if word == "u128" { return U128; }
     if word == "f32" { return F32; }
     if word == "f64" { return FLOAT; }
     // c's long is the one number with another size on windows
@@ -167,11 +171,16 @@ pub func is_bare_key(t: int) -> bool {
 }
 
 pub func is_integer(t: int) -> bool {
-    return t == INT || t == UINT || (t >= I8 && t <= U32);
+    return t == INT || t == UINT || (t >= I8 && t <= U32) || is_wide(t);
+}
+
+// two words, the low one first
+pub func is_wide(t: int) -> bool {
+    return t == I128 || t == U128;
 }
 
 pub func is_signed(t: int) -> bool {
-    return t == INT || t == I8 || t == I16 || t == I32;
+    return t == INT || t == I8 || t == I16 || t == I32 || t == I128;
 }
 
 pub func is_float(t: int) -> bool {
@@ -188,6 +197,7 @@ pub func bits(t: int) -> int {
     if t == I8 || t == U8 { return 8; }
     if t == I16 || t == U16 { return 16; }
     if t == I32 || t == U32 || t == F32 { return 32; }
+    if is_wide(t) { return 128; }
     return 64;
 }
 
@@ -208,6 +218,8 @@ func basic_name(t: int) -> str {
     if t == U16 { return "u16"; }
     if t == U32 { return "u32"; }
     if t == F32 { return "f32"; }
+    if t == I128 { return "i128"; }
+    if t == U128 { return "u128"; }
     return "unknown";
 }
 

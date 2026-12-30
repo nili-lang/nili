@@ -1,0 +1,21 @@
+tests/errors/i128.nili:2:15: error: integer literal out of range for i128
+ 2 |     a: i128 = 170141183460469231731687303715884105728;
+   |               ^
+tests/errors/i128.nili:3:16: error: integer literal out of range for i128
+ 3 |     b: i128 = -170141183460469231731687303715884105729;
+   |                ^
+tests/errors/i128.nili:4:15: error: integer literal out of range for u128
+ 4 |     c: u128 = 340282366920938463463374607431768211456;
+   |               ^
+tests/errors/i128.nili:5:9: error: integer literal out of range for int
+ 5 |     d = 99999999999999999999;
+   |         ^
+   = help: i128 and u128 have room for bigger ones
+tests/errors/i128.nili:7:29: error: 'atomic_load' works on up to 64 bits, not on u128
+ 7 |     ikwid { print(ptr_to(e).atomic_load()); }
+   |                             ^
+tests/errors/i128.nili:8:17: error: mismatched types u128 and i128
+ 8 |     print(e + 1 + i128(3));
+   |                 ^
+   = help: numbers never convert by themselves, write u128(...) around the i128
+exit 1

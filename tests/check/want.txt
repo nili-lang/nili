@@ -426,11 +426,13 @@ exit 1
 tests/check/error_117.nili:1:10: error: integer literal out of range for int
  1 | x: int = 9223372036854775808;
    |          ^
+   = help: i128 and u128 have room for bigger ones
 exit 1
 == tests/check/error_118.nili
 tests/check/error_118.nili:1:11: error: integer literal out of range for uint
  1 | x: uint = 18446744073709551616;
    |           ^
+   = help: i128 and u128 have room for bigger ones
 exit 1
 == tests/check/error_119.nili
 tests/check/error_119.nili:1:4: error: unknown type 'Foo'
@@ -702,21 +704,25 @@ exit 1
 tests/check/error_192.nili:1:5: error: integer literal out of range for int
  1 | x = 9223372036854775808;
    |     ^
+   = help: i128 and u128 have room for bigger ones
 exit 1
 == tests/check/error_193.nili
 tests/check/error_193.nili:1:6: error: integer literal out of range for int
  1 | x = -9223372036854775809;
    |      ^
+   = help: i128 and u128 have room for bigger ones
 exit 1
 == tests/check/error_194.nili
 tests/check/error_194.nili:1:5: error: integer literal out of range for int
  1 | x = 0xFFFF_FFFF_FFFF_FFFF;
    |     ^
+   = help: i128 and u128 have room for bigger ones
 exit 1
 == tests/check/error_195.nili
 tests/check/error_195.nili:1:11: error: integer literal out of range for uint
  1 | x: uint = 0x1_0000_0000_0000_0000;
    |           ^
+   = help: i128 and u128 have room for bigger ones
 exit 1
 == tests/check/error_196.nili
 tests/check/error_196.nili:1:11: error: cannot negate uint

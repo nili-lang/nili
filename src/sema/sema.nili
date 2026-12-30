@@ -981,6 +981,12 @@ func checked_mul(a: int, b: int) -> Option[int] {
 TOO_BIG = "this type is too big";
 
 pub func int_value(text: str) -> Option[uint] {
+    let (high, low) = wide_value(text)?;
+    return if high == 0 { Some(low) } else { None };
+}
+
+// the same with up to 128 bits, the high word first
+pub func wide_value(text: str) -> Option[(uint, uint)] {
     whole = String.from(text);
     cs = whole.chars();
     mut base: uint = 10;
@@ -995,19 +1001,22 @@ pub func int_value(text: str) -> Option[uint] {
         }
         i = 2;
     }
-    max: uint = 18446744073709551615;
-    mut value: uint = 0;
+    half: uint = 0xffffffff;
+    mut high: uint = 0;
+    mut low: uint = 0;
     while i < len(cs) {
         if cs[i] != '_' {
-            digit = uint(digit_value(cs[i]));
-            if value > (max - digit) / base {
+            first = (low & half) * base + uint(digit_value(cs[i]));
+            second = (low >> 32) * base + (first >> 32);
+            if high > (uint.MAX - (second >> 32)) / base {
                 return None;
             }
-            value = value * base + digit;
+            high = high * base + (second >> 32);
+            low = (second << 32) | (first & half);
         }
         i += 1;
     }
-    return Some(value);
+    return Some((high, low));
 }
 
 // edits that turn a into b, names longer than 63 bytes are never close to anything
@@ -4181,21 +4190,9 @@ impl Sema {
         if type.is_integer(expected) {
             t = expected;
         }
-        mut bits = type.bits(t);
-        if type.is_signed(t) {
-            bits -= 1;
-        }
-        mut max: uint = 18446744073709551615;
-        if bits < 64 {
-            max = 1;
-            for i in 0..bits {
-                max = max * 2;
-            }
-            max = max - 1;
-        }
-        if negated && type.is_signed(t) {
-            max = max + 1;
-        }
+        bits = type.bits(t) - int(type.is_signed(t));
+        // -128 fits into an i8 and 128 does not
+        one_more = negated && type.is_signed(t);
         mut tok = -1;
         match self.tree.exprs[e] {
             ast.Expr.Literal(lit) => {
@@ -4204,14 +4201,15 @@ impl Sema {
             _ => {}
         }
         mut fits = false;
-        match int_value(self.tree.toks[tok].text) {
-            Some(v) => {
-                fits = v <= max;
-            }
-            None => {}
+        if let Some((high, low)) = wide_value(self.tree.toks[tok].text) {
+            top = if bits > 64 { high } else { low };
+            left = bits - if bits > 64 { 64 } else { 0 };
+            fits = (bits > 64 || high == 0) &&
+                   (left == 64 || top >> uint(left) == 0 || (one_more && top == 1 << uint(left) && (bits <= 64 || low == 0)));
         }
         if !fits {
-            return self.fail_expr(e, f1("integer literal out of range for ", self.tname(t), ""));
+            self.fail_expr(e, f1("integer literal out of range for ", self.tname(t), ""));
+            return if type.bits(t) != 64 { false } else { self.help(String.from("i128 and u128 have room for bigger ones")) };
         }
         self.notes[e].ty = t;
         return true;
@@ -5726,8 +5724,9 @@ impl Sema {
         if len(args) != wanted {
             return self.fail_expr(call, f2("expected ", to_string(wanted), " arguments, got ", to_string(len(args)), ""));
         }
-        if !type.is_integer(elem) {
-            return self.fail_tok(name, f2("'", self.text(name), "' works on integers, not on ", self.tname(elem), ""));
+        if !type.is_integer(elem) || type.is_wide(elem) {
+            return self.fail_tok(name, f2("'", self.text(name), if type.is_wide(elem) { "' works on up to 64 bits, not on " }
+                                                                else { "' works on integers, not on " }, self.tname(elem), ""));
         }
         if !self.unchecked(callee, self.text(name)) {
             return false;
@@ -8415,10 +8414,12 @@ impl Sema {
         }
         // uint(18446744073709551615), which is no int
         mut wanted = type.UNKNOWN;
-        if target == type.UINT {
+        if target == type.UINT || target == type.U128 {
             if let ast.Expr.Literal(_) = self.tree.exprs[value] {
-                wanted = type.UINT;
+                wanted = target;
             }
+        } else if target == type.I128 && self.is_int_literal(value) {
+            wanted = target;
         }
         if !self.check_expr(scope, value, wanted) {
             return false;
@@ -8943,7 +8944,8 @@ impl Sema {
         mut digits = String.new();
         if type.is_integer(t) && (word == "MIN" || word == "MAX") {
             turned = if type.is_signed(t) { word == "MIN" } else { word == "MAX" };
-            digits = to_string(if type.is_signed(t) { (uint(1) << uint(type.bits(t) - 1)) - 1 } else { 0 });
+            digits = if t == type.I128 { String.from("170141183460469231731687303715884105727") }
+                     else { to_string(if type.is_signed(t) { (uint(1) << uint(type.bits(t) - 1)) - 1 } else { 0 }) };
         } else if type.is_float(t) {
             single = t == type.F32;
             if word == "MIN" || word == "MAX" {
@@ -13998,7 +14000,7 @@ impl Sema {
 
     // what c understands by value: numbers, bool, char and pointers. a str goes in as a nul ended copy
     func c_type(&self, t: int, is_param: bool) -> bool {
-        return type.is_integer(t) || type.is_float(t) || t == type.BOOL || t == type.CHAR ||
+        return (type.is_integer(t) && !type.is_wide(t)) || type.is_float(t) || t == type.BOOL || t == type.CHAR ||
                self.kind(t) == type.Kind.Ptr || (is_param && t == type.STR) || self.c_struct(t);
     }
 

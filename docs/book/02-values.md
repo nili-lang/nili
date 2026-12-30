@@ -39,6 +39,7 @@ A variable always starts with a value. There is no "not set yet".
 
 `int` is a 64 bit integer, `uint` the same without a sign, and `float` a 64 bit floating point number. For
 memory layouts and file formats there are sized ones too: `i8 i16 i32 i64`, `u8 u16 u32 u64`, `f32 f64`.
+`i128` and `u128` are for numbers that outgrow the 64 bits.
 
 ```nili
 func main() {

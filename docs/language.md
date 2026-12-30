@@ -207,6 +207,7 @@ Exceeding either limit is a source error. A run of comments does not count as ne
 |---|---|
 | `int`, `uint`, `float` | 64 bit signed, unsigned and floating point |
 | `i8 i16 i32 u8 u16 u32 f32`, and `i64 u64 f64` | sized numbers, `i64` `u64` `f64` are `int` `uint` `float` |
+| `i128 u128` | 128 bit numbers, for sums and products that outgrow `int`. C functions and the `atomic_` methods don't take them |
 | `bool`, `char` | `true`/`false`, and a unicode code point |
 | `str` | a read only view of text, like a string literal |
 | `String` | owned, growable text |

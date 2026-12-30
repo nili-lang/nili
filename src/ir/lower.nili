@@ -316,6 +316,9 @@ func io_function(name: str) -> str {
 }
 
 func wide_type(t: int) -> int {
+    if type.is_wide(t) {
+        return t;
+    }
     if type.is_float(t) {
         return type.FLOAT;
     }
@@ -329,6 +332,7 @@ func wide_type(t: int) -> int {
 }
 
 func to_string_function(t: int) -> str {
+    if type.is_wide(t) { return "nili_to_string_wide"; }
     if t == type.INT { return "nili_to_string_int"; }
     if t == type.UINT { return "nili_to_string_uint"; }
     if t == type.FLOAT { return "nili_to_string_float"; }
@@ -1906,12 +1910,8 @@ impl Lowerer {
 
         // the runtime turns 64 bit numbers into text, smaller ones are widened first
         if len(args) > 0 && target < 0 && self.is_ident(callee) && self.named(self.ident_name(callee), "to_string") &&
-           wide_type(args[0].ty) != args[0].ty {
-            mut widen = ir.instr(ir.Op.Convert);
-            widen.a = args[0];
-            widen.dst = self.temp(wide_type(args[0].ty));
-            self.emit(widen);
-            args[0] = widen.dst;
+           (wide_type(args[0].ty) != args[0].ty || type.is_wide(args[0].ty)) {
+            args = self.number_args(args[0]);
         }
 
         if self.ty(e) != type.VOID {
@@ -2065,24 +2065,52 @@ impl Lowerer {
         return -1;
     }
 
+    // an operand has 64 bits, so one with more is put together from its two words
+    func whole_literal(mut self, t: int, tok: int, negated: bool) -> ir.Operand {
+        let (high, low) = sema.wide_value(self.s.tree.toks[tok].text).unwrap_or((0, 0));
+        if !type.is_wide(t) || (high == 0 && (t == type.U128 || low >> 63 == 0)) {
+            return ir.int_operand(t, if negated { wrapping_sub(0, low) } else { low });
+        }
+        top = self.temp(t);
+        self.op2(ir.Op.Shl, top, ir.int_operand(t, high), ir.int_operand(t, 64));
+        bottom = self.converted(ir.int_operand(type.UINT, low), t);
+        whole = self.temp(t);
+        self.op2(ir.Op.Or, whole, top, bottom);
+        if !negated {
+            return whole;
+        }
+        turned = self.temp(t);
+        self.op2(ir.Op.WrapSub, turned, ir.int_operand(t, 0), whole);
+        return turned;
+    }
+
+    // how the runtime takes a 128 bit number: the low word, the high one and whether it has a sign
+    func words_of(mut self, value: ir.Operand) -> Vec[ir.Operand] {
+        up = self.temp(value.ty);
+        self.op2(ir.Op.Shr, up, value, ir.int_operand(value.ty, 64));
+        return Vec.from([self.converted(value, type.UINT), self.converted(up, type.UINT),
+                         ir.int_operand(type.INT, uint(type.is_signed(value.ty)))]);
+    }
+
+    // what a runtime function that writes a number out takes
+    func number_args(mut self, value: ir.Operand) -> Vec[ir.Operand] {
+        if type.is_wide(value.ty) {
+            return self.words_of(value);
+        }
+        t = wide_type(value.ty);
+        return Vec.from([if t == value.ty { value } else { self.converted(value, t) }]);
+    }
+
     // the number goes onto the String at text as a 64 bit one
     func push_number(mut self, e: int, text: ir.Operand, amount: ir.Operand) {
         mut args: Vec[ir.Operand] = Vec.new();
         args.push(text);
+        for part in self.number_args(amount) {
+            args.push(part);
+        }
         t = wide_type(amount.ty);
-        if t != amount.ty {
-            mut widen = ir.instr(ir.Op.Convert);
-            widen.a = amount;
-            widen.dst = self.temp(t);
-            self.emit(widen);
-            args.push(widen.dst);
-        } else {
-            args.push(amount);
-        }
-        mut name = "nili_string_push_int";
-        if t == type.UINT {
-            name = "nili_string_push_uint";
-        }
+        name = if type.is_wide(t) { "nili_string_push_wide" } else if t == type.UINT { "nili_string_push_uint" }
+               else { "nili_string_push_int" };
         self.runtime(e, name, &args, type.VOID);
     }
 
@@ -2135,21 +2163,15 @@ impl Lowerer {
             mut text = value;
             if has_spec && (spec.radix != 10 || spec.precision >= 0) {
                 wt = wide_type(t);
-                mut wide = value;
-                if wt != t {
-                    mut widen = ir.instr(ir.Op.Convert);
-                    widen.a = value;
-                    widen.dst = self.temp(wt);
-                    self.emit(widen);
-                    wide = widen.dst;
-                }
-                mut args: Vec[ir.Operand] = Vec.new();
-                args.push(wide);
+                mut args = self.number_args(value);
                 mut name = "nili_format_fixed";
                 if spec.radix != 10 {
                     name = "nili_format_radix_int";
                     if wt == type.UINT {
                         name = "nili_format_radix_uint";
+                    }
+                    if type.is_wide(t) {
+                        name = "nili_format_radix_wide";
                     }
                     args.push(ir.int_operand(type.INT, uint(spec.radix)));
                     args.push(ir.int_operand(type.INT, uint(int(spec.upper))));
@@ -2158,16 +2180,7 @@ impl Lowerer {
                 }
                 text = self.runtime(e, name, &args, type.STRING);
             } else if t != type.STR && t != type.STRING {
-                mut wide = value;
-                if wide_type(t) != t {
-                    mut widen = ir.instr(ir.Op.Convert);
-                    widen.a = value;
-                    widen.dst = self.temp(wide_type(t));
-                    self.emit(widen);
-                    wide = widen.dst;
-                }
-                mut one: Vec[ir.Operand] = Vec.new();
-                one.push(wide);
+                one = self.number_args(value);
                 text = self.runtime(e, to_string_function(wide_type(t)), &one, type.STRING);
             }
             mut args: Vec[ir.Operand] = Vec.new();
@@ -2585,15 +2598,10 @@ impl Lowerer {
 
     // Color(n): table[n - lowest] is the variant with that number or -1. an n past the ends or a -1 stops the
     // program with a message that says so
-    func enum_from_number(mut self, e: int, t: int, number: ir.Operand) -> ir.Operand {
-        mut n = number;
-        if n.ty != type.INT {
-            mut widen = self.at_expr(ir.Op.Convert, e);
-            widen.a = n;
-            widen.dst = self.temp(type.INT);
-            self.emit(widen);
-            n = widen.dst;
-        }
+    func enum_from_number(mut self, e: int, t: int, given: ir.Operand) -> ir.Operand {
+        // 128 bits are only cut once the number is known to be a small one
+        from = if type.is_wide(given.ty) { given.ty } else { type.INT };
+        n = self.converted(given, from);
         count = len(self.s.types.infos[self.at(t)].variant_sizes);
         mut values = self.s.types.infos[self.at(t)].variant_values.clone();
         if len(values) == 0 {
@@ -2617,14 +2625,12 @@ impl Lowerer {
             }
             back.push(ir.int_operand(type.INT, uint(tag)));
         }
-        offset = self.temp(type.INT);
-        self.op2(ir.Op.WrapSub, offset, n, ir.int_operand(type.INT, uint(low)));
-        mut as_uint = ir.instr(ir.Op.Convert);
-        as_uint.a = offset;
-        as_uint.dst = self.temp(type.UINT);
-        self.emit(as_uint);
+        after = self.temp(from);
+        self.op2(ir.Op.WrapSub, after, n, self.converted(ir.int_operand(type.INT, uint(low)), from));
+        unsigned = if type.is_wide(from) { type.U128 } else { type.UINT };
         inside = self.temp(type.BOOL);
-        self.op2(ir.Op.Lt, inside, as_uint.dst, ir.int_operand(type.UINT, uint(len(back))));
+        self.op2(ir.Op.Lt, inside, self.converted(after, unsigned), ir.int_operand(unsigned, uint(len(back))));
+        offset = self.converted(after, type.INT);
         look = self.new_block();
         good = self.new_block();
         bad = self.new_block();
@@ -2908,16 +2914,7 @@ impl Lowerer {
                 if t == type.CHAR && nested {
                     self.push_text(e, out, "'");
                 }
-                mut wide = value;
-                if wide_type(t) != t {
-                    mut widen = ir.instr(ir.Op.Convert);
-                    widen.a = value;
-                    widen.dst = self.temp(wide_type(t));
-                    self.emit(widen);
-                    wide = widen.dst;
-                }
-                mut one: Vec[ir.Operand] = Vec.new();
-                one.push(wide);
+                one = self.number_args(value);
                 self.push_owned(e, out, self.runtime(e, to_string_function(wide_type(t)), &one, type.STRING));
                 if t == type.CHAR && nested {
                     self.push_text(e, out, "'");
@@ -3806,7 +3803,7 @@ impl Lowerer {
             ast.Expr.Literal(tok) => {
                 k = self.s.tree.toks[tok].kind;
                 if k == token.Kind.Integer {
-                    return ir.int_operand(t, sema.int_value(self.s.tree.toks[tok].text).unwrap_or(0));
+                    return self.whole_literal(t, tok, false);
                 }
                 if k == token.Kind.Float {
                     mut o = ir.operand(ir.OperandKind.Float, t);
@@ -3859,8 +3856,7 @@ impl Lowerer {
                     match self.s.tree.exprs[operand] {
                         ast.Expr.Literal(tok) => {
                             if self.s.tree.toks[tok].kind == token.Kind.Integer {
-                                value = sema.int_value(self.s.tree.toks[tok].text).unwrap_or(0);
-                                return ir.int_operand(t, wrapping_sub(0, value));
+                                return self.whole_literal(t, tok, true);
                             }
                         }
                         _ => {}

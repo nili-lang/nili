@@ -1,0 +1,75 @@
+// i128 and u128 in every place a number can be
+import std.json;
+
+struct Big { a: u8, n: i128, b: bool }
+struct Pair { x: u128, y: u128 }
+enum Shape { Dot, Wide(i128), Two(u8, u128) }
+enum Color { Red, Green, Blue }
+
+pub TOP: u128 = 0xffffffffffffffffffffffffffffffff;
+TABLE: [i128; 3] = [1, -170141183460469231731687303715884105728, 99999999999999999999999];
+mut total: i128 = -5;
+
+func name(n: i128) -> str {
+    return match n {
+        0 => { "zero" }
+        -1 => { "minus one" }
+        100000000000000000000 => { "big" }
+        10..20 => { "teens" }
+        200000000000000000000..=300000000000000000000 => { "huge" }
+        _ => { "other" }
+    };
+}
+
+func mulmod(a: u64, b: u64, m: u64) -> u64 {
+    return u64(u128(a) * u128(b) % u128(m));
+}
+
+func maybe(n: i128) -> Option[i128] {
+    if n < 0 { return None; }
+    return Some(n * 2);
+}
+
+func main() {
+    print(TOP, TABLE, total);
+    total += 7;
+    total *= -100000000000000000000;
+    print(total, i128.MIN, i128.MAX, u128.MIN, u128.MAX);
+    for n in [i128(0), -1, 100000000000000000000, 15, 250000000000000000000, 7] {
+        print(name(n));
+    }
+    mut boxes: Vec[Box[i128]] = Vec.new();
+    for i in 0..5 { boxes.push(box(i128(i) << 100)); }
+    for b in boxes { print(*b); }
+    big = Big { a: 1, n: -3, b: true };
+    print(big, big.n * 3);
+    p = Pair { x: 1 << 127, y: 3 };
+    print(p, p == p, (i128(3), 4));
+    mut ages: Map[i128, i128] = Map.new();
+    for i in 0..50 { ages.insert(i128(i) * 36893488147419103232, i128(i)); }
+    print(ages[36893488147419103232 * 49], ages.contains(5), len(ages));
+    mut pairs: Map[Pair, int] = Map.new();
+    pairs.insert(p, 4);
+    print(pairs[Pair { x: 170141183460469231731687303715884105728, y: 3 }]);
+    print(Shape.Wide(-9), Shape.Two(1, u128.MAX), Shape.Dot);
+    mut v: Vec[i128] = Vec.from([5, -7, 100000000000000000000, 0]);
+    v.sort();
+    print(v, v.sum(), v.contains(0));
+    print(mulmod(18446744073709551557, 18446744073709551533, 18446744073709551521));
+    print(maybe(4), maybe(-4), maybe(4).unwrap_or(0));
+    print(i128(Color.Blue), Color(i128(1)), char(u128(65)), u128(true), i128('a'));
+    print(f"{total:>40}|{big.n:+}|{TOP:x}|{TOP:#x}|{big.n:05}|{TOP:X}");
+    s = to_string(TOP);
+    mut t = String.from("n=");
+    t.push(to_string(big.n));
+    print(s, t, len(s));
+    print(i128(7).pow(40), i128(2).clamp(3, 9), abs(i128(-4)), min(i128(3), -4), i128(-9).sign());
+    print(json.encode(&Big { a: 1, n: 12345, b: false }));
+    print(f32(u128.MAX), float(i128.MIN), f32(i128(1) << 100), u128(-4.5), i128(0.0 / 0.0));
+    mut acc: u128 = 1;
+    for i in 1..=34 { acc *= u128(i); }
+    print(acc);
+    mut down: i128 = 3;
+    while down > -2 { down -= 1; }
+    print(down, -down, ~down, !u128(0) == u128.MAX);
+}
