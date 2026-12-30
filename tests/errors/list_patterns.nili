@@ -1,0 +1,21 @@
+enum Tree { Leaf, Many(Vec[int]) }
+
+func main() {
+    let [a, b] = [1, 2, 3];
+    tree = Tree.Leaf;
+    match tree {
+        Leaf => {}
+        Many([]) => {}
+        Many([_, _, ..]) => {}
+    }
+    mut words: Vec[String] = Vec.new();
+    match words {
+        [first, ..] => { words.clear(); }
+        _ => {}
+    }
+    let [one, ..others] = words else { return; }
+    match 5 {
+        [five] => {}
+        _ => {}
+    }
+}

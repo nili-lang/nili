@@ -323,7 +323,7 @@ func layout(toks: &Vec[Tok]) -> String {
             }
             if !is_end {
                 // let (a, b) = is not a call
-                if spaced(before, toks[i - 1].kind, k) || (k == token.Kind.LeftParen && toks[i - 1].text == "let") {
+                if spaced(before, toks[i - 1].kind, k) || ((k == token.Kind.LeftParen || k == token.Kind.LeftBracket) && toks[i - 1].text == "let") {
                     l.out.push(" ");
                 }
                 l.out.push(toks[i].text.clone());

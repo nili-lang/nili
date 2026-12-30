@@ -14,9 +14,9 @@ tests/errors/patterns_more.nili:6:26: error: expected a P pattern, found 'Some'
 tests/errors/patterns_more.nili:7:33: error: field 'x' is already in this pattern
  7 | func e(p: P) { match p { P { x, x: y, .. } => {} } }
    |                                 ^
-tests/errors/patterns_more.nili:8:29: error: cannot match on Vec[int]
- 8 | func f(v: Vec[int]) { match v { x => {} } }
-   |                             ^
+tests/errors/patterns_more.nili:8:34: error: cannot match on Map[int, int]
+ 8 | func f(v: Map[int, int]) { match v { x => {} } }
+   |                                  ^
 tests/errors/patterns_more.nili:9:55: error: cannot change this, the match around it lends a part of 's'
  9 | func g() { mut s = String.from("a"); match s { t => { s = String.from("b"); print(t); } } }
    |                                                       ^

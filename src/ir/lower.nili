@@ -4883,6 +4883,21 @@ impl Lowerer {
             base = self.emit_addr(at.slot, t);
         }
         for step in at.steps {
+            if step < -1 {
+                // item n of a list, or the one n before its end
+                n = (-2 - step) / 2;
+                list = self.list_at(base, t);
+                mut index = ir.int_operand(type.INT, uint(n));
+                if step % 2 != 0 {
+                    index = self.temp(type.INT);
+                    self.op2(ir.Op.WrapSub, index, self.list_len(base, t), ir.int_operand(type.INT, uint(n)));
+                }
+                t = self.s.types.elem(t);
+                next = self.temp(self.ptr(t));
+                self.op2(ir.Op.Index, next, list, index);
+                base = next;
+                continue;
+            }
             if step < 0 {
                 t = self.s.types.elem(t);
                 mut read = ir.instr(ir.Op.Read);
@@ -4902,6 +4917,74 @@ impl Lowerer {
             base = next;
         }
         return base;
+    }
+
+    // what Index and Slice take: a slice itself, the address of anything else
+    func list_at(mut self, base: ir.Operand, t: int) -> ir.Operand {
+        if self.kind(t) != type.Kind.Slice {
+            return base;
+        }
+        mut read = ir.instr(ir.Op.Read);
+        read.a = base;
+        read.dst = self.temp(t);
+        self.emit(read);
+        return read.dst;
+    }
+
+    func list_len(mut self, base: ir.Operand, t: int) -> ir.Operand {
+        if self.kind(t) == type.Kind.Array {
+            return ir.int_operand(type.INT, uint(self.s.types.infos[self.at(t)].length));
+        }
+        mut read = ir.instr(ir.Op.Read);
+        read.a = base;
+        read.dst = self.temp(t);
+        self.emit(read);
+        mut n = ir.instr(ir.Op.Len);
+        n.a = read.dst;
+        n.dst = self.temp(type.INT);
+        self.emit(n);
+        return n.dst;
+    }
+
+    // item i of the count a list pattern names, split of them are before the ..
+    func item(&self, at: &Part, i: int, count: int, split: int) -> Part {
+        mut to = self.same_part(at);
+        to.steps.push(if split < 0 || i < split { -2 - 2 * i } else { -3 - 2 * (count - i) });
+        return to;
+    }
+
+    // a list that is taken apart: the items no pattern names go, then what held them
+    func drop_items(mut self, at: &Part, t: int, count: int, split: int) {
+        if split >= 0 {
+            base = self.part_at(at);
+            end = self.temp(type.INT);
+            self.op2(ir.Op.WrapSub, end, self.list_len(base, t), ir.int_operand(type.INT, uint(count - split)));
+            stop = self.hidden_slot(type.INT);
+            self.store(stop, end);
+            i = self.hidden_slot(type.INT);
+            self.store(i, ir.int_operand(type.INT, uint(split)));
+            head = self.new_block();
+            done = self.new_block();
+            self.jmp(head);
+            self.block = head;
+            more = self.temp(type.BOOL);
+            self.op2(ir.Op.Lt, more, self.load(i, type.INT), self.load(stop, type.INT));
+            self.need(more, done);
+            place = self.temp(self.ptr(self.s.types.elem(t)));
+            self.op2(ir.Op.Index, place, self.part_at(at), self.load(i, type.INT));
+            self.drop_at(place);
+            next = self.temp(type.INT);
+            self.op2(ir.Op.WrapAdd, next, self.load(i, type.INT), ir.int_operand(type.INT, 1));
+            self.store(i, next);
+            self.jmp(head);
+            self.block = done;
+        }
+        if self.kind(t) == type.Kind.Vec {
+            mut words = self.part_at(at);
+            words.ty = self.ptr(type.UINT);
+            self.put_word(words, 1, ir.int_operand(type.UINT, 0));
+            self.drop_at(self.part_at(at));
+        }
     }
 
     func read_part(mut self, at: &Part, t: int) -> ir.Operand {
@@ -4988,6 +5071,17 @@ impl Lowerer {
                     }
                 }
             }
+            ast.Pat.List(start, count, split, rest) => {
+                if self.kind(t) != type.Kind.Array && !(split >= 0 && count == 0) {
+                    test = self.temp(type.BOOL);
+                    size = self.list_len(self.part_at(&part), t);
+                    self.op2(if split < 0 { ir.Op.Eq } else { ir.Op.Ge }, test, size, ir.int_operand(type.INT, uint(count)));
+                    self.need(test, fail);
+                }
+                for i in 0..count {
+                    self.test_pat(self.list(start + i), self.s.types.elem(t), &self.item(&part, i, count, split), fail, sides);
+                }
+            }
             ast.Pat.Or(start, count) => {
                 mut slot = ir.SlotRef { is_global: false, index: -1 };
                 if self.keeps_side(p, whole, at) {
@@ -5027,6 +5121,13 @@ impl Lowerer {
         match self.s.tree.pats[p] {
             ast.Pat.Or(start, count) => {
                 return self.keeps_side(p, whole, at);
+            }
+            ast.Pat.List(start, count, split, rest) => {
+                for i in 0..count {
+                    if self.has_side(self.list(start + i), self.s.types.elem(t), at) {
+                        return true;
+                    }
+                }
             }
             ast.Pat.Variant(module, enum_name, variant, start, count) => {
                 v = self.s.pat_variant(p, t);
@@ -5082,6 +5183,27 @@ impl Lowerer {
                     self.take_parts(self.s.pat_part(p, t, i), self.s.part_type(t, -1, i), &self.inside(&part, t, -1, i), mark, drops, sides);
                 }
             }
+            ast.Pat.List(start, count, split, rest) => {
+                for i in 0..count {
+                    self.take_parts(self.list(start + i), self.s.types.elem(t), &self.item(&part, i, count, split), mark, drops, sides);
+                }
+                if drops && self.owned(t) {
+                    self.drop_items(&part, t, count, split);
+                }
+                if rest >= 0 && !drops {
+                    if let ast.Pat.Name(name) = self.s.tree.pats[rest] {
+                        base = self.part_at(&part);
+                        mut between = ir.instr(ir.Op.Slice);
+                        between.a = self.list_at(base, t);
+                        between.b = ir.int_operand(type.INT, uint(split));
+                        between.c = self.temp(type.INT);
+                        self.op2(ir.Op.WrapSub, between.c, self.list_len(base, t), ir.int_operand(type.INT, uint(count - split)));
+                        between.dst = self.temp(self.s.types.slice(self.s.types.elem(t)));
+                        self.emit(between);
+                        self.bind_value(name, between.dst, mark);
+                    }
+                }
+            }
             ast.Pat.Or(start, count) => {
                 for side in sides {
                     if side.pat != p {
@@ -5124,6 +5246,10 @@ impl Lowerer {
         } else {
             value = self.read_part(at, t);
         }
+        self.bind_value(name, value, mark);
+    }
+
+    func bind_value(mut self, name: int, value: ir.Operand, mark: int) {
         // the sides of a | share their names
         for i in mark..len(self.bindings) {
             if self.bindings[i].name >= 0 && self.s.same(self.bindings[i].name, name) {
@@ -5145,7 +5271,8 @@ impl Lowerer {
         }
         mut got = ir.none();
         if by_ref && !is_ref {
-            got = self.lower_address(value);
+            // a list made right here stays until the statement is over
+            got = if self.is_fresh(value) && self.owned(t) { self.keep_fresh(value) } else { self.lower_address(value) };
         } else {
             got = self.lower_expr(value);
         }

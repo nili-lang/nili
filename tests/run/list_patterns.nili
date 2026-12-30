@@ -1,0 +1,107 @@
+// [a, .., b] in match, if let, while let and let
+struct Loud { name: String }
+impl Drop for Loud { func drop(mut self) { print("bye", self.name); } }
+
+enum Cmd { Many(Vec[String]), Pair([int; 2]), None }
+
+func loud(names: &Vec[str]) -> Vec[Loud] {
+    mut out: Vec[Loud] = Vec.new();
+    for n in names { out.push(Loud { name: String.from(n) }); }
+    return out;
+}
+
+func sum(v: []int) -> int {
+    return match v {
+        []=> 0,
+        [x] => x,
+        [x, ..rest] => x + sum(rest),
+    };
+}
+
+func shape(v: &Vec[int]) -> String {
+    return match v {
+        []=> String.from("nothing"),
+        [0, ..] => String.from("starts with 0"),
+        [.., 9] => String.from("ends with 9"),
+        [a, b] if a == b => f"twins of {a}",
+        [1 | 2, .., 5..=7] => String.from("1 or 2 up to 5, 6 or 7"),
+        [a, .., z] => f"from {a} to {z}",
+        [a] => f"only {a}",
+    };
+}
+
+func run(words: Vec[String]) -> String {
+    match words {
+        ["add", what] => { return f"adding {what}"; }
+        ["move", from, "to", to] => { return f"{from} -> {to}"; }
+        ["say", ..rest] => { return f"{len(rest)} words, {rest}"; }
+        []=> { return String.from("say something"); }
+        [other, ..] => { return f"what is {other}?"; }
+    }
+}
+
+func palindrome(s: []char) -> bool {
+    return match s {
+        [a, ..middle, b] => a == b && palindrome(middle),
+        _ => true,
+    };
+}
+
+func words(line: str) -> Vec[String] { return line.split(" "); }
+
+func name_and_age(line: str) -> Option[(String, int)] {
+    let [name, age] = line.split(",") else { return None; }
+    return Some((name, parse_int(age).unwrap_or(0)));
+}
+
+func take(c: Cmd) {
+    match c {
+        Many([first, .., last]) => { mut f = first; f.push("!"); print(f, last); }
+        Many([one]) => { print("one", one); }
+        Many([]) => { print("empty"); }
+        Pair([a, b]) => { print(a * b); }
+        None => { print("none"); }
+    }
+}
+
+func main() {
+    print(sum([1, 2, 3, 4]), sum([]));
+    for v in [Vec.from([0, 1]), Vec.from([3, 9]), Vec.from([4, 4]), Vec.from([2, 3, 6]), Vec.from([5, 6, 7]), Vec.from([8])] {
+        print(shape(v));
+    }
+    none: Vec[int] = Vec.new();
+    print(shape(&none));
+    for line in ["add milk", "move a to b", "say one two three", "dance now", "say"] { print(run(words(line))); }
+    kayak = "kayak".chars();
+    seals = "seals".chars();
+    print(palindrome(kayak[..]), palindrome(seals[..]));
+    print(name_and_age("sam,41"), name_and_age("sam"), name_and_age("a,b,c"));
+    take(Cmd.Many(words("a b c d")));
+    take(Cmd.Many(words("solo")));
+    take(Cmd.Many(Vec.new()));
+    take(Cmd.Pair([6, 7]));
+    take(Cmd.None);
+
+    if let [a, b, ..] = words("x y z") { print(a, b); }
+    let [p, q, r] = [10, 20, 30];
+    print(p + q + r);
+    grid = [[1, 2], [3, 4]];
+    let [[a, _], [_, d]] = grid;
+    print(a, d);
+
+    five = [1, 2, 3, 4, 5];
+    mut left = five[..];
+    while let [a, b, ..more] = left { print(a, b, len(more)); left = more; }
+    print(left);
+
+    let [first, .., last] = loud(&Vec.from(["seal", "crab", "fish", "gull"])) else { return; }
+    print("kept", first.name, last.name);
+    match loud(&Vec.from(["one", "two"])) {
+        [a, b] => { print("looking at", a.name, b.name); }
+        _ => {}
+    }
+    print("end");
+    keep = loud(&Vec.from(["stay"]));
+    if let [one] = keep { print("still", one.name); }
+    print(len(keep));
+}
