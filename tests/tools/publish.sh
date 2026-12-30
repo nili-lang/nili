@@ -60,17 +60,17 @@ echo
 cat "$GH_LOG" && rm "$GH_LOG"
 echo y | say "$nili" publish "Colors, \"named\" ones"
 cat "$GH_LOG" && rm "$GH_LOG"
-GH_PUSH=true say "$nili" publish "Colors, \"named\" ones" --yes
+(export GH_PUSH=true; say "$nili" publish "Colors, \"named\" ones" --yes)
 cat "$GH_LOG" && rm "$GH_LOG"
-GH_THERE=1 say "$nili" publish "Colors, \"named\" ones" --yes
-GH_OUT=1 say "$nili" publish "Colors, \"named\" ones"
+(export GH_THERE=1; say "$nili" publish "Colors, \"named\" ones" --yes)
+(export GH_OUT=1; say "$nili" publish "Colors, \"named\" ones")
 # on the list by now: nothing to do, then a new version, which needs no words about it
 printf 'about = "Named colors"\nurl = "https://github.com/me/nili-colors"\nlicense = "MIT"\nversion = "v0.1.0"\ncommit = "%s"\n' \
     "$(git rev-parse HEAD)" > ../list/packages/colors.toml && (cd ../list && git add . && git commit -qm two)
 say "$nili" publish
 echo 'pub BLUE = 2;' >> colors.nili && git commit -qam four && git tag v0.2.0 && git push -q "$2/pushed" HEAD v0.2.0 2> /dev/null
 rm "$GH_LOG"
-GH_OLD=1 say "$nili" publish --yes
+(export GH_OLD=1; say "$nili" publish --yes)
 cat "$GH_LOG"
 # a package that can't be used by others
 echo 'nothing(' >> colors.nili && git commit -qam five && git tag v0.3.0
