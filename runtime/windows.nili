@@ -774,6 +774,14 @@ extern func __delayLoadHelper2(about: *u32, slot: *uint) -> uint {
     }
 }
 
+ikwid func open_library(name: *u8) -> *u8 {
+    return LoadLibraryA(name);
+}
+
+ikwid func library_symbol(library: *u8, name: *u8) -> *u8 {
+    return ptr_from(GetProcAddress(library, name));
+}
+
 ikwid func start_sockets() {
     // a second time only counts, and WSADATA is 408 bytes
     mut data: [u64; 51] = [0; 51];

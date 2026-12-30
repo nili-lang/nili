@@ -1,0 +1,121 @@
+// connections of std.net that nobody on the way can read, the s in https
+// the work is done by the library the system keeps up to date: openssl on linux, libressl on macos, schannel on windows
+import std.c;
+import std.net;
+import std.openssl;
+import std.os;
+import std.schannel;
+
+// a connection where nobody on the way can read along, to the one the certificate says it is. SSL_CERT_FILE names a file
+// with the certificates to trust instead of the system's
+pub func connect(host: str, port: int) -> Result[net.Conn, String] {
+    return start(net.connect(host, port)?, host);
+}
+
+// goes on in tls on a connection that is there already, for protocols that begin without. host is who has to be there
+pub func start(conn: net.Conn, host: str) -> Result[net.Conn, String] {
+    if host == "" || host.contains("\0") {
+        return Err(String.from("a host needs a name"));
+    }
+    ikwid {
+        name = f"{host}\0";
+        mut roots = String.new();
+        mut about = openssl.Start { handle: net.handle_of(&conn), host: name.as_ptr(), roots: ptr_from(0) };
+        file = os.env("SSL_CERT_FILE").unwrap_or(String.new());
+        if file != "" {
+            text = read_file(file)?;
+            roots = if os.is_windows() { f"{text}\0" } else { f"{file}\0" };
+            about.roots = roots.as_ptr();
+        }
+        mut problem = String.new();
+        run = if os.is_windows() { schannel.nili_schannel_start } else { openssl.nili_openssl_start };
+        if c.nili_outside(run, ptr_from(uint(ptr_to(about))), ptr_to(problem)) == 0 {
+            return Err(f"no tls with {host}: {problem}");
+        }
+    }
+    return Ok(conn);
+}
+
+// whether the system has a library for it. windows and macos do, on linux it is the package of openssl
+pub func works() -> bool {
+    mut none = String.new();
+    ikwid { return os.is_windows() || c.nili_outside(openssl.nili_openssl_works, ptr_from(0), ptr_to(none)) == 1; }
+}
+
+// who a server is: its certificate and the key that belongs to it
+pub struct Identity {
+    private context: *u8,
+}
+
+// from two pem files, the way certbot and openssl write them. the certificate's file also has the ones between it and
+// the root, its own first
+pub func identity(certificate: str, key: str) -> Result[Identity, String] {
+    ikwid {
+        mut first = f"{certificate}\0";
+        mut second = f"{key}\0";
+        if os.is_windows() {
+            first = f"{read_file(certificate)?}\0";
+            second = f"{read_file(key)?}\0";
+        }
+        mut about = openssl.Load { certificate: first.as_ptr(), key: second.as_ptr(), context: ptr_from(0) };
+        mut problem = String.new();
+        run = if os.is_windows() { schannel.nili_schannel_load } else { openssl.nili_openssl_load };
+        if c.nili_outside(run, ptr_from(uint(ptr_to(about))), ptr_to(problem)) == 0 {
+            return Err(f"cannot use {certificate} with {key}: {problem}");
+        }
+        return Ok(Identity { context: about.context });
+    }
+}
+
+impl Identity {
+    // the server's end of a connection that came in. who comes is greeted with the first read or write
+    func accept(&self, conn: net.Conn) -> net.Conn {
+        ikwid {
+            // a replay has no context
+            if !is_null(self.context) {
+                if os.is_windows() {
+                    schannel.greet(net.handle_of(&conn), self.context);
+                } else {
+                    openssl.greet(net.handle_of(&conn), self.context);
+                }
+            }
+        }
+        return conn;
+    }
+}
+
+impl Drop for Identity {
+    func drop(mut self) {
+        ikwid {
+            if !is_null(self.context) {
+                if os.is_windows() {
+                    schannel.forget(self.context);
+                } else {
+                    openssl.forget(self.context);
+                }
+            }
+        }
+    }
+}
+
+// takes the connections that come to one port, all of them in tls. it stops when the value goes away
+pub struct Listener {
+    // which one it got, for a port of 0
+    port: int,
+    private door: net.Listener,
+    private identity: Identity,
+}
+
+// like net.listen, certificate and key are the files identity takes
+pub func listen(host: str, port: int, certificate: str, key: str) -> Result[Listener, String] {
+    own = identity(certificate, key)?;
+    door = net.listen(host, port)?;
+    return Ok(Listener { port: door.port, door: door, identity: own });
+}
+
+impl Listener {
+    // waits for the next connection
+    func accept(&self) -> Result[net.Conn, String] {
+        return Ok(self.identity.accept(self.door.accept()?));
+    }
+}

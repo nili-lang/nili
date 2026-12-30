@@ -1110,12 +1110,26 @@ own imports can use.
   - Answer it once: `req.text(body)`, `req.html(body)`, `req.json(body)` or `req.reply(status, &headers, body)`. One
     that goes away without an answer gets a 500
   - A request that is not clean http gets a 400 and one with a body over `max_body` a 413 before the program sees it. There
-    is no https, put a proxy in front for that
+    is a limit of 512 connections at once
+  - `listen_tls(host, port, certificate, key, max_body = 10000000)` is the same with https, `std.tls` below tells about the
+    two files
   - `get(url, &headers)`, `post(url, &headers, body)` and `request(method, url, &headers, body)`, each
     `-> Result[Response, String]`. A `Response` has `status` and `body`. A header is `"Name: value"`
-  - `https` goes through the `curl` program, which Linux, macOS and Windows 10 and later have. The url, headers and body
-    go to curl on its stdin, so a key never shows on a command line. Plain `http` needs no other program, unless a
-    proxy is set. `Err` means there was no answer at all, a 404 is a `Response`
+  - `https` is done by `std.tls`. Only with a proxy set, a user and password in the url or a Linux without OpenSSL it all
+    goes through the `curl` program, on its stdin, so a key never shows on a command line. `Err` means there was no
+    answer at all, a 404 is a `Response`
+- `std.tls`, connections of `std.net` that nobody on the way can read, by the library the system keeps up to date:
+  OpenSSL on Linux, LibreSSL on macOS and Schannel on Windows. A program finds it when it runs, nothing is linked in:
+  - `connect(host, port) -> Result[net.Conn, String]`. It is TLS 1.2 or 1.3, and the certificate has to be for that host
+    and from somebody the system trusts. The environment variable `SSL_CERT_FILE` names a pem file with others to trust
+    instead, for a server of your own
+  - `start(conn, host)` goes on in tls on a connection that is there already, for protocols like smtp
+  - `listen(host, port, certificate, key) -> Result[Listener, String]`, and `accept()` on it like in `std.net`. Or
+    `id = tls.identity(certificate, key)?` once and `id.accept(conn)` for each connection
+  - `certificate` and `key` are the paths of two pem files, what certbot calls `fullchain.pem` and `privkey.pem`. New ones
+    count from the next `identity` or `listen` on. Windows only sends the certificates in between that its own store
+    knows
+  - `works()` tells whether the system has a library for it
 - `std.hash`: `sha256(text) -> String` in hex, `sha256_bytes(&bytes) -> Vec[u8]`. Not for passwords.
   `hmac_sha256(key, text)` and `hmac_sha256_bytes(&key, &bytes)` sign something with a key
 - `std.base64`: `encode(&bytes) -> String`, `decode(text) -> Result[Vec[u8], String]`

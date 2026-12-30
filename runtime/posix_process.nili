@@ -450,6 +450,20 @@ ikwid func wait_stop() {
     }
 }
 
+// ---- libraries
+
+extern func dlopen(name: *u8, how: i32) -> *u8;
+extern func dlsym(library: *u8, name: *u8) -> *u8;
+
+ikwid func open_library(name: *u8) -> *u8 {
+    // RTLD_NOW
+    return dlopen(name, 2);
+}
+
+ikwid func library_symbol(library: *u8, name: *u8) -> *u8 {
+    return dlsym(library, name);
+}
+
 // ---- sockets
 
 extern func socket(family: i32, kind: i32, protocol: i32) -> i32;
