@@ -24,6 +24,7 @@ USE_MOVE = 2;
 
 // shortcut: a generic that calls itself with ever bigger types would never stop, so copies are capped
 MAX_INSTANCES = 4096;
+MOST_BYTES = 140737488355328;
 
 pub struct Error {
     line: int,
@@ -693,6 +694,8 @@ pub struct Sema {
     late_bounds: Vec[LateBound],
     // map types from then, origin is the key
     late_keys: Vec[LateBound],
+    late_sizes: Vec[LateBound],
+    least_sizes: Map[int, int],
     traits_known: bool,
     // the traits used as a type: the trait's stmt and the symbol of that type
     trait_values: Map[int, int],
@@ -865,6 +868,8 @@ pub func new(tree: ast.Tree) -> Sema {
         made_owners: Map.new(),
         late_bounds: Vec.new(),
         late_keys: Vec.new(),
+        late_sizes: Vec.new(),
+        least_sizes: Map.new(),
         traits_known: false,
         trait_values: Map.new(),
         left_loops: Map.new(),
@@ -2427,6 +2432,10 @@ impl Sema {
             self.fail_tok(name, f2("'", self.text(name), "' needs type arguments, like ", self.text(name), "[...]"));
             return FAIL;
         }
+        if found >= 0 && self.is_number(self.symbols[found].ty) {
+            self.fail_tok(name, f1("'", self.text(name), "' stands for a number, not for a type"));
+            return FAIL;
+        }
         if found >= 0 && self.symbols[found].is_type {
             return self.symbols[found].ty;
         }
@@ -2463,6 +2472,9 @@ impl Sema {
             }
             ast.Expr.Ident(name) => {
                 sym = self.lookup(scope, name);
+                if sym >= 0 && self.is_number(self.symbols[sym].ty) {
+                    return Some(self.types.infos[self.at(self.symbols[sym].ty)].length);
+                }
                 if sym < 0 || self.symbols[sym].is_global {
                     return self.fixed_global(self.module, name, name, depth);
                 }
@@ -2513,6 +2525,19 @@ impl Sema {
             self.fail_expr(e, String.from("array length out of range"));
         }
         return n;
+    }
+
+    func has_global(&self, module: int, name: int) -> bool {
+        for i in 0..len(self.prog) {
+            if self.prog_module[i] == module {
+                if let ast.Stmt.Var(_, _, own, _, _, _) = self.tree.stmts[self.prog[i]] {
+                    if self.same(own, name) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     func fixed_global(mut self, module: int, name: int, shown: int, depth: int) -> Option[int] {
@@ -2566,7 +2591,7 @@ impl Sema {
         }
         mut resolved: Vec[int] = Vec.new();
         for i in 0..wanted {
-            r = self.resolve_type(scope, self.list(args + i));
+            r = if self.takes_number(self.list(self.tp_start(origin) + i)) { self.resolve_number(scope, self.list(args + i)) } else { self.resolve_type(scope, self.list(args + i)) };
             if r == FAIL {
                 return FAIL;
             }
@@ -2577,6 +2602,40 @@ impl Sema {
             return FAIL;
         }
         return t;
+    }
+
+    func is_number(&self, t: int) -> bool {
+        return self.kind(t) == type.Kind.Number;
+    }
+
+    // whether the type parameter with this name token is a [N: int]
+    func takes_number(&self, name: int) -> bool {
+        return self.tree.number_params.contains(name);
+    }
+
+    // the 4, SIZE or N + 1 between the [ ] of a type that takes a number there
+    func resolve_number(mut self, scope: int, t: int) -> int {
+        mut value = -1;
+        match self.tree.types[t] {
+            ast.Type.Number(e) => { value = e; }
+            // a name was read as a type, there was no telling
+            ast.Type.Name(module, name) => {
+                sym = if module < 0 && self.tree.toks[name].kind == token.Kind.Identifier { self.lookup(scope, name) } else { -1 };
+                if self.tree.toks[name].kind == token.Kind.Identifier && (sym < 0 || !self.symbols[sym].is_type || self.is_number(self.symbols[sym].ty)) {
+                    value = self.add_expr(ast.Expr.Ident(name), name);
+                    if module >= 0 {
+                        value = self.add_expr(ast.Expr.Field(self.add_expr(ast.Expr.Ident(module), module), name), name);
+                    }
+                }
+            }
+            _ => {}
+        }
+        if value < 0 {
+            self.fail_tok(self.type_name_tok(t), String.from("a number goes here, not a type"));
+            return FAIL;
+        }
+        let Some(n) = self.fixed_value(scope, value, 0) else { return FAIL; };
+        return self.types.number(n);
     }
 
     func check_key(mut self, name: int, key: int) -> bool {
@@ -2702,7 +2761,17 @@ impl Sema {
                 if n == FAIL {
                     return FAIL;
                 }
-                return self.types.array(e, n);
+                made = self.types.array(e, n);
+                if !self.traits_known {
+                    // the structs in it may not have their fields yet
+                    self.late_sizes.push(LateBound { at: self.tree.expr_at[length], module: self.module, origin: made, args: Vec.new() });
+                    return made;
+                }
+                return if self.has_room(made, self.tree.expr_at[length]) { made } else { FAIL };
+            }
+            ast.Type.Number(value) => {
+                self.fail_expr(value, String.from("a type goes here, not a number"));
+                return FAIL;
             }
             ast.Type.Slice(inner) => {
                 e = self.resolve_type(scope, inner);
@@ -3007,6 +3076,7 @@ impl Sema {
             ast.Type.Name(_, name) => name,
             ast.Type.Generic(_, name, _, _) => name,
             ast.Type.Array(inner, _) => self.type_name_tok(inner),
+            ast.Type.Number(value) => self.tree.expr_at[value],
             ast.Type.Slice(inner) => self.type_name_tok(inner),
             ast.Type.Rest(inner) => self.type_name_tok(inner),
             ast.Type.Ref(_, inner) => self.type_name_tok(inner),
@@ -3106,7 +3176,7 @@ impl Sema {
             self.fail_tok(name, f1("", self.tname(t), " contains itself"));
             return FAIL;
         }
-        if !ok {
+        if !ok || (self.traits_known && !self.has_room(t, name)) {
             return FAIL;
         }
         return t;
@@ -3192,11 +3262,21 @@ impl Sema {
                 if index < 0 {
                     return true;
                 }
+                if self.is_number(actual) && !self.takes_number(self.list(params + index)) {
+                    self.fail_expr(at, f2("'", self.text(name), "' stands for a type, but ", self.tname(actual), " is a number"));
+                    return self.help(f1("write [", self.text(name), ": int] for a number"));
+                }
+                if self.takes_number(self.list(params + index)) && !self.is_number(actual) {
+                    return self.fail_expr(at, f1("'", self.text(name), "' stands for a number, not for a type"));
+                }
                 if args[index] == type.UNKNOWN {
                     args[index] = actual;
                 }
                 if args[index] == actual {
                     return true;
+                }
+                if self.is_number(actual) {
+                    return self.fail_expr(at, f3("'", self.text(name), "' is both ", self.tname(args[index]), " and ", self.tname(actual), ""));
                 }
                 return self.fail_expr(at, f3("type parameter '", self.text(name), "' is both ", self.tname(args[index]),
                                              " and ", self.tname(actual), ""));
@@ -3205,7 +3285,18 @@ impl Sema {
                 if !compound || self.kind(actual) != type.Kind.Array {
                     return true;
                 }
+                n = self.ident_tok(length);
+                if n >= 0 && self.is_type_param(n, params, count) >= 0 {
+                    size = self.types.number(self.types.infos[self.at(actual)].length);
+                    if !self.unify(self.add_type(ast.Type.Name(-1, n)), size, params, count, args, at) {
+                        return false;
+                    }
+                }
                 return self.unify(inner, self.elem(actual), params, count, args, at);
+            }
+            // N + 1 says nothing about N, it is compared once N is known
+            ast.Type.Number(value) => {
+                return true;
             }
             ast.Type.Slice(inner) => {
                 if !compound || (self.kind(actual) != type.Kind.Slice && self.kind(actual) != type.Kind.Array) {
@@ -3295,6 +3386,20 @@ impl Sema {
         }
     }
 
+    func number_unbound(&self, e: int, params: int, count: int, args: &Vec[int]) -> bool {
+        match self.tree.exprs[e] {
+            ast.Expr.Ident(name) => {
+                index = self.is_type_param(name, params, count);
+                return index >= 0 && args[index] == type.UNKNOWN;
+            }
+            ast.Expr.Unary(_, inner) => { return self.number_unbound(inner, params, count, args); }
+            ast.Expr.Binary(_, left, right) => {
+                return self.number_unbound(left, params, count, args) || self.number_unbound(right, params, count, args);
+            }
+            _ => { return false; }
+        }
+    }
+
     func mentions_unbound(&self, pattern: int, params: int, count: int, args: &Vec[int]) -> bool {
         match self.tree.types[pattern] {
             ast.Type.Name(module, name) => {
@@ -3302,7 +3407,10 @@ impl Sema {
                 return index >= 0 && args[index] == type.UNKNOWN;
             }
             ast.Type.Array(inner, length) => {
-                return self.mentions_unbound(inner, params, count, args);
+                return self.mentions_unbound(inner, params, count, args) || self.number_unbound(length, params, count, args);
+            }
+            ast.Type.Number(value) => {
+                return self.number_unbound(value, params, count, args);
             }
             ast.Type.Slice(inner) => {
                 return self.mentions_unbound(inner, params, count, args);
@@ -8487,7 +8595,45 @@ impl Sema {
             }
         }
         self.notes[e].ty = self.types.array(elem, length);
-        return true;
+        return repeat < 0 || self.has_room(self.ty(e), self.tree.expr_at[repeat]);
+    }
+
+    // no memory holds more than 2^47 bytes, and sizes past 2^64 would start over from 0
+    func has_room(mut self, t: int, at: int) -> bool {
+        if self.least_size(t) < MOST_BYTES {
+            return true;
+        }
+        self.fail_tok(at, f1("", self.tname(t), " is bigger than any memory"));
+        return self.help(String.from("a Vec takes only as much as is in it"));
+    }
+
+    // the bytes a t has without the ones between its fields, at most MOST_BYTES
+    func least_size(mut self, t: int) -> int {
+        k = self.kind(t);
+        if k == type.Kind.Basic {
+            return if t == type.VOID || t == type.FUNC { 0 } else if t == type.STR { 16 } else if t == type.STRING { 24 } else { type.bytes(t) };
+        }
+        if k != type.Kind.Array && k != type.Kind.Struct && k != type.Kind.Enum {
+            return 8;
+        }
+        if let Some(size) = self.least_sizes.get(&t) {
+            return size;
+        }
+        mut size = self.types.infos[self.at(t)].align;
+        if k == type.Kind.Array {
+            size = checked_mul(self.least_size(self.elem(t)), self.types.infos[self.at(t)].length).unwrap_or(MOST_BYTES);
+        } else {
+            mut sum = 0;
+            for i in 0..self.types.field_count(t) {
+                sum = min(sum + self.least_size(self.types.field_type(t, i)), MOST_BYTES);
+            }
+            size = max(size, sum);
+        }
+        size = min(size, MOST_BYTES);
+        if self.traits_known {
+            self.least_sizes.insert(t, size);
+        }
+        return size;
     }
 
     // an index or a slice bound
@@ -9133,6 +9279,14 @@ impl Sema {
         }
         if self.symbols[sym].ty == type.FUNC {
             return self.function_value(e, name, sym);
+        }
+        if self.is_number(self.symbols[sym].ty) {
+            // every copy has its own code, so the number is written out there
+            n = self.types.infos[self.at(self.symbols[sym].ty)].length;
+            text = to_string(n).replace("-", "");
+            digits = ast.Expr.Literal(self.add_tok(token.Kind.Integer, text, self.tok_line(name), self.tok_column(name)));
+            self.tree.exprs[e] = if n < 0 { ast.Expr.Unary(token.Kind.Minus, self.add_expr(digits, name)) } else { digits };
+            return self.check_expr(scope, e, type.INT);
         }
         if self.symbols[sym].is_type {
             return self.fail_tok(name, f1("'", self.text(name), "' is a type, not a value"));
@@ -14038,6 +14192,7 @@ impl Sema {
         match self.tree.types[t] {
             ast.Type.Name(module, name) => { return self.is_word(name, "Self"); }
             ast.Type.Array(inner, length) => { return self.type_names_self(inner); }
+            ast.Type.Number(value) => { return false; }
             ast.Type.Slice(inner) => { return self.type_names_self(inner); }
             ast.Type.Rest(inner) => { return true; }
             ast.Type.Ref(is_mut, inner) => { return self.type_names_self(inner); }
@@ -14369,6 +14524,17 @@ impl Sema {
             return self.fail_tok(name, f3("impl ", self.text(name), " needs ", to_string(wanted),
                                           " type parameters, like impl ", self.text(name), "[T]"));
         }
+        // impl Buf[N] knows from Buf that N is a number
+        for i in 0..tp_count {
+            is_number = origin >= 0 && self.takes_number(self.list(self.tp_start(origin) + i));
+            p = self.list(tp + i);
+            if self.takes_number(p) && !is_number {
+                return self.fail_tok(p, f1("", self.text(name), " takes a type here, not a number"));
+            }
+            if is_number {
+                self.tree.number_params.insert(p, true);
+            }
+        }
         for i in 0..count {
             method = self.tree.funcs[self.func_of(self.list(start + i))].name;
             mut twice = self.generic_impl_of(origin, method) >= 0;
@@ -14410,7 +14576,10 @@ impl Sema {
         mut known = 0;
         for i in 0..tp_count {
             found = self.lookup(globals, self.list(tp + i));
-            known += int(found >= 0 && self.symbols[found].is_type);
+            owner = self.lookup(globals, name);
+            is_number = owner >= 0 && self.symbols[owner].generic >= 0 && i < self.tp_count(self.symbols[owner].generic) &&
+                        self.takes_number(self.list(self.tp_start(self.symbols[owner].generic) + i));
+            known += int(if is_number { self.has_global(self.module, self.list(tp + i)) } else { found >= 0 && self.symbols[found].is_type });
         }
         mut origin = -1;
         if self.tree.impl_types.contains(s) {
@@ -15747,6 +15916,20 @@ impl Sema {
         for i in 0..len(self.late_keys) {
             self.module = self.late_keys[i].module;
             if !self.check_key(self.late_keys[i].at, self.late_keys[i].origin) {
+                return false;
+            }
+        }
+        for i in 0..len(self.late_sizes) {
+            self.module = self.late_sizes[i].module;
+            if !self.has_room(self.late_sizes[i].origin, self.late_sizes[i].at) {
+                return false;
+            }
+        }
+        for i in 0..len(self.prog) {
+            name = self.type_decl_name(self.prog[i]);
+            self.module = self.prog_module[i];
+            if name >= 0 && !self.is_template(self.prog[i]) &&
+               !self.has_room(self.symbols[self.scope_find(self.module_scope(self.module), name)].ty, name) {
                 return false;
             }
         }

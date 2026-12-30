@@ -425,6 +425,26 @@ Structs and enums can be generic (`struct Pair[A, B]`, `enum Tree[T]`), and so c
 (`impl Pair[A, B]`). A method can have type parameters of its own too, like
 `func map[U](&self, f: &func(&T) -> U) -> Box[U]`, found from the call like a generic function's.
 
+A type parameter written `N: int` stands for a number, so a type can have its size in its name:
+
+```
+struct Buf[N: int] { items: [u8; N], used: int }
+
+impl Buf[N] {
+    func new() -> Buf[N] { return Buf { items: [0; N], used: 0 }; }
+    func room(&self) -> int { return N - self.used; }
+}
+
+func joined[A: int, B: int](a: [int; A], b: [int; B]) -> [int; A + B] { ... }
+
+b: Buf[256] = Buf.new();
+```
+
+`Buf[4]` and `Buf[5]` are two types. The number is worked out while compiling, from numbers, globals that never change,
+other such parameters and `+ - * / % << >>`. In the code `N` is an `int` that can't be changed. It is found from the
+arguments or from where the result goes, `N` out of a `Buf[N]` or a `[int; N]` but not out of a `Buf[N + 1]`. Traits
+take only types.
+
 A field of a box or reference is reached directly. When `b` is a `Box[Point]`, `b.x` means `(*b).x`.
 
 A `packed` struct has no padding between its fields, for layouts the hardware fixes:

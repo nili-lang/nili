@@ -1,0 +1,4 @@
+struct Outer { rows: [Row; 1073741824] }
+struct Row { cells: [int; 1073741824] }
+
+func main() {}

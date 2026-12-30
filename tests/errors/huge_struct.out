@@ -1,0 +1,5 @@
+tests/errors/huge_struct.nili:1:28: error: [Row; 1073741824] is bigger than any memory
+ 1 | struct Outer { rows: [Row; 1073741824] }
+   |                            ^
+   = help: a Vec takes only as much as is in it
+exit 1

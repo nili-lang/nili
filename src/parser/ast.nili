@@ -156,6 +156,8 @@ pub enum Type {
     Tuple(int, int),
     // ...T, the last parameter takes the rest of the arguments as a []T
     Rest(int),
+    // the 4 in Buf[4], an expression
+    Number(int),
 }
 
 pub enum SelfKind {
@@ -337,6 +339,8 @@ pub struct Tree {
     bounds: Vec[int],
     // Into[String] after a : or an impl, by the token of the trait's name
     trait_args: Map[int, int],
+    // the N of [N: int], a type parameter that stands for a number
+    number_params: Map[int, bool],
     // the a of a.Shape, by the token of the trait's name
     trait_modules: Map[int, int],
     // the type an impl is for when it is not a name with new names in its [ ], like int, []str or Vec[int]
@@ -404,6 +408,7 @@ pub func new_tree() -> Tree {
         trait_impls: Vec.new(),
         bounds: Vec.new(),
         trait_args: Map.new(),
+        number_params: Map.new(),
         trait_modules: Map.new(),
         impl_types: Map.new(),
         let_types: Map.new(),
@@ -484,6 +489,9 @@ impl Printer {
     }
 
     func bounds(mut self, t: &Tree, name: int) {
+        if t.number_params.contains(name) {
+            self.out.push(": int");
+        }
         mut first = true;
         for k in 0..len(t.bounds) / 2 {
             if t.bounds[2 * k] == name {
@@ -535,6 +543,9 @@ impl Printer {
                 self.out.push("; ");
                 self.length(t, length);
                 self.out.push("]");
+            }
+            Type.Number(value) => {
+                self.length(t, value);
             }
             Type.Slice(elem) => {
                 self.out.push("[]");

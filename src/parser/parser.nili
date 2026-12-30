@@ -228,6 +228,12 @@ func is_type_token(kind: token.Kind) -> bool {
            kind == token.Kind.Identifier || kind == token.Kind.LeftBracket;
 }
 
+// what goes between two numbers, so N in front of it is one
+func joins_numbers(k: token.Kind) -> bool {
+    return k == token.Kind.Plus || k == token.Kind.Minus || k == token.Kind.Star || k == token.Kind.Slash ||
+           k == token.Kind.Percent || k == token.Kind.LessLess || k == token.Kind.GreaterGreater;
+}
+
 func is_assign_op(kind: token.Kind) -> bool {
     return kind == token.Kind.Equal || kind == token.Kind.PlusEqual || kind == token.Kind.MinusEqual ||
            kind == token.Kind.StarEqual || kind == token.Kind.SlashEqual || kind == token.Kind.PercentEqual ||
@@ -486,9 +492,9 @@ impl Parser {
         if self.kind_at(name) == token.Kind.Identifier && self.eat(token.Kind.LeftBracket) {
             mut args: Vec[int] = Vec.new();
             is_ref = self.gives_refs && self.check(token.Kind.Amp) && self.tree.toks[name].text == "Option";
-            args.push(if is_ref { self.param_type()? } else { self.parse_type()? });
+            args.push(if is_ref { self.param_type()? } else { self.type_arg()? });
             while self.eat(token.Kind.Comma) {
-                args.push(self.parse_type()?);
+                args.push(self.type_arg()?);
             }
             self.expect(token.Kind.RightBracket, "expected ']' after type arguments")?;
             count = len(args);
@@ -514,6 +520,22 @@ impl Parser {
         length = self.nested()?;
         self.expect(token.Kind.RightBracket, "expected ']' after array length")?;
         return Ok(self.add_type(ast.Type.Array(elem, length)));
+    }
+
+    // a type, or a number like the ones in Buf[4] and Buf[N + 1]. a name alone may be either
+    func type_arg(mut self) -> Result[int, Fail] {
+        start = self.pos;
+        if !self.check(token.Kind.Integer) && !self.check(token.Kind.Minus) {
+            t = self.parse_type()?;
+            if self.check(token.Kind.Comma) || self.check(token.Kind.RightBracket) {
+                return Ok(t);
+            }
+            if !joins_numbers(self.cur()) {
+                return Ok(t);
+            }
+            self.pos = start;
+        }
+        return Ok(self.add_type(ast.Type.Number(self.nested()?)));
     }
 
     // brackets end any ambiguity with a body, so struct literals are fine again inside them
@@ -1292,6 +1314,12 @@ impl Parser {
     // T, or T: Show + Ord for a T that has to implement those traits
     func type_param(mut self) -> Result[int, Fail] {
         name = self.expect(token.Kind.Identifier, "expected type parameter name")?;
+        if self.check(token.Kind.Colon) && self.next_kind() == token.Kind.TypeInt {
+            self.advance();
+            self.advance();
+            self.tree.number_params.insert(name, true);
+            return Ok(name);
+        }
         self.trait_bounds(name)?;
         return Ok(name);
     }
@@ -1335,6 +1363,11 @@ impl Parser {
         self.advance();
         name = self.expect(token.Kind.Identifier, "expected trait name")?;
         tps = self.type_params()?;
+        for p in tps {
+            if self.tree.number_params.contains(p) {
+                return Err(Fail { at: p, message: "a trait takes types, not numbers" });
+            }
+        }
         self.trait_bounds(name)?;
         self.expect(token.Kind.LeftBrace, "expected '{' after trait name")?;
         mut methods: Vec[int] = Vec.new();
