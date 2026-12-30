@@ -890,3 +890,36 @@ ikwid func when_thread_ends(run: *u8, data: *u8) {
         FlsSetValue(end_slot - 1, data);
     }
 }
+
+// ---- being asked to stop
+
+extern func SetConsoleCtrlHandler(run: *u8, add: i32) -> i32;
+extern func CreateEventW(security: *u8, stays: i32, set: i32, name: *u16) -> *u8;
+extern func SetEvent(event: *u8) -> i32;
+extern func ExitProcess(code: u32);
+
+mut stop_event: *u8 = ptr_from(0);
+
+// windows runs this on a thread of its own. 0 is ctrl c, 1 ctrl break, the others a closed window, a logout and a shutdown
+extern func nili_stop_signal(kind: u32) -> i32 {
+    ikwid {
+        if ptr_to(stop_number).atomic_swap(i32(kind) + 1) != 0 {
+            ExitProcess(130);
+        }
+        SetEvent(stop_event);
+        if kind > 1 {
+            // the program ends as soon as this returns, and after a few seconds anyway
+            sleep_ms(20000);
+        }
+        return 1;
+    }
+}
+
+ikwid func catch_stop() -> bool {
+    stop_event = CreateEventW(ptr_from(0), 1, 0, ptr_from(0));
+    return !is_null(stop_event) && SetConsoleCtrlHandler(ptr_from(uint(nili_stop_signal)), 1) != 0;
+}
+
+ikwid func wait_stop() {
+    WaitForSingleObject(stop_event, 0xffffffff);
+}

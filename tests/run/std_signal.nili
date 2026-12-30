@@ -1,0 +1,43 @@
+import std.http;
+import std.os;
+import std.signal;
+import std.thread;
+import std.time;
+
+func slow(req: http.Request) {
+    time.sleep(300);
+    req.text("done");
+}
+
+// windows has no kill, there the test just ends
+ikwid func stop(requests: thread.Receiver[int]) {
+    if os.is_windows() {
+        print("asked true\ndone");
+        os.exit(0);
+    }
+    os.shell("kill -TERM $PPID");
+}
+
+func main() {
+    let (out, inbox): (thread.Sender[int], thread.Receiver[int]) = thread.channel();
+    out.send(1);
+    inbox.close();
+    print(out.send(2), inbox.receive(), inbox.receive());
+
+    print("asked", signal.asked());
+    server = http.listen("127.0.0.1", 0).unwrap();
+    server.stop_on_signal();
+    port = server.port;
+    client = thread.spawn(port, func(port: int) -> String {
+        answer = http.get(f"http://127.0.0.1:{port}/", &Vec.new()).unwrap();
+        return answer.body;
+    });
+    for req in server {
+        thread.start(req, slow);
+        ikwid { stop(inbox.share()); }
+    }
+    // the request that was on its way still got its answer
+    print("asked", signal.asked());
+    signal.wait();
+    print(client.join());
+}

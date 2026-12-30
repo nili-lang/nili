@@ -333,3 +333,14 @@ ikwid func random_fill(at: *u8, count: int) -> bool {
     nili_web_random(at, i32(count));
     return true;
 }
+
+// nobody asks a page to stop, it is closed
+ikwid func catch_stop() -> bool {
+    return true;
+}
+
+ikwid func wait_stop() {
+    fflush(standard_output());
+    say("panic: in the browser nothing asks a program to stop, so it would wait forever\n");
+    exit(101);
+}

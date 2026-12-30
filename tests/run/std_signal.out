@@ -1,0 +1,5 @@
+false Some(1) None
+asked false
+asked true
+done
+exit 0
