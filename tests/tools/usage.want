@@ -16,6 +16,7 @@ usage: nili check [--json] <file>, the errors without building
        nili lsp, a language server on stdin and stdout
        nili mcp, a model context protocol server on stdin and stdout, for coding agents
        nili docs [std.name], the language guide for agents, or what a std module has
+       nili docs name | . | --html [out], what a package or this project has, or pages about it
        nili outline <file>, its declarations with their line numbers
        nili info <file> <line>:<column>, the type of the name there and where it is declared
        nili new <name>, a project set up for coding agents

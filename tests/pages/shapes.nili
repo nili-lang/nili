@@ -1,0 +1,49 @@
+// shapes and how big they are.
+//
+// - all sizes are in `cm`
+import more.units;
+
+pub trait Shape {
+    func area(&self) -> float;
+}
+
+// a square,
+// as wide as it is high
+pub struct Square {
+    // in cm
+    side: float,
+    private seen: int,
+    private kept: int,
+}
+
+struct Hidden { x: int }
+
+impl Shape for Square {
+    func area(&self) -> float { return self.side * self.side; }
+}
+
+impl Square {
+    // the same with <b>sides</b> n times as long
+    func scaled(&self, n: float = 2.0) -> Square {
+        return Square { side: self.side * n, seen: 0, kept: 0 };
+    }
+
+    func seen_by(&self) -> int { return self.seen; }
+}
+
+impl Drop for Square {
+    func drop(mut self) {}
+}
+
+pub func square(side: float) -> Square { return Square { side: side, seen: 0, kept: 0 }; }
+pub func several(
+    text: str = "a) { b",
+    unit: units.Unit
+) -> Vec[Square] {
+    return Vec.new();
+}
+
+func hidden() -> int { return 1; }
+
+// the biggest side
+pub LIMIT = 100;

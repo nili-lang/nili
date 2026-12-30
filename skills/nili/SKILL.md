@@ -39,6 +39,10 @@ name at line 12, column 5.
   `nili bench --json file.nili > old.json` before a change and `nili bench --against=old.json file.nili` after it say
   whether it helped, for every `func bench_name()`.
 - **Which lines have no test:** `nili test --coverage file.nili`.
+- **A package's names:** `nili docs name` shows everything `pub` in a package from nili.toml with its comments, and
+  `nili docs .` the same for this project.
+- **For other systems and languages:** `nili build --target windows` (or `macos`, `linux`, `linux-arm`) builds for that
+  system from here, `nili build --lib` makes a library of the `extern func`s with a body and a `.h` for C and Python.
 - **Looking inside a run:** `nili debug file.nili` opens gdb or lldb at the first line of main, with values shown like
   `print` does. gdb takes its commands from a pipe too: `printf 'break file.nili:12\nc\ninfo locals\n' | nili debug file.nili`.
 - **Code you did not write:** `nili caps file.nili` shows whether it can reach files, the network, other programs,

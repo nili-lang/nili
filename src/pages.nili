@@ -1,0 +1,554 @@
+// nili docs --html: pages about a package, made of its pub names, the comments above them and its README.md
+STYLE = include_str("pages/style.css");
+FIND = include_str("pages/find.js");
+
+KEYWORDS = "func mut self return if else match struct enum union packed impl for trait import pub extern true false ikwid async await macro where while let in break continue";
+TYPES = "int uint i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 float f32 f64 bool char str";
+
+struct Item {
+    // struct, enum, trait, func, value or method
+    kind: String,
+    name: String,
+    // the type a method is of, and the trait it is for
+    owner: String,
+    trait_name: String,
+    code: String,
+    note: Vec[String],
+}
+
+pub struct Module {
+    // a.b, and what an import of it says
+    name: String,
+    path: String,
+    // the comment its file starts with
+    note: Vec[String],
+    items: Vec[Item],
+    // the same as text
+    outline: String,
+}
+
+pub struct File { name: String, text: String }
+
+// outline is what nili outline gives of the pub names of source
+pub func module(name: String, path: String, source: &String, outline: &String) -> Module {
+    mut note: Vec[String] = Vec.new();
+    for line in source.split("\n") {
+        if !line.starts_with("//") {
+            // one right above a name is about that
+            if line.starts_with("pub ") {
+                note.clear();
+            }
+            break;
+        }
+        note.push(bare(line));
+    }
+    return Module { name: name, path: path, note: note, items: items_of(outline), outline: outline.clone() };
+}
+
+// a line of a comment without its slashes
+func bare(line: &String) -> String {
+    text = line.trim();
+    if text.starts_with("// ") {
+        return text.slice(3, len(text));
+    }
+    return text.slice(2, len(text));
+}
+
+func items_of(outline: &String) -> Vec[Item] {
+    lines = outline.split("\n");
+    mut out: Vec[Item] = Vec.new();
+    mut note: Vec[String] = Vec.new();
+    mut owner = String.new();
+    mut trait_name = String.new();
+    mut i = 0;
+    while i < len(lines) {
+        line = lines[i].trim();
+        i += 1;
+        if line.starts_with("//") {
+            note.push(bare(&line));
+            continue;
+        }
+        if line == "" || line == "}" || line.starts_with("import ") {
+            if line == "}" {
+                owner = String.new();
+            }
+            note.clear();
+            continue;
+        }
+        if line.starts_with("impl ") {
+            about = line.slice(5, len(line));
+            trait_name = String.new();
+            owner = word_of(&about);
+            if let Some(at) = about.find(" for ") {
+                trait_name = about.slice(0, at);
+                owner = word_of(&about.slice(at + 5, len(about)));
+            }
+            note.clear();
+            continue;
+        }
+        // goes on until all that opened in it is closed
+        mut code = line.clone();
+        mut open = depth(&line);
+        mut hidden = false;
+        while open > 0 && i < len(lines) {
+            // a private field is nothing others can use, that there is one matters when they make a value of it
+            if lines[i].starts_with("    private ") {
+                if !hidden {
+                    code.push("\n    // and private fields");
+                }
+                hidden = true;
+                i += 1;
+                continue;
+            }
+            code.push("\n");
+            // the methods stand on their own, not inside their impl
+            cut = if owner != "" && lines[i].starts_with("    ") { 4 } else { 0 };
+            code.push(lines[i].slice(cut, len(lines[i])));
+            open += depth(&lines[i]);
+            i += 1;
+        }
+        mut kind = "value";
+        mut rest = line.clone();
+        for word in ["struct", "enum", "trait", "func", "macro"] {
+            if let Some(at) = f" {line}".find(f" {word} ") {
+                kind = word;
+                rest = line.slice(at + len(word) + 1, len(line));
+                break;
+            }
+        }
+        if kind == "value" {
+            for word in ["pub ", "mut "] {
+                if rest.starts_with(word) {
+                    rest = rest.slice(len(word), len(rest));
+                }
+            }
+        }
+        name = word_of(&rest);
+        // a private method can't be called from outside, and drop never is by hand
+        if name != "" && !line.starts_with("private ") && !(owner != "" && trait_name == "Drop") {
+            out.push(Item { kind: String.from(if owner != "" { "method" } else { kind }), name: name, owner: owner.clone(),
+                            trait_name: trait_name.clone(), code: code, note: note.clone() });
+        }
+        note.clear();
+    }
+    return out;
+}
+
+// how many brackets a line opens and doesn't close
+func depth(line: &String) -> int {
+    mut open = 0;
+    mut quote = false;
+    for c in line.split("//")[0].chars() {
+        if c == '"' {
+            quote = !quote;
+        } else if quote {
+            continue;
+        } else if c == '(' || c == '[' || c == '{' {
+            open += 1;
+        } else if c == ')' || c == ']' || c == '}' {
+            open -= 1;
+        }
+    }
+    return open;
+}
+
+func in_word(b: u8) -> bool {
+    return b == u8('_') || (b >= u8('a') && b <= u8('z')) || (b >= u8('A') && b <= u8('Z')) || (b >= u8('0') && b <= u8('9')) || b >= 128;
+}
+
+// the name text begins with
+func word_of(text: &String) -> String {
+    word = text.trim();
+    bytes = word.bytes();
+    mut end = 0;
+    while end < len(bytes) && in_word(bytes[end]) {
+        end += 1;
+    }
+    return word.slice(0, end);
+}
+
+pub func escape(text: str) -> String {
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
+}
+
+// how many names there are and how many of them have no comment
+pub func count(modules: &Vec[Module]) -> (int, int) {
+    mut all = 0;
+    mut bare = 0;
+    for m in modules {
+        for item in m.items {
+            all += 1;
+            // what a trait asks for is told there
+            if len(item.note) == 0 && item.trait_name == "" {
+                bare += 1;
+            }
+        }
+    }
+    return (all, bare);
+}
+
+pub func files(name: str, version: str, readme: &String, modules: &Vec[Module]) -> Vec[File] {
+    mut names: Vec[String] = Vec.new();
+    mut out = Vec.from([File { name: String.from("style.css"), text: String.from(STYLE) },
+                        File { name: String.from("find.js"), text: String.from(FIND) }]);
+    mut front = markdown(&readme.split("\n"));
+    if front == "" {
+        front = f"<h1>{escape(name)}</h1>\n";
+    }
+    front.push("<h2>Modules</h2>\n<table>\n");
+    for m in modules {
+        mut about = String.new();
+        if len(m.note) > 0 {
+            about = inline(m.note[0]);
+        }
+        front.push(f"<tr><td><a href=\"{file_of(m)}\"><code>{escape(m.path)}</code></a></td><td>{about}</td></tr>\n");
+        for item in m.items {
+            shown = if item.owner == "" { item.name.clone() } else { f"{item.owner}.{item.name}" };
+            names.push(f"[\"{shown}\",\"{item.kind} in {escape(m.path)}\",\"{file_of(m)}#{anchor(item)}\"]");
+        }
+        out.push(File { name: file_of(m), text: page(name, version, modules, m.name, &body(m, modules)) });
+    }
+    front.push("</table>\n");
+    out.push(File { name: String.from("index.html"), text: page(name, version, modules, "", &front) });
+    out.push(File { name: String.from("names.js"), text: f"const names = [\n{names.join(",\n")}\n];\n" });
+    return out;
+}
+
+// index.html is the front, a module can be called that too
+func file_of(m: &Module) -> String {
+    return if m.name == "index" { "index.module.html".clone() } else { f"{m.name}.html" };
+}
+
+func anchor(item: &Item) -> String {
+    if item.owner == "" {
+        return item.name.clone();
+    }
+    // two traits can both have a method of that name
+    return if item.trait_name == "" { f"{item.owner}.{item.name}" } else { f"{item.owner}.{word_of(&item.trait_name)}.{item.name}" };
+}
+
+func page(name: str, version: str, modules: &Vec[Module], here: str, main: &String) -> String {
+    mut list = String.new();
+    mut inside = String.new();
+    for m in modules {
+        mark = if m.name == here { " aria-current=\"page\"" } else { "" };
+        list.push(f"<li><a href=\"{file_of(m)}\"{mark}>{escape(m.path)}</a></li>\n");
+        if m.name == here {
+            for item in m.items {
+                if item.owner == "" {
+                    inside.push(f"<li><a href=\"#{item.name}\">{item.name}</a></li>\n");
+                }
+            }
+        }
+    }
+    title = if here == "" { escape(name) } else { f"{escape(here)} - {escape(name)}" };
+    return f"""<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>{title}</title>
+<link rel="stylesheet" href="style.css">
+<nav>
+<a class="home" href="index.html">{escape(name)}</a><small class="version">{escape(version)}</small>
+<input type="search" placeholder="Find a name" aria-label="Find a name">
+<ul id="found"></ul>
+<ul>
+{list}</ul>
+<ul class="here">
+{inside}</ul>
+</nav>
+<main>
+{main}</main>
+<script src="names.js"></script>
+<script src="find.js"></script>
+</html>
+""";
+}
+
+func body(m: &Module, modules: &Vec[Module]) -> String {
+    mut out = f"<h1>{escape(m.path)}</h1>\n{markdown(&m.note)}";
+    for part in [("Types", "struct enum trait"), ("Functions", "func macro"), ("Values", "value")] {
+        mut any = false;
+        for item in m.items {
+            if !f" {part.1} ".contains(f" {item.kind} ") {
+                continue;
+            }
+            if !any {
+                out.push(f"<h2>{part.0}</h2>\n");
+                any = true;
+            }
+            out.push(f"<section id=\"{anchor(item)}\">\n{shown(item, m, modules)}");
+            for method in m.items {
+                if method.owner == item.name && method.kind == "method" {
+                    mut from = String.new();
+                    if method.trait_name != "" {
+                        from = f"<p class=\"c\">for {escape(method.trait_name)}</p>\n";
+                    }
+                    out.push(f"<section id=\"{anchor(method)}\">\n{from}{shown(method, m, modules)}</section>\n");
+                }
+            }
+            out.push("</section>\n");
+        }
+    }
+    return out;
+}
+
+func shown(item: &Item, m: &Module, modules: &Vec[Module]) -> String {
+    return f"<pre><code>{colored(&item.code, item.name, m, modules)}</code></pre>\n{markdown(&item.note)}";
+}
+
+// code with a color for each kind of word, and a link from a type to where it is told about
+func colored(code: &String, own: str, m: &Module, modules: &Vec[Module]) -> String {
+    keywords = KEYWORDS.split(" ");
+    types = TYPES.split(" ");
+    mut out = String.new();
+    bytes = code.bytes();
+    mut at = 0;
+    while at < len(code) {
+        start = at;
+        b = bytes[at];
+        if b == u8('/') && at + 1 < len(code) && bytes[at + 1] == u8('/') {
+            while at < len(code) && bytes[at] != u8('\n') {
+                at += 1;
+            }
+            out.push(f"<span class=\"c\">{escape(code.slice(start, at))}</span>");
+        } else if b == u8('"') || b == u8('\'') {
+            at += 1;
+            while at < len(code) && bytes[at] != b {
+                at += if bytes[at] == u8('\\') { 2 } else { 1 };
+            }
+            at = min(at + 1, len(code));
+            out.push(f"<span class=\"s\">{escape(code.slice(start, at))}</span>");
+        } else if in_word(b) {
+            number = b >= u8('0') && b <= u8('9');
+            while at < len(code) && (in_word(bytes[at]) || (number && bytes[at] == u8('.') && at + 1 < len(code) && bytes[at + 1] != u8('.'))) {
+                at += 1;
+            }
+            word = code.slice(start, at);
+            to = if word == own { String.new() } else { place(&word, m, modules) };
+            if word == own {
+                out.push(f"<span class=\"f\">{word}</span>");
+            } else if keywords.contains(word) {
+                out.push(f"<span class=\"k\">{word}</span>");
+            } else if to != "" {
+                out.push(f"<a class=\"t\" href=\"{to}\">{word}</a>");
+            } else if types.contains(word) || (b >= u8('A') && b <= u8('Z')) {
+                out.push(f"<span class=\"t\">{word}</span>");
+            } else if number {
+                out.push(f"<span class=\"s\">{word}</span>");
+            } else {
+                out.push(word);
+            }
+        } else {
+            at += 1;
+            out.push(escape(code.slice(start, at)));
+        }
+    }
+    return out;
+}
+
+// where a type is told about, in this module or in the only other one that has it
+func place(word: &String, m: &Module, modules: &Vec[Module]) -> String {
+    mut others: Vec[String] = Vec.new();
+    for other in modules {
+        for item in other.items {
+            if item.name == word && (item.kind == "struct" || item.kind == "enum" || item.kind == "trait") {
+                if other.name == m.name {
+                    return f"#{word}";
+                }
+                others.push(f"{file_of(other)}#{word}");
+            }
+        }
+    }
+    return if len(others) == 1 { others[0].clone() } else { String.new() };
+}
+
+// the markdown that comments and a README use. tags in it are left out, for a package can come from anybody
+// shortcut: a list in a list is shown as one list, do it right when somebody misses it
+pub func markdown(lines: &Vec[String]) -> String {
+    mut out = String.new();
+    mut words: Vec[String] = Vec.new();
+    // the list that is open, ul or ol
+    mut list = "";
+    mut i = 0;
+    while i < len(lines) {
+        line = lines[i].trim_end();
+        text = line.trim();
+        i += 1;
+        marker = mark(&text);
+        fence = text.starts_with("```");
+        table = text.starts_with("|") && i < len(lines) && is_rule(&lines[i]);
+        level = heading(&text);
+        // what goes on in the paragraph or the item that is open
+        if text != "" && marker == 0 && !fence && !table && level == 0 && (list == "" || line.starts_with(" ") || len(words) > 0) {
+            if !text.starts_with("<") {
+                words.push(text);
+            }
+            continue;
+        }
+        end_text(&mut out, &mut words, list);
+        if list != "" && marker == 0 && (text != "" || i >= len(lines) || (mark(&lines[i].trim()) == 0 && !lines[i].starts_with(" "))) {
+            out.push(f"</{list}>\n");
+            list = "";
+        }
+        if fence {
+            mut code: Vec[String] = Vec.new();
+            while i < len(lines) && !lines[i].trim().starts_with("```") {
+                code.push(lines[i].clone());
+                i += 1;
+            }
+            i += 1;
+            shown = code.join("\n");
+            nili = text == "```nili";
+            none: Vec[Module] = Vec.new();
+            nowhere = Module { name: String.new(), path: String.new(), note: Vec.new(), items: Vec.new(), outline: String.new() };
+            out.push(f"<pre><code>{if nili { colored(&shown, "", &nowhere, &none) } else { escape(shown) }}</code></pre>\n");
+        } else if table {
+            out.push("<table>\n");
+            out.push(row(&text, "th"));
+            i += 1;
+            while i < len(lines) && lines[i].trim().starts_with("|") {
+                out.push(row(&lines[i].trim(), "td"));
+                i += 1;
+            }
+            out.push("</table>\n");
+        } else if level > 0 {
+            title = text.slice(level, len(text)).trim();
+            out.push(f"<h{level}>{inline(title)}</h{level}>\n");
+        } else if marker > 0 {
+            kind = if "-*+".contains(text.slice(0, 1)) { "ul" } else { "ol" };
+            if list != kind {
+                if list != "" {
+                    out.push(f"</{list}>\n");
+                }
+                out.push(f"<{kind}>\n");
+                list = kind;
+            }
+            words.push(text.slice(marker, len(text)));
+        }
+    }
+    end_text(&mut out, &mut words, list);
+    if list != "" {
+        out.push(f"</{list}>\n");
+    }
+    return out;
+}
+
+func end_text(out: &mut String, words: &mut Vec[String], list: str) {
+    if len(words) > 0 {
+        tag = if list == "" { "p" } else { "li" };
+        out.push(f"<{tag}>{inline(words.join(" "))}</{tag}>\n");
+        words.clear();
+    }
+}
+
+// how long the - or the 1. of an item is, 0 for a line that is none
+func mark(text: &String) -> int {
+    if text.starts_with("- ") || text.starts_with("* ") || text.starts_with("+ ") {
+        return 2;
+    }
+    bytes = text.bytes();
+    mut at = 0;
+    while at < len(bytes) && bytes[at] >= u8('0') && bytes[at] <= u8('9') {
+        at += 1;
+    }
+    return if at > 0 && at < 4 && text.slice(at, len(text)).starts_with(". ") { at + 2 } else { 0 };
+}
+
+func heading(text: &String) -> int {
+    for level in 1..7 {
+        if text.starts_with(f"{"#".repeat(level)} ") {
+            return level;
+        }
+    }
+    return 0;
+}
+
+// the |---|---| below the head of a table
+func is_rule(line: &String) -> bool {
+    text = line.trim();
+    return text.contains("-") && text.replace("|", "").replace("-", "").replace(":", "").trim() == "";
+}
+
+func row(line: &String, tag: str) -> String {
+    mut inner = line.trim();
+    if inner.starts_with("|") {
+        inner = inner.slice(1, len(inner));
+    }
+    if inner.ends_with("|") {
+        inner = inner.slice(0, len(inner) - 1);
+    }
+    mut out = String.from("<tr>");
+    for cell in inner.split("|") {
+        out.push(f"<{tag}>{inline(cell.trim())}</{tag}>");
+    }
+    out.push("</tr>\n");
+    return out;
+}
+
+// how far the ) of a ( before start is, a link can have brackets of its own. -1 when there is none
+func until_closed(text: &String, start: int) -> int {
+    bytes = text.bytes();
+    mut open = 1;
+    for at in start..len(bytes) {
+        if bytes[at] == u8('(') {
+            open += 1;
+        } else if bytes[at] == u8(')') {
+            open -= 1;
+            if open == 0 {
+                return at - start;
+            }
+        }
+    }
+    return -1;
+}
+
+// `code`, **bold** and [links](to) in a line
+func inline(text: str) -> String {
+    mut out = String.new();
+    mut left = String.from(text);
+    while left != "" {
+        if left.starts_with("`") {
+            if let Some(end) = left.slice(1, len(left)).find("`") {
+                out.push(f"<code>{escape(left.slice(1, end + 1))}</code>");
+                left = left.slice(end + 2, len(left));
+                continue;
+            }
+        }
+        if left.starts_with("**") {
+            if let Some(end) = left.slice(2, len(left)).find("**") {
+                out.push(f"<strong>{inline(left.slice(2, end + 2))}</strong>");
+                left = left.slice(end + 4, len(left));
+                continue;
+            }
+        }
+        picture = left.starts_with("![");
+        if picture || left.starts_with("[") {
+            start = if picture { 2 } else { 1 };
+            if let Some(end) = left.find("](") {
+                size = until_closed(&left, end + 2);
+                if size >= 0 {
+                    about = inline(left.slice(start, end));
+                    to = left.slice(end + 2, end + 2 + size);
+                    // files next to a README are not next to the pages, and a script is no place to go to
+                    if !picture && (to.starts_with("https://") || to.starts_with("http://")) {
+                        out.push(f"<a href=\"{escape(to)}\">{about}</a>");
+                    } else {
+                        out.push(about);
+                    }
+                    left = left.slice(end + 3 + size, len(left));
+                    continue;
+                }
+            }
+        }
+        // up to what may be one of those
+        bytes = left.bytes();
+        mut end = 1;
+        while end < len(left) && bytes[end] != u8('`') && bytes[end] != u8('*') && bytes[end] != u8('[') && bytes[end] != u8('!') {
+            end += 1;
+        }
+        out.push(escape(left.slice(0, end)));
+        left = left.slice(end, len(left));
+    }
+    return out;
+}

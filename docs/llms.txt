@@ -283,6 +283,9 @@ Projects: `nili.toml` has `name = "x"`, `version`, `main = "main.nili"`, `link =
 `nili build` (into build/name, and with `--target windows`, `macos`, `linux` or `linux-arm` for that system, or with
 `--lib` a library of its `extern func`s for C and Python, with a `.h`), `nili test`, `nili test name` and `nili check` need no file, also from a directory below.
 
+`nili docs name` shows everything `pub` in a package of the project, `nili docs .` in the project itself, and
+`nili docs --html` makes pages of that in build/docs.
+
 Packages: `nili search [word]` shows the listed ones, `nili add name` or `nili add url` puts one into `nili.toml` and
 fetches its newest version, then `import name.module;` uses `module.nili` of it. `nili get` fetches what is already in
 `nili.toml`. `nili remove name`, `nili update [name] [--check]` and `nili tree` do what they say, `nili add ../dir` takes a package

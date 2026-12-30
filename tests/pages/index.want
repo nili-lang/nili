@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>shapes</title>
+<link rel="stylesheet" href="style.css">
+<nav>
+<a class="home" href="index.html">shapes</a><small class="version">v1.2.0</small>
+<input type="search" placeholder="Find a name" aria-label="Find a name">
+<ul id="found"></ul>
+<ul>
+<li><a href="shapes.html">shapes</a></li>
+<li><a href="more.units.html">shapes.more.units</a></li>
+</ul>
+<ul class="here">
+</ul>
+</nav>
+<main>
+<h1>shapes</h1>
+<p>Things with an <strong>area</strong>, see <a href="https://example.com/?a=1&amp;b=2">the site</a>, a file or a trap. <code>a &lt; b</code> stays code.</p>
+<ol>
+<li>first</li>
+<li>second, which goes on here</li>
+</ol>
+<ul>
+<li>one</li>
+<li>two</li>
+</ul>
+<table>
+<tr><th>name</th><th>what</th></tr>
+<tr><td><code>a</code></td><td>&lt;script&gt;alert(1)&lt;/script&gt;</td></tr>
+</table>
+<pre><code>let_me = shapes.square(<span class="s">2.0</span>); <span class="c">// &quot;yes&quot;</span></code></pre>
+<h2>Modules</h2>
+<table>
+<tr><td><a href="shapes.html"><code>shapes</code></a></td><td>shapes and how big they are.</td></tr>
+<tr><td><a href="more.units.html"><code>shapes.more.units</code></a></td><td></td></tr>
+</table>
+</main>
+<script src="names.js"></script>
+<script src="find.js"></script>
+</html>
