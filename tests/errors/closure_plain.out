@@ -1,5 +1,5 @@
 tests/errors/closure_plain.nili:5:15: error: this func uses 'k' from around it, so it can only be lent
  5 |     print(run(func(x: int) -> int { return x + k; }));
    |               ^
-   = help: pass it straight to a parameter of type &func(...), or give it what it needs as parameters
+   = help: pass it straight to a parameter of type &func(...), or let it keep that with box(func...), a Box[func(...)]
 exit 1

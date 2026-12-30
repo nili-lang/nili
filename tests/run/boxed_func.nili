@@ -1,0 +1,84 @@
+// box(func...) keeps what the func uses, so it can be given back, stored and sent to a thread
+import std.thread;
+
+struct Seal { name: String }
+impl Drop for Seal { func drop(mut self) { print("bye", self.name); } }
+
+struct Button { label: String, on: Box[func(int) -> int], }
+impl Button { func press(&self, n: int) -> int { return self.on(n) + 1; } }
+
+func adder(n: int) -> Box[func(int) -> int] {
+    return box(func(x: int) -> int { return x + n; });
+}
+func compose(f: Box[func(int) -> int], g: Box[func(int) -> int]) -> Box[func(int) -> int] {
+    return box(func(x: int) -> int { return g(f(x)); });
+}
+func twice(x: int) -> int { return x * 2; }
+func each(n: int, f: &func(int) -> int) -> int { mut t = 0; for i in 0..n { t += f(i); } return t; }
+
+func keep[T](x: T) -> Box[func() -> T] {
+    return box(func() -> T { return x.clone(); });
+}
+
+struct Events { on: Map[String, Vec[Box[func(int)]]] }
+
+impl Events {
+    func add(mut self, name: str, f: Box[func(int)]) {
+        if !self.on.contains(name) {
+            self.on.insert(String.from(name), Vec.new());
+        }
+        self.on[name].push(f);
+    }
+
+    func fire(&self, name: str, n: int) {
+        for f in self.on[name] { f(n); }
+    }
+}
+
+func main() {
+    add = adder(5);
+    print(add(1), each(3, &add), each(3, add));
+    plain: Box[func(int) -> int] = box(twice);
+    print(plain(4), each(3, plain));
+    both = compose(add, plain);
+    print(both(10));
+    s = Seal { name: String.from("sam") };
+    names = Vec.from(["a", "b"]);
+    hello = box(func(i: int) -> String { return f"{s.name} {names[i]}"; });
+    print(hello(1));
+    b = Button { label: String.from("ok"), on: both };
+    print(b.on(1), b.press(1));
+    mut list: Vec[Box[func(int) -> int]] = Vec.new();
+    for i in 0..4 { list.push(box(func(x: int) -> int { return x * i; })); }
+    for f in list { print(f(10)); }
+    print(list[2](7));
+    mut maybe: Option[Box[func()]] = None;
+    if let Some(f) = maybe { f(); }
+    maybe = Some(box(func() { print("hi from", b.label); }));
+    if let Some(f) = maybe { f(); }
+    list[0] = adder(100);
+    print(list[0](1));
+    kept = keep(String.from("q"));
+    print(kept(), kept());
+    who = String.from("sam");
+    mut e = Events { on: Map.new() };
+    e.add("click", box(func(n: int) { print(who, n); }));
+    e.add("click", box(func(n: int) { print(n * 2); }));
+    e.fire("click", 4);
+
+    // what changes sits in a mutex, and another thread can run it
+    count = thread.mutex(0);
+    inside = count.share();
+    up = box(func() { inside.change(func(n: &mut int) { *n += 1; }); });
+    up();
+    up();
+    thread.spawn(up, func(up: Box[func()]) -> int { up(); return 0; }).join();
+    print(count.get());
+
+    s2 = Seal { name: String.from("old") };
+    mut last = box(func() { print("use", s2.name); });
+    last();
+    last = box(func() { print("new"); });
+    last();
+    print("end");
+}

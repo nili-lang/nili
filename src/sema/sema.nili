@@ -466,6 +466,8 @@ pub struct Lambda {
     sym: int,
     // goes where a &func is wanted, so it gets the address of what it uses
     closure: bool,
+    // written in box(...): it keeps what it uses, in a value of this tuple behind three words. UNKNOWN when it is lent
+    kept: int,
     // symbols from here on are its own
     mark: int,
     module: int,
@@ -679,6 +681,8 @@ pub struct Sema {
     instances: Vec[Instance],
     impls: Vec[GenericImpl],
     lambdas: Vec[Lambda],
+    // the next func value checked is what box(...) gets
+    boxing: bool,
     // the func values being checked, innermost last
     lambda_stack: Vec[int],
     // the type symbol each impl Trait for Type is for, in the order of tree.trait_impls
@@ -855,6 +859,7 @@ pub func new(tree: ast.Tree) -> Sema {
         instances: Vec.new(),
         impls: Vec.new(),
         lambdas: Vec.new(),
+        boxing: false,
         lambda_stack: Vec.new(),
         trait_owners: Vec.new(),
         made_owners: Map.new(),
@@ -4620,6 +4625,7 @@ impl Sema {
             }
         }
         self.notes[e].helper = Helper.Indirect;
+        mut boxed = false;
         if !self.check_borrows(scope, e, false) {
             return false;
         }
@@ -4628,17 +4634,31 @@ impl Sema {
         match self.tree.exprs[callee] {
             ast.Expr.Deref(inner) => {
                 rt = self.ty(inner);
-                if self.kind(rt) == type.Kind.Ref && !self.types.infos[self.at(rt)].mutable {
+                if self.is_boxed_func(rt) || (self.kind(rt) == type.Kind.Ref && !self.types.infos[self.at(rt)].mutable) {
                     self.notes[e].helper = Helper.Closure;
+                    // unlike one lent to here, where it was made says nothing about what it changes
+                    boxed = self.is_boxed_func(rt);
                 }
             }
             _ => {}
         }
         // where a closure was made already counts what it changes, a plain value can be any function
-        if self.notes[e].helper == Helper.Indirect {
+        if self.notes[e].helper == Helper.Indirect || boxed {
             self.mark_indirect(e);
         }
         return true;
+    }
+
+    // the box in f(args) when f is a boxed func, else -1
+    func boxed_callee(&self, callee: int) -> int {
+        if let ast.Expr.Deref(inner) = self.tree.exprs[callee] {
+            return if self.is_boxed_func(self.ty(inner)) { inner } else { -1 };
+        }
+        return -1;
+    }
+
+    func is_boxed_func(&self, t: int) -> bool {
+        return self.kind(t) == type.Kind.Box && self.kind(self.elem(t)) == type.Kind.Func;
     }
 
     // a plain func value where a &func is wanted is lent as one, the same as writing &f
@@ -4656,6 +4676,20 @@ impl Sema {
             self.notes[value].ty = expected;
             return true;
         }
+        // a boxed func too, written f or &f
+        if self.is_func_ref(expected) && !self.types.infos[self.at(expected)].mutable {
+            mut place = value;
+            if let ast.Expr.Ref(false, operand) = self.tree.exprs[value] {
+                place = operand;
+            }
+            mut inner = self.ty(place);
+            if self.kind(inner) == type.Kind.Ref {
+                inner = self.elem(inner);
+            }
+            if self.is_boxed_func(inner) && self.elem(inner) == self.elem(expected) {
+                return self.lend_boxed(value, place, expected);
+            }
+        }
         if self.kind(t) != type.Kind.Func || self.kind(expected) != type.Kind.Ref || self.elem(expected) != t ||
            self.types.infos[self.at(expected)].mutable {
             return false;
@@ -4663,6 +4697,31 @@ impl Sema {
         moved = self.add_expr(self.tree.exprs[value], self.tree.expr_at[value]);
         self.notes[moved] = self.notes[value];
         self.tree.exprs[value] = ast.Expr.Ref(false, moved);
+        self.notes[value] = note();
+        self.notes[value].ty = expected;
+        self.mark_indirect(value);
+        return true;
+    }
+
+    // value is place or &place and becomes a reference to the func in the box there. whoever gets it could put
+    // something else into a global meanwhile
+    func lend_boxed(mut self, value: int, place: int, expected: int) -> bool {
+        root = self.place_root(place);
+        if root >= 0 && self.notes[root].sym >= 0 && self.symbols[self.notes[root].sym].is_global {
+            return self.fail_expr(value, f1("cannot borrow inside the box of global '",
+                                            self.text(self.symbols[self.notes[root].sym].name), "'"));
+        }
+        if !self.not_owned_temp(place) {
+            return false;
+        }
+        moved = self.add_expr(self.tree.exprs[place], self.tree.expr_at[place]);
+        self.notes[moved] = self.notes[place];
+        if self.kind(self.ty(moved)) == type.Kind.Ref {
+            self.auto_deref(moved);
+        }
+        at = self.add_expr(ast.Expr.Deref(moved), self.tree.expr_at[value]);
+        self.notes[at].ty = self.elem(expected);
+        self.tree.exprs[value] = ast.Expr.Ref(false, at);
         self.notes[value] = note();
         self.notes[value].ty = expected;
         self.mark_indirect(value);
@@ -4687,8 +4746,10 @@ impl Sema {
         plain = self.types.func_type(&params, self.symbols[sym].return_type);
         closure = self.kind(expected) == type.Kind.Ref && self.kind(self.elem(expected)) == type.Kind.Func &&
                   !self.types.infos[self.at(expected)].mutable;
+        boxed = self.boxing;
+        self.boxing = false;
         index = len(self.lambdas);
-        self.lambdas.push(Lambda { decl: decl, sym: sym, closure: closure, mark: len(self.symbols), module: self.module,
+        self.lambdas.push(Lambda { decl: decl, sym: sym, closure: closure, kept: type.UNKNOWN, mark: len(self.symbols), module: self.module,
                                    owner: if len(self.reach_stack) > 0 { self.reaches[self.reach_stack[0]].decl } else { -1 }, syms: Vec.new(), places: Vec.new(), changes: Vec.new(), change_at: Vec.new() });
         self.notes[e].lambda = index;
         self.lambda_stack.push(index);
@@ -4718,6 +4779,15 @@ impl Sema {
             for i in 0..len(self.lambdas[index].changes) {
                 self.defer_changes.push(self.lambdas[index].changes[i]);
             }
+        }
+        if boxed && len(self.lambdas[index].syms) > 0 {
+            if !self.keep_used(scope, index) {
+                return false;
+            }
+            self.notes[e].ty = plain;
+            self.notes[e].target = decl;
+            self.func_values.push(decl);
+            return true;
         }
         // one that uses what is around it with nothing to say what is wanted, like a generic parameter not
         // inferred yet, is a closure. kept in a variable, the rule for references says why it can't be
@@ -4887,10 +4957,31 @@ impl Sema {
         return true;
     }
 
+    // box(func...) takes what the func uses with it, each like a value that goes into a field. it only looks at that
+    // later: who calls it can't tell, and it may run on several threads or inside itself
+    func keep_used(mut self, scope: int, lambda: int) -> bool {
+        if len(self.lambdas[lambda].changes) > 0 {
+            name = self.text(self.symbols[self.lambdas[lambda].changes[0]].name);
+            self.fail_expr(self.lambdas[lambda].change_at[0], f1("this changes '", name, "', but a boxed func only looks at what it keeps"));
+            return self.help(String.from("keep a thread.mutex(...) and change what is in there, or give it a &mut as a parameter"));
+        }
+        mut kept = Vec.from([type.UINT, type.UINT, type.UINT]);
+        for i in 0..len(self.lambdas[lambda].places) {
+            place = self.lambdas[lambda].places[i];
+            if !self.not_kept_ref(place) || !self.take(scope, place) {
+                return false;
+            }
+            kept.push(self.ty(place));
+        }
+        self.lambdas[lambda].closure = true;
+        self.lambdas[lambda].kept = self.types.tuple(&kept);
+        return true;
+    }
+
     func only_lent(mut self, e: int, lambda: int) -> bool {
         name = self.symbols[self.lambdas[lambda].syms[0]].name;
         self.fail_expr(e, f1("this func uses '", self.text(name), "' from around it, so it can only be lent"));
-        return self.help(String.from("pass it straight to a parameter of type &func(...), or give it what it needs as parameters"));
+        return self.help(String.from("pass it straight to a parameter of type &func(...), or let it keep that with box(func...), a Box[func(...)]"));
     }
 
     func capture(mut self, sym: int, e: int) {
@@ -4933,6 +5024,9 @@ impl Sema {
         k = self.kind(t);
         if k == type.Kind.Basic || k == type.Kind.Ptr || k == type.Kind.Func {
             return true;
+        }
+        if self.is_boxed_func(t) {
+            return false;
         }
         if k == type.Kind.Array || k == type.Kind.Vec || k == type.Kind.Box || k == type.Kind.Map {
             return self.equatable_in(self.elem(t), seen);
@@ -6275,6 +6369,7 @@ impl Sema {
         // b.on_click(x) calls what a field of a function type holds, when no method has that name
         if method < 0 && !is_static && k == type.Kind.Struct && self.find_field(owner, name) >= 0 &&
            (self.kind(self.types.field_type(owner, self.find_field(owner, name))) == type.Kind.Func ||
+            self.is_boxed_func(self.types.field_type(owner, self.find_field(owner, name))) ||
             self.is_c_pointer(self.types.field_type(owner, self.find_field(owner, name)))) {
             if !self.sees_field(owner, self.find_field(owner, name), name) || !self.union_use(owner, callee) {
                 return FAIL;
@@ -6283,6 +6378,9 @@ impl Sema {
             args = self.call_args(call);
             if self.is_c_pointer(self.ty(callee)) {
                 return if self.check_c_pointer_call(scope, call, callee, &args) { DONE } else { FAIL };
+            }
+            if self.is_boxed_func(self.ty(callee)) && !self.auto_deref(callee) {
+                return FAIL;
             }
             if self.check_indirect_call(scope, call, callee, &args) {
                 return DONE;
@@ -6476,6 +6574,10 @@ impl Sema {
         if self.field_parts(callee) >= 0 && self.ty(callee) == type.FUNC {
             uses.push(self.use_of(scope, self.field_parts(callee), true, receiver_mut));
         }
+        boxed = self.boxed_callee(callee);
+        if boxed >= 0 {
+            uses.push(self.use_of(scope, boxed, true, false));
+        }
         args = self.call_args(e);
         for i in 0..len(args) {
             mut use = self.use_of(scope, args[i], false, false);
@@ -6486,7 +6588,7 @@ impl Sema {
             uses.push(use);
             // a closure borrows what it uses for the whole call
             l = self.notes[args[i]].lambda;
-            if l >= 0 && self.lambdas[l].closure {
+            if l >= 0 && self.lambdas[l].closure && self.lambdas[l].kept == type.UNKNOWN {
                 for k in 0..len(self.lambdas[l].syms) {
                     sym = self.lambdas[l].syms[k];
                     mut kind = USE_SHARED;
@@ -6546,6 +6648,10 @@ impl Sema {
             base = self.field_parts(callee);
             parts.push(base);
             loans.push(self.loan(scope, base, receiver_mut || self.ty(base) != type.STRING));
+        } else if boxed >= 0 {
+            // what is in the box has to stay while it runs
+            parts.push(callee);
+            loans.push(self.loan(scope, callee, true));
         } else if self.notes[callee].ty != type.FUNC {
             parts.push(callee);
             loans.push(Loan { sym: -1, place: callee, loose: false });
@@ -6853,6 +6959,9 @@ impl Sema {
             }
             ast.Expr.Lambda(decl) => {
                 f = self.notes[e].lambda;
+                if f >= 0 && self.lambdas[f].kept != type.UNKNOWN {
+                    parts = self.lambdas[f].places.clone();
+                }
                 // a &mut from outside isn't mutable itself, but what it looks at is
                 if f >= 0 && l.loose && self.lambdas[f].changes.contains(l.sym) {
                     return e;
@@ -7893,6 +8002,9 @@ impl Sema {
             if !self.check_expr(scope, callee, type.UNKNOWN) || !self.deref_ref(callee) {
                 return false;
             }
+            if self.is_boxed_func(self.ty(callee)) && (!self.not_owned_temp(callee) || !self.auto_deref(callee)) {
+                return false;
+            }
             if self.kind(self.ty(callee)) == type.Kind.Func {
                 return self.check_indirect_call(scope, e, callee, &args);
             }
@@ -7994,7 +8106,12 @@ impl Sema {
             if self.kind(expected) == type.Kind.Box {
                 hint = self.elem(expected);
             }
-            if !self.check_value(scope, arg, hint) {
+            if let ast.Expr.Lambda(_) = self.tree.exprs[arg] {
+                self.boxing = true;
+            }
+            fine = self.check_value(scope, arg, hint);
+            self.boxing = false;
+            if !fine {
                 return false;
             }
             if self.ty(arg) == type.VOID {
@@ -8969,6 +9086,10 @@ impl Sema {
         t = self.ty(operand);
         if self.kind(t) != type.Kind.Box && self.kind(t) != type.Kind.Ref {
             return self.fail_expr(e, f1("cannot dereference ", self.tname(t), ""));
+        }
+        if self.is_boxed_func(t) {
+            self.fail_expr(e, String.from("a boxed func can't be taken out of its box"));
+            return self.help(String.from("call it as it is, f(x), or lend it with &f to a &func parameter"));
         }
         self.notes[e].ty = self.elem(t);
         return true;
@@ -14868,7 +14989,8 @@ impl Sema {
         }
         seen.push(t);
         a = self.at(t);
-        if self.types.infos[a].drops {
+        // nobody knows what a boxed func keeps
+        if self.types.infos[a].drops || self.is_boxed_func(t) {
             return t;
         }
         k = self.kind(t);
@@ -14900,6 +15022,9 @@ impl Sema {
             return true;
         }
         self.fail_tok(at, f1("cannot copy ", self.tname(t), ""));
+        if self.is_boxed_func(found) {
+            return self.help(f1("a ", self.tname(found), " may keep things that can't be copied, make it again or lend it with &"));
+        }
         return self.help(f1("", self.tname(found), " has a Drop, which runs once for each value"));
     }
 

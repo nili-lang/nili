@@ -1,0 +1,32 @@
+tests/errors/boxed_func.nili:4:45: error: cannot change 'self' here, something before this still looks into it
+ 4 |     func again(mut self) { self.f(self.other()); }
+   |                                             ^
+   = help: work out the part that changes 'self' first and keep it in a variable
+tests/errors/boxed_func.nili:11:67: error: cannot keep &String here
+ 11 | func keeps(s: &String) -> Box[func()] { return box(func() { print(s); }); }
+    |                                                                   ^
+    = help: a reference goes to a function or stays in a variable, keep the value itself or where to find it
+tests/errors/boxed_func.nili:15:22: error: this changes 'n', but a boxed func only looks at what it keeps
+ 15 |     f = box(func() { n += 1; });
+    |                      ^
+    = help: keep a thread.mutex(...) and change what is in there, or give it a &mut as a parameter
+tests/errors/boxed_func.nili:18:11: error: use of moved value 's'
+ 18 |     print(s);
+    |           ^
+    = help: it was moved away before, give it a new value first or lend it with & where it moved
+tests/errors/boxed_func.nili:19:9: error: a boxed func can't be taken out of its box
+ 19 |     h = *g;
+    |         ^
+    = help: call it as it is, f(x), or lend it with &f to a &func parameter
+tests/errors/boxed_func.nili:20:11: error: cannot copy Box[func()]
+ 20 |     i = g.clone();
+    |           ^
+    = help: a Box[func()] may keep things that can't be copied, make it again or lend it with &
+tests/errors/boxed_func.nili:21:13: error: operator not supported for Box[func()]
+ 21 |     print(g == g, g);
+    |             ^
+tests/errors/boxed_func.nili:22:22: error: this func uses 'n' from around it, so it can only be lent
+ 22 |     k: Box[func()] = func() { print(n); };
+    |                      ^
+    = help: pass it straight to a parameter of type &func(...), or let it keep that with box(func...), a Box[func(...)]
+exit 1
