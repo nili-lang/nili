@@ -6054,14 +6054,6 @@ impl Codegen {
             }
         }
         if !self.has_globals {
-            // at -O0 one that nobody uses stays in the object as a name without a type, and older ld refuses that
-            ikwid {
-                for global in [self.stack_limit, self.glue_left, self.calls] {
-                    if !is_null(global) && is_null(llvm.LLVMGetFirstUse(global)) {
-                        llvm.LLVMDeleteGlobal(global);
-                    }
-                }
-            }
             return true;
         }
         for i in 0..len(self.facts.files) {

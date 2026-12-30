@@ -543,7 +543,6 @@ pub func LLVMGetFirstFunction(module: *u8) -> *u8 { return give(0); }
 pub func LLVMGetNextFunction(function: *u8) -> *u8 { return give(0); }
 pub func LLVMIsDeclaration(global: *u8) -> i32 { return i32(int(len(funcs[vals[id(global)].a].blocks) == 0)); }
 pub func LLVMGetFirstUse(value: *u8) -> *u8 { return give(0); }
-pub func LLVMDeleteGlobal(_global: *u8) {}
 pub func LLVMGetValueName2(value: *u8, length: *u64) -> *u8 { return give(0); }
 pub func LLVMGetEnumAttributeKindForName(name: str, length: u64) -> u32 { return 1; }
 pub func LLVMCreateTypeAttribute(context: *u8, kind: u32, ty: *u8) -> *u8 { return give(1); }

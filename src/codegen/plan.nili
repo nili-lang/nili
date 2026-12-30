@@ -468,7 +468,7 @@ pub func make(l: &lower.Lowerer, entry: &String, deep: Vec[bool], raw: Vec[bool]
     for i in 0..count {
         size = l.m.funcs[i].looked.size * WEIGHT;
         u.funcs.push(split.Func { name: p.facts.funcs[i].clone(), size: size, always: takes_func(l, i), calls: Vec.new(),
-                                  users: Vec.new(), from_data: false, by_address: false, part: 0 });
+                                  users: Vec.new(), from_data: false, by_address: false, deep: p.facts.deep[i], part: 0 });
         u.given.push(Vec.new());
         root = l.m.funcs[i].is_init || l.m.funcs[i].is_export || l.m.funcs[i].name == main || p.drops.contains(i);
         if root && !l.m.funcs[i].is_extern {

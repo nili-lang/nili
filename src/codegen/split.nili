@@ -59,6 +59,8 @@ pub struct Func {
     from_data: bool,
     // its address is taken in a function, so a call of it that is put into its caller does not make it go away
     by_address: bool,
+    // it can end up calling itself. llvm does not put such a one into its callers, always or not
+    deep: bool,
     part: int,
 }
 
@@ -210,7 +212,7 @@ pub func outside(funcs: &Vec[Func], own: &Vec[Vec[int]], copied: &Vec[Vec[int]])
             f = if i < len(own[p]) { own[p][i] } else { copied[p][i - len(own[p])] };
             for g in funcs[f].calls {
                 // a call of one that always goes into its caller is gone in the end
-                if funcs[g].part != p && (!funcs[g].always || funcs[g].by_address) {
+                if funcs[g].part != p && (!funcs[g].always || funcs[g].by_address || funcs[g].deep) {
                     out[g] = true;
                 }
             }
@@ -247,7 +249,9 @@ pub ikwid func finish(context: *u8, module: *u8, plan: &Plan) -> Part {
     mut part = Part { key: 0, found: false, object: String.new(), error: verify(module) };
     machine = machine_for(plan);
     if part.error == "" {
-        part.error = run_passes(module, f"default<O{plan.level}>", machine);
+        // -O0 leaves names in the object that only a dropped copy used, a thread local then has no type and older ld refuses it
+        clean = if plan.level == 0 { ",elim-avail-extern,globaldce" } else { "" };
+        part.error = run_passes(module, f"default<O{plan.level}>{clean}", machine);
     }
     if part.error == "" {
         compile(module, machine, &mut part);
