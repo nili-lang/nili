@@ -258,6 +258,21 @@ ikwid func split_command(line: *u8, values: *uint) -> int {
     }
 }
 
+extern func QueryPerformanceCounter(out: *int) -> i32;
+extern func QueryPerformanceFrequency(out: *int) -> i32;
+
+// nanoseconds that only go forward
+func clock_ns() -> int {
+    mut count = 0;
+    mut second = 1;
+    ikwid {
+        QueryPerformanceCounter(ptr_to(count));
+        QueryPerformanceFrequency(ptr_to(second));
+    }
+    // in two steps, the product would not fit after a few months
+    return count / second * 1000000000 + count % second * 1000000000 / second;
+}
+
 // milliseconds since 1970, windows counts 100 nanoseconds from 1601
 func clock_ms() -> int {
     mut now: u64 = 0;

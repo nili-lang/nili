@@ -35,6 +35,14 @@ pub func now_ms() -> int {
     }
 }
 
+// nanoseconds since some moment. it never goes back, also not when somebody sets the clock, so the difference of two says
+// how long something took
+pub func ticks() -> int {
+    ikwid {
+        return c.nili_ticks();
+    }
+}
+
 // now, as the clocks here show it
 pub func now() -> Time {
     return local(now_ms());

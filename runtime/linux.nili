@@ -82,6 +82,15 @@ ikwid func when_program_ends(run: *u8) {
     __cxa_atexit(run, ptr_from(0), ptr_from(0));
 }
 
+// nanoseconds that only go forward
+func clock_ns() -> int {
+    mut now = Time { seconds: 0, nanoseconds: 0 };
+    ikwid {
+        clock_gettime(1, ptr_to(now));
+    }
+    return now.seconds * 1000000000 + now.nanoseconds;
+}
+
 // milliseconds since 1970
 func clock_ms() -> int {
     mut now = Time { seconds: 0, nanoseconds: 0 };

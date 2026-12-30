@@ -180,6 +180,11 @@ pub struct Lowerer {
     self_tok: int,
     // -g: says where each variable can be seen
     debug: bool,
+    // nili test --coverage: where the lines of each file begin in one array of flags, -1 for a file nobody asks about, how
+    // long that array is and which global it is
+    cover: Vec[int],
+    cover_count: int,
+    cover_slot: int,
     // where the next declared name can be seen: the first token of its body, or one of the SEEN_ below
     seen_in: int,
     // what each function asked for, by its number, and what is to be written down of this build
@@ -236,6 +241,9 @@ pub func new(s: sema.Sema) -> Lowerer {
         whole: -1,
         self_tok: 0,
         debug: false,
+        cover: Vec.new(),
+        cover_count: 0,
+        cover_slot: -1,
         seen_in: SEEN_AFTER,
         all_asked: Map.new(),
         decl_of: Map.new(),
@@ -5472,10 +5480,33 @@ impl Lowerer {
             self.stmt_line = self.s.tree.toks[tok].line;
             self.stmt_column = self.s.tree.toks[tok].column;
         }
+        if self.cover_slot >= 0 {
+            self.mark_line(s, tok);
+        }
         self.lower_stmt_only(s);
         self.drop_kept(mark);
         self.stmt_line = line;
         self.stmt_column = column;
+    }
+
+    // the flag of this line is 1 once it ran
+    func mark_line(mut self, s: int, tok: int) {
+        if self.terminated() || !ast.is_step(&self.s.tree.stmts[s]) {
+            return;
+        }
+        file = ast.file_of(&self.s.tree, tok);
+        if file < 0 || self.cover[file] < 0 {
+            return;
+        }
+        mut i = ir.instr(ir.Op.Index);
+        i.a = self.emit_addr(ir.SlotRef { is_global: true, index: self.cover_slot }, self.m.globals[self.cover_slot].ty);
+        i.b = ir.int_operand(type.INT, uint(self.cover[file] + self.stmt_line));
+        i.dst = self.temp(self.ptr(type.U8));
+        self.emit(i);
+        mut write = ir.instr(ir.Op.Write);
+        write.a = i.dst;
+        write.b = ir.int_operand(type.U8, 1);
+        self.emit(write);
     }
 
     func lower_stmt_only(mut self, s: int) {
@@ -5672,6 +5703,8 @@ impl Lowerer {
                     l.helper_at = self.helper_at.clone();
                     l.self_tok = self.self_tok;
                     l.debug = self.debug;
+                    l.cover = self.cover.clone();
+                    l.cover_slot = self.cover_slot;
                     mut known = len(l.s.types.infos);
                     while true {
                         i = ptr_to(next).atomic_add(1);
@@ -5920,6 +5953,12 @@ impl Lowerer {
         }
         for i in 0..len(self.s.redone) {
             self.redone_at.insert(self.s.tree.bodies[self.s.redone[i].order].decl, i);
+        }
+        if self.cover_count > 0 {
+            self.cover_slot = len(self.m.globals);
+            flags = self.s.types.array(type.U8, self.cover_count);
+            self.m.globals.push(ir.Slot { name: String.from(ir.COVER), version: 0, ty: flags, align: 0, section: String.new(),
+                                          is_extern: true, outside: false });
         }
         // nearly all types that code asks for are pointers to those of the program
         for t in 0..type.FIRST_COMPOUND + len(self.s.types.infos) {

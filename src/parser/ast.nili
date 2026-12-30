@@ -372,6 +372,27 @@ pub func file_of(tree: &Tree, t: int) -> int {
     return file;
 }
 
+// a statement that does something itself, a block only has others in it
+pub func is_step(s: &Stmt) -> bool {
+    return match s {
+        Stmt.Var(a, b, c, d, e, f) => true,
+        Stmt.Let(a, b, c) => true,
+        Stmt.Match(a, b, c) => true,
+        Stmt.If(a, b, c) => true,
+        Stmt.While(a, b) => true,
+        Stmt.For(a, b, c, d, e, f, g, h) => true,
+        Stmt.Defer(a) => true,
+        Stmt.Undo(a) => true,
+        Stmt.Break(a) => true,
+        Stmt.Continue(a) => true,
+        Stmt.Assign(a, b, c) => true,
+        Stmt.Give(a) => true,
+        Stmt.Return(a) => true,
+        Stmt.Expr(a) => true,
+        _ => false,
+    };
+}
+
 pub func new_tree() -> Tree {
     return Tree {
         files: Vec.new(),

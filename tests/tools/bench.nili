@@ -1,0 +1,19 @@
+import std.bench;
+
+func fib(n: int) -> int {
+    return if n < 2 { n } else { fib(n - 1) + fib(n - 2) };
+}
+
+func bench_fib() -> int {
+    return fib(bench.hide(15));
+}
+
+func bench_empty() {}
+
+func bench_broken() {
+    none: Vec[int] = Vec.new();
+    print("before");
+    print(none[len(args()) - 1]);
+}
+
+func main() {}

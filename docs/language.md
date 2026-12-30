@@ -1033,7 +1033,7 @@ own imports can use.
     stderr stays shared. `p.is_running()`, `p.kill()`, and `p.wait() -> int` closes its stdin, throws away what it still
     writes and gives the exit code. It runs on when the `Process` goes away
   - `is_windows()`
-  - `now_ms() -> int`, milliseconds since 1970
+  - `now_ms() -> int`, milliseconds since 1970. To measure how long something took use `time.ticks()`
 - `std.fs`, files and directories beyond `read_file` and `write_file`. What can fail gives a `Result` with the reason:
   - `exists(path)`, `is_dir(path)`, `list(path) -> Result[Vec[String], String]`, the sorted names in it
   - `make_dir(path)` with the ones above it, `remove_dir(path)` when it is empty, `rename(from, to)`
@@ -1091,7 +1091,8 @@ own imports can use.
     `.` that takes line ends too. There is no looking ahead or back and no `\1`
   - A search takes time in step with the text, so a pattern like `(a*)*b` can't make it hang
 - `std.time`:
-  - `sleep(ms)` waits, `now() -> Time` is now as the clocks here show it, `now_ms()` milliseconds since 1970
+  - `sleep(ms)` waits, `now() -> Time` is now as the clocks here show it, `now_ms()` milliseconds since 1970,
+    `ticks()` nanoseconds that only go forward, the difference of two is how long something took
   - a `Time` has `year`, `month`, `day`, `hour`, `minute`, `second`, `ms` and `offset`, the minutes it is ahead of utc.
     `utc(ms)` and `local(ms)` make one, `date(y, m, d)` one at midnight in utc, and `parse("2026-12-23T14:05:09+03:00")`
     gives an `Option`
@@ -1162,6 +1163,9 @@ own imports can use.
 - `std.hash`: `sha256(text) -> String` in hex, `sha256_bytes(&bytes) -> Vec[u8]`. Not for passwords.
   `hmac_sha256(key, text)` and `hmac_sha256_bytes(&key, &bytes)` sign something with a key. `sha1_bytes(&bytes)` is broken
   and only there for old formats that ask for it
+- `std.bench`: what `nili bench` measures with. `hide(value)` gives the value back and the compiler no longer knows what it
+  is, `time(func() { ... })` runs something for about a second and gives a `Timing` with `ns`, `least`, `spread` and `runs`,
+  `say(ns)` makes `1.23 us` of it
 - `std.base64`: `encode(&bytes) -> String`, `decode(text) -> Result[Vec[u8], String]`
 - `std.url`, the parts of a url:
   - `parse(link) -> Result[Url, String]` with `scheme`, `path` and, each an `Option`, `user`, `host`, `port`, `query` and
@@ -1624,6 +1628,10 @@ nili build k.nili -o k.o --freestanding [--target cpu]
 nili run app.nili [args...]                build it, run it with the args and give back its exit code
 nili check [--json] app.nili               only check it, -c does the same
 nili test [--json] app.nili [name]         run every func test_name() in it, or those with name in theirs
+nili test --coverage[=lcov.info] app.nili  and say which lines no test ran
+nili bench [--json] app.nili [name]        how long every func bench_name() takes
+nili bench --against=old.json app.nili     next to what an earlier --json said
+nili profile app.nili [args]               run it and say in which functions the time went
 nili -t | -p | -i | -l app.nili            show the tokens, the tree, the ir or the llvm ir
 nili fmt [--check] files...                lay the files out, or only say which ones are not
 nili lsp                                   a language server for editors, on stdin and stdout
@@ -1666,6 +1674,48 @@ start on an older cpu, so leave it out for one that you give to others.
 backtrace with file and line, and print the variables that can be seen there and the globals. Use it with `-O0`,
 otherwise lines and variables get optimized away. Functions are named `nili.name` in the debugger, `break app.nili:12`
 works too. On macOS the object file stays next to the program as `app.o`, lldb reads the debug info from there.
+
+`nili bench app.nili` runs every top-level `func bench_name()` for about a second and says how long one run takes, the
+middle of up to 100 samples, and how far they lie apart:
+
+```nili
+import std.bench;
+
+func fib(n: int) -> int {
+    return if n < 2 { n } else { fib(n - 1) + fib(n - 2) };
+}
+
+func bench_fib() -> int {
+    return fib(bench.hide(20));
+}
+
+func main() {}
+```
+
+```
+bench_fib  21.1 us +- 96.7 ns
+```
+
+What a bench returns counts as used, so nothing of the work is left out. `bench.hide(20)` keeps the compiler from working
+out the answer ahead. Data that should not be part of the time goes into a global. `nili bench --json app.nili > old.json`
+keeps the numbers and `nili bench --against=old.json app.nili` says what got faster or slower since. A difference below 3%
+or within what the samples differ by is called the same.
+
+`nili profile app.nili` runs the program, looks about every millisecond in which function each thread is and says it when
+the program ends, on stderr. Ctrl c ends a server the same way, with the report:
+
+```
+ran for 0.73 s, looked 688 times. own is the time in the function itself, all with what it calls
+      own            all
+ 78.8%   779 ms  78.8%   779 ms  fib
+ 20.2%   200 ms  20.2%   200 ms  time.sleep
+  0.0%     0 ms  73.5%   727 ms  main
+```
+
+Waiting counts as well, only threads with nothing to do are left out. The program is built as always, plus a note in every
+function that it runs, so one that mostly calls tiny functions gets slower, up to twice. `--stacks=out.txt` writes the ways
+that led to each function, one per line with a count, what speedscope.app and flamegraph.pl make pictures of. `--json`
+gives the report as json. Windows only looks every 16 ms.
 
 `nili debug app.nili` does all of it: it builds the program that way and opens it in gdb, or lldb on macOS, stopped at the
 first line of `main`. What comes after the file are arguments of the program. `NILI_DEBUGGER` names another gdb or lldb.
@@ -1710,6 +1760,18 @@ test in a process of its own, so a panic fails only that test. `nili test app.ni
 It prints `ok` or `FAIL` for each test, with the output of the ones that failed, and exits with 1 when one did.
 A test that runs longer than 10 seconds is stopped and fails, `NILI_TIME_LIMIT=60` gives it a minute and `0` no
 limit. On windows the limit counts cpu time, so a test that only waits is not stopped there.
+With `--coverage` it also says how many of the lines with something to do were run by a test, and which were not:
+
+```
+app.nili      72%  not run: 16-17, 38
+shapes.nili   50%  not run: 6, 12-13, 22
+all           63%
+```
+
+The program's own files count, without std, packages and the tests themselves. A test that is stopped for taking too long
+leaves nothing behind. `--coverage=lcov.info` writes the lines into that file too, in the format of lcov, which editors,
+codecov and genhtml read, and `--json` puts them under `coverage`.
+
 `assert` says what it checked, and when that was a comparison, the value on each side:
 
 ```

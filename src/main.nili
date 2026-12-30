@@ -46,6 +46,16 @@ mut target_arch = String.new();
 mut opt_level = 3;
 // -g for build and run: dwarf so gdb and lldb can step through the source
 mut debug_info = false;
+// nili profile: every function notes that it runs
+mut profiling = false;
+// nili test --coverage: the files it is about with their lines, and what the lowerer needs to know of them
+mut covering = false;
+mut cover_files: Vec[Covered] = Vec.new();
+mut cover_starts: Vec[int] = Vec.new();
+mut cover_count = 0;
+mut covered: Vec[Covered] = Vec.new();
+// where the lcov file goes, empty for none
+mut cover_out = String.new();
 // --march=native for build: code for this machine's cpu, which then will not run on an older one
 mut march_native = false;
 
@@ -1228,7 +1238,7 @@ func flags_hash() -> u64 {
         h = cache.text_hash(codegen.host_cpu(), h);
         h = cache.text_hash(codegen.host_cpu_features(), h);
     }
-    return cache.text_hash(f"{opt_level} {march_native} {debug_info}", h);
+    return cache.text_hash(f"{opt_level} {march_native} {debug_info} {covering} {profiling}", h);
 }
 
 // what this program's object is named after in the cache. it has every file the program is made of with its path, so a
@@ -1491,9 +1501,13 @@ func check_entry(path: str, mode: str, out_path: str, entry: str) -> int {
         put(2, f"error: -o {out_path} would write the program over a source file\n");
         return 1;
     }
-    records = (mode == "b" || mode == "c") && !freestanding;
+    // the lines of a body that was skipped can't be counted
+    records = (mode == "b" || mode == "c") && !freestanding && !covering;
     match load(path, mode == "b") {
         Ok(tree) => {
+            if covering {
+                plan_cover(&tree);
+            }
             // a program that was built before with the same files and flags only has to be linked
             mut key: u64 = 0;
             if mode == "b" && !freestanding && !keeps_object() {
@@ -1530,6 +1544,8 @@ func check_entry(path: str, mode: str, out_path: str, entry: str) -> int {
             checked.settle();
             mut l = lower.new(checked);
             l.debug = debug_info;
+            l.cover = cover_starts.clone();
+            l.cover_count = cover_count;
             l.program();
             if l.s.tree.keeps {
                 keep_records(&mut l);
@@ -1546,6 +1562,7 @@ func check_entry(path: str, mode: str, out_path: str, entry: str) -> int {
             mut g = codegen.new(l, path, freestanding && mode == "b");
             g.level = opt_level;
             g.debug = debug_info;
+            g.profile = profiling;
             g.march_native = march_native;
             if entry != "main" {
                 g.entry_name = String.from(entry);
@@ -1644,6 +1661,103 @@ func run(path: &String, first: int) -> int {
     status = platform.run_status(&argv);
     platform.delete(&exe);
     return status;
+}
+
+struct Spent { name: String, own: int, all: int }
+
+// nili profile: runs the program and says in which functions it was, seen about every millisecond in each thread. the
+// ways that led there go into the file stacks when it is not empty, in the lines that flame graphs are made from
+func profile(path: &String, first: int, as_json: bool, stacks: &String) -> int {
+    dir = platform.temp_dir();
+    notes = platform.create_new(&dir, ".profile");
+    if notes == "" {
+        put(2, "error: cannot make a file in the temp directory\n");
+        return 1;
+    }
+    _ = os.set_env("NILI_PROFILE", notes);
+    profiling = true;
+    status = run(path, first);
+    text = read_file(notes).unwrap_or(String.new());
+    platform.delete(&notes);
+    if text == "" {
+        // it did not build, or something ended it at once
+        return max(status, 1);
+    }
+    lines = text.trim().split("\n");
+    head = lines[0].split(" ");
+    ns = parse_int(head[0]).unwrap_or(0);
+    looks = if len(head) > 1 { parse_int(head[1]).unwrap_or(0) } else { 0 };
+    mut at: Map[String, int] = Map.new();
+    mut spent: Vec[Spent] = Vec.new();
+    mut seen = 0;
+    mut ways = String.new();
+    for i in 1..len(lines) {
+        // a name may have spaces in it, map[str, int]
+        pieces = lines[i].split(" ");
+        number = &pieces[len(pieces) - 1];
+        cut = len(lines[i]) - len(number) - 1;
+        count = parse_int(number).unwrap_or(0);
+        mut way = lines[i].slice(0, cut).split(";");
+        // where std.thread starts what a thread does, one that is only there waits for work
+        vec.retain(&mut way, func(name: &String) -> bool { return !name.starts_with("nili_"); });
+        if len(way) == 0 {
+            continue;
+        }
+        ways.push(f"{way.join(";")} {count}\n");
+        seen += count;
+        // one that is in there twice still took the time once
+        mut counted: Map[String, bool] = Map.new();
+        for k in 0..len(way) {
+            if !at.contains(way[k]) {
+                at.insert(way[k].clone(), len(spent));
+                spent.push(Spent { name: way[k].clone(), own: 0, all: 0 });
+            }
+            f = at[way[k]];
+            if !counted.contains(way[k]) {
+                counted.insert(way[k].clone(), true);
+                spent[f].all += count;
+            }
+            if k == len(way) - 1 {
+                spent[f].own += count;
+            }
+        }
+    }
+    spent.sort_by(func(a: &Spent, b: &Spent) -> bool { return a.own > b.own || (a.own == b.own && (a.all > b.all || (a.all == b.all && a.name < b.name))); });
+    if stacks != "" {
+        if let Err(e) = write_file(*stacks, ways) {
+            put(2, f"error: {e}\n");
+            return 1;
+        }
+    }
+    each = float(ns) / 1000000.0 / float(max(looks, 1));
+    if as_json {
+        mut items: Vec[String] = Vec.new();
+        for f in spent {
+            items.push(f"{{\"name\":{lsp.quote(&f.name)},\"own_ms\":{float(f.own) * each:.1},\"all_ms\":{float(f.all) * each:.1}}}");
+        }
+        put(2, f"{{\"code\":{status},\"ms\":{float(ns) / 1000000.0:.1},\"looks\":{looks},\"functions\":[{items.join(",")}]}}\n");
+        return status;
+    }
+    mut out = f"\nran for {float(ns) / 1000000000.0:.2} s, looked {looks} times. own is the time in the function itself, all with what it calls\n";
+    out.push("      own            all\n");
+    mut shown = 0;
+    for f in spent {
+        // less than half a percent of both, or enough of them
+        if shown == 30 || (f.own * 200 < seen && f.all * 200 < seen) {
+            continue;
+        }
+        shown += 1;
+        out.push(f"{part_of(f.own, seen):>6} {float(f.own) * each:>5.0} ms {part_of(f.all, seen):>6} {float(f.all) * each:>5.0} ms  {f.name}\n");
+    }
+    if seen == 0 {
+        out.push("too quick to see anything\n");
+    }
+    put(2, out);
+    return status;
+}
+
+func part_of(count: int, all: int) -> String {
+    return f"{float(count) * 100.0 / float(max(all, 1)):.1}%";
 }
 
 // how gdb and lldb show the values of a nili program
@@ -1908,7 +2022,7 @@ func token_at_byte(s: &sema.Sema, l: int, c: int) -> int {
 }
 
 // std.option, std.basic and std.letters are only there for methods and functions that need no import
-STD_MODULES = ["base64", "big", "c", "cli", "csv", "decimal", "deque", "fs", "gzip", "hash", "heap", "http", "json", "log", "math", "net", "os", "pool", "random", "regex", "secret", "set", "signal",
+STD_MODULES = ["base64", "bench", "big", "c", "cli", "csv", "decimal", "deque", "fs", "gzip", "hash", "heap", "http", "json", "log", "math", "net", "os", "pool", "random", "regex", "secret", "set", "signal",
                "sorted_map", "term", "text", "thread", "time", "tls", "toml", "url", "vec", "websocket", "zip"];
 
 KEYWORDS = "func mut return if else while for in match struct enum impl trait import pub extern defer break continue true false undo let const self ikwid int uint float bool char str";
@@ -3073,8 +3187,13 @@ func check_status_json(status: int) -> Report {
     return Report { status: status, text: text };
 }
 
+// what the functions are called that nili test and nili bench look for
+mut looks_for = "test_";
+
 struct TestPlan {
     names: Vec[String],
+    // whether each of them returns something
+    gives: Vec[bool],
     entry: String,
     source: String,
 }
@@ -3090,14 +3209,15 @@ func test_plan(path: str, source: String) -> Result[TestPlan, int] {
         }
         return Err(1);
     }
-    mut plan = TestPlan { names: Vec.new(), entry: String.from("nili_test_entry"), source: String.new() };
+    mut plan = TestPlan { names: Vec.new(), gives: Vec.new(), entry: String.from("nili_test_entry"), source: String.new() };
     for stmt in input.tree.top {
         match input.tree.stmts[stmt] {
             ast.Stmt.Func(f) => {
                 fun = input.tree.funcs[f];
                 name = input.tree.toks[fun.name].text.clone();
                 if fun.body >= 0 && !fun.is_extern && !fun.is_ikwid && fun.param_count == 0 &&
-                   fun.type_param_count == 0 && name.starts_with("test_") {
+                   fun.type_param_count == 0 && name.starts_with(looks_for) {
+                    plan.gives.push(fun.ret >= 0);
                     plan.names.push(name);
                 }
             }
@@ -3117,7 +3237,8 @@ func test_plan(path: str, source: String) -> Result[TestPlan, int] {
     while identifiers.contains(plan.entry) {
         plan.entry.push("_");
     }
-    plan.source = test_source(&input.tree.files[file].source, &plan);
+    text = &input.tree.files[file].source;
+    plan.source = if looks_for == "test_" { test_source(text, &plan) } else { bench_source(text, &plan) };
     return Ok(plan);
 }
 
@@ -3137,6 +3258,19 @@ func test_source(source: &String, plan: &TestPlan) -> String {
     return text;
 }
 
+// each func is called in a way that hides which one it is, so nothing is taken out of the loop around the call
+func bench_source(source: &String, plan: &TestPlan) -> String {
+    mut text = f"{source}\nimport std.bench as {plan.entry}_tools;\nfunc {plan.entry}() -> int {{\n    name = arg(1);\n    mut t = {plan.entry}_tools.Timing {{ ns: 0.0, least: 0.0, spread: 0.0, runs: 0 }};\n";
+    for i in 0..len(plan.names) {
+        name = &plan.names[i];
+        call = if plan.gives[i] { f"_ = {plan.entry}_tools.hide(run())" } else { String.from("run()") };
+        text.push(f"    if name == \"{name}\" {{\n        run = {plan.entry}_tools.hide({name});\n        t = {plan.entry}_tools.time(func() {{ {call}; }});\n    }}\n");
+    }
+    tools = f"{plan.entry}_tools";
+    text.push(f"    print(f\"\\n{{t.ns}} {{t.least}} {{t.spread}} {{t.runs}}|{{{tools}.say(t.ns)}}|{{{tools}.say(t.spread)}}\");\n    return 0;\n}}\n");
+    return text;
+}
+
 // a line of output, each line of text after it indented
 func indented(text: &String) -> String {
     mut out = String.new();
@@ -3147,6 +3281,151 @@ func indented(text: &String) -> String {
         out.push("    ");
         out.push(line);
         out.push("\n");
+    }
+    return out;
+}
+
+// a file of a program for nili test --coverage. the flag of line n is at start + n
+struct Covered {
+    path: String,
+    start: int,
+    // those with something to run in them, and which of them did
+    lines: Vec[int],
+    ran: Map[int, bool],
+}
+
+// which lines of the program could run, those of the tests themselves aside
+func plan_cover(tree: &ast.Tree) {
+    outside = platform.cache_dir();
+    cover_files = Vec.new();
+    cover_starts = Vec.new();
+    cover_count = 0;
+    for file in tree.files {
+        is_own = !is_std(file.path) && (outside == "" || !file.path.starts_with(outside));
+        cover_starts.push(if is_own { cover_count } else { -1 });
+        shown = if file.path.starts_with("./") { file.path.slice(2, len(file.path)) } else { file.path.clone() };
+        cover_files.push(Covered { path: shown, start: cover_count, lines: Vec.new(), ran: Map.new() });
+        if is_own {
+            cover_count += len(file.source.split("\n")) + 1;
+        }
+    }
+    // the tokens of the tests and of what starts them
+    mut tests: Vec[(int, int)] = Vec.new();
+    mut top: Map[int, bool] = Map.new();
+    for s in tree.top {
+        top.insert(s, true);
+        if let Func(f) = tree.stmts[s] {
+            name = tree.toks[tree.funcs[f].name].text.clone();
+            if name.starts_with("test_") || name.starts_with("nili_test_entry") {
+                mut end = tree.funcs[f].name;
+                mut depth = 0;
+                while end < len(tree.toks) {
+                    kind = tree.toks[end].kind;
+                    depth += int(kind == token.Kind.LeftBrace) - int(kind == token.Kind.RightBrace);
+                    if kind == token.Kind.RightBrace && depth == 0 {
+                        break;
+                    }
+                    end += 1;
+                }
+                tests.push((tree.funcs[f].name, end));
+            }
+        }
+    }
+    mut seen: Map[(int, int), bool] = Map.new();
+    for s in 0..len(tree.stmts) {
+        t = tree.stmt_at[s];
+        if t < 0 || t >= len(tree.toks) || top.contains(s) || !ast.is_step(&tree.stmts[s]) {
+            continue;
+        }
+        file = ast.file_of(tree, t);
+        line = tree.toks[t].line;
+        if file < 0 || cover_starts[file] < 0 || seen.contains((file, line)) || vec.any(&tests, func(r: &(int, int)) -> bool { return t > r.0 && t < r.1; }) {
+            continue;
+        }
+        seen.insert((file, line), true);
+        cover_files[file].lines.push(line);
+    }
+}
+
+// what the runs of one test program marked, into what is known of its files
+func add_cover(marks: &Vec[u8], known: &mut Vec[Covered]) {
+    for file in cover_files.clone() {
+        if len(file.lines) == 0 {
+            continue;
+        }
+        mut at = 0;
+        while at < len(known) && known[at].path != file.path {
+            at += 1;
+        }
+        if at == len(known) {
+            known.push(file.clone());
+        }
+        for run in 0..len(marks) / max(cover_count, 1) {
+            for line in file.lines {
+                if marks[run * cover_count + file.start + line] != 0 {
+                    known[at].ran.insert(line, true);
+                }
+            }
+        }
+    }
+}
+
+// for each file how much of it ran and the lines that did not
+func cover_text(known: &Vec[Covered]) -> String {
+    mut width = 0;
+    for file in known {
+        width = max(width, len(file.path));
+    }
+    mut out = String.new();
+    mut all = 0;
+    mut ran = 0;
+    for file in known {
+        mut lines = file.lines.clone();
+        lines.sort();
+        mut missed: Vec[String] = Vec.new();
+        mut from = -1;
+        mut to = -1;
+        for i in 0..len(lines) + 1 {
+            // lines without anything to run may lie between two of them
+            if from >= 0 && (i == len(lines) || file.ran.contains(lines[i]) || lines[i] > to + 3) {
+                missed.push(if from == to { to_string(from) } else { f"{from}-{to}" });
+                from = -1;
+            }
+            if i < len(lines) && !file.ran.contains(lines[i]) {
+                from = if from < 0 { lines[i] } else { from };
+                to = lines[i];
+            }
+        }
+        all += len(lines);
+        ran += len(file.ran);
+        out.push(f"{file.path.pad_right(width)}  {percent(len(file.ran), len(lines)):>4}");
+        if len(missed) > 0 {
+            out.push(f"  not run: {missed.join(", ")}");
+        }
+        out.push("\n");
+    }
+    if len(known) > 1 {
+        out.push(f"{String.from("all").pad_right(width)}  {percent(ran, all):>4}\n");
+    }
+    return out;
+}
+
+// 100% is only for all of them
+func percent(part: int, whole: int) -> String {
+    return f"{if whole == 0 { 100 } else { part * 100 / whole }}%";
+}
+
+// the format codecov, genhtml and the editors read
+func cover_lcov(known: &Vec[Covered]) -> String {
+    mut out = String.new();
+    for file in known {
+        mut lines = file.lines.clone();
+        lines.sort();
+        out.push(f"SF:{file.path}\n");
+        for line in lines {
+            out.push(f"DA:{line},{int(file.ran.contains(line))}\n");
+        }
+        out.push(f"LF:{len(lines)}\nLH:{len(file.ran)}\nend_of_record\n");
     }
     return out;
 }
@@ -3187,6 +3466,15 @@ func run_tests(paths: &Vec[String], only: str, as_json: bool) -> Report {
     }
     human.push(f"{passed} passed, {failed} failed\n");
     status = if failed > 0 { 1 } else { 0 };
+    if covering {
+        human.push(cover_text(&covered));
+        if cover_out != "" {
+            if let Err(e) = write_file(cover_out, cover_lcov(&covered)) {
+                put(2, f"error: {e}\n");
+                return Report { status: 1, text: human };
+            }
+        }
+    }
     if !as_json {
         return Report { status: status, text: human };
     }
@@ -3194,7 +3482,18 @@ func run_tests(paths: &Vec[String], only: str, as_json: bool) -> Report {
     text.push(json_bool(failed == 0));
     text.push(",\"errors\":[],\"tests\":[");
     text.push(items);
-    text.push("]}");
+    text.push("]");
+    if covering {
+        mut files: Vec[String] = Vec.new();
+        for file in covered {
+            mut missed = file.lines.clone();
+            vec.retain(&mut missed, func(line: &int) -> bool { return !file.ran.contains(*line); });
+            missed.sort();
+            files.push(f"{{\"file\":{lsp.quote(&file.path)},\"lines\":{len(file.lines)},\"ran\":{len(file.ran)},\"missed\":{missed}}}");
+        }
+        text.push(f",\"coverage\":[{files.join(",")}]");
+    }
+    text.push("}");
     return Report { status: status, text: text };
 }
 
@@ -3275,7 +3574,7 @@ func test_file(path: str, only: str, as_json: bool, with_file: bool) -> Tested {
     }
     discovery = test_plan(path, source);
     collecting = false;
-    mut plan = TestPlan { names: Vec.new(), entry: String.new(), source: String.new() };
+    mut plan = TestPlan { names: Vec.new(), gives: Vec.new(), entry: String.new(), source: String.new() };
     match discovery {
         Ok(found) => {
             plan = found;
@@ -3315,6 +3614,10 @@ func test_file(path: str, only: str, as_json: bool, with_file: bool) -> Tested {
         return not_tested(tests_failed(path, "", as_json));
     }
 
+    marks = if covering { platform.create_new(&dir, ".cover") } else { String.new() };
+    if covering {
+        _ = os.set_env("NILI_COVER", marks);
+    }
     mut items = String.new();
     mut human = String.new();
     mut failed = 0;
@@ -3355,8 +3658,150 @@ func test_file(path: str, only: str, as_json: bool, with_file: bool) -> Tested {
         }
     }
     platform.delete(&exe);
+    if covering {
+        if let Ok(bytes) = read_file(marks) {
+            add_cover(&bytes.bytes(), &mut covered);
+        }
+        platform.delete(&marks);
+    }
     return Tested { broken: false, why: Report { status: 0, text: String.new() }, human: human, items: items,
                     passed: len(plan.names) - failed, failed: failed };
+}
+
+// nili bench: runs every func bench_name() for about a second, each in a program of its own. old is a json of an earlier
+// run to compare with, empty for none
+func run_benches(paths: &Vec[String], only: str, as_json: bool, old: &Map[String, float]) -> int {
+    many = len(paths) > 1;
+    mut items: Vec[String] = Vec.new();
+    mut failed = false;
+    mut width = 0;
+    mut plans: Vec[TestPlan] = Vec.new();
+    for path in paths {
+        mut plan = TestPlan { names: Vec.new(), gives: Vec.new(), entry: String.from("nili_bench_entry"), source: String.new() };
+        match read_file(path) {
+            Ok(source) => {
+                let Ok(found) = test_plan(path, source) else { return 1; }
+                plan = found;
+            }
+            Err(e) => {
+                complain(path, e);
+                return 1;
+            }
+        }
+        vec.retain(&mut plan.names, func(name: &String) -> bool { return name.contains(only); });
+        for name in plan.names {
+            width = max(width, len(name));
+        }
+        plans.push(plan);
+    }
+    if width == 0 {
+        mut why = String.from("nothing to measure, a bench is a top-level func bench_name() with no parameters");
+        if only != "" {
+            why = f"no bench has '{only}' in its name";
+        }
+        complain(paths[0], f"{paths[0]}: {why}");
+        return 1;
+    }
+    // they are meant to take long
+    if platform.env("NILI_TIME_LIMIT") == "" {
+        _ = os.set_env("NILI_TIME_LIMIT", "0");
+    }
+    for i in 0..len(paths) {
+        path = &paths[i];
+        plan = &plans[i];
+        if len(plan.names) == 0 {
+            continue;
+        }
+        dir = platform.temp_dir();
+        exe = platform.create_new(&dir, platform.exe_suffix());
+        if exe == "" {
+            complain(path, "cannot make a file in the temp directory");
+            return 1;
+        }
+        overlay_path = path.clone();
+        overlay_text = plan.source.clone();
+        built = check_entry(path, "b", &exe, &plan.entry);
+        overlay_path = String.new();
+        overlay_text = String.new();
+        if built != 0 {
+            platform.delete(&exe);
+            return 1;
+        }
+        if many && !as_json {
+            put(1, f"{path}\n");
+        }
+        for name in plan.names {
+            done = platform.run_captured(&Vec.from([exe.clone(), name.clone()]), &String.new());
+            t = timing_of(&done.out);
+            if done.code != 0 || t.runs == 0 {
+                failed = true;
+                put(2, f"FAIL {name}\n{indented(&done.out)}{indented(&done.err)}");
+                continue;
+            }
+            if as_json {
+                items.push(f"{{\"file\":{lsp.quote(path)},\"name\":{lsp.quote(name)},\"ns\":{t.ns},\"least\":{t.least},\"spread\":{t.spread},\"runs\":{t.runs}}}");
+                continue;
+            }
+            line = f"{name.pad_right(width)}  {t.said:>8} +- {t.said_spread:<8}{against(old.get(&f"{path} {name}"), &t)}";
+            put(1, f"{line.trim_end()}\n");
+        }
+        platform.delete(&exe);
+    }
+    if as_json {
+        print(f"{{\"ok\":{!failed},\"benches\":[{items.join(",")}]}}");
+    }
+    return int(failed);
+}
+
+// the Timing of std.bench, and how it says the times
+struct Timing {
+    ns: float,
+    least: float,
+    spread: float,
+    runs: int,
+    said: String,
+    said_spread: String,
+}
+
+// what the program of a bench wrote last
+func timing_of(out: &String) -> Timing {
+    mut t = Timing { ns: 0.0, least: 0.0, spread: 0.0, runs: 0, said: String.new(), said_spread: String.new() };
+    lines = out.trim().split("\n");
+    parts = lines[len(lines) - 1].split("|");
+    words = parts[0].split(" ");
+    if len(parts) == 3 && len(words) == 4 {
+        t.said = parts[1].clone();
+        t.said_spread = parts[2].clone();
+        t.ns = parse_float(words[0]).unwrap_or(0.0);
+        t.least = parse_float(words[1]).unwrap_or(0.0);
+        t.spread = parse_float(words[2]).unwrap_or(0.0);
+        t.runs = parse_int(words[3]).unwrap_or(0);
+    }
+    return t;
+}
+
+func bench_times(report: &json.Json) -> Map[String, float] {
+    mut out: Map[String, float] = Map.new();
+    for i in 0..json.count_at(report, "benches").unwrap_or(0) {
+        file = json.text_at(report, f"benches.{i}.file").unwrap_or(String.new());
+        name = json.text_at(report, f"benches.{i}.name").unwrap_or(String.new());
+        if let Some(ns) = json.number_at(report, f"benches.{i}.ns") {
+            out.insert(f"{file} {name}", ns);
+        }
+    }
+    return out;
+}
+
+// a difference within 3% or what the samples differ by is none
+func against(before: Option[float], t: &Timing) -> String {
+    let Some(old) = before else { return String.new(); }
+    if old <= 0.0 || t.ns <= 0.0 {
+        return String.new();
+    }
+    if max(old, t.ns) - min(old, t.ns) <= max(old * 0.03, t.spread * 2.0) {
+        return String.from("  the same");
+    }
+    return if t.ns < old { f"  {old / t.ns:.2} times as fast" } else { f"  {t.ns / old:.2} times as slow" };
 }
 
 // no test ran. message is why, empty when the build said it already
@@ -4468,6 +4913,29 @@ func main() -> int {
     if count >= 3 && mode == "debug" && arg(2) != "--" {
         return debug(&arg(2), 3);
     }
+    if mode == "profile" {
+        mut as_json = false;
+        mut stacks = String.new();
+        mut first = 2;
+        while count > first && (arg(first) == "--json" || arg(first).starts_with("--stacks=")) {
+            if arg(first) == "--json" {
+                as_json = true;
+            } else {
+                stacks = arg(first).slice(9, len(arg(first)));
+            }
+            first += 1;
+        }
+        if count > first && arg(first) != "--" {
+            return profile(&arg(first), first + 1, as_json, &stacks);
+        }
+        match project_main() {
+            Ok(path) => { return profile(&path, first + 1, as_json, &stacks); }
+            Err(e) => {
+                put(2, f"error: {e}\n");
+                return 1;
+            }
+        }
+    }
     // the same without a file, for the project we are in
     whole = (mode == "run" || mode == "debug" || (mode == "check" && (count == 2 || (count == 3 && arg(2) == "--json"))) ||
              (mode == "build" && (count == 2 || arg(2).starts_with("-"))));
@@ -4624,9 +5092,40 @@ func main() -> int {
         print(report.text);
         return report.status;
     }
-    if mode == "test" {
-        tests_json = count > 2 && arg(2) == "--json";
-        first = if tests_json { 3 } else { 2 };
+    if mode == "test" || mode == "bench" {
+        benches = mode == "bench";
+        mut as_json = false;
+        mut old: Map[String, float] = Map.new();
+        mut first = 2;
+        while count > first && arg(first).starts_with("--") {
+            option = arg(first);
+            if option == "--json" {
+                as_json = true;
+            } else if !benches && (option == "--coverage" || option.starts_with("--coverage=")) {
+                covering = true;
+                cover_out = if option == "--coverage" { String.new() } else { option.slice(11, len(option)) };
+            } else if benches && option.starts_with("--against=") {
+                match read_file(option.slice(10, len(option))) {
+                    Ok(text) => {
+                        match json.parse(text) {
+                            Ok(v) => { old = bench_times(&v); }
+                            Err(e) => {
+                                put(2, f"error: {option.slice(10, len(option))} is not what nili bench --json wrote: {e}\n");
+                                return 1;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        put(2, f"error: {e}\n");
+                        return 1;
+                    }
+                }
+            } else {
+                break;
+            }
+            first += 1;
+        }
+        looks_for = if benches { "bench_" } else { "test_" };
         // a file and a part of a name, either can be left out
         has_file = count > first && (arg(first).ends_with(".nili") || platform.exists(&arg(first)));
         name_at = if has_file { first + 1 } else { first };
@@ -4652,8 +5151,11 @@ func main() -> int {
                     }
                 }
             }
-            report = run_tests(&paths, only, tests_json);
-            if tests_json {
+            if benches {
+                return run_benches(&paths, only, as_json, &old);
+            }
+            report = run_tests(&paths, only, as_json);
+            if as_json {
                 print(report.text);
             } else {
                 put(1, report.text);
@@ -4663,7 +5165,9 @@ func main() -> int {
     }
 
     put(2, "usage: nili check [--json] <file>, the errors without building\n");
-    put(2, "       nili test [--json] <file> [name], runs every func test_name() in it, or those with name in theirs\n");
+    put(2, "       nili test [--json] [--coverage[=lcov.info]] <file> [name], runs every func test_name() in it, or those with name in theirs\n");
+    put(2, "       nili bench [--json] [--against=old.json] <file> [name], how long every func bench_name() takes, next to an earlier --json\n");
+    put(2, "       nili profile [--json] [--stacks=out.txt] [file] [args...], where the time goes: runs it and says how long it was in which function\n");
     put(2, "       nili -t|-p|-c|-i|-l <file>\n");
     put(2, "       nili build <file> -o <out> [-O0..-O3] [-g] [--march=native] [-Ldir -lname -Wl,opt -static lib.a part.c...]\n");
     put(2, "       nili build <file> -o <out.o> --freestanding [--target x86_64|aarch64|riscv64]\n");

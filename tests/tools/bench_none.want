@@ -1,0 +1,2 @@
+tests.nili: nothing to measure, a bench is a top-level func bench_name() with no parameters
+exit 1

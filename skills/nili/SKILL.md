@@ -35,6 +35,10 @@ name at line 12, column 5.
 
 - **A panic that depends on input:** build the program, run it with `NILI_RECORD=crash.rec` set, then
   `nili replay crash.rec file.nili` gives the same panic each time.
+- **It is too slow:** `nili profile file.nili args` says in which functions the time goes, start there and not with a guess.
+  `nili bench --json file.nili > old.json` before a change and `nili bench --against=old.json file.nili` after it say
+  whether it helped, for every `func bench_name()`.
+- **Which lines have no test:** `nili test --coverage file.nili`.
 - **Looking inside a run:** `nili debug file.nili` opens gdb or lldb at the first line of main, with values shown like
   `print` does. gdb takes its commands from a pipe too: `printf 'break file.nili:12\nc\ninfo locals\n' | nili debug file.nili`.
 - **Code you did not write:** `nili caps file.nili` shows whether it can reach files, the network, other programs,

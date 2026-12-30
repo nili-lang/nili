@@ -1,0 +1,39 @@
+import cover_shapes as shapes;
+
+func pick(n: int) -> str {
+    match n {
+        1 => { return "one"; }
+        2 => { return "two"; }
+        _ => {}
+    }
+    double = func(x: int) -> int {
+        return x * 2;
+    };
+    for i in 0..n {
+        if i == 100 { print("far"); }
+    }
+    return if double(n) > 5 { "many" } else {
+        print("few");
+        "few"
+    };
+}
+
+func test_area() {
+    assert(shapes.Rect { w: 2, h: 3 }.area() == 6);
+    assert(shapes.first(&Vec.from([4]), 1) == 4);
+    assert(shapes.first(&Vec.from([true]), false));
+}
+
+func test_pick() {
+    assert(pick(1) == "one");
+    assert(pick(5) == "many");
+}
+
+// what it ran until it failed counts too
+func test_fails() {
+    assert(pick(2) == "one");
+}
+
+func main() {
+    print(pick(2));
+}

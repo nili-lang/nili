@@ -1,0 +1,77 @@
+// measuring how long code takes. nili bench runs every func bench_name() with it, and time() does the same in a program
+import std.c;
+import std.time;
+
+// how long one run took, in nanoseconds: the middle one of all samples, the fastest, and how far from the middle half of
+// them were. runs is how often it ran for that
+pub struct Timing {
+    ns: float,
+    least: float,
+    spread: float,
+    runs: int,
+}
+
+// gives the value back, and the compiler takes nothing for granted about it any more. around what goes into the measured
+// code it keeps the answer from being worked out ahead, around what comes out of it the work from being left out
+pub func hide[T](value: T) -> T {
+    mut v = value;
+    ikwid {
+        c.nili_hide(ptr_from(uint(ptr_to(v))));
+    }
+    return v;
+}
+
+SAMPLE = 10000000;
+ALL = 1000000000;
+
+func sample(run: &func(), runs: int) -> int {
+    start = time.ticks();
+    for _ in 0..runs {
+        run();
+    }
+    return max(time.ticks() - start, 1);
+}
+
+// runs it for about a second. what is quicker than a few nanoseconds is mostly the call itself
+pub func time(run: &func()) -> Timing {
+    // as many runs in a sample as fill 10 ms, a clock says little about less. those until then warm it up
+    mut runs = 1;
+    mut took = sample(run, 1);
+    while took < SAMPLE / 2 {
+        runs = max(runs + 1, min(runs * 10, int(float(runs) * float(SAMPLE) / float(took))));
+        took = sample(run, runs);
+    }
+    mut each: Vec[float] = Vec.new();
+    mut spent = 0;
+    while len(each) < 5 || (spent < ALL && len(each) < 100) {
+        took = sample(run, runs);
+        spent += took;
+        each.push(float(took) / float(runs));
+    }
+    each.sort();
+    middle = each[len(each) / 2];
+    return Timing { ns: middle, least: each[0], spread: (each[len(each) * 3 / 4] - each[len(each) / 4]) / 2.0, runs: runs * len(each) };
+}
+
+// 1.23 us, with three digits that say something
+pub func say(ns: float) -> String {
+    mut value = ns;
+    for unit in ["ns", "us", "ms"] {
+        // what would be rounded to 1000 is one of the next unit
+        if value < 999.5 {
+            return shown(value, unit);
+        }
+        value = value / 1000.0;
+    }
+    return shown(value, "s");
+}
+
+func shown(value: float, unit: str) -> String {
+    if value < 9.995 {
+        return f"{value:.2} {unit}";
+    }
+    if value < 99.95 {
+        return f"{value:.1} {unit}";
+    }
+    return f"{value:.0} {unit}";
+}

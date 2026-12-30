@@ -1,5 +1,7 @@
 usage: nili check [--json] <file>, the errors without building
-       nili test [--json] <file> [name], runs every func test_name() in it, or those with name in theirs
+       nili test [--json] [--coverage[=lcov.info]] <file> [name], runs every func test_name() in it, or those with name in theirs
+       nili bench [--json] [--against=old.json] <file> [name], how long every func bench_name() takes, next to an earlier --json
+       nili profile [--json] [--stacks=out.txt] [file] [args...], where the time goes: runs it and says how long it was in which function
        nili -t|-p|-c|-i|-l <file>
        nili build <file> -o <out> [-O0..-O3] [-g] [--march=native] [-Ldir -lname -Wl,opt -static lib.a part.c...]
        nili build <file> -o <out.o> --freestanding [--target x86_64|aarch64|riscv64]

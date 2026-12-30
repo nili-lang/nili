@@ -1,0 +1,23 @@
+import std.thread;
+import std.time;
+
+func spin(ms: int) -> int {
+    start = time.ticks();
+    mut n = 0;
+    while time.ticks() - start < ms * 1000000 {
+        n += 1;
+    }
+    return n;
+}
+
+func busy() -> int { return spin(300); }
+
+func lazy() { time.sleep(100); }
+
+func main() -> int {
+    print("hello", args());
+    n = busy();
+    lazy();
+    thread.each(2, func(i: int) { _ = spin(50); });
+    return if n > 0 { 3 } else { 4 };
+}

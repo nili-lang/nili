@@ -1,0 +1,23 @@
+pub struct Rect { w: int, h: int }
+
+impl Rect {
+    func area(&self) -> int {
+        if self.w < 0 {
+            return 0;
+        }
+        return self.w * self.h;
+    }
+
+    func never(&self) -> int {
+        y = self.w + 1;
+        return y * 2;
+    }
+}
+
+// a copy per type, its lines count once
+pub func first[T](v: &Vec[T], other: T) -> T {
+    if let Some(x) = v.get(0) {
+        return x;
+    }
+    return other;
+}

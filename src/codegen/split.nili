@@ -33,6 +33,7 @@ pub struct Plan {
     cpu: String,
     features: String,
     level: int,
+    profile: bool,
     // of the compiler and its flags
     seed: u64,
     on_diagnostic: *u8,

@@ -303,7 +303,7 @@ For a program with windows use the package `sealkit` (SDL3): `nili add sealkit`.
   `lines(s)`, `from_bytes(&bytes) -> Result[String, String]`, `to_hex(&bytes)`, `from_hex(s) -> Result[Vec[u8], String]`.
 - `std.math`: `PI TAU E sqrt cbrt pow exp ln log2 log10 sin cos tan asin acos atan atan2 floor ceil round trunc
   fmod hypot is_nan radians degrees` on float, `gcd ipow` on int.
-- `std.hash`: `sha256(text) -> String`, `sha256_bytes(&bytes)`, `hmac_sha256(key, text)`. `std.base64`: `encode(&bytes)`, `decode(text)?`. `std.csv`:
+- `std.hash`: `sha256(text) -> String`, `sha256_bytes(&bytes)`, `hmac_sha256(key, text)`. `std.base64`: `encode(&bytes)`, `decode(text)?`. `std.bench`: `hide(value)`. `std.csv`:
   `parse(text)? -> Vec[Vec[String]]`, `write(&rows)`, a `separator` after either.
 - `std.toml`: `parse(text)? -> json.Json`, `write(&v)?`, read it with `json.text_at` or `json.from_json`. `std.url`:
   `u = url.parse(link)?`, `u.host u.port u.path u.query`, `u.param("q")`, `u.join("../b")?`, `url.encode(s)`, `url.decode(s)`.
@@ -402,6 +402,11 @@ func main() -> int {
 of its own, so a panic fails only that test. A `main` in the file is fine. `--json` gives the results as json.
 `nili test file.nili double` runs only the tests with `double` in their name. Use `assert(a == b)`, not an `if` with
 a `panic`: it shows the code and both values when it fails.
+`nili test --coverage file.nili` also says which lines no test ran, `--json` has them under `coverage`.
+`nili bench file.nili` says how long every `func bench_name()` takes. Return what it worked out, and write `bench.hide(20)`
+of `std.bench` around its input. `nili bench --json f.nili > old.json`, change something, `nili bench --against=old.json f.nili`.
+`nili profile file.nili args` runs a program and says on stderr in which functions the time went. Look there before you
+make something faster.
 A test, or a program `nili_run` starts, is stopped after 10 seconds and fails with "stopped after 10s".
 
 ```nili
