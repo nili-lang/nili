@@ -1,0 +1,5 @@
+caps_new.nili reaches outside the program through
+  files        main -> take -> zip.extract, caps_new.nili:13:12
+  network      main -> ask -> tls.connect, caps_new.nili:17:15
+and no programs, environment, unchecked
+exit 0

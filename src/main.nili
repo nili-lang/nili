@@ -1859,8 +1859,8 @@ func token_at_byte(s: &sema.Sema, l: int, c: int) -> int {
 }
 
 // std.option, std.basic and std.letters are only there for methods and functions that need no import
-STD_MODULES = ["base64", "c", "cli", "csv", "deque", "fs", "hash", "heap", "http", "json", "math", "net", "os", "pool", "random", "regex", "secret", "set", "signal",
-               "sorted_map", "term", "text", "thread", "time", "tls", "vec"];
+STD_MODULES = ["base64", "c", "cli", "csv", "deque", "fs", "gzip", "hash", "heap", "http", "json", "log", "math", "net", "os", "pool", "random", "regex", "secret", "set", "signal",
+               "sorted_map", "term", "text", "thread", "time", "tls", "toml", "url", "vec", "zip"];
 
 KEYWORDS = "func mut return if else while for in match struct enum impl trait import pub extern defer break continue true false undo let const self ikwid int uint float bool char str";
 

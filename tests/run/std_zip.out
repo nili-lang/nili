@@ -1,0 +1,17 @@
+Err("../x is not a name for a file in a zip")
+Err("/x is not a name for a file in a zip")
+Err("c:x is not a name for a file in a zip")
+Err("a/../../x is not a name for a file in a zip")
+Err("a\b is not a name for a file in a zip")
+Err(" is not a name for a file in a zip")
+a/hello.txt 600 1700000000000
+empty 0 315532800000
+ç/ü.txt 8 315532800000
+folder/ 0 315532800000
+Ok("türkçe") Err("there is no nope in the zip file") Err("a/hello.txt has more than 10 bytes when it is unpacked")
+true
+600 true Ok(0)
+Err("../ty in the zip file is a name that leads somewhere else") false
+true
+true
+exit 0

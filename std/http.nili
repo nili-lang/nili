@@ -7,6 +7,7 @@ import std.text;
 import std.thread;
 import std.tls;
 import std.time;
+import std.url;
 
 NO_LIMIT = 9223372036854775807;
 MOST_HEADERS = 100;
@@ -67,18 +68,18 @@ pub func request(method: str, url: str, headers: &Vec[String], body: str) -> Res
     return Err(f"{url} moved more than 20 times");
 }
 
-func through_curl(method: str, url: str, headers: &Vec[String], body: str) -> Result[Response, String] {
+func through_curl(method: str, link: str, headers: &Vec[String], body: str) -> Result[Response, String] {
     check_headers(headers)?;
     if !is_token(method) {
         return Err(f"not a method: {method}");
     }
-    if has_control(url) {
+    if has_control(link) {
         return Err(String.from("a url can't have a line end or another control character in it"));
     }
     // curl reads files and speaks a lot more than http, and where a server sends us is its choice, not ours.
     // globoff keeps {a,b} and [1-9] in a url as they are
     mut config = String.from("proto = \"=http,https\"\ngloboff\nurl = ");
-    config.push(quoted(url));
+    config.push(quoted(link));
     config.push("\nrequest = ");
     config.push(quoted(method));
     config.push("\n");
@@ -164,14 +165,15 @@ struct Url {
     port: int,
     // the path and the query
     target: String,
+    whole: url.Url,
 }
 
 impl Url {
     // None for what only curl can do: a user and password in it, a proxy that is set, or https without a library for it
-    func parse(url: str) -> Option[Url] {
-        low = url.to_lower();
+    func parse(link: str) -> Option[Url] {
+        low = link.to_lower();
         secure = low.starts_with("https://");
-        if (!secure && !low.starts_with("http://")) || has_control(url) || url.contains(" ") {
+        if (!secure && !low.starts_with("http://")) || has_control(link) || link.contains(" ") {
             return None;
         }
         // HTTP_PROXY is left out like curl does, a cgi program gets it from whoever asks
@@ -185,33 +187,22 @@ impl Url {
         if secure && !tls.works() {
             return None;
         }
-        rest = url.slice(if secure { 8 } else { 7 }, len(url));
-        mut end = len(rest);
-        for mark in ["/", "?", "#"] {
-            end = min(end, rest.find(mark).unwrap_or(len(rest)));
+        let Ok(whole) = url.parse(link) else {
+            return None;
+        };
+        host = whole.host.clone().unwrap_or(String.new());
+        port = whole.port.unwrap_or(if secure { 443 } else { 80 });
+        if host == "" || port == 0 || whole.user.is_some() {
+            return None;
         }
-        mut host = rest.slice(0, end);
-        mut target = rest.slice(end, rest.find("#").unwrap_or(len(rest)));
+        mut target = whole.path.clone();
         if !target.starts_with("/") {
             target = f"/{target}";
         }
-        mut port = if secure { 443 } else { 80 };
-        // the last : is the port's unless it is inside [::1]
-        parts = host.split(":");
-        last = parts[len(parts) - 1].clone();
-        if len(parts) > 1 && !last.contains("]") {
-            port = parse_int(last)?;
-            host = host.slice(0, len(host) - len(last) - 1);
+        if let Some(query) = &whole.query {
+            target.push(f"?{query}");
         }
-        for b in host.bytes() {
-            if !is_word(b) && b != u8('.') && b != u8('-') && b != u8(':') && b != u8('[') && b != u8(']') {
-                return None;
-            }
-        }
-        if host == "" || port < 1 || port > 65535 {
-            return None;
-        }
-        return Some(Url { secure: secure, host: host, port: port, target: target });
+        return Some(Url { secure: secure, host: host, port: port, target: target, whole: whole });
     }
 }
 
@@ -273,7 +264,8 @@ func plain(method: str, at: &Url, headers: &Vec[String], body: str) -> Result[An
     }
     mut head = f"{method} {at.target} HTTP/1.1\r\n";
     if value_of(headers, "host").is_none() {
-        head.push(f"Host: {at.host}");
+        shown = if at.host.contains(":") { f"[{at.host}]" } else { at.host.clone() };
+        head.push(f"Host: {shown}");
         if at.port != if at.secure { 443 } else { 80 } {
             head.push(f":{at.port}");
         }
@@ -295,11 +287,7 @@ func plain(method: str, at: &Url, headers: &Vec[String], body: str) -> Result[An
     for h in headers {
         head.push(f"{h}\r\n");
     }
-    mut host = at.host.clone();
-    if host.starts_with("[") {
-        host = host.slice(1, len(host) - 1);
-    }
-    mut conn = if at.secure { tls.connect(host, at.port)? } else { net.connect(host, at.port)? };
+    mut conn = if at.secure { tls.connect(at.host, at.port)? } else { net.connect(at.host, at.port)? };
     conn.write(f"{head}\r\n{body}")?;
     mut status = 100;
     mut got: Vec[String] = Vec.new();
@@ -337,28 +325,11 @@ func plain(method: str, at: &Url, headers: &Vec[String], body: str) -> Result[An
     mut next = String.new();
     if status == 301 || status == 302 || status == 303 || status == 307 || status == 308 {
         if let Some(to) = value_of(&got, "location") {
-            next = joined(at, to);
+            // one that is no url is left to curl, which says so
+            next = match at.whole.join(to) { Ok(there) => f"{there}", Err(_) => String.from(to) };
         }
     }
     return Ok(Answer { status: status, body: page, next: next });
-}
-
-// where a Location leads, seen from at
-func joined(at: &Url, to: str) -> String {
-    kind = if at.secure { "https" } else { "http" };
-    here = f"{kind}://{at.host}:{at.port}";
-    if to.starts_with("//") {
-        return f"{kind}:{to}";
-    }
-    if to.starts_with("/") {
-        return f"{here}{to}";
-    }
-    if to.contains("://") {
-        return String.from(to);
-    }
-    path = at.target.slice(0, at.target.find("?").unwrap_or(len(at.target)));
-    parts = path.split("/");
-    return f"{here}{path.slice(0, len(path) - len(parts[len(parts) - 1]))}{to}";
 }
 
 // the lines up to the empty one

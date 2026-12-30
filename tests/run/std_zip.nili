@@ -1,0 +1,44 @@
+// a zip file made, read and unpacked, and names that would lead out of the folder
+import std.fs;
+import std.os;
+import std.secret;
+import std.text;
+import std.zip;
+
+func main() {
+    mut z = zip.new();
+    z.add("a/hello.txt", &"hello ".repeat(100).bytes(), 1700000000000).expect("add");
+    z.add("empty", &Vec.new()).expect("add");
+    z.add("ç/ü.txt", &"türkçe".bytes()).expect("add");
+    z.add("folder/", &Vec.new()).expect("add");
+    for name in ["../x", "/x", "c:x", "a/../../x", "a\\b", ""] {
+        print(z.add(name, &Vec.new()));
+    }
+    bytes = z.bytes();
+    got = zip.open(bytes.clone()).expect("open");
+    for e in &got.entries {
+        print(e.name, e.size, e.modified);
+    }
+    print(text.from_bytes(&got.read("ç/ü.txt").expect("read")), got.read("nope"), got.read("a/hello.txt", 10));
+    print(got.bytes() == bytes);
+
+    dir = f"{os.temp_dir()}/nili_zip_{secret.token(8)}";
+    got.extract(dir).expect("extract");
+    print(len(read_file(f"{dir}/a/hello.txt").expect("read")), fs.is_dir(f"{dir}/folder"), fs.size(f"{dir}/empty"));
+    fs.remove_all(dir).expect("remove");
+
+    // a name of the same length that leads out, put in by hand
+    mut evil = bytes.clone();
+    for i in 0..len(evil) - 5 {
+        if evil[i] == u8('e') && evil[i + 1] == u8('m') && evil[i + 2] == u8('p') && evil[i + 3] == u8('t') {
+            evil[i] = u8('.');
+            evil[i + 1] = u8('.');
+            evil[i + 2] = u8('/');
+        }
+    }
+    print(zip.open(evil).expect("open").extract(dir), fs.exists(dir));
+    print(zip.open("no zip".bytes()).is_err());
+    mut broken = bytes.clone();
+    broken[45] = broken[45] ^ 255;
+    print(zip.open(broken).expect("open").read("a/hello.txt").is_err());
+}

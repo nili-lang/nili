@@ -1,0 +1,56 @@
+{"big":1000000,"hex":3735928559,"odd":[null,0,true],"part":-1500,"quoted key":"C:\\raw","server":{"host":"localhost","port":8080,"tags":["a","b"]},"site":{"nili-lang.org":true},"title":"café","user":[{"extra":{"x":{"y":1},"z":{}},"name":"ada"},{"more":{"deep":true},"name":"bob"}],"when":"1979-05-27T07:32:00Z"}
+Some("bob") Some(8080)
+localhost 8080 ["a", "b"]
+big = 1000000
+hex = 3735928559
+odd = [inf, -0.0, true]
+part = -1500.0
+"quoted key" = "C:\\raw"
+title = "café"
+when = "1979-05-27T07:32:00Z"
+
+[server]
+host = "localhost"
+port = 8080
+tags = ["a", "b"]
+
+[site]
+"nili-lang.org" = true
+
+[[user]]
+name = "ada"
+
+[user.extra]
+
+[user.extra.x]
+y = 1
+
+[user.extra.z]
+
+[[user]]
+name = "bob"
+
+[user.more]
+deep = true
+
+true
+a is there already at 2:3
+a is there already at 2:4
+a has a value already at 2:5
+a has a value already at 2:5
+a is there already at 2:4
+a has a value already at 2:4
+hello is not a value, a text needs quotes at 1:5
+a text that never ends at 1:11
+01 is not a value, a text needs quotes at 1:5
+1__0 is not a value, a text needs quotes at 1:5
+9223372036854775808 is not a value, a text needs quotes at 1:5
+2023-02-29 is not a value, a text needs quotes at 1:5
+expected the end of the line at 1:7
+an unknown escape at 1:7
+expected a key at 1:1
+nesting too deep at 1:504
+{}
+Err("a toml file is a table, this is not an Object")
+Err("there is no null in toml, and one is in a list")
+exit 0

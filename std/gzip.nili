@@ -1,0 +1,65 @@
+// makes bytes smaller, and back, the way the gzip program and http do it
+import std.deflate;
+
+// data as the content of a .gz file
+pub func pack(data: &Vec[u8]) -> Vec[u8] {
+    mut out: Vec[u8] = Vec.from([31, 139, 8, 0, 0, 0, 0, 0, 0, 255]);
+    out.extend(deflate.deflate(data));
+    deflate.push_number(&mut out, int(deflate.crc(data)), 4);
+    deflate.push_number(&mut out, len(data) & 0xFFFFFFFF, 4);
+    return out;
+}
+
+// what a .gz file has in it. more than most bytes is an error: a small file from outside may unpack to very much
+pub func unpack(data: &Vec[u8], most: int = 1000000000) -> Result[Vec[u8], String] {
+    mut out: Vec[u8] = Vec.new();
+    mut at = 0;
+    // there may be several, one behind the other
+    while at < len(data) {
+        if at > 0 && data[at] == 0 {
+            // tapes fill up with zeros
+            at += 1;
+            continue;
+        }
+        at = header_end(data, at)?;
+        got = deflate.inflate(data, at, most - len(out))?;
+        at = got.end;
+        if at + 8 > len(data) {
+            return Err(String.from("the gzip data ends too early"));
+        }
+        if deflate.number(data, at, 4) != int(deflate.crc(&got.bytes)) || deflate.number(data, at + 4, 4) != len(got.bytes) & 0xFFFFFFFF {
+            return Err(String.from("the gzip data is damaged"));
+        }
+        at += 8;
+        if len(out) == 0 {
+            out = got.bytes;
+        } else {
+            out.extend(got.bytes);
+        }
+    }
+    return if len(data) == 0 { Err(String.from("this is not gzip data")) } else { Ok(out) };
+}
+
+func header_end(data: &Vec[u8], start: int) -> Result[int, String] {
+    if start + 18 > len(data) || data[start] != 31 || data[start + 1] != 139 || data[start + 2] != 8 || data[start + 3] > 31 {
+        return Err(String.from("this is not gzip data"));
+    }
+    flags = data[start + 3];
+    mut at = start + 10;
+    if flags & 4 != 0 {
+        at += 2 + deflate.number(data, at, 2);
+    }
+    // the name of the file and a comment, both end with a zero
+    for flag in [8, 16] {
+        if int(flags) & flag != 0 {
+            while at < len(data) && data[at] != 0 {
+                at += 1;
+            }
+            at += 1;
+        }
+    }
+    if flags & 2 != 0 {
+        at += 2;
+    }
+    return if at >= len(data) { Err(String.from("the gzip data ends too early")) } else { Ok(at) };
+}

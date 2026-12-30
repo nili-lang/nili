@@ -1,0 +1,809 @@
+// toml in and out, as a json.Json, so json.text_at reads it by a path and json.from_json makes a struct of it
+import std.json;
+import std.text;
+
+// nesting deeper than this is refused, so text from outside can't use up the stack
+MAX_DEPTH = 500;
+
+// how a table came to be decides who may still add to it
+enum Made {
+    // only a part of the name of another one so far, [a] after [a.b]
+    Passing,
+    Header,
+    // by the dots of a key
+    Dots,
+}
+
+enum Slot {
+    Value(json.Json),
+    Table(int),
+    Tables(Vec[int]),
+}
+
+struct Table {
+    made: Made,
+    slots: Map[String, Slot],
+}
+
+struct Reader {
+    bytes: Vec[u8],
+    pos: int,
+    depth: int,
+    // all tables, the first is the whole file
+    tables: Vec[Table],
+}
+
+// what the toml says, an Object. dates and times are a Text, 2026-12-30T18:00:00Z
+pub func parse(source: str) -> Result[json.Json, String] {
+    text.from_bytes(&source.bytes())?;
+    mut r = Reader { bytes: source.bytes(), pos: 0, depth: 0, tables: Vec.new() };
+    if source.starts_with("\u{feff}") {
+        r.pos = 3;
+    }
+    mut here = r.new_table(Made.Header);
+    while true {
+        r.skip_lines()?;
+        if r.pos == len(r.bytes) {
+            return Ok(r.build(0));
+        }
+        if r.peek() == '[' {
+            here = r.header()?;
+        } else {
+            r.pair(here)?;
+        }
+        r.end_of_line()?;
+    }
+    return Ok(json.Json.Null);
+}
+
+func is_digit(c: char) -> bool {
+    return c >= '0' && c <= '9';
+}
+
+func is_bare(c: char) -> bool {
+    return is_digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '-';
+}
+
+impl Reader {
+    // a byte as a char, enough to tell the marks of toml apart. \0 behind the end
+    func at(&self, i: int) -> char {
+        return if i < len(self.bytes) { char(self.bytes[i]) } else { '\0' };
+    }
+
+    func peek(&self) -> char {
+        return self.at(self.pos);
+    }
+
+    func looks_at(&self, mark: str) -> bool {
+        for i in 0..len(mark) {
+            if self.at(self.pos + i) != char(mark.bytes()[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    func since(&self, start: int) -> String {
+        ikwid { return String.from(str_from(self.bytes.as_ptr().offset(start), self.pos - start)); }
+    }
+
+    func fail(&self, what: str) -> String {
+        mut line = 1;
+        mut column = 1;
+        for i in 0..min(self.pos, len(self.bytes)) {
+            b = self.bytes[i];
+            if b == 10 {
+                line += 1;
+                column = 1;
+            } else if b < 128 || b >= 192 {
+                column += 1;
+            }
+        }
+        return f"{what} at {line}:{column}";
+    }
+
+    func skip_space(mut self) {
+        while self.peek() == ' ' || self.peek() == '\t' {
+            self.pos += 1;
+        }
+    }
+
+    // a line end, whether there was one
+    func new_line(mut self) -> bool {
+        if self.peek() == '\n' {
+            self.pos += 1;
+            return true;
+        }
+        if self.looks_at("\r\n") {
+            self.pos += 2;
+            return true;
+        }
+        return false;
+    }
+
+    func comment(mut self) -> Result[bool, String] {
+        if self.peek() == '#' {
+            while self.pos < len(self.bytes) && self.peek() != '\n' && !self.looks_at("\r\n") {
+                if is_control(self.peek()) {
+                    return Err(self.fail("a control character in a comment"));
+                }
+                self.pos += 1;
+            }
+        }
+        return Ok(true);
+    }
+
+    // over empty lines, comments and spaces
+    func skip_lines(mut self) -> Result[bool, String] {
+        while true {
+            self.skip_space();
+            self.comment()?;
+            if !self.new_line() {
+                return Ok(true);
+            }
+        }
+        return Ok(true);
+    }
+
+    func end_of_line(mut self) -> Result[bool, String] {
+        self.skip_space();
+        self.comment()?;
+        if self.pos < len(self.bytes) && !self.new_line() {
+            return Err(self.fail("expected the end of the line"));
+        }
+        return Ok(true);
+    }
+
+    func new_table(mut self, made: Made) -> int {
+        self.tables.push(Table { made: made, slots: Map.new() });
+        return len(self.tables) - 1;
+    }
+
+    func build(&self, i: int) -> json.Json {
+        mut out: Map[String, json.Json] = Map.new();
+        for key in self.tables[i].slots.keys() {
+            v = match &self.tables[i].slots[key] {
+                Value(v) => v.clone(),
+                Table(t) => self.build(t),
+                Tables(all) => {
+                    mut items: Vec[json.Json] = Vec.new();
+                    for t in all {
+                        items.push(self.build(t));
+                    }
+                    json.Json.List(items)
+                }
+            };
+            out.insert(key.clone(), v);
+        }
+        return json.Json.Object(out);
+    }
+
+    // [a.b] or [[a.b]], the table the lines below it are for
+    func header(mut self) -> Result[int, String] {
+        many = self.looks_at("[[");
+        self.pos += if many { 2 } else { 1 };
+        names = self.names()?;
+        self.deeper(len(names))?;
+        self.depth = 0;
+        if !self.looks_at(if many { "]]" } else { "]" }) {
+            return Err(self.fail(if many { "expected ]]" } else { "expected ]" }));
+        }
+        mut here = 0;
+        for i in 0..len(names) - 1 {
+            next = match self.tables[here].slots.get(names[i]) {
+                None => -1,
+                Some(Table(t)) => t,
+                Some(Tables(all)) => all[len(all) - 1],
+                Some(Value(_)) => {
+                    return Err(self.fail(f"{names[i]} has a value already"));
+                }
+            };
+            if next < 0 {
+                made = self.new_table(Made.Passing);
+                self.tables[here].slots.insert(names[i].clone(), Slot.Table(made));
+                here = made;
+            } else {
+                here = next;
+            }
+        }
+        name = names[len(names) - 1].clone();
+        mut found = -1;
+        mut list = false;
+        match self.tables[here].slots.get(name) {
+            None => {}
+            Some(Tables(_)) => {
+                list = many;
+            }
+            Some(Table(t)) => {
+                found = t;
+            }
+            Some(Value(_)) => {
+                return Err(self.fail(f"{name} has a value already"));
+            }
+        }
+        self.pos += if many { 2 } else { 1 };
+        if found >= 0 && !many {
+            if let Passing = &self.tables[found].made {
+                self.tables[found].made = Made.Header;
+                return Ok(found);
+            }
+        }
+        if !list && self.tables[here].slots.contains(name) {
+            return Err(self.fail(f"{name} is there already"));
+        }
+        made = self.new_table(Made.Header);
+        if list {
+            if let Some(Tables(so_far)) = self.tables[here].slots.remove(name) {
+                mut all = so_far;
+                all.push(made);
+                self.tables[here].slots.insert(name, Slot.Tables(all));
+            }
+        } else {
+            self.tables[here].slots.insert(name, if many { Slot.Tables(Vec.from([made])) } else { Slot.Table(made) });
+        }
+        return Ok(made);
+    }
+
+    // checked with names too, each dot is one more table inside another
+    func deeper(mut self, by: int) -> Result[bool, String] {
+        self.depth += by;
+        return if self.depth > MAX_DEPTH { Err(self.fail("nesting too deep")) } else { Ok(true) };
+    }
+
+    // a name, or several with dots between them
+    func names(mut self) -> Result[Vec[String], String] {
+        mut out: Vec[String] = Vec.new();
+        while true {
+            self.skip_space();
+            start = self.pos;
+            if self.peek() == '"' || self.peek() == '\'' {
+                out.push(self.short_text()?);
+            } else {
+                while is_bare(self.peek()) {
+                    self.pos += 1;
+                }
+                if self.pos == start {
+                    return Err(self.fail("expected a key"));
+                }
+                out.push(self.since(start));
+            }
+            self.skip_space();
+            if self.peek() != '.' {
+                return Ok(out);
+            }
+            self.pos += 1;
+        }
+        return Ok(out);
+    }
+
+    // key = value, put into the table to
+    func pair(mut self, to: int) -> Result[bool, String] {
+        names = self.names()?;
+        self.deeper(len(names))?;
+        if self.peek() != '=' {
+            return Err(self.fail("expected ="));
+        }
+        mut here = to;
+        for i in 0..len(names) - 1 {
+            mut next = -1;
+            if let Some(slot) = self.tables[here].slots.get(names[i]) {
+                if let Table(t) = slot {
+                    if let Dots = &self.tables[t].made {
+                        next = t;
+                    }
+                }
+                if next < 0 {
+                    return Err(self.fail(f"{names[i]} is there already"));
+                }
+            } else {
+                next = self.new_table(Made.Dots);
+                self.tables[here].slots.insert(names[i].clone(), Slot.Table(next));
+            }
+            here = next;
+        }
+        name = names[len(names) - 1].clone();
+        if self.tables[here].slots.contains(name) {
+            return Err(self.fail(f"{name} is there already"));
+        }
+        self.pos += 1;
+        self.skip_space();
+        v = self.value()?;
+        self.depth -= len(names);
+        self.tables[here].slots.insert(name, Slot.Value(v));
+        return Ok(true);
+    }
+
+    func value(mut self) -> Result[json.Json, String] {
+        c = self.peek();
+        if c == '"' || c == '\'' {
+            if self.looks_at("\"\"\"") || self.looks_at("'''") {
+                return Ok(json.Json.Text(self.long_text()?));
+            }
+            return Ok(json.Json.Text(self.short_text()?));
+        }
+        if c == '[' || c == '{' {
+            self.deeper(1)?;
+            v = if c == '[' { self.list()? } else { self.inline_table()? };
+            self.depth -= 1;
+            return Ok(v);
+        }
+        return self.word();
+    }
+
+    func list(mut self) -> Result[json.Json, String] {
+        self.pos += 1;
+        mut items: Vec[json.Json] = Vec.new();
+        while true {
+            self.skip_lines()?;
+            if self.peek() == ']' {
+                self.pos += 1;
+                return Ok(json.Json.List(items));
+            }
+            items.push(self.value()?);
+            self.skip_lines()?;
+            if self.peek() == ',' {
+                self.pos += 1;
+            } else if self.peek() != ']' {
+                return Err(self.fail("expected , or ]"));
+            }
+        }
+        return Ok(json.Json.Null);
+    }
+
+    func inline_table(mut self) -> Result[json.Json, String] {
+        self.pos += 1;
+        table = self.new_table(Made.Header);
+        while true {
+            self.skip_lines()?;
+            if self.peek() == '}' {
+                self.pos += 1;
+                return Ok(self.build(table));
+            }
+            self.pair(table)?;
+            self.skip_lines()?;
+            if self.peek() == ',' {
+                self.pos += 1;
+            } else if self.peek() != '}' {
+                return Err(self.fail("expected , or }"));
+            }
+        }
+        return Ok(json.Json.Null);
+    }
+
+    // "text" or 'text'
+    func short_text(mut self) -> Result[String, String] {
+        end = self.peek();
+        self.pos += 1;
+        mut out = String.new();
+        mut start = self.pos;
+        while true {
+            c = self.peek();
+            if self.pos == len(self.bytes) || c == '\n' || c == '\r' {
+                return Err(self.fail("a text that never ends"));
+            }
+            if is_control(c) {
+                return Err(self.fail("a control character in a text"));
+            }
+            if c == end {
+                out.push(self.since(start));
+                self.pos += 1;
+                return Ok(out);
+            }
+            if c == '\\' && end == '"' {
+                out.push(self.since(start));
+                out.push_char(self.escape()?);
+                start = self.pos;
+            } else {
+                self.pos += 1;
+            }
+        }
+        return Ok(out);
+    }
+
+    // """text""" or '''text''', which may have line ends in it
+    func long_text(mut self) -> Result[String, String] {
+        mark = self.peek();
+        end = if mark == '"' { "\"\"\"" } else { "'''" };
+        self.pos += 3;
+        self.new_line();
+        mut out = String.new();
+        mut start = self.pos;
+        while true {
+            c = self.peek();
+            if self.pos == len(self.bytes) {
+                return Err(self.fail("a text that never ends"));
+            }
+            if is_control(c) && c != '\n' && !self.looks_at("\r\n") {
+                return Err(self.fail("a control character in a text"));
+            }
+            if self.looks_at(end) {
+                // up to two more marks before the end belong to the text
+                for _ in 0..2 {
+                    if self.at(self.pos + 3) == mark {
+                        self.pos += 1;
+                    }
+                }
+                out.push(self.since(start));
+                self.pos += 3;
+                return Ok(out);
+            }
+            if c == '\\' && mark == '"' {
+                out.push(self.since(start));
+                back = self.pos;
+                self.pos += 1;
+                self.skip_space();
+                if self.new_line() {
+                    // the line goes on at the next thing that is not white
+                    while self.peek() == ' ' || self.peek() == '\t' || self.new_line() {
+                        if self.peek() == ' ' || self.peek() == '\t' {
+                            self.pos += 1;
+                        }
+                    }
+                } else {
+                    self.pos = back;
+                    out.push_char(self.escape()?);
+                }
+                start = self.pos;
+            } else {
+                self.pos += 1;
+            }
+        }
+        return Ok(out);
+    }
+
+    func escape(mut self) -> Result[char, String] {
+        c = self.at(self.pos + 1);
+        self.pos += 2;
+        digits = match c {
+            'x' => 2,
+            'u' => 4,
+            'U' => 8,
+            _ => 0,
+        };
+        if digits > 0 {
+            start = self.pos;
+            self.pos = min(start + digits, len(self.bytes));
+            code = whole(self.since(start), 16).unwrap_or(-1);
+            if self.pos - start < digits || code < 0 || code > 0x10FFFF || (code >= 0xD800 && code < 0xE000) {
+                self.pos = start;
+                return Err(self.fail("not the number of a character"));
+            }
+            return Ok(char(code));
+        }
+        return match c {
+            'b' => Ok('\u{8}'),
+            't' => Ok('\t'),
+            'n' => Ok('\n'),
+            'f' => Ok('\u{c}'),
+            'r' => Ok('\r'),
+            'e' => Ok('\u{1b}'),
+            '"' => Ok('"'),
+            '\\' => Ok('\\'),
+            _ => {
+                self.pos -= 1;
+                Err(self.fail("an unknown escape"))
+            }
+        };
+    }
+
+    // true, a number or a date
+    func word(mut self) -> Result[json.Json, String] {
+        start = self.pos;
+        while is_bare(self.peek()) || self.peek() == '+' || self.peek() == '.' || self.peek() == ':' {
+            self.pos += 1;
+        }
+        // a date and its time may have a space in between
+        if self.pos - start == 10 && self.at(start + 4) == '-' && self.peek() == ' ' && is_digit(self.at(self.pos + 1)) {
+            self.pos += 1;
+            while is_digit(self.peek()) || self.peek() == ':' || self.peek() == '.' || self.peek() == '+' || self.peek() == '-' || self.peek() == 'Z' || self.peek() == 'z' {
+                self.pos += 1;
+            }
+        }
+        word = self.since(start);
+        if word == "true" || word == "false" {
+            return Ok(json.Json.Bool(word == "true"));
+        }
+        if let Some(n) = number(word) {
+            return Ok(n);
+        }
+        if let Some(moment) = moment(word) {
+            return Ok(json.Json.Text(moment));
+        }
+        self.pos = start;
+        if word == "" {
+            return Err(self.fail("expected a value"));
+        }
+        return Err(self.fail(f"{word} is not a value, a text needs quotes"));
+    }
+}
+
+func is_control(c: char) -> bool {
+    return (c < ' ' && c != '\t') || c == '\u{7f}';
+}
+
+// only digits of that base, with nothing around them
+func whole(digits: str, base: int) -> Option[int] {
+    mut n = 0;
+    for b in digits.bytes() {
+        d = "0123456789abcdef".find(f"{char(b & 127)}".to_lower()).unwrap_or(99);
+        if b > 127 || d >= base || n > (9223372036854775807 - d) / base {
+            return None;
+        }
+        n = n * base + d;
+    }
+    return if digits == "" { None } else { Some(n) };
+}
+
+func number(word: str) -> Option[json.Json] {
+    mut digits = String.from(word);
+    signed = word.starts_with("+") || word.starts_with("-");
+    if signed {
+        digits = digits.slice(1, len(digits));
+    }
+    minus = word.starts_with("-");
+    if digits == "inf" || digits == "nan" {
+        big = parse_float("inf").unwrap_or(0.0);
+        n = if digits == "inf" { big } else { big - big };
+        return Some(json.Json.Number(if minus { -n } else { n }));
+    }
+    base = if digits.starts_with("0x") { 16 } else if digits.starts_with("0o") { 8 } else if digits.starts_with("0b") { 2 } else { 10 };
+    // _ only between two digits
+    all = digits.bytes();
+    for i in 0..len(all) {
+        if all[i] == u8('_') && (i == 0 || i == len(all) - 1 || !is_digit_of(all[i - 1], base) || !is_digit_of(all[i + 1], base)) {
+            return None;
+        }
+    }
+    clean = digits.replace("_", "");
+    if base != 10 {
+        if signed || digits.slice(2, len(digits)).starts_with("_") {
+            return None;
+        }
+        return whole(clean.slice(2, len(clean)), base).map(func(n: int) -> json.Json { return json.Json.Whole(n); });
+    }
+    // no zeros in front, and digits on both sides of the point
+    bytes = clean.bytes();
+    mut at = 0;
+    while at < len(bytes) && is_digit(char(bytes[at])) {
+        at += 1;
+    }
+    if at == 0 || (at > 1 && bytes[0] == u8('0')) {
+        return None;
+    }
+    full = if minus { f"-{clean}" } else { clean.clone() };
+    if at == len(bytes) {
+        return parse_int(full).map(func(n: int) -> json.Json { return json.Json.Whole(n); });
+    }
+    if bytes[at] == u8('.') {
+        at += 1;
+        start = at;
+        while at < len(bytes) && is_digit(char(bytes[at])) {
+            at += 1;
+        }
+        if at == start {
+            return None;
+        }
+    }
+    if at < len(bytes) && (bytes[at] == u8('e') || bytes[at] == u8('E')) {
+        at += 1;
+        if at < len(bytes) && (bytes[at] == u8('+') || bytes[at] == u8('-')) {
+            at += 1;
+        }
+        start = at;
+        while at < len(bytes) && is_digit(char(bytes[at])) {
+            at += 1;
+        }
+        if at == start {
+            return None;
+        }
+    }
+    if at < len(bytes) {
+        return None;
+    }
+    return parse_float(full).map(func(n: float) -> json.Json { return json.Json.Number(n); });
+}
+
+func is_digit_of(b: u8, base: int) -> bool {
+    return whole(f"{char(b & 127)}", base).is_some();
+}
+
+// a date, a time or both, written with T and Z. None when it is none, or not in the calendar
+func moment(word: str) -> Option[String] {
+    mut rest = word.to_upper().replace(" ", "T");
+    out = rest.clone();
+    if len(rest) >= 10 && rest.bytes()[4] == u8('-') {
+        year = whole(rest.slice(0, 4), 10)?;
+        month = whole(rest.slice(5, 7), 10)?;
+        day = whole(rest.slice(8, 10), 10)?;
+        leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        if rest.bytes()[7] != u8('-') || month < 1 || month > 12 || day < 1 {
+            return None;
+        }
+        if day > [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] {
+            return None;
+        }
+        if len(rest) == 10 {
+            return Some(out);
+        }
+        if rest.bytes()[10] != u8('T') {
+            return None;
+        }
+        rest = rest.slice(11, len(rest));
+        // where it is that time
+        n = len(rest);
+        mut zone = String.new();
+        if rest.ends_with("Z") {
+            rest = rest.slice(0, n - 1);
+            zone = String.from("Z");
+        } else if n > 6 && (rest.bytes()[n - 6] == u8('+') || rest.bytes()[n - 6] == u8('-')) {
+            zone = rest.slice(n - 6, n);
+            clock(zone.slice(1, 6), false)?;
+            rest = rest.slice(0, n - 6);
+        }
+        time = clock(rest, true)?;
+        return Some(f"{out.slice(0, 11)}{time}{zone}");
+    }
+    return clock(rest, true);
+}
+
+// 07:32, and 07:32:00.999 when it may have seconds, which are there in what it gives
+func clock(time: str, seconds: bool) -> Option[String] {
+    parts = time.split(":");
+    if len(parts) < 2 || len(parts) > if seconds { 3 } else { 2 } {
+        return None;
+    }
+    mut last = String.from("00");
+    if len(parts) == 3 {
+        last = parts[2].clone();
+        if let Some(dot) = last.find(".") {
+            for b in last.slice(dot + 1, len(last)).bytes() {
+                if !is_digit(char(b)) {
+                    return None;
+                }
+            }
+            if dot == len(last) - 1 {
+                return None;
+            }
+            last = last.slice(0, dot);
+        }
+    }
+    if len(parts[0]) != 2 || len(parts[1]) != 2 || len(last) != 2 {
+        return None;
+    }
+    hour = whole(parts[0], 10)?;
+    minute = whole(parts[1], 10)?;
+    second = whole(last, 10)?;
+    return if hour < 24 && minute < 60 && second < 61 { Some(if len(parts) == 2 { f"{time}:00" } else { String.from(time) }) } else { None };
+}
+
+// ---- out
+
+// an Object as toml, with the keys of each table sorted. there is no null in toml, a key that has one is left out
+pub func write(v: &json.Json) -> Result[String, String] {
+    if let Object(fields) = v {
+        mut out = String.new();
+        write_table(fields, "", &mut out)?;
+        return Ok(out);
+    }
+    return Err(String.from("a toml file is a table, this is not an Object"));
+}
+
+func write_table(fields: &Map[String, json.Json], name: str, out: &mut String) -> Result[bool, String] {
+    mut keys = fields.keys();
+    keys.sort();
+    // the values first, after the next [name] they would be that one's
+    for key in &keys {
+        v = &fields[key];
+        if let Null = v {
+            continue;
+        }
+        if !is_table(v) && !is_tables(v) {
+            out.push(f"{write_key(key)} = ");
+            write_value(v, out)?;
+            out.push("\n");
+        }
+    }
+    for key in &keys {
+        full = if name == "" { write_key(key) } else { f"{name}.{write_key(key)}" };
+        if let Object(inner) = &fields[key] {
+            if out != "" {
+                out.push("\n");
+            }
+            out.push(f"[{full}]\n");
+            write_table(inner, full, out)?;
+        } else if let List(items) = &fields[key] {
+            if is_tables(&fields[key]) {
+                for item in items {
+                    if let Object(inner) = item {
+                        if out != "" {
+                            out.push("\n");
+                        }
+                        out.push(f"[[{full}]]\n");
+                        write_table(inner, full, out)?;
+                    }
+                }
+            }
+        }
+    }
+    return Ok(true);
+}
+
+func is_table(v: &json.Json) -> bool {
+    return match v {
+        Object(_) => true,
+        _ => false,
+    };
+}
+
+// a list of nothing but tables
+func is_tables(v: &json.Json) -> bool {
+    if let List(items) = v {
+        for item in items {
+            if !is_table(item) {
+                return false;
+            }
+        }
+        return len(items) > 0;
+    }
+    return false;
+}
+
+func write_key(key: str) -> String {
+    for b in key.bytes() {
+        if b > 127 || !is_bare(char(b)) {
+            return write_text(key);
+        }
+    }
+    return if key == "" { String.from("\"\"") } else { String.from(key) };
+}
+
+func write_text(value: str) -> String {
+    return json.quote(value).replace("\u{7f}", "\\u007f");
+}
+
+func write_value(v: &json.Json, out: &mut String) -> Result[bool, String] {
+    match v {
+        Null => {
+            return Err(String.from("there is no null in toml, and one is in a list"));
+        }
+        Bool(b) => {
+            out.push(f"{b}");
+        }
+        Whole(n) => {
+            out.push(f"{n}");
+        }
+        Number(n) => {
+            out.push(f"{n}");
+        }
+        Text(s) => {
+            out.push(write_text(s));
+        }
+        List(items) => {
+            out.push("[");
+            for i in 0..len(items) {
+                if i > 0 {
+                    out.push(", ");
+                }
+                write_value(&items[i], out)?;
+            }
+            out.push("]");
+        }
+        Object(fields) => {
+            mut keys = fields.keys();
+            keys.sort();
+            mut first = true;
+            out.push("{");
+            for key in &keys {
+                if let Null = &fields[key] {
+                    continue;
+                }
+                out.push(if first { " " } else { ", " });
+                first = false;
+                out.push(f"{write_key(key)} = ");
+                write_value(&fields[key], out)?;
+            }
+            out.push(if first { "}" } else { " }" });
+        }
+    }
+    return Ok(true);
+}

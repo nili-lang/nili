@@ -101,7 +101,7 @@ pub extern func nili_net_layer(conn: *u8, layer: *u8);
 pub extern func nili_net_get(conn: *u8, out: *u8, room: int) -> int;
 pub extern func nili_net_put(conn: *u8, bytes: *u8, count: int) -> int;
 pub extern func nili_outside(run: extern func(*u8, *String) -> int, about: *u8, out: *String) -> int;
-pub extern func nili_tls_words() -> *uint;
+pub extern func nili_shared_words() -> *uint;
 pub extern func nili_library(name: str) -> *u8;
 pub extern func nili_library_symbol(library: *u8, name: str) -> *u8;
 pub extern func malloc(size: uint) -> *u8;

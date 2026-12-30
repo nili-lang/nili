@@ -1039,6 +1039,7 @@ own imports can use.
   - `make_dir(path)` with the ones above it, `remove_dir(path)` when it is empty, `rename(from, to)`
   - `remove_all(path)` removes a file, or a directory with everything in it. Of a link only the link goes
   - `copy(from, to)`, `size(path)` in bytes, and `modified(path)` in milliseconds since 1970
+  - `read_bytes(path) -> Result[Vec[u8], String]` and `write_bytes(path, &bytes)`, for files that are no text
   - `append(path, text)` writes at the end of a file, a new one when it is not there
   - `open(path) -> Result[File, String]` for a file too big to read at once: `for line in fs.open(path)? { }`, or
     `f.read_line()? -> Option[String]` and `f.read(max)?`, which gives empty text at the end
@@ -1133,6 +1134,26 @@ own imports can use.
 - `std.hash`: `sha256(text) -> String` in hex, `sha256_bytes(&bytes) -> Vec[u8]`. Not for passwords.
   `hmac_sha256(key, text)` and `hmac_sha256_bytes(&key, &bytes)` sign something with a key
 - `std.base64`: `encode(&bytes) -> String`, `decode(text) -> Result[Vec[u8], String]`
+- `std.url`, the parts of a url:
+  - `parse(link) -> Result[Url, String]` with `scheme`, `path` and, each an `Option`, `user`, `host`, `port`, `query` and
+    `fragment`. `print(u)` writes it again, `u.join("../b")?` is where a link on that page leads
+  - `u.param("q") -> Option[String]`, `u.params()` gives all of them in their order, turned back into what they mean
+  - `url.encode(text)` for one part of a url, `url.decode(part) -> Option[String]`, and `url.query(&pairs)` makes `a=1&b=2`
+- `std.toml`: `parse(text) -> Result[json.Json, String]` and `write(&v) -> Result[String, String]`. It is the `Json` of `std.json`,
+  so `json.text_at(&v, "server.host")` reads it and `json.from_json(&v)` makes a struct of it. All of toml 1.1, dates are a
+  `Text` like `2026-12-30T18:00:00Z`
+- `std.log`, lines on stderr with the time and how bad it is:
+  - `log.debug(text)`, `info`, `warn` and `error`. `log.level(log.Level.Warn)` leaves out what is below, else the environment
+    variable `NILI_LOG` says it, `debug info warn error off`, and without that it is `info`
+  - `log.with("request", id).with("user", name).info("paid")` puts `request=7 user=ada` behind it. What `with` gives can be
+    kept and used many times
+  - `log.to_file(path)?` writes to the end of a file, `log.as_json()` makes each line a json object. All of it counts for
+    every thread, and a line break in a text is written as `\n`, so nobody can make up lines
+- `std.gzip`: `pack(&bytes) -> Vec[u8]` and `unpack(&bytes, most = 1000000000) -> Result[Vec[u8], String]`, an error when it would
+  be more than `most` bytes
+- `std.zip`: `zip.open(bytes)?` has `entries` with `name`, `size` and `modified`, `z.read(name)?` gives the bytes of one and
+  `z.extract(dir)?` writes all, never outside of `dir`. `mut z = zip.new()`, `z.add(name, &bytes)?` and `z.bytes()` make one. Both
+  that unpack take a `most` like `std.gzip`. Files with a password and ones over 4 GB are an error
 - `std.csv`: `parse(text, separator = ',') -> Result[Vec[Vec[String]], String]` and `write(&rows, separator = ',')`. Fields
   in quotes can hold the separator, quotes and new lines
 - `std.random`, a seeded generator that is not for secrets:
@@ -1632,7 +1653,7 @@ with line 0 for an error that is not at a place in a file, like a file that can'
 same fields as the errors.
 
 `nili caps app.nili` reports five capabilities reachable from `main` or startup: `files` (`read_file`,
-`write_file`), `network` (`std.http`, `std.net`), `programs` (`os.run`, `os.shell`), `environment` (`os.env`) and
+`write_file`, `std.fs`), `network` (`std.http`, `std.net`, `std.tls`), `programs` (`os.run`, `os.shell`), `environment` (`os.env`) and
 `unchecked`, an `ikwid` block or function, which can do anything C can. For each it
 shows one shortest chain of calls from `main` and where it happens, like
 `programs     main -> tool -> os.run, app.nili:17:14`. `--deny network,programs` makes it exit with 1 when the

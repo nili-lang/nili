@@ -1,0 +1,163 @@
+// lines about what a program does, with the time and how bad it is
+import std.c;
+import std.fs;
+import std.json;
+import std.os;
+import std.time;
+
+// below the one that level sets nothing is written
+pub enum Level {
+    Debug,
+    Info,
+    Warn,
+    Error,
+    Off,
+}
+
+LEVELS = ["debug", "info", "warn", "error", "off"];
+// the words the runtime keeps for all threads: the level and one more, 0 when nobody set it, whether lines are json, and
+// where the path of the file is
+LEVEL = 2;
+AS_JSON = 3;
+FILE = 4;
+
+func rank(level: &Level) -> int {
+    return match level {
+        Debug => 0,
+        Info => 1,
+        Warn => 2,
+        Error => 3,
+        Off => 4,
+    };
+}
+
+// from this one on lines are written. without it the environment variable NILI_LOG says it, and without that it is info
+pub func level(from: Level) {
+    ikwid { c.nili_shared_words().offset(LEVEL).atomic_store(uint(rank(&from) + 1)); }
+}
+
+// each line as a json object, for programs that collect them
+pub func as_json(on: bool = true) {
+    ikwid { c.nili_shared_words().offset(AS_JSON).atomic_store(uint(int(on))); }
+}
+
+// to the end of a file and not to stderr. it is opened for each line, so one that was moved away starts anew
+pub func to_file(path: str) -> Result[bool, String] {
+    fs.append(path, "")?;
+    ikwid {
+        // it stays for good, a thread may read the one from before right now
+        at = c.malloc(uint(len(path) + 1));
+        at.copy_from(path.as_ptr(), len(path));
+        at.offset(len(path)).write(0);
+        c.nili_shared_words().offset(FILE).atomic_store(uint(at));
+    }
+    return Ok(true);
+}
+
+pub func debug(message: str) {
+    write(0, "", "", message);
+}
+
+pub func info(message: str) {
+    write(1, "", "", message);
+}
+
+pub func warn(message: str) {
+    write(2, "", "", message);
+}
+
+pub func error(message: str) {
+    write(3, "", "", message);
+}
+
+// whether lines of that level are written, to spare the work of making one
+pub func is_on(level: Level) -> bool {
+    return rank(&level) >= least();
+}
+
+// puts name=value on each line of its own, log.with("request", id).with("user", name).info("paid")
+pub struct Logger {
+    // the pairs as name=value with a space in front of each, and as json with a comma
+    private shown: String,
+    private fields: String,
+}
+
+pub func with[T: Show](name: str, value: T) -> Logger {
+    return Logger { shown: String.new(), fields: String.new() }.with(name, value);
+}
+
+impl Logger {
+    // one more pair, for what comes back only
+    func with[T: Show](&self, name: str, value: T) -> Logger {
+        text = f"{value}";
+        plain = text != "" && !has_control(text) && !text.contains(" ") && !text.contains("\"") && !text.contains("=");
+        shown = f"{self.shown} {name}={if plain { text.clone() } else { json.quote(text) }}";
+        return Logger { shown: shown, fields: f"{self.fields},{json.quote(name)}:{json.quote(text)}" };
+    }
+
+    func debug(&self, message: str) {
+        write(0, self.shown, self.fields, message);
+    }
+
+    func info(&self, message: str) {
+        write(1, self.shown, self.fields, message);
+    }
+
+    func warn(&self, message: str) {
+        write(2, self.shown, self.fields, message);
+    }
+
+    func error(&self, message: str) {
+        write(3, self.shown, self.fields, message);
+    }
+}
+
+func least() -> int {
+    ikwid {
+        place = c.nili_shared_words().offset(LEVEL);
+        mut set = int(place.atomic_load());
+        if set == 0 {
+            wish = os.env("NILI_LOG").unwrap_or(String.new()).to_lower();
+            set = 2;
+            for i in 0..len(LEVELS) {
+                if LEVELS[i] == wish {
+                    set = i + 1;
+                }
+            }
+            place.atomic_store(uint(set));
+        }
+        return set - 1;
+    }
+}
+
+func has_control(text: str) -> bool {
+    for b in text.bytes() {
+        if b < 32 || b == 127 {
+            return true;
+        }
+    }
+    return false;
+}
+
+func write(how_bad: int, shown: str, fields: str, message: str) {
+    if how_bad < least() {
+        return;
+    }
+    at = time.utc(time.now_ms()).format("%Y-%m-%dT%H:%M:%S.%LZ");
+    ikwid {
+        words = c.nili_shared_words();
+        mut line = String.new();
+        if words.offset(AS_JSON).atomic_load() == 1 {
+            line = f"{{\"time\":\"{at}\",\"level\":\"{LEVELS[how_bad]}\",\"message\":{json.quote(message)}{fields}}}";
+        } else {
+            // one line stays one line, so nobody can make up others with what they send
+            quoted = json.quote(message);
+            text = if has_control(message) { quoted.slice(1, len(quoted) - 1) } else { String.from(message) };
+            line = f"{at} {LEVELS[how_bad].to_upper():<5} {text}{shown}";
+        }
+        file: *u8 = ptr_from(words.offset(FILE).atomic_load());
+        if is_null(file) || fs.append(from_c(file), f"{line}\n").is_err() {
+            os.eprint(line);
+        }
+    }
+}

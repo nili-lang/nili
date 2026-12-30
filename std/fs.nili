@@ -177,6 +177,16 @@ pub func rename(from: str, to: str) -> Result[bool, String] {
     return Ok(true);
 }
 
+// a file that is no text, like a picture
+pub func read_bytes(path: str) -> Result[Vec[u8], String] {
+    return Ok(read_file(path)?.bytes());
+}
+
+// a new file with these bytes, what was in one that is there already is gone
+pub func write_bytes(path: str, bytes: &Vec[u8]) -> Result[int, String] {
+    ikwid { return write_file(path, str_from(bytes.as_ptr(), len(bytes))); }
+}
+
 // text at the end of a file, which is made when it is not there
 pub func append(path: str, text: str) -> Result[int, String] {
     mut f = open_as(path, 2)?;
