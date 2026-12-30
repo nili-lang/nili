@@ -1185,6 +1185,12 @@ These stop the program with exit code 101, and print a message with the place it
 panic at app.nili:12:9: integer overflow
 ```
 
+A panic on a thread of `thread.start`, `thread.spawn` or `async` ends only that thread, with the same message. What it held
+of files, connections, locks, channels and everything else with a `drop` is let go, so nobody waits for it forever. Its other memory
+is not given back, and a `defer` or `undo` on the way doesn't run. `await t` and `t.join()` go on with the panic,
+`t.try_join()` is `None` then. A part of `thread.map`, `each` or `both` that panics is a panic of whoever asked for them. In a server
+where each request has its own thread, one that panics gets a 500 and the others don't notice.
+
 A panic that depends on what came in is hard to see again. Run the program with `NILI_RECORD=crash.rec` and it
 keeps every input it gets: its arguments, the lines it reads from stdin, the files it reads, `os.env`, the clock
 (and so `random.from_time`), and what `os.run` and `os.shell` gave back. When it panics, it writes them to

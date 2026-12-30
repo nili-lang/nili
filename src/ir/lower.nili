@@ -169,6 +169,8 @@ pub struct Lowerer {
     gives: Vec[ir.SlotRef],
     // of the whole function, an undo inside another one also keeps items for the outer one
     sites: Vec[Site],
+    // see guarded, by type
+    guards: Map[int, bool],
     // the code being made leaves the function with an Err or a None, so the undos on the way put things back
     failing: bool,
     // the array that is lowered for the slice of it, -1 for none
@@ -219,6 +221,7 @@ pub func new(s: sema.Sema) -> Lowerer {
         loops: Vec.new(),
         gives: Vec.new(),
         sites: Vec.new(),
+        guards: Map.new(),
         failing: false,
         whole: -1,
         self_tok: 0,
@@ -735,12 +738,36 @@ impl Lowerer {
         return flag;
     }
 
+    // whether a t has to be let go of even when its thread ends with a panic. others may wait for it, like for a lock
+    func guarded(mut self, t: int) -> bool {
+        if let Some(known) = self.guards.get(&t) {
+            return known;
+        }
+        found = self.owned(t) && self.s.types.drops_inside(t);
+        self.guards.insert(t, found);
+        return found;
+    }
+
+    // a flag for the owned value in slot
+    func flag_for(mut self, slot: ir.SlotRef) -> ir.SlotRef {
+        flag = self.clear_flag();
+        if self.guarded(self.slot_type(slot)) {
+            mut guard = ir.instr(ir.Op.Guard);
+            guard.slot = slot;
+            guard.b = ir.int_operand(type.INT, uint(flag.index));
+            guard.file = self.file;
+            // behind the store that clears the flag
+            self.open[self.cur].blocks[0].instrs.insert(1, ir.small(guard, -1));
+        }
+        return flag;
+    }
+
     func keep_fresh(mut self, e: int) -> ir.Operand {
         t = self.ty(e);
         value = self.lower_expr(e);
         slot = self.hidden_slot(t);
         self.store(slot, value);
-        flag = self.clear_flag();
+        flag = self.flag_for(slot);
         self.store(flag, ir.bool_operand(true));
         mut b = no_binding();
         b.slot = slot;
@@ -793,7 +820,8 @@ impl Lowerer {
             return;
         }
         self.bindings[last].owned = true;
-        flag = self.hidden_slot(type.BOOL);
+        slot = self.bindings[last].slot;
+        flag = if self.guarded(t) { self.flag_for(slot) } else { self.hidden_slot(type.BOOL) };
         self.bindings[last].flag = flag;
         self.store(flag, ir.bool_operand(true));
     }
@@ -872,8 +900,11 @@ impl Lowerer {
         }
     }
 
-    // whether a ? comes in the items after i, which may return before the rest is made
-    func try_after(&self, items: &Vec[int], i: int) -> bool {
+    // whether a ? comes in the items after i, which may return before the rest is made. for a guarded one a panic counts too
+    func try_after(mut self, items: &Vec[int], i: int) -> bool {
+        if i + 1 < len(items) && self.guarded(self.ty(items[i])) {
+            return true;
+        }
         for k in (i + 1)..len(items) {
             if self.s.notes[items[k]].has_try {
                 return true;
@@ -890,7 +921,7 @@ impl Lowerer {
         }
         slot = self.hidden_slot(value.ty);
         self.store(slot, value);
-        flag = self.clear_flag();
+        flag = self.flag_for(slot);
         self.store(flag, ir.bool_operand(true));
         mut b = no_binding();
         b.slot = slot;
@@ -937,6 +968,10 @@ impl Lowerer {
         next_block = self.new_block();
         self.br(flag, drop_block, next_block);
         self.block = drop_block;
+        if self.guarded(t) {
+            // its own drop may panic, and that is no second time
+            self.store(b.flag, ir.bool_operand(false));
+        }
         ptr = self.emit_addr(b.slot, t);
         self.drop_at(ptr);
         self.jmp(next_block);

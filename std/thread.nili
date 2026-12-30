@@ -42,7 +42,11 @@ pub ikwid func each(n: int, f: &func(int)) {
         c.nili_pool_add(job, address, n * t / count, n * (t + 1) / count);
     }
     c.nili_pool_wait(job);
+    failed = c.nili_pool_failed(job);
     c.nili_pool_release(job);
+    if failed {
+        c.nili_panic_on();
+    }
 }
 
 // f(0) up to f(n - 1) worked out on several threads at once, the results in that order
@@ -335,13 +339,24 @@ ikwid func unlock_held[T](at: *Held[T]) {
     c.nili_unlock(lock_of(at));
 }
 
+// unlocks when it goes away, also when what runs inside panics
+struct Entered[T] {
+    at: *Held[T],
+}
+
+impl Drop for Entered[T] {
+    func drop(mut self) {
+        ikwid { unlock_held(self.at); }
+    }
+}
+
 impl Mutex[T] {
-    // f gets the value while every other thread has to wait
+    // f gets the value while every other thread has to wait. when it panics the value stays as it is by then
     func change(&self, f: &func(&mut T)) {
         ikwid {
             lock_held(self.at);
+            _entered = Entered { at: self.at };
             run_on(self.at, ptr_from(uint(self.at)), f);
-            unlock_held(self.at);
         }
     }
 
@@ -475,13 +490,38 @@ ikwid func end_look[T](at: *Shelf[T]) {
     c.nili_unlock(lock_of(at));
 }
 
+struct Looking[T] {
+    at: *Shelf[T],
+}
+
+impl Drop for Looking[T] {
+    func drop(mut self) {
+        ikwid { end_look(self.at); }
+    }
+}
+
+struct Changing[T] {
+    at: *Shelf[T],
+}
+
+impl Drop for Changing[T] {
+    func drop(mut self) {
+        ikwid {
+            c.nili_lock(lock_of(self.at));
+            writer_out(self.at, ptr_from(uint(self.at)));
+            c.nili_wake(lock_of(self.at));
+            c.nili_unlock(lock_of(self.at));
+        }
+    }
+}
+
 impl RwLock[T] {
     // f looks at the value. other threads can look at the same time, none can change it
     func look(&self, f: &func(&T)) {
         ikwid {
             start_look(self.at);
+            _looking = Looking { at: self.at };
             look_on(self.at, ptr_from(uint(self.at)), f);
-            end_look(self.at);
         }
     }
 
@@ -496,11 +536,8 @@ impl RwLock[T] {
             }
             writers_wait(self.at, ptr_from(uint(self.at)), -1);
             c.nili_unlock(lock);
+            _changing = Changing { at: self.at };
             change_on(self.at, ptr_from(uint(self.at)), f);
-            c.nili_lock(lock);
-            writer_out(self.at, ptr_from(uint(self.at)));
-            c.nili_wake(lock);
-            c.nili_unlock(lock);
         }
     }
 
@@ -550,12 +587,19 @@ struct Call[T, R] {
     out: Sender[R],
 }
 
-// a thread starts here, arg is its Job
-extern func nili_thread_job(arg: *u8) -> *u8 {
+extern func nili_thread_run(arg: *u8) -> *u8 {
     ikwid {
         job: *func(*u8) = ptr_from(uint(arg));
         run = job.read();
         run(arg);
+        return ptr_from(0);
+    }
+}
+
+// a thread starts here, arg is its Job. a panic in it ends only the thread
+extern func nili_thread_job(arg: *u8) -> *u8 {
+    ikwid {
+        c.nili_try(ptr_from(uint(nili_thread_run)), arg);
         return ptr_from(0);
     }
 }
@@ -585,7 +629,7 @@ ikwid func start_job[T](data: T, work: func(T)) {
 }
 
 // runs work(data) on a thread of its own and goes on at once. data moves there and is all that work gets: it can't
-// use the variables around it or a mut global. a program that ends doesn't wait for it
+// use the variables around it or a mut global. a program that ends doesn't wait for it, and a panic in it ends only it
 pub ikwid func start[T](data: T, work: func(T)) {
     start_job(data, work);
 }
@@ -606,14 +650,33 @@ pub ikwid func spawn[T, R](data: T, work: func(T) -> R) -> Task[R] {
 }
 
 impl Task[R] {
-    // waits until it is done
+    // waits until it is done. a panic there goes on here
     func join(self) -> R {
-        return self.result.receive().unwrap();
+        return result_of(self.result.receive());
     }
 
-    func is_done(&self) -> bool {
-        return self.result.waiting() > 0;
+    // the same with None when it panicked
+    func try_join(self) -> Option[R] {
+        return self.result.receive();
     }
+
+    // also when it panicked
+    func is_done(&self) -> bool {
+        ikwid {
+            at = self.result.at;
+            c.nili_lock(lock_of(at));
+            done = waiting(at, ptr_from(uint(at))) > 0 || over(at, ptr_from(uint(at)));
+            c.nili_unlock(lock_of(at));
+            return done;
+        }
+    }
+}
+
+func result_of[R](got: Option[R]) -> R {
+    if got.is_none() {
+        ikwid { c.nili_panic_on(); }
+    }
+    return got.unwrap();
 }
 
 // what await turns into
@@ -625,7 +688,7 @@ pub func wait[R](t: Task[R]) -> R {
 pub func wait_all[R](tasks: Vec[Task[R]]) -> Vec[R] {
     mut out: Vec[R] = Vec.new();
     for t in tasks {
-        out.push(t.result.receive().unwrap());
+        out.push(result_of(t.result.receive()));
     }
     return out;
 }

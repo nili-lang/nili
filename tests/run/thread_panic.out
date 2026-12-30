@@ -1,0 +1,35 @@
+0 Some(5) left 0
+1 None left 0
+2 None left 0
+3 None left 0
+4 None left 0
+5 None left 0
+6 None left 0
+7 None left 0
+8 None left 0
+9 None left 0
+10 None left 0
+11 None left 0
+got 1
+asked 0 200 5
+asked 1 200 6
+asked 2 500 Internal Server Error
+asked 3 500 Internal Server Error
+asked 1 200 6
+exit 101
+stderr:
+panic at tests/run/thread_panic.nili:25:13: index 4 out of bounds for length 0
+panic at tests/run/thread_panic.nili:25:13: index 4 out of bounds for length 0
+panic at tests/run/thread_panic.nili:25:13: index 2 out of bounds for length 0
+panic at tests/run/thread_panic.nili:25:13: index 0 out of bounds for length 0
+panic at tests/run/thread_panic.nili:25:13: index 3 out of bounds for length 0
+panic at tests/run/thread_panic.nili:25:13: index 7 out of bounds for length 1
+panic at tests/run/thread_panic.nili:50:6: stack overflow, this function calls itself too deep
+panic at tests/run/thread_panic.nili:25:13: index 1 out of bounds for length 1
+panic at tests/run/thread_panic.nili:25:13: index 1 out of bounds for length 0
+panic at tests/run/thread_panic.nili:25:13: index 5 out of bounds for length 0
+panic at tests/run/thread_panic.nili:25:13: index 5 out of bounds for length 0
+panic at tests/run/thread_panic.nili:132:22: index 0 out of bounds for length 0
+panic at tests/run/thread_panic.nili:25:13: index 2 out of bounds for length 2
+panic at tests/run/thread_panic.nili:25:13: index 3 out of bounds for length 2
+panic at tests/run/thread_panic.nili:29:13: index 2 out of bounds for length 1

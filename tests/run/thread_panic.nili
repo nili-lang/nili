@@ -1,0 +1,146 @@
+// a panic on a thread ends that thread and what waits for it hears of it, everything it held is let go once
+import std.http;
+import std.thread;
+
+// counts how many there are
+struct Seal {
+    name: String,
+    live: thread.Mutex[int],
+}
+
+impl Drop for Seal {
+    func drop(mut self) {
+        self.live.change(func(n: &mut int) { *n -= 1; });
+    }
+}
+
+func seal(name: str, live: &thread.Mutex[int]) -> Seal {
+    live.change(func(n: &mut int) { *n += 1; });
+    return Seal { name: String.from(name), live: live.share() };
+}
+
+struct Work { live: thread.Mutex[int], how: int }
+
+func pick(v: &Vec[int], i: int) -> int {
+    return v[i];
+}
+
+func third(v: Vec[int]) -> int {
+    return v[2];
+}
+
+func keep(a: Seal, b: Seal, n: int) -> int {
+    return len(a.name) + len(b.name) + n;
+}
+
+func give(a: Seal, fail: bool) -> Result[Seal, String] {
+    if fail { return Err(String.from("no")); }
+    return Ok(a);
+}
+
+struct Loud { n: int }
+impl Show for Loud {
+    func show(&self) -> String { return f"{pick(&Vec.from([1]), self.n)}"; }
+}
+
+func measure(s: &Seal, v: &Vec[int]) -> int {
+    return pick(v, len(s.name));
+}
+
+func deep(n: int) -> int {
+    return deep(n + 1) + 1;
+}
+
+func work(w: Work) -> int {
+    none: Vec[int] = Vec.new();
+    first = seal("first", &w.live);
+    for i in 0..3 {
+        again = seal("again", &w.live);
+        if i == 1 { continue; }
+        if len(again.name) > 9 { break; }
+    }
+    if w.how == 0 { return len(first.name); }
+    if w.how == 1 { return pick(&none, 4); }
+    // one is made and one moved when the third argument fails
+    if w.how == 2 { return keep(seal("made", &w.live), first, pick(&none, 4)); }
+    if w.how == 3 {
+        mut many = Vec.from([seal("a", &w.live), seal("b", &w.live)]);
+        many.push(first);
+        _last = many.pop();
+        return pick(&none, len(many));
+    }
+    if w.how == 4 {
+        boxed = box(seal("boxed", &w.live));
+        mut m: Map[String, Seal] = Map.new();
+        m.insert(String.from("x"), seal("in a map", &w.live));
+        w.live.change(func(n: &mut int) { *n += pick(&none, 0); });
+        return len(boxed.name);
+    }
+    if w.how == 5 {
+        mut kept = give(first, false).unwrap();
+        kept = seal("new", &w.live);
+        if let Ok(s) = give(kept, false) {
+            return pick(&none, len(s.name));
+        }
+        return 0;
+    }
+    if w.how == 6 {
+        print("loud", Loud { n: 7 });
+    }
+    if w.how == 7 { return deep(0); }
+    if w.how == 8 {
+        out = thread.map(2, func(i: int) -> int { return pick(&Vec.from([1]), i); });
+        return len(out);
+    }
+    if w.how == 9 {
+        shelf = thread.rwlock(1);
+        shelf.look(func(n: &int) { pick(&none, *n); });
+    }
+    if w.how == 10 {
+        match give(first, false) {
+            Ok(s) => { return pick(&none, len(s.name)) + len(s.name); }
+            Err(e) => { return 0; }
+        }
+    }
+    return measure(&seal("fresh", &w.live), &none);
+}
+
+func handle(req: http.Request) {
+    n = parse_int(req.path.slice(1, len(req.path))).unwrap_or(0);
+    req.text(f"{pick(&Vec.from([5, 6]), n)}");
+}
+
+func ask(port: int, n: int) {
+    match http.get(f"http://127.0.0.1:{port}/{n}", &Vec.new()) {
+        Ok(r) => { print("asked", n, r.status, r.body); }
+        Err(e) => { print("asked", n, "failed", e); }
+    }
+}
+
+func main() {
+    live = thread.mutex(0);
+    for how in 0..12 {
+        t = thread.spawn(Work { live: live.share(), how: how }, work);
+        print(how, t.try_join(), "left", live.get());
+    }
+
+    // the ends of a channel go too
+    let (out, inbox): (thread.Sender[int], thread.Receiver[int]) = thread.channel();
+    thread.start(out, func(out: thread.Sender[int]) {
+        out.send(1);
+        none: Vec[int] = Vec.new();
+        out.send(none[0]);
+    });
+    for x in inbox { print("got", x); }
+
+    server = http.listen("127.0.0.1", 0).unwrap();
+    port = server.port;
+    thread.start(server, func(server: http.Server) {
+        for req in server { thread.start(req, handle); }
+    });
+    for n in 0..4 { ask(port, n); }
+    ask(port, 1);
+
+    slow = async third(Vec.from([1]));
+    print("never", await slow);
+}

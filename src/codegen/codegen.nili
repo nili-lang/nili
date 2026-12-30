@@ -261,6 +261,9 @@ pub struct Codegen {
     // functions that can call themselves, see find_deep, and the thread's own lowest stack address they compare with
     deep: Vec[bool],
     stack_limit: *u8,
+    // see guard_list, and the newest guard from before the function being emitted
+    guard_words: *u8,
+    guarded_before: *u8,
     // 1 for a type that isn't big and 2 for one that is, 0 when nobody asked yet
     bigs: Vec[int],
     // empty for a function without big values
@@ -601,6 +604,8 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         file_names: Map.new(),
         deep: Vec.new(),
         stack_limit: nothing,
+        guard_words: nothing,
+        guarded_before: nothing,
         bigs: Vec.new(),
         uses: Vec.new(),
         rooms: Vec.new(),
@@ -2743,6 +2748,48 @@ impl Codegen {
         }
     }
 
+    // puts a variable on the list of its thread, see end_panic in runtime/os.nili. the function takes all of its own off
+    // when it returns
+    func emit_guard(mut self, t: int, value: *u8, flag: *u8) {
+        ikwid {
+            bu = self.builder;
+            p = self.ptr_type();
+            before = llvm.LLVMBuildLoad2(bu, p, self.guard_list(), "");
+            if is_null(self.guarded_before) {
+                self.guarded_before = before;
+            }
+            ty = llvm.LLVMArrayType2(p, 4);
+            entry = self.entry_alloca(ty);
+            parts = [before, value, flag, self.drop_func(t)];
+            for i in 0..4 {
+                at = one(self.i64_const(i));
+                llvm.LLVMBuildStore(bu, parts[i], llvm.LLVMBuildGEP2(bu, p, entry, at.as_ptr(), 1, ""));
+            }
+            llvm.LLVMBuildStore(bu, entry, self.guard_words);
+        }
+    }
+
+    // three words of each thread: the newest guard, the innermost nili_try and whether a panic is letting go of things
+    func guard_list(mut self) -> *u8 {
+        ikwid {
+            if is_null(self.guard_words) {
+                self.guard_words = self.thread_global(llvm.LLVMArrayType2(self.i64_type(), 3), "nili.guards");
+            }
+            return self.guard_words;
+        }
+    }
+
+    // where the runtime finds them
+    func emit_guards_func(mut self) {
+        ikwid {
+            none: Vec[*u8] = Vec.new();
+            f = llvm.LLVMAddFunction(self.module, "nili_guards", llvm.LLVMFunctionType(self.ptr_type(), none.as_ptr(), 0, 0));
+            self.cur = f;
+            llvm.LLVMPositionBuilderAtEnd(self.builder, self.new_block(""));
+            llvm.LLVMBuildRet(self.builder, self.guard_list());
+        }
+    }
+
     // malloc never fails quietly, running out of memory panics where the box was made
     func emit_box(mut self, at: ir.Instr, value: *u8) -> *u8 {
         ikwid {
@@ -4879,7 +4926,14 @@ impl Codegen {
                 result = self.emit_map(at, a, b);
             } else if op == ir.Op.Call {
                 return self.emit_call(at);
+            } else if op == ir.Op.Guard {
+                if !self.freestanding {
+                    self.emit_guard(self.l.m.funcs[f].slots[at.slot.index].ty, self.slots[at.slot.index], self.slots[int(at.b.bits)]);
+                }
             } else if op == ir.Op.Ret {
+                if !is_null(self.guarded_before) {
+                    llvm.LLVMBuildStore(bu, self.guarded_before, self.guard_words);
+                }
                 // a thread that ends leaves its free boxes to the others
                 if self.pools_boxes && self.l.m.funcs[f].name == "nili_thread_job" {
                     lists = one(self.box_word(0, 0));
@@ -5001,10 +5055,24 @@ impl Codegen {
             where.line = self.l.m.funcs[index].line;
             where.column = self.l.m.funcs[index].column;
             self.in_file(self.file_of(index));
-            full = llvm.LLVMBuildICmp(self.builder, i32(llvm.INT_ULT), self.stack_now(), self.stack_end(), "");
+            bu = self.builder;
+            now = self.stack_now();
+            end = self.stack_end();
+            nearly = self.new_block("nearly");
+            enough = self.new_block("enough");
+            llvm.LLVMBuildCondBr(bu, llvm.LLVMBuildICmp(bu, i32(llvm.INT_ULT), now, end, ""), nearly, enough);
+            llvm.LLVMPositionBuilderAtEnd(bu, nearly);
+            // a panic that lets go of what its thread held gets most of what was spared for it
+            word = one(self.i64_const(2));
+            busy = llvm.LLVMBuildLoad2(bu, self.i64_type(), llvm.LLVMBuildGEP2(bu, self.i64_type(), self.guard_list(), word.as_ptr(), 1, ""), "");
+            last = llvm.LLVMBuildSub(bu, end, self.i64_const(STACK_SPARE * 3 / 4), "");
+            full = llvm.LLVMBuildOr(bu, llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), busy, self.i64_const(0), ""),
+                                    llvm.LLVMBuildICmp(bu, i32(llvm.INT_ULT), now, last, ""), "");
             // one the compiler made, to show or compare a value
             self.emit_check(where, full, if where.line == 0 { "stack overflow, a value holds too many others inside each other" }
                                          else { "stack overflow, this function calls itself too deep" });
+            llvm.LLVMBuildBr(bu, enough);
+            llvm.LLVMPositionBuilderAtEnd(bu, enough);
         }
     }
 
@@ -5068,6 +5136,7 @@ impl Codegen {
             self.unaligned.clear();
             self.tag_of.clear();
             self.blocks.clear();
+            self.guarded_before = self.nothing;
             for i in 0..self.l.m.funcs[index].temp_count {
                 self.temps.push(self.nothing);
                 self.unaligned.push(false);
@@ -5813,6 +5882,7 @@ impl Codegen {
         }
         self.emit_text_func("nili_text_take", true);
         self.emit_text_func("nili_text_give", false);
+        self.emit_guards_func();
         return self.emit_entry();
     }
 
@@ -5943,6 +6013,7 @@ impl Codegen {
             } else {
                 self.emit_text_func("nili_text_take", true);
                 self.emit_text_func("nili_text_give", false);
+                self.emit_guards_func();
                 if !self.emit_entry() {
                     return false;
                 }
