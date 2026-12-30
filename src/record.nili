@@ -23,6 +23,7 @@ pub C_FUNC = 11;
 pub OPTION = 12;
 pub RESULT = 13;
 pub TUPLE = 14;
+pub NUMBER = 15;
 
 pub struct Writer { out: Vec[u8] }
 

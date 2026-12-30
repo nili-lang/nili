@@ -89,6 +89,47 @@ func main() {
 
 An index outside the array stops the program, it never reads memory that is not there.
 
+A function for arrays of any length takes the length as a type parameter, written `N: int`. Structs can have one too,
+and then the length is part of the type:
+
+```nili
+struct Last[N: int] {
+    items: [int; N],
+    at: int,
+}
+
+impl Last[N] {
+    func new() -> Last[N] {
+        return Last { items: [0; N], at: 0 };
+    }
+
+    func add(mut self, x: int) {
+        self.items[self.at % N] = x;
+        self.at += 1;
+    }
+}
+
+func total[N: int](items: [int; N]) -> int {
+    mut sum = 0;
+    for x in items {
+        sum += x;
+    }
+    return sum;
+}
+
+func main() {
+    mut last: Last[3] = Last.new();
+    for i in 1..=5 {
+        last.add(i * 10);
+    }
+    print(last.items, total(last.items));
+}
+```
+
+```output
+[40, 50, 30] 120
+```
+
 ## Vec
 
 A `Vec` is a list that grows:

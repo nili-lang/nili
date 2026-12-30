@@ -1,0 +1,13 @@
+tests/errors/huge_arrays.nili:4:13: error: [int; 9223372036854775807] is bigger than any memory
+ 4 |     a = [0; 9223372036854775807];
+   |             ^
+   = help: a Vec takes only as much as is in it
+tests/errors/huge_arrays.nili:1:35: error: [int; 4611686018427387904] is bigger than any memory
+ 1 | struct Buf[N: int] { items: [int; N] }
+   |                                   ^
+   = help: a Vec takes only as much as is in it
+tests/errors/huge_arrays.nili:6:30: error: [[u8; 1099511627776]; 1099511627776] is bigger than any memory
+ 6 |     c: [[u8; 1099511627776]; 1099511627776] = [];
+   |                              ^
+   = help: a Vec takes only as much as is in it
+exit 1

@@ -42,6 +42,8 @@ pub enum Kind {
     Ptr,
     // func(params) -> result, the params in field_types and the result in elem
     Func,
+    // the 4 in Buf[4], in length. it only stands between types in args, nothing has it as its type
+    Number,
 }
 
 pub enum Generic {
@@ -347,6 +349,12 @@ impl Types {
         mut info = info_of(Kind.Array, name);
         info.elem = elem;
         info.length = length;
+        return self.intern(info);
+    }
+
+    func number(mut self, value: int) -> int {
+        mut info = info_of(Kind.Number, to_string(value));
+        info.length = value;
         return self.intern(info);
     }
 
@@ -688,6 +696,11 @@ impl Types {
             }
             return true;
         }
+        if info.kind == Kind.Number {
+            to.number(record.NUMBER);
+            to.number(info.length);
+            return true;
+        }
         what = match info.kind {
             Kind.Array => record.ARRAY,
             Kind.Slice => record.SLICE,
@@ -732,6 +745,9 @@ impl Types {
                 return self.elem(t);
             }
             return self.func_type(&items, result);
+        }
+        if what == record.NUMBER {
+            return self.number(from.number());
         }
         elem = self.recorded(from.number(), found, own);
         if what == record.ARRAY {

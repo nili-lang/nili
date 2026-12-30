@@ -1,0 +1,99 @@
+// types and functions that take a number: struct Buf[N: int]
+SIZE = 4;
+
+struct Buf[N: int] {
+    items: [u8; N],
+    used: int,
+}
+
+impl Buf[N] {
+    func new() -> Buf[N] { return Buf { items: [0; N], used: 0 }; }
+    func push(mut self, b: u8) -> bool {
+        if self.used == N { return false; }
+        self.items[self.used] = b;
+        self.used += 1;
+        return true;
+    }
+    func room(&self) -> int { return N - self.used; }
+}
+
+impl Show for Buf[N] {
+    func show(&self) -> String { return f"{self.used} of {N}"; }
+}
+
+// types and numbers side by side
+struct Ring[T, N: int] { slots: [Option[T]; N], at: int }
+
+impl Ring[T, N] {
+    func new() -> Ring[T, N] { return Ring { slots: [None; N], at: 0 }; }
+    func put(mut self, x: T) {
+        self.slots[self.at % N] = Some(x);
+        self.at += 1;
+    }
+}
+
+struct Grid[W: int, H: int] { cells: [[int; W]; H] }
+
+impl Grid[W, H] {
+    func turned(&self) -> Grid[H, W] {
+        mut out: Grid[H, W] = Grid { cells: [[0; H]; W] };
+        for y in 0..H { for x in 0..W { out.cells[x][y] = self.cells[y][x]; } }
+        return out;
+    }
+    func size(&self) -> (int, int) { return (W, H); }
+}
+
+enum Packet[N: int] { Empty, Data([int; N]) }
+
+func sum[N: int](xs: [int; N]) -> int {
+    mut s = 0;
+    for x in xs { s += x; }
+    return s * N;
+}
+
+func joined[A: int, B: int](a: [int; A], b: [int; B]) -> [int; A + B] {
+    mut out = [0; A + B];
+    for i in 0..A { out[i] = a[i]; }
+    for i in 0..B { out[A + i] = b[i]; }
+    return out;
+}
+
+func grown[N: int](b: Buf[N]) -> Buf[N * 2] {
+    mut out: Buf[N * 2] = Buf.new();
+    for i in 0..b.used { out.push(b.items[i]); }
+    return out;
+}
+
+func pad[N: int]() -> [int; N] { return [N; N]; }
+
+func below[N: int](shift: Shift[N], x: int) -> int { return x + N; }
+struct Shift[N: int] { on: bool }
+
+func main() {
+    mut b: Buf[SIZE] = Buf.new();
+    for c in "hello".bytes() { print_inline(b.push(c), ""); }
+    print(b, b.room());
+    big = grown(b);
+    print(big, len(big.items), big.room());
+
+    mut r: Ring[String, 2] = Ring.new();
+    for word in ["a", "b", "c"] { r.put(String.from(word)); }
+    print(r.slots, r.at);
+
+    g: Grid[3, 2] = Grid { cells: [[1, 2, 3], [4, 5, 6]] };
+    t = g.turned();
+    print(t.cells, t.size(), g.size());
+
+    print(sum([1, 2, 3]), sum([5]), joined([1, 2], [3, 4, 5]));
+    five: [int; 5] = pad();
+    print(five);
+    p: Packet[2] = Packet.Data([7, 8]);
+    match p { Data([x, y]) => { print(x, y); } Empty => {} }
+    s: Shift[-3] = Shift { on: true };
+    print(below(s, 10));
+    same: Buf[2 + 2] = b;
+    print(same.used);
+    mut all: Vec[Buf[SIZE]] = Vec.new();
+    all.push(same);
+    print(len(all), size_of(Buf[4]), size_of(Buf[100]));
+}

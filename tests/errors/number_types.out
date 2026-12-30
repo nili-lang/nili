@@ -1,0 +1,26 @@
+tests/errors/number_types.nili:8:12: error: a number goes here, not a type
+ 8 |     a: Buf[int] = Buf { items: [1] };
+   |            ^
+tests/errors/number_types.nili:9:30: error: expected [int; 4], found [int; 3]
+ 9 |     b: Buf[4] = Buf { items: [1, 2, 3] };
+   |                              ^
+tests/errors/number_types.nili:10:12: error: a type goes here, not a number
+ 10 |     c: Vec[4] = Vec.new();
+    |            ^
+tests/errors/number_types.nili:12:22: error: expected [int; 2], found [int; 3]
+ 12 |     d = Buf { items: [1, 2, 3] };
+    |                      ^
+tests/errors/number_types.nili:13:15: error: 'N' is both 1 and 2
+ 13 |     both([1], [1, 2]);
+    |               ^
+tests/errors/number_types.nili:14:13: error: 'N' stands for a number, not for a type
+ 14 |     as_type(1);
+    |             ^
+tests/errors/number_types.nili:15:15: error: 'T' stands for a type, but 2 is a number
+ 15 |     as_number(d);
+    |               ^
+    = help: write [T: int] for a number
+tests/errors/number_types.nili:1:35: error: array length out of range
+ 1 | struct Buf[N: int] { items: [int; N] }
+   |                                   ^
+exit 1

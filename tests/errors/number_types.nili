@@ -1,0 +1,17 @@
+struct Buf[N: int] { items: [int; N] }
+
+func both[N: int](a: [int; N], b: [int; N]) {}
+func as_type[N: int](a: N) {}
+func as_number[T](b: Buf[T]) {}
+
+func main() {
+    a: Buf[int] = Buf { items: [1] };
+    b: Buf[4] = Buf { items: [1, 2, 3] };
+    c: Vec[4] = Vec.new();
+    mut d: Buf[2] = Buf { items: [1, 2] };
+    d = Buf { items: [1, 2, 3] };
+    both([1], [1, 2]);
+    as_type(1);
+    as_number(d);
+    e: Buf[-1] = Buf { items: [] };
+}

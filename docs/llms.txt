@@ -196,6 +196,8 @@ func main() {
 - A struct literal gives every field without a default. `&self` reads, `mut self` changes the caller's variable (which must be
   `mut`), `self` takes the value.
 - Generics: `struct Pair[A, B] { a: A, b: B }`, `func first[T](v: &Vec[T]) -> T`.
+- Numbers as type parameters: `struct Buf[N: int] { items: [u8; N] }`, `impl Buf[N] { .. }`, `func sum[N: int](a: [int; N])`,
+  `b: Buf[4] = Buf.new();`. `N` is an `int` in the code, `[int; A + B]` works. The number is known while compiling.
 - Traits: `trait Named { func name(&self) -> String; }`, `impl Named for Point { ... }`, and bounds
   `func f[T: Named](x: &T)`. Built in: `Show` (`func show(&self) -> String`, used by print and f strings),
   `Eq` (`==`), `Ord` (`func cmp(&self, other: &T) -> int`, for `<`), `Iter` (`func next(mut self) ->
