@@ -1,19 +1,17 @@
-// links a program with lld and the dlls every windows has, so no msys2 is needed. make copies the file of its os to
-// host.nili
+// links a program with lld and the dlls every windows has, so no msys2 is needed
+import dest;
 import link.lld;
 import platform;
 import std.os;
 
-// a c++ struct of two words, which windows passes by its address
-struct List { items: uint, count: int }
-
-extern func _ZN3lld4coff4linkEN4llvm8ArrayRefIPKcEERNS1_11raw_ostreamES7_bb(args: *List, out: *u8, err: *u8, exit_early: bool, dry: bool) -> bool;
+// what every windows has. the last one is only loaded by its first call, see __delayLoadHelper2 in the runtime
+SYSTEM: [str; 3] = ["ucrtbase.dll", "kernel32.dll", "ws2_32.dll"];
 
 // where -l name is, looked for like the linker of mingw does. empty when it is nowhere
 func library(dirs: &Vec[String], name: str, fixed: bool) -> String {
     for dir in dirs {
         for file in [f"lib{name}.dll.a", f"{name}.dll.a", f"lib{name}.a", f"{name}.lib", f"lib{name}.dll", f"{name}.dll"] {
-            path = f"{dir}\\{file}";
+            path = f"{dir}{if platform.is_windows() { "\\" } else { "/" }}{file}";
             if (!fixed || file == f"lib{name}.a") && platform.exists(&path) {
                 return path;
             }
@@ -55,7 +53,7 @@ func c_libraries(lib: &String) -> Vec[String] {
 
 // the files behind the link inputs of a program. None when cc has to see to them
 func files_of(inputs: &Vec[String], lib: &String) -> Option[Vec[String]] {
-    if os.env("LIBRARY_PATH").is_some() {
+    if os.env("LIBRARY_PATH").is_some() && !dest.is_named() {
         return None;
     }
     mut dirs: Vec[String] = Vec.new();
@@ -69,7 +67,9 @@ func files_of(inputs: &Vec[String], lib: &String) -> Option[Vec[String]] {
     if lib != "" {
         dirs.push(lib.clone());
     }
-    dirs.push(platform.system_dir());
+    if !dest.is_named() {
+        dirs.push(platform.system_dir());
+    }
     mut out: Vec[String] = Vec.new();
     for flag in inputs {
         if flag.starts_with("-Wl,") || flag.starts_with("-l:") {
@@ -90,7 +90,7 @@ func files_of(inputs: &Vec[String], lib: &String) -> Option[Vec[String]] {
 
 // false when it cannot, loud says why. inputs are the -L, -l, .a and .o of the program
 pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out: &String, triple: &String, loud: bool, debug: bool) -> bool {
-    lib = if len(inputs) > 0 { toolchain() } else { String.new() };
+    lib = if len(inputs) > 0 && !dest.is_named() { toolchain() } else { String.new() };
     let Some(files) = files_of(inputs, &lib) else {
         if loud {
             os.eprint(f"error: the built-in Windows linker cannot find or use all of {inputs}");
@@ -156,9 +156,15 @@ pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out
         args.push(f"{lib}\\crtend.o");
     }
     system = platform.system_dir();
-    for name in ["ucrtbase.dll", "kernel32.dll", "ws2_32.dll"] {
+    mut made: Vec[String] = Vec.new();
+    for name in SYSTEM {
         if lib != "" {
             break;
+        }
+        if dest.is_named() {
+            made.push(stand_in(name));
+            args.push(made[len(made) - 1].clone());
+            continue;
         }
         mut path = system.clone();
         path.push(name);
@@ -170,35 +176,16 @@ pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out
         }
         args.push(path);
     }
-    texts = lld.c_texts(&args);
-    ikwid {
-        items = lld.pointers(&texts);
-        mut list = List { items: uint(items.as_ptr()), count: len(items) };
-        ok = _ZN3lld4coff4linkEN4llvm8ArrayRefIPKcEERNS1_11raw_ostreamES7_bb(ptr_to(list), lld.messages(loud), lld.messages(loud), false, false);
-        lld._ZN3lld19CommonLinkerContext7destroyEv();
-        return ok;
-    }
+    ok = !made.contains("") && lld.run(&args, loud);
+    lld.delete_all(&made);
+    return ok;
 }
 
-// lld merges xml manifests with libxml2, which nili never asks for, so a static build goes without it
-extern func xmlAddChild() { }
-extern func xmlCopyNamespace() { }
-extern func xmlDocDumpFormatMemoryEnc() { }
-extern func xmlDocGetRootElement() { }
-extern func xmlDocSetRootElement() { }
-extern func xmlFree() { }
-extern func xmlFreeDoc() { }
-extern func xmlFreeNode() { }
-extern func xmlFreeNs() { }
-extern func xmlNewDoc() { }
-extern func xmlNewNs() { }
-extern func xmlNewProp() { }
-extern func xmlReadMemory() { }
-extern func xmlSetGenericErrorFunc() { }
-extern func xmlStrdup() { }
-extern func xmlUnlinkNode() { }
-
-// malloc gives back what is free by itself
-pub func give_back() { }
-
-pub func take_much() { }
+// a library that says these functions are in that dll, empty when it can't be made
+func stand_in(name: str) -> String {
+    list = lld.new_file(".def", &f"LIBRARY {name}\nEXPORTS\n{lld.functions(name, " ", "\n")}");
+    out = lld.new_file(".lib", &String.new());
+    ok = list != "" && out != "" && lld.run(&Vec.from([String.from("llvm-lib"), f"-def:{list}", String.from("-machine:x64"), f"-out:{out}"]), true);
+    lld.delete_all(&Vec.from([list]));
+    return if ok { out } else { String.new() };
+}

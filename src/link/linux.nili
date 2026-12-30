@@ -1,11 +1,9 @@
 // links a program with lld and the libc that is there to run programs, so no c compiler or dev package is needed.
-// make copies the file of its os to host.nili
+import dest;
+import link.host;
 import link.lld;
 import platform;
 import std.os;
-
-extern func gnu_get_libc_version() -> *u8;
-extern func _ZN3lld3elf4linkEN4llvm8ArrayRefIPKcEERNS1_11raw_ostreamES7_bb(args: *u8, count: int, out: *u8, err: *u8, exit_early: bool, dry: bool) -> bool;
 
 func library(dirs: &Vec[str], name: str) -> String {
     for i in 0..len(dirs) {
@@ -28,15 +26,17 @@ func knows(inputs: &Vec[String]) -> bool {
     if os.env("LIBRARY_PATH").is_some() || os.env("LD_RUN_PATH").is_some() {
         return false;
     }
-    // before 2.34 constructors in a c++ library were run by a piece of the program that only cc puts in
-    ikwid {
-        version = from_c(gnu_get_libc_version()).split(".");
-        return len(version) > 1 && version[0] == "2" && parse_int(version[1]).unwrap_or(0) >= 34;
-    }
+    return host.has_new_libc();
 }
 
 // false when it cannot, loud says why. inputs are the -L, -l, .a, .o and .so of the program
-pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out: &String, triple: &String, loud: bool, debug: bool) -> bool {
+pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out: &String, triple: &String, loud: bool) -> bool {
+    if dest.is_named() {
+        if lld.starts_with(triple, "aarch64") {
+            return link_named(objects, runtime, inputs, out, "/lib/ld-linux-aarch64.so.1", "aarch64linux");
+        }
+        return link_named(objects, runtime, inputs, out, "/lib64/ld-linux-x86-64.so.2", "elf_x86_64");
+    }
     if len(inputs) > 0 && !knows(inputs) {
         return false;
     }
@@ -122,25 +122,54 @@ pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out
     if pthread != "" {
         args.push(pthread);
     }
-    texts = lld.c_texts(&args);
-    ikwid {
-        list = lld.pointers(&texts);
-        ok = _ZN3lld3elf4linkEN4llvm8ArrayRefIPKcEERNS1_11raw_ostreamES7_bb(
-            ptr_from(uint(list.as_ptr())), len(list), lld.messages(loud), lld.messages(loud), false, false);
-        lld._ZN3lld19CommonLinkerContext7destroyEv();
-        return ok;
+    return lld.run(&args, loud);
+}
+
+// a library with the names of name in it and nothing else, for a program that is linked here and runs elsewhere. empty
+// when it can't be made
+func stand_in(name: str, machine: str) -> String {
+    // the names are given by a script, and lld wants something that is no script too. any file will do for that
+    script = lld.new_file(".ld", &lld.functions(name, "", " = 0;\n"));
+    data = lld.new_file(".bin", &String.from("nili"));
+    out = lld.new_file(".so", &String.new());
+    mut ok = script != "" && data != "" && out != "";
+    if ok {
+        args = Vec.from([String.from("ld.lld"), String.from("-m"), String.from(machine), String.from("-shared"), f"-soname={name}",
+                         String.from("-o"), out.clone(), script.clone(), String.from("--format=binary"), data.clone()]);
+        ok = lld.run(&args, true);
     }
+    lld.delete_all(&Vec.from([script, data]));
+    return if ok { out } else { String.new() };
 }
 
-extern func malloc_trim(keep: uint) -> i32;
-extern func mallopt(what: i32, value: i32) -> i32;
-
-// M_TOP_PAD: memory in big steps, so the kernel can give it in big pages
-pub func take_much() {
-    ikwid { mallopt(-2, 64 << 20); }
-}
-
-// glibc keeps what is free on this thread, where the others can't use it
-pub func give_back() {
-    ikwid { malloc_trim(0); }
+// for nili build --target. the symbols get no versions, then the oldest one a glibc has is taken, and a glibc from
+// before 2.34 has threads and dlopen in libraries of their own
+func link_named(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out: &String, loader: str, machine: str) -> bool {
+    mut args = Vec.from([String.from("ld.lld"), String.from("-m"), String.from(machine), String.from("-pie"), String.from("-z"), String.from("now"),
+                         String.from("--hash-style=gnu"), String.from("--eh-frame-hdr"), String.from("-dynamic-linker"), String.from(loader),
+                         String.from("-e"), String.from("nili_start"), String.from("-o"), out.clone()]);
+    for object in objects {
+        args.push(object.clone());
+    }
+    args.push(runtime.clone());
+    for flag in inputs {
+        if flag.starts_with("-Wl,") {
+            for part in flag.slice(4, len(flag)).split(",") {
+                args.push(part.clone());
+            }
+        } else {
+            args.push(flag.clone());
+        }
+    }
+    mut made: Vec[String] = Vec.new();
+    for name in ["libc.so.6", "libpthread.so.0", "libdl.so.2", "libm.so.6"] {
+        if name == "libm.so.6" {
+            args.push(String.from("--as-needed"));
+        }
+        made.push(stand_in(name, machine));
+        args.push(made[len(made) - 1].clone());
+    }
+    ok = !made.contains("") && lld.run(&args, true);
+    lld.delete_all(&made);
+    return ok;
 }

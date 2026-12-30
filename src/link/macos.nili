@@ -1,10 +1,9 @@
 // links a program with lld, which also signs it. macos has no file of its system library to link with, xcode's tools
-// bring a list of what is in it, so nili writes a short list of its own. make copies the file of its os to host.nili
+// bring a list of what is in it, so nili writes a short list of its own.
+import dest;
 import link.lld;
 import platform;
 import std.os;
-
-extern func _ZN3lld5macho4linkEN4llvm8ArrayRefIPKcEERNS1_11raw_ostreamES7_bb(args: *u8, count: int, out: *u8, err: *u8, exit_early: bool, dry: bool) -> bool;
 
 // what programs get from libSystem without a c compiler: the runtime's and std's functions, and the rest of c that
 // extern func is used for. a program that needs more goes through cc
@@ -58,7 +57,12 @@ func sdk_version(sdk: &String) -> String {
 }
 
 // false when it cannot, loud says why. inputs are the -L, -l, -Wl, .a, .o and .dylib of the program
-pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out: &String, triple: &String, loud: bool, debug: bool) -> bool {
+pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out: &String, triple: &String, loud: bool) -> bool {
+    // the sdk of a mac can be anywhere here when SDKROOT says where
+    if dest.is_named() {
+        root = if os.env("SDKROOT").is_some() { sdk() } else { String.new() };
+        return link_with(root, objects, runtime, inputs, out, triple, true);
+    }
     if len(inputs) == 0 && link_with("", objects, runtime, inputs, out, triple, loud) {
         return true;
     }
@@ -128,19 +132,7 @@ func link_with(sdk: str, objects: &Vec[String], runtime: &String, inputs: &Vec[S
         args.push(String.from("-L/usr/local/lib"));
         args.push(String.from("-lSystem"));
     }
-    texts = lld.c_texts(&args);
-    mut ok = false;
-    ikwid {
-        list = lld.pointers(&texts);
-        ok = _ZN3lld5macho4linkEN4llvm8ArrayRefIPKcEERNS1_11raw_ostreamES7_bb(
-            ptr_from(uint(list.as_ptr())), len(list), lld.messages(loud), lld.messages(loud), false, false);
-        lld._ZN3lld19CommonLinkerContext7destroyEv();
-    }
-    platform.delete(&library);
+    ok = lld.run(&args, loud);
+    lld.delete_all(&Vec.from([library]));
     return ok;
 }
-
-// malloc gives back what is free by itself
-pub func give_back() {}
-
-pub func take_much() {}

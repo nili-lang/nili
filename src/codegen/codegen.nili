@@ -1,4 +1,5 @@
 // turns the ir into llvm through its c api
+import dest;
 import lexer.token;
 import parser.ast;
 import sema.sema;
@@ -522,16 +523,6 @@ func file_place(files: &Vec[int], file: int) -> int {
 
 ikwid func null_ptr() -> *u8 {
     return ptr_from(0);
-}
-
-// what llvm calls this machine, like x86_64-pc-linux-gnu
-pub func host_triple() -> String {
-    ikwid {
-        raw = llvm.LLVMGetDefaultTargetTriple();
-        triple = from_c(raw);
-        llvm.LLVMDisposeMessage(raw);
-        return triple;
-    }
 }
 
 // this machine's cpu as llvm names it, like znver5. generic when llvm does not know one
@@ -2708,7 +2699,7 @@ impl Codegen {
             }
             llvm.LLVMSetThreadLocal(global, 1);
             // on windows that would take for granted that the program is the first with thread locals
-            if !os.is_windows() {
+            if !dest.is_windows() {
                 llvm.LLVMSetThreadLocalMode(global, llvm.LOCAL_EXEC_TLS_MODEL);
             }
             return global;
@@ -5146,7 +5137,7 @@ impl Codegen {
             }
         }
         // windows keeps the end of the stack where every thread finds it
-        if any && !os.is_windows() {
+        if any && !dest.is_windows() {
             ikwid {
                 self.stack_limit = self.thread_global(self.i64_type(), "nili.stack_limit");
             }
@@ -5819,7 +5810,7 @@ impl Codegen {
         for i in 0..len(self.l.m.globals) {
             // llvm gives up on the whole program over a mach-o name without its segment
             section = &self.l.m.globals[i].section;
-            if *section != "" && !self.freestanding && !section.contains(",") && host_triple().contains("darwin") {
+            if *section != "" && !self.freestanding && !section.contains(",") && dest.triple().contains("darwin") {
                 return self.fail("a section on macos needs its segment too, like section(\"__DATA,__mine\")");
             }
         }
@@ -6784,7 +6775,7 @@ impl Codegen {
         ikwid {
             init_targets();
             align_loops(!self.is_runtime && !self.freestanding);
-            mut triple = host_triple();
+            mut triple = dest.triple();
             mut features = String.new();
             if self.freestanding {
                 mut bare = String.new();

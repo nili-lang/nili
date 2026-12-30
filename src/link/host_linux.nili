@@ -1,0 +1,39 @@
+// what the linkers need of the machine the compiler runs on. make copies the file of its os to host.nili
+extern func gnu_get_libc_version() -> *u8;
+
+// lld is c++, its functions are called by the names c++ gives them
+extern func _ZN3lld3elf4linkEN4llvm8ArrayRefIPKcEERNS1_11raw_ostreamES7_bb(args: *u8, count: int, out: *u8, err: *u8, exit_early: bool, dry: bool) -> bool;
+extern func _ZN3lld4coff4linkEN4llvm8ArrayRefIPKcEERNS1_11raw_ostreamES7_bb(args: *u8, count: int, out: *u8, err: *u8, exit_early: bool, dry: bool) -> bool;
+extern func _ZN3lld5macho4linkEN4llvm8ArrayRefIPKcEERNS1_11raw_ostreamES7_bb(args: *u8, count: int, out: *u8, err: *u8, exit_early: bool, dry: bool) -> bool;
+extern func _ZN4llvm13libDriverMainENS_8ArrayRefIPKcEE(args: *u8, count: int) -> i32;
+
+// the linker is the first of the arguments
+pub ikwid func run(name: str, items: *u8, count: int, say: *u8) -> bool {
+    return match name {
+        "ld.lld" => _ZN3lld3elf4linkEN4llvm8ArrayRefIPKcEERNS1_11raw_ostreamES7_bb(items, count, say, say, false, false),
+        "lld-link" => _ZN3lld4coff4linkEN4llvm8ArrayRefIPKcEERNS1_11raw_ostreamES7_bb(items, count, say, say, false, false),
+        "ld64.lld" => _ZN3lld5macho4linkEN4llvm8ArrayRefIPKcEERNS1_11raw_ostreamES7_bb(items, count, say, say, false, false),
+        _ => _ZN4llvm13libDriverMainENS_8ArrayRefIPKcEE(items, count) == 0,
+    };
+}
+
+// before 2.34 constructors in a c++ library were run by a piece of the program that only cc puts in
+pub func has_new_libc() -> bool {
+    ikwid {
+        version = from_c(gnu_get_libc_version()).split(".");
+        return len(version) > 1 && version[0] == "2" && parse_int(version[1]).unwrap_or(0) >= 34;
+    }
+}
+
+extern func malloc_trim(keep: uint) -> i32;
+extern func mallopt(what: i32, value: i32) -> i32;
+
+// M_TOP_PAD: memory in big steps, so the kernel can give it in big pages
+pub func take_much() {
+    ikwid { mallopt(-2, 64 << 20); }
+}
+
+// glibc keeps what is free on this thread, where the others can't use it
+pub func give_back() {
+    ikwid { malloc_trim(0); }
+}

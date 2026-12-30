@@ -1,4 +1,5 @@
 // a type is an int: the basic ones are fixed and the compound ones live in a Types table
+import dest;
 import record;
 import std.os;
 
@@ -164,8 +165,8 @@ pub func from_word(word: str) -> int {
     if word == "f32" { return F32; }
     if word == "f64" { return FLOAT; }
     // c's long is the one number with another size on windows
-    if word == "c_long" { return if os.is_windows() { I32 } else { INT }; }
-    if word == "c_ulong" { return if os.is_windows() { U32 } else { UINT }; }
+    if word == "c_long" { return if dest.is_windows() { I32 } else { INT }; }
+    if word == "c_ulong" { return if dest.is_windows() { U32 } else { UINT }; }
     return UNKNOWN;
 }
 

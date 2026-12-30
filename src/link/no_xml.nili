@@ -1,0 +1,18 @@
+// ---- added to host.nili in a static build
+// lld merges xml manifests with libxml2, which nili never asks for, so a static build goes without it
+extern func xmlAddChild() {}
+extern func xmlCopyNamespace() {}
+extern func xmlDocDumpFormatMemoryEnc() {}
+extern func xmlDocGetRootElement() {}
+extern func xmlDocSetRootElement() {}
+extern func xmlFree() {}
+extern func xmlFreeDoc() {}
+extern func xmlFreeNode() {}
+extern func xmlFreeNs() {}
+extern func xmlNewDoc() {}
+extern func xmlNewNs() {}
+extern func xmlNewProp() {}
+extern func xmlReadMemory() {}
+extern func xmlSetGenericErrorFunc() {}
+extern func xmlStrdup() {}
+extern func xmlUnlinkNode() {}

@@ -1,0 +1,30 @@
+// built for every system by tests/cross.sh, the output is the same on each
+import std.big;
+import std.fs;
+import std.math;
+import std.os;
+import std.secret;
+import std.thread;
+import std.time;
+
+struct Point { x: int, y: Option[Box[Point]] }
+
+func div(a: int, b: int) -> int { return a / b; }
+
+func main() -> int {
+    print("hello", args());
+    print(math.sin(1.0), math.pow(2.0, 0.5), big.from(7).pow(40));
+    print(Point { x: 1, y: Some(box(Point { x: 2, y: None })) });
+    print(thread.map(4, func(i: int) -> int { return i * i; }));
+    start = time.ticks();
+    time.sleep(20);
+    print(time.ticks() - start >= 15000000, time.now().year > 2025, len(secret.bytes(16)));
+    dir = f"{os.temp_dir()}/nili cross {secret.uuid()}";
+    path = f"{dir}/çok güzel.txt";
+    print(fs.make_dir(dir).is_ok(), write_file(path, "ağaç\n").is_ok(), read_file(path));
+    print(os.remove_file(path).is_ok(), fs.remove_dir(dir).is_ok(), fs.exists(path));
+    // a panic lets go of a thread, on each system by other means
+    h = async div(4, len(args()) - 1);
+    print(h.try_join());
+    return 7;
+}
