@@ -927,7 +927,8 @@ ikwid func wait_stop() {
 // ---- the terminal
 
 extern func _isatty(file: i32) -> i32;
-extern func atexit(run: *u8) -> i32;
+// atexit itself is not in the dll
+extern func _crt_atexit(run: *u8) -> i32;
 extern func GetConsoleMode(console: *u8, out: *u32) -> i32;
 extern func SetConsoleMode(console: *u8, mode: u32) -> i32;
 extern func GetConsoleScreenBufferInfo(console: *u8, out: *i16) -> i32;
@@ -946,7 +947,7 @@ ikwid func term_out() -> *u8 {
 }
 
 ikwid func when_program_ends(run: *u8) {
-    atexit(run);
+    _crt_atexit(run);
 }
 
 ikwid func term_is(which: int) -> bool {
