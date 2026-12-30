@@ -57,5 +57,9 @@ with tempfile.TemporaryDirectory() as room:
     assert seen.startswith(b"Ctrl('c')\r\nNone\r\n"), seen
     assert seen.index(b"\x1b[?1049l") < seen.index(b"panic at"), seen
     assert run.wait(20) == 101
-    assert termios.tcgetattr(theirs) == before
+    after = termios.tcgetattr(theirs)
+    # the kernel of macos sets this one by itself when lines come back, until the next read
+    after[3] &= ~getattr(termios, "PENDIN", 0)
+    before[3] &= ~getattr(termios, "PENDIN", 0)
+    assert after == before, (after, before)
     print("terminal tests passed")
