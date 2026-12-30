@@ -213,6 +213,13 @@ func main() {
 }
 E2
 
+# the macro is in another file, so nothing in this one says that its body has to be read again
+echo 'pub macro times(x) { x * 2 }' > lib.nili
+{ echo 'import pad;'; echo 'import lib;'; echo 'func user() -> int {'; echo '    return lib.times!(3);'; echo '}'; echo 'func main() { print(user(), pad.pad1(1)); }'; } > main.nili
+says "other macro before" "^6 "
+echo 'pub macro times(x) { x * 3 }' > lib.nili
+says "other macro" "^9 "
+
 change type "Point { x: 1, y: 2 }" "y: int }" "y: u8 }" "Point { x: 1, y: 2 }" <<'E2'
 struct Point { x: int, y: int }
 func made() -> Vec[Option[Point]] {
