@@ -353,6 +353,67 @@ ikwid func thread_detach(thread: u64) {
     pthread_detach(thread);
 }
 
+// ---- the terminal
+
+extern func isatty(file: i32) -> i32;
+extern func tcgetattr(file: i32, out: *u8) -> i32;
+extern func tcsetattr(file: i32, when: i32, settings: *u8) -> i32;
+extern func cfmakeraw(settings: *u8);
+extern func select(files: i32, reads: *u64, writes: *u8, errors: *u8, time: *i64) -> i32;
+
+// a struct termios, 60 bytes on linux and 72 on macos
+mut term_before: [u64; 16] = [0; 16];
+
+ikwid func term_is(which: int) -> bool {
+    return isatty(i32(which)) != 0;
+}
+
+// columns and rows
+ikwid func term_size(out: *int) -> bool {
+    mut size: [u16; 4] = [0; 4];
+    at = uint(ptr_to(size[0]));
+    for file in [1, 2, 0] {
+        if ioctl(i32(file), WINDOW_SIZE, at, 0, 0, 0, 0, 0, at) == 0 && size[1] > 0 {
+            out.write(int(size[1]));
+            out.offset(1).write(int(size[0]));
+            return true;
+        }
+    }
+    return false;
+}
+
+ikwid func term_take() -> bool {
+    before: *u8 = ptr_from(uint(ptr_to(term_before[0])));
+    if tcgetattr(0, before) != 0 {
+        return false;
+    }
+    mut now = term_before;
+    settings: *u8 = ptr_from(uint(ptr_to(now[0])));
+    cfmakeraw(settings);
+    // OPOST, a line that is printed still starts at the left
+    flags = settings.offset(OUTPUT_FLAGS);
+    flags.write(flags.read() | 1);
+    return tcsetattr(0, 0, settings) == 0;
+}
+
+ikwid func term_give() {
+    tcsetattr(0, 0, ptr_from(uint(ptr_to(term_before[0]))));
+}
+
+// what was typed, 0 when nothing came in ms and -1 at the end. below 0 it waits for as long as it takes
+ikwid func term_read(ms: int, bytes: *u8, room: int) -> int {
+    mut time: [i64; 2] = [ms / 1000, ms % 1000 * 1000];
+    mut files: [u64; 16] = [0; 16];
+    files[0] = 1;
+    none: *u8 = ptr_from(0);
+    ready = select(1, ptr_to(files[0]), none, none, if ms < 0 { ptr_from(0) } else { ptr_to(time[0]) });
+    if ready == 0 || (ready < 0 && last_error() == 4) {
+        return 0;
+    }
+    got = read(0, bytes, uint(room));
+    return if got > 0 { got } else if got < 0 && last_error() == 4 { 0 } else { -1 };
+}
+
 // ---- being asked to stop
 
 extern func signal(number: i32, run: *u8) -> *u8;
@@ -404,7 +465,8 @@ extern func setsockopt(socket: i32, level: i32, name: i32, value: *u8, size: u32
 extern func recv(socket: i32, out: *u8, size: uint, flags: i32) -> int;
 extern func send(socket: i32, bytes: *u8, size: uint, flags: i32) -> int;
 extern func close(file: i32) -> i32;
-extern func ioctl(file: i32, request: uint, value: uint) -> i32;
+// it takes what comes after request the way printf does, which an arm mac looks for on the stack behind eight registers
+extern func ioctl(file: i32, request: uint, value: uint, _: int, _: int, _: int, _: int, _: int, again: uint) -> i32;
 extern func getaddrinfo(host: *u8, service: *u8, hints: *u64, out: *u64) -> i32;
 extern func freeaddrinfo(list: *u8);
 extern func getnameinfo(address: *u8, size: u32, host: *u8, room: u32, service: *u8, service_room: u32, flags: i32) -> i32;
@@ -428,7 +490,7 @@ ikwid func socket_new(family: i32, kind: i32, protocol: i32) -> int {
 
 // programs that os.run starts don't get it
 ikwid func keep_to_itself(socket: int) {
-    ioctl(i32(socket), CLOSE_ON_EXEC, 0);
+    ioctl(i32(socket), CLOSE_ON_EXEC, 0, 0, 0, 0, 0, 0, 0);
     quiet_socket(socket);
 }
 

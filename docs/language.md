@@ -1076,6 +1076,15 @@ own imports can use.
   - `r.below(n)`, from 0 up to `n`; `r.between(low, high)`, `high` included
   - `r.fraction()`, from 0.0 up to 1.0
   - `r.coin()`
+- `std.term`, the terminal:
+  - `term.size() -> Option[Size]` with `columns` and `rows`, `term.is_shown()` and `term.is_typed()` whether the output and
+    the input are a terminal
+  - `keys = term.keys()?` takes it, then `keys.next() -> Key` waits for a key and `keys.within(ms) -> Option[Key]` only so
+    long. A `Key` is `Char(char)`, `Ctrl(char)`, `Alt(char)`, `F(int)`, `Closed` when stdin ended, or one of `Enter Tab BackTab
+    Backspace Escape Up Down Left Right Home End PageUp PageDown Insert Delete`. `term.keys(true)` also gives an empty screen
+    without a cursor. Ctrl c is a key like the others then
+  - The terminal is as before when `keys` goes away or the program ends, also with a panic, but not when it is killed
+  - `term.read_secret("password: ") -> Option[String]`, a line that is not shown
 - `std.signal`, being asked to stop by ctrl c, `kill` or a service manager, on Windows also by closing the window:
   - `signal.catch()`, from then on the program doesn't end by itself, a second one ends it at once
   - `signal.asked() -> bool` for a loop, `signal.wait()` waits for it. Both catch too

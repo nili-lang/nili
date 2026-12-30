@@ -1,0 +1,276 @@
+// the terminal: its size, and keys as they are pressed
+import std.c;
+import std.text;
+
+pub struct Size {
+    columns: int,
+    rows: int,
+}
+
+// None when there is no terminal, for example with the output in a file
+pub func size() -> Option[Size] {
+    mut got: [int; 2] = [0; 2];
+    ikwid {
+        if !c.nili_term_size(ptr_to(got[0])) {
+            return None;
+        }
+    }
+    return Some(Size { columns: got[0], rows: got[1] });
+}
+
+// whether what is printed is seen by somebody and does not go into a file or another program
+pub func is_shown() -> bool {
+    ikwid { return c.nili_term_is(1); }
+}
+
+// whether somebody types what is read
+pub func is_typed() -> bool {
+    ikwid { return c.nili_term_is(0); }
+}
+
+pub enum Key {
+    // a letter as it was typed, a space too
+    Char(char),
+    // with ctrl or alt held, the letter is a small one with ctrl
+    Ctrl(char),
+    Alt(char),
+    Enter,
+    Tab,
+    BackTab,
+    Backspace,
+    Escape,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Insert,
+    Delete,
+    // F1 is F(1)
+    F(int),
+    // stdin ended, no key comes any more
+    Closed,
+}
+
+// gives keys until it goes away, then the terminal is as before. a program that ends or panics gives it back too
+pub struct Keys {
+    private rest: Vec[u8],
+    private over: bool,
+}
+
+// takes the terminal: a key comes as soon as it is pressed and is not shown, and ctrl c is a key like the others. with
+// screen the program also gets an empty screen without a cursor, and what was there before comes back at the end
+pub func keys(screen: bool = false) -> Result[Keys, String] {
+    ikwid {
+        if !c.nili_term_raw(screen) {
+            return Err(String.from(if is_typed() { "the terminal is taken already" } else { "stdin is not a terminal" }));
+        }
+    }
+    return Ok(Keys { rest: Vec.new(), over: false });
+}
+
+impl Drop for Keys {
+    func drop(mut self) {
+        ikwid { c.nili_term_back(); }
+    }
+}
+
+// how long the rest of a key may take, then an escape is just that key
+GAP = 40;
+
+impl Keys {
+    // waits for the next key
+    func next(mut self) -> Key {
+        while true {
+            if let Some(k) = self.within(-1) {
+                return k;
+            }
+        }
+    }
+
+    // the next key when one comes in ms, 0 for one that is there already
+    func within(mut self, ms: int) -> Option[Key] {
+        while true {
+            part = self.take(self.over);
+            if part.is_some() {
+                return part;
+            }
+            if self.over {
+                return Some(Key.Closed);
+            }
+            half = len(self.rest) > 0;
+            if !self.more(if half { GAP } else { ms }) {
+                return self.take(true);
+            }
+        }
+    }
+
+    // reads what was typed, false when nothing was
+    func more(mut self, ms: int) -> bool {
+        mut typed = String.new();
+        ikwid {
+            got = c.nili_term_read(ms, ptr_to(typed));
+            self.over = got < 0;
+        }
+        for b in typed.bytes() {
+            self.rest.push(b);
+        }
+        return self.over || typed != "";
+    }
+
+    // a key out of what is there. all: nothing more of it comes
+    func take(mut self, all: bool) -> Option[Key] {
+        while len(self.rest) > 0 {
+            let (used, key) = first_key(&self.rest, all);
+            if used == 0 {
+                return None;
+            }
+            mut left: Vec[u8] = Vec.new();
+            for i in used..len(self.rest) {
+                left.push(self.rest[i]);
+            }
+            self.rest = left;
+            if key.is_some() {
+                return key;
+            }
+        }
+        return None;
+    }
+}
+
+// the first key in b and how many bytes it is, 0 while there may be more of it. None for bytes that are no key
+func first_key(b: &Vec[u8], all: bool) -> (int, Option[Key]) {
+    first = b[0];
+    if first == 27 {
+        return escaped(b, all);
+    }
+    if first >= 128 {
+        size = if first >= 240 { 4 } else if first >= 224 { 3 } else { 2 };
+        if size > len(b) {
+            return (if all { len(b) } else { 0 }, None);
+        }
+        mut letter: Vec[u8] = Vec.new();
+        for i in 0..size {
+            letter.push(b[i]);
+        }
+        if let Ok(s) = text.from_bytes(&letter) {
+            return (size, Some(Key.Char(s.chars()[0])));
+        }
+        return (1, None);
+    }
+    return (1, plain(first));
+}
+
+func plain(b: u8) -> Option[Key] {
+    match b {
+        10 | 13 => { return Some(Key.Enter); }
+        9 => { return Some(Key.Tab); }
+        8 | 127 => { return Some(Key.Backspace); }
+        0 => { return Some(Key.Ctrl(' ')); }
+        _ => {}
+    }
+    if b < 27 {
+        return Some(Key.Ctrl(char(b + 96)));
+    }
+    return if b < 32 { None } else { Some(Key.Char(char(b))) };
+}
+
+// what starts with an escape: a key that is no letter, one with alt held, or the escape key itself
+func escaped(b: &Vec[u8], all: bool) -> (int, Option[Key]) {
+    if len(b) == 1 || b[1] == 27 {
+        return if len(b) == 1 && !all { (0, None) } else { (1, Some(Key.Escape)) };
+    }
+    if b[1] != u8('[') && b[1] != u8('O') {
+        if let Some(Key.Char(ch)) = plain(b[1]) {
+            return (2, Some(Key.Alt(ch)));
+        }
+        return (1, Some(Key.Escape));
+    }
+    // numbers with ; between them and what it is at the end
+    mut number = 0;
+    mut counts = true;
+    for at in 2..len(b) {
+        c = b[at];
+        if c >= 48 && c <= 57 {
+            if counts {
+                number = min(number * 10 + int(c) - 48, 1000);
+            }
+        } else if c >= 64 && c <= 126 {
+            return (at + 1, named(char(c), number));
+        } else if c < 32 || c > 126 {
+            return (at, None);
+        } else {
+            counts = false;
+        }
+    }
+    if all {
+        return (len(b), if len(b) == 2 { Some(Key.Alt(char(b[1]))) } else { None });
+    }
+    return (0, None);
+}
+
+// shortcut: shift, ctrl and alt together with one of these keys are not told
+func named(last: char, number: int) -> Option[Key] {
+    match last {
+        'A' => { return Some(Key.Up); }
+        'B' => { return Some(Key.Down); }
+        'C' => { return Some(Key.Right); }
+        'D' => { return Some(Key.Left); }
+        'H' => { return Some(Key.Home); }
+        'F' => { return Some(Key.End); }
+        'Z' => { return Some(Key.BackTab); }
+        'P' | 'Q' | 'R' | 'S' => { return Some(Key.F(int(last) - int('P') + 1)); }
+        '~' => {}
+        _ => { return None; }
+    }
+    match number {
+        1 | 7 => { return Some(Key.Home); }
+        2 => { return Some(Key.Insert); }
+        3 => { return Some(Key.Delete); }
+        4 | 8 => { return Some(Key.End); }
+        5 => { return Some(Key.PageUp); }
+        6 => { return Some(Key.PageDown); }
+        _ => {}
+    }
+    if number >= 11 && number <= 15 {
+        return Some(Key.F(number - 10));
+    }
+    if number >= 17 && number <= 21 {
+        return Some(Key.F(number - 11));
+    }
+    return if number == 23 || number == 24 { Some(Key.F(number - 12)) } else { None };
+}
+
+// a line that is not shown while it is typed, for passwords. None with ctrl c, or when nothing is typed any more
+pub func read_secret(question: str) -> Option[String] {
+    print_inline(question);
+    let Ok(typed) = keys() else {
+        return read_line();
+    };
+    mut k = typed;
+    mut out: Vec[char] = Vec.new();
+    while true {
+        match k.next() {
+            Char(ch) => { out.push(ch); }
+            Backspace => { out.pop(); }
+            Enter => { break; }
+            Ctrl(ch) => {
+                if ch == 'c' || ch == 'd' {
+                    print();
+                    return None;
+                }
+            }
+            Closed => { return None; }
+            _ => {}
+        }
+    }
+    print();
+    mut line = String.new();
+    for ch in out {
+        line.push_char(ch);
+    }
+    return Some(line);
+}

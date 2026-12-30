@@ -1,0 +1,23 @@
+// what tests/term.py types into
+import std.term;
+
+func boom(v: &Vec[int]) -> int {
+    return v[3];
+}
+
+func main() {
+    size = term.size().unwrap();
+    print(size.columns, size.rows, term.is_shown(), term.is_typed());
+    print("got", term.read_secret("password: "));
+    mut keys = term.keys(true).unwrap();
+    print(term.keys().is_err());
+    while true {
+        k = keys.next();
+        print(k);
+        if k == term.Key.Ctrl('c') {
+            break;
+        }
+    }
+    print(keys.within(50));
+    boom(&Vec.from([1]));
+}

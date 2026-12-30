@@ -62,6 +62,16 @@ ikwid func random_fill(at: *u8, count: int) -> bool {
     return true;
 }
 
+// TIOCGWINSZ, and where a struct termios has c_oflag
+WINDOW_SIZE: uint = 0x40087468;
+OUTPUT_FLAGS = 8;
+
+extern func atexit(run: *u8) -> i32;
+
+ikwid func when_program_ends(run: *u8) {
+    atexit(run);
+}
+
 // milliseconds since 1970
 func clock_ms() -> int {
     mut now = Time { seconds: 0, nanoseconds: 0 };

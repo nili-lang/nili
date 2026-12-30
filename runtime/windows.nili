@@ -923,3 +923,90 @@ ikwid func catch_stop() -> bool {
 ikwid func wait_stop() {
     WaitForSingleObject(stop_event, 0xffffffff);
 }
+
+// ---- the terminal
+
+extern func _isatty(file: i32) -> i32;
+extern func atexit(run: *u8) -> i32;
+extern func GetConsoleMode(console: *u8, out: *u32) -> i32;
+extern func SetConsoleMode(console: *u8, mode: u32) -> i32;
+extern func GetConsoleScreenBufferInfo(console: *u8, out: *i16) -> i32;
+extern func ReadConsoleInputW(console: *u8, out: *u16, room: u32, got: *u32) -> i32;
+
+mut term_in_mode: u32 = 0;
+mut term_out_mode: u32 = 0;
+
+// STD_INPUT_HANDLE and STD_OUTPUT_HANDLE
+ikwid func term_in() -> *u8 {
+    return GetStdHandle(0xFFFFFFF6);
+}
+
+ikwid func term_out() -> *u8 {
+    return GetStdHandle(0xFFFFFFF5);
+}
+
+ikwid func when_program_ends(run: *u8) {
+    atexit(run);
+}
+
+ikwid func term_is(which: int) -> bool {
+    return _isatty(i32(which)) != 0;
+}
+
+ikwid func term_size(out: *int) -> bool {
+    // a CONSOLE_SCREEN_BUFFER_INFO, the window in it is left, top, right and bottom
+    mut info: [i16; 11] = [0; 11];
+    if GetConsoleScreenBufferInfo(term_out(), ptr_to(info[0])) == 0 {
+        return false;
+    }
+    out.write(int(info[7]) - int(info[5]) + 1);
+    out.offset(1).write(int(info[8]) - int(info[6]) + 1);
+    return true;
+}
+
+ikwid func term_take() -> bool {
+    if GetConsoleMode(term_in(), ptr_to(term_in_mode)) == 0 {
+        return false;
+    }
+    // no lines, no echo and ctrl c is a key. keys like the arrows come as the same sequences as elsewhere
+    if SetConsoleMode(term_in(), (term_in_mode & ~u32(7)) | 0x200) == 0 {
+        return false;
+    }
+    if GetConsoleMode(term_out(), ptr_to(term_out_mode)) != 0 {
+        SetConsoleMode(term_out(), term_out_mode | 5);
+    }
+    return true;
+}
+
+ikwid func term_give() {
+    SetConsoleMode(term_in(), term_in_mode);
+    if term_out_mode != 0 {
+        SetConsoleMode(term_out(), term_out_mode);
+    }
+}
+
+ikwid func term_read(ms: int, bytes: *u8, room: int) -> int {
+    // INPUT_RECORDs of ten u16: what it is, then for a key whether it went down, how often, its codes and its letter
+    mut events: [u16; 160] = [0; 160];
+    mut letters: [u16; 16] = [0; 16];
+    mut count = 0;
+    mut waited = WaitForSingleObject(term_in(), if ms < 0 { 0xffffffff } else { u32(ms) });
+    while waited == 0 && count == 0 {
+        mut got: u32 = 0;
+        if ReadConsoleInputW(term_in(), ptr_to(events[0]), 16, ptr_to(got)) == 0 {
+            return -1;
+        }
+        for i in 0..int(got) {
+            if events[i * 10] == 1 && events[i * 10 + 2] != 0 && events[i * 10 + 7] != 0 {
+                letters[count] = events[i * 10 + 7];
+                count += 1;
+            }
+        }
+        // a key that went up or the mouse is nothing, what is behind it was typed already
+        waited = if ms < 0 && count == 0 { WaitForSingleObject(term_in(), 0xffffffff) } else { WaitForSingleObject(term_in(), 0) };
+    }
+    if count == 0 {
+        return 0;
+    }
+    return int(WideCharToMultiByte(UTF8, 0, ptr_to(letters[0]), i32(count), bytes, i32(room), ptr_from(0), ptr_from(0)));
+}
