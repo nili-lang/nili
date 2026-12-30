@@ -243,6 +243,9 @@ To give a package to others, push it to a public git repo with a version tag, an
 $ nili publish "Named colors and palettes for the terminal"
 ```
 
+`nili docs --html` makes pages about it in `build/docs`: the `README.md`, and everything that is `pub` with the comments
+above it. Whoever uses the package sees the same in the terminal with `nili docs colors`.
+
 ## Programs of others
 
 A program can come from a git repo too. This builds a game and puts it where your shell finds it:

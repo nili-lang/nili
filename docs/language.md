@@ -1668,6 +1668,8 @@ nili lsp                                   a language server for editors, on std
 nili mcp                                   a model context protocol server for coding agents
 nili docs                                  the language guide for agents, docs/llms.txt
 nili docs json                             every pub function and type of std.json, std lists the modules
+nili docs name                             the same for a package of the project, and . for the project itself
+nili docs --html [out]                     pages about the project, into build/docs
 nili outline app.nili                      its declarations without bodies, with line numbers
 nili info app.nili 12:5                    the type of the name at line 12, byte 5, and where it is declared
 nili new name                              a project set up for coding agents
@@ -1754,6 +1756,12 @@ machine it is built on, so `--target linux` on a new linux also gives one that r
 so. nili knows the functions of the c library, and on windows those of `kernel32` and `ws2_32`. Other libraries have to be
 there for that system: `-Ldir -lname`, a `.a` or a `.o`. A `.c` file has to be compiled before. With `SDKROOT` set to the
 sdk of a mac, frameworks work too.
+
+`nili docs --html` makes pages about a package for those who use it: its `README.md`, and for each module everything that
+is `pub`, with the comments right above it. A comment at the top of a file is about the module. Comments and the README
+can use `code`, **bold**, links, lists, tables and code blocks. Types link to where they are told about, and a search box
+finds every name. The pages need no server and nothing from the net, so `build/docs` can be opened as it is or put on
+any site. Files in `tests`, `examples` and `bench` are left out.
 
 `nili debug app.nili` does all of it: it builds the program that way and opens it in gdb, or lldb on macOS, stopped at the
 first line of `main`. What comes after the file are arguments of the program. `NILI_DEBUGGER` names another gdb or lldb.

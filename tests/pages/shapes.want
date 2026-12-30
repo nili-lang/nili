@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>shapes - shapes</title>
+<link rel="stylesheet" href="style.css">
+<nav>
+<a class="home" href="index.html">shapes</a><small class="version">v1.2.0</small>
+<input type="search" placeholder="Find a name" aria-label="Find a name">
+<ul id="found"></ul>
+<ul>
+<li><a href="shapes.html" aria-current="page">shapes</a></li>
+<li><a href="more.units.html">shapes.more.units</a></li>
+</ul>
+<ul class="here">
+<li><a href="#Shape">Shape</a></li>
+<li><a href="#Square">Square</a></li>
+<li><a href="#square">square</a></li>
+<li><a href="#several">several</a></li>
+<li><a href="#LIMIT">LIMIT</a></li>
+</ul>
+</nav>
+<main>
+<h1>shapes</h1>
+<p>shapes and how big they are.</p>
+<ul>
+<li>all sizes are in <code>cm</code></li>
+</ul>
+<h2>Types</h2>
+<section id="Shape">
+<pre><code><span class="k">pub</span> <span class="k">trait</span> <span class="f">Shape</span> {
+    <span class="k">func</span> area(&amp;<span class="k">self</span>) -&gt; <span class="t">float</span>;
+}</code></pre>
+</section>
+<section id="Square">
+<pre><code><span class="k">pub</span> <span class="k">struct</span> <span class="f">Square</span> {
+    <span class="c">// in cm</span>
+    side: <span class="t">float</span>,
+    <span class="c">// and private fields</span>
+}</code></pre>
+<p>a square, as wide as it is high</p>
+<section id="Square.Shape.area">
+<p class="c">for Shape</p>
+<pre><code><span class="k">func</span> <span class="f">area</span>(&amp;<span class="k">self</span>) -&gt; <span class="t">float</span></code></pre>
+</section>
+<section id="Square.scaled">
+<pre><code><span class="k">func</span> <span class="f">scaled</span>(&amp;<span class="k">self</span>, n: <span class="t">float</span> = <span class="s">2.0</span>) -&gt; <a class="t" href="#Square">Square</a></code></pre>
+<p>the same with &lt;b&gt;sides&lt;/b&gt; n times as long</p>
+</section>
+<section id="Square.seen_by">
+<pre><code><span class="k">func</span> <span class="f">seen_by</span>(&amp;<span class="k">self</span>) -&gt; <span class="t">int</span></code></pre>
+</section>
+</section>
+<h2>Functions</h2>
+<section id="square">
+<pre><code><span class="k">pub</span> <span class="k">func</span> <span class="f">square</span>(side: <span class="t">float</span>) -&gt; <a class="t" href="#Square">Square</a></code></pre>
+</section>
+<section id="several">
+<pre><code><span class="k">pub</span> <span class="k">func</span> <span class="f">several</span>(
+    text: <span class="t">str</span> = <span class="s">&quot;a) { b&quot;</span>,
+    unit: units.<a class="t" href="more.units.html#Unit">Unit</a>
+) -&gt; <span class="t">Vec</span>[<a class="t" href="#Square">Square</a>]</code></pre>
+</section>
+<h2>Values</h2>
+<section id="LIMIT">
+<pre><code><span class="k">pub</span> <span class="f">LIMIT</span> = <span class="s">100</span>;</code></pre>
+<p>the biggest side</p>
+</section>
+</main>
+<script src="names.js"></script>
+<script src="find.js"></script>
+</html>

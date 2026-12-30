@@ -1,0 +1,11 @@
+const names = [
+["Shape","trait in shapes","shapes.html#Shape"],
+["Square","struct in shapes","shapes.html#Square"],
+["Square.area","method in shapes","shapes.html#Square.Shape.area"],
+["Square.scaled","method in shapes","shapes.html#Square.scaled"],
+["Square.seen_by","method in shapes","shapes.html#Square.seen_by"],
+["square","func in shapes","shapes.html#square"],
+["several","func in shapes","shapes.html#several"],
+["LIMIT","value in shapes","shapes.html#LIMIT"],
+["Unit","enum in shapes.more.units","more.units.html#Unit"]
+];

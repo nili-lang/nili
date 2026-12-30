@@ -1,0 +1,43 @@
+import shapes;
+
+pub trait Shape {
+    func area(&self) -> float;
+}
+
+// a square,
+// as wide as it is high
+pub struct Square {
+    // in cm
+    side: float,
+    private seen: int,
+    private kept: int,
+}
+
+impl Shape for Square {
+    func area(&self) -> float
+}
+
+impl Square {
+    // the same with <b>sides</b> n times as long
+    func scaled(&self, n: float = 2.0) -> Square
+    func seen_by(&self) -> int
+}
+
+impl Drop for Square {
+    func drop(mut self)
+}
+
+pub func square(side: float) -> Square
+
+pub func several(
+    text: str = "a) { b",
+    unit: units.Unit
+) -> Vec[Square]
+
+// the biggest side
+pub LIMIT = 100;
+
+import shapes.more.units;
+
+pub enum Unit { Cm, Inch(float) }
+
