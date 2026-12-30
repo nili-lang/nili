@@ -1,0 +1,36 @@
+// a key that sits on steps of 16 bytes is further into an entry than others
+struct Spot align(16) { x: int, y: int }
+struct Name { id: u128, name: String }
+
+func main() {
+    mut spots: Map[Spot, int] = Map.new();
+    mut names: Map[Name, int] = Map.new();
+    mut wide: Map[i128, String] = Map.new();
+    for i in 0..200 {
+        spots.insert(Spot { x: i, y: -i }, i);
+        names.insert(Name { id: u128(i) << 70, name: to_string(i) }, i);
+        wide.insert(i128(i) - 100, to_string(i));
+    }
+    for i in 0..200 {
+        if i % 3 != 0 {
+            spots.remove(Spot { x: i, y: -i });
+            names.remove(Name { id: u128(i) << 70, name: to_string(i) });
+            wide.remove(i128(i) - 100);
+        }
+    }
+    print(len(spots), len(names), len(wide));
+    mut bad = 0;
+    for i in 0..200 {
+        there = i % 3 == 0;
+        if spots.contains(Spot { x: i, y: -i }) != there { bad += 1; }
+        if names.contains(Name { id: u128(i) << 70, name: to_string(i) }) != there { bad += 1; }
+        if wide.contains(i128(i) - 100) != there { bad += 1; }
+    }
+    print(bad, wide[-100], wide[98], names[Name { id: u128(99) << 70, name: String.from("99") }]);
+    mut keys = wide.keys();
+    keys.sort();
+    print(keys[0], keys[len(keys) - 1]);
+    mut sum = 0;
+    for spot in spots.keys() { sum += spot.x; }
+    print(sum);
+}

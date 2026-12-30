@@ -1,0 +1,19 @@
+// an enum is on steps of 16 bytes when a value in it has to be
+enum Shape { Dot, Wide(i128), Two(u8, u128) }
+enum Kept { No, Some(Vec[int], i128), Text(String) }
+struct Odd align(16) { a: int, b: int }
+enum Old { A(Odd), B(int, int, int) }
+struct Holds { x: u8, s: Shape, y: u8, k: Kept }
+CONST: [Shape; 3] = [Shape.Two(1, 5), Shape.Dot, Shape.Wide(-7)];
+func main() {
+    n = 5; m = n + 1;
+    print(size_of(Shape), size_of(Kept), size_of(Old), size_of(Holds), CONST);
+    ikwid {
+        mut a = Shape.Wide(1); mut b = Shape.Two(2, u128(n)); mut c = Shape.Wide(i128(m));
+        print(uint(ptr_to(a)) % 16, uint(ptr_to(b)) % 16, uint(ptr_to(c)) % 16, a, b, c);
+        mut h = Holds { x: 1, s: Shape.Two(9, u128.MAX), y: 2, k: Kept.Some(Vec.from([1, n]), -5) };
+        print(h, uint(ptr_to(h.s)) % 16);
+        v = Vec.from([Old.A(Odd { a: 1, b: n }), Old.B(1, 2, 3)]);
+        print(v, box(Kept.Text(String.from("t"))), [Kept.No, Kept.Some(Vec.new(), i128(n) << 90)]);
+    }
+}

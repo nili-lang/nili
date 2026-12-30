@@ -219,7 +219,18 @@ pub func LLVMInt8TypeInContext(context: *u8) -> *u8 { return known("i8", INTEGER
 pub func LLVMInt16TypeInContext(context: *u8) -> *u8 { return known("i16", INTEGER, 16, 2); }
 pub func LLVMInt32TypeInContext(context: *u8) -> *u8 { return known("i32", INTEGER, 32, 4); }
 pub func LLVMInt64TypeInContext(context: *u8) -> *u8 { return known("i64", INTEGER, 64, 8); }
-pub func LLVMInt128TypeInContext(context: *u8) -> *u8 { return known("i128", INTEGER, 128, 16); }
+// wasm has no 128 bits, so it is two words side by side and what is done with it is done word by word
+pub func LLVMInt128TypeInContext(context: *u8) -> *u8 {
+    if !type_ids.contains("i128") {
+        t = new_type(STRUCT, 128, 0, 1);
+        word = id(LLVMInt64TypeInContext(context));
+        lay_out(t, Vec.from([word, word]), false);
+        types[t].align = 16;
+        type_ids.insert(String.from("i128"), t);
+    }
+    return give(type_ids["i128"]);
+}
+func is_wide(t: int) -> bool { return types[t].kind == STRUCT && types[t].bits == 128; }
 pub func LLVMFloatTypeInContext(context: *u8) -> *u8 { return known("f32", FLOAT, 32, 4); }
 pub func LLVMDoubleTypeInContext(context: *u8) -> *u8 { return known("f64", DOUBLE, 64, 8); }
 pub func LLVMVoidTypeInContext(context: *u8) -> *u8 { return known("void", VOID, 0, 0); }
@@ -350,7 +361,17 @@ func with_list(v: Val, items: &Vec[int]) -> Val {
     return out;
 }
 
-pub func LLVMConstInt(ty: *u8, value: u64, sign_extend: i32) -> *u8 { return give(number(id(ty), value)); }
+pub func LLVMConstInt(ty: *u8, value: u64, sign_extend: i32) -> *u8 {
+    if is_wide(id(ty)) {
+        return wide_number(ty, value, if sign_extend != 0 && value >> 63 == 1 { u64.MAX } else { 0 });
+    }
+    return give(number(id(ty), value));
+}
+func wide_number(ty: *u8, low: u64, high: u64) -> *u8 {
+    word = id(LLVMInt64TypeInContext(ty));
+    parts = Vec.from([number(word, low), number(word, high)]);
+    return give(new_val(with_list(blank(Kind.List, id(ty)), &parts)));
+}
 pub func LLVMConstReal(ty: *u8, value: float) -> *u8 {
     mut v = blank(Kind.Real, id(ty));
     v.bits = float_bits(value);
@@ -387,7 +408,7 @@ pub func LLVMConstNull(ty: *u8) -> *u8 {
     }
     return give(number(t, 0));
 }
-pub func LLVMConstAllOnes(ty: *u8) -> *u8 { return give(number(id(ty), 0xffffffffffffffff)); }
+pub func LLVMConstAllOnes(ty: *u8) -> *u8 { return LLVMConstInt(ty, u64.MAX, 1); }
 pub func LLVMConstStringInContext2(context: *u8, bytes: *u8, length: u64, no_nul: i32) -> *u8 {
     ikwid {
         mut text: Vec[u8] = Vec.new();
@@ -603,8 +624,114 @@ func void_type() -> int { return id(LLVMVoidTypeInContext(give(0))); }
 func ptr_type() -> int { return id(LLVMPointerTypeInContext(give(0), 0)); }
 func bool_type() -> int { return id(LLVMInt1TypeInContext(give(0))); }
 
-func two(builder: *u8, op: Op, a: *u8, b: *u8) -> *u8 { return put(builder, instr(op, vals[id(a)].ty, id(a), id(b))); }
+func two(builder: *u8, op: Op, a: *u8, b: *u8) -> *u8 {
+    if is_wide(vals[id(a)].ty) {
+        return wide_two(builder, op, a, b);
+    }
+    return put(builder, instr(op, vals[id(a)].ty, id(a), id(b)));
+}
+
+func low_of(builder: *u8, a: *u8) -> *u8 { return LLVMBuildExtractValue(builder, a, 0, ""); }
+func high_of(builder: *u8, a: *u8) -> *u8 { return LLVMBuildExtractValue(builder, a, 1, ""); }
+func wide_of(builder: *u8, low: *u8, high: *u8) -> *u8 {
+    whole = LLVMGetPoison(LLVMInt128TypeInContext(builder));
+    return LLVMBuildInsertValue(builder, LLVMBuildInsertValue(builder, whole, low, 0, ""), high, 1, "");
+}
+func word_of(value: u64) -> *u8 { return LLVMConstInt(LLVMInt64TypeInContext(give(0)), value, 0); }
+
+func wide_two(builder: *u8, op: Op, a: *u8, b: *u8) -> *u8 {
+    al = low_of(builder, a);
+    ah = high_of(builder, a);
+    bl = low_of(builder, b);
+    bh = high_of(builder, b);
+    word = LLVMTypeOf(al);
+    if op == Op.Add {
+        low = two(builder, op, al, bl);
+        carry = LLVMBuildZExt(builder, LLVMBuildICmp(builder, i32(INT_ULT), low, al, ""), word, "");
+        return wide_of(builder, low, two(builder, op, two(builder, op, ah, bh), carry));
+    }
+    if op == Op.Sub {
+        borrow = LLVMBuildZExt(builder, LLVMBuildICmp(builder, i32(INT_ULT), al, bl, ""), word, "");
+        return wide_of(builder, two(builder, op, al, bl), two(builder, op, two(builder, op, ah, bh), borrow));
+    }
+    if op == Op.And || op == Op.Or || op == Op.Xor {
+        return wide_of(builder, two(builder, op, al, bl), two(builder, op, ah, bh));
+    }
+    if op == Op.Shl || op == Op.LShr || op == Op.AShr {
+        // by less than 64 the bits that leave one word come into the other, by more one word goes over and is shifted on
+        by = two(builder, Op.And, bl, word_of(63));
+        far = LLVMBuildICmp(builder, i32(INT_NE), two(builder, Op.And, bl, word_of(64)), word_of(0), "");
+        rest = two(builder, Op.Xor, by, word_of(63));
+        if op == Op.Shl {
+            low = two(builder, op, al, by);
+            over = two(builder, Op.LShr, two(builder, Op.LShr, al, word_of(1)), rest);
+            high = two(builder, Op.Or, two(builder, op, ah, by), over);
+            return wide_of(builder, LLVMBuildSelect(builder, far, word_of(0), low, ""), LLVMBuildSelect(builder, far, low, high, ""));
+        }
+        high = two(builder, op, ah, by);
+        over = two(builder, Op.Shl, two(builder, Op.Shl, ah, word_of(1)), rest);
+        low = two(builder, Op.Or, two(builder, Op.LShr, al, by), over);
+        fill = if op == Op.LShr { word_of(0) } else { two(builder, Op.AShr, ah, word_of(63)) };
+        return wide_of(builder, LLVMBuildSelect(builder, far, high, low, ""), LLVMBuildSelect(builder, far, fill, high, ""));
+    }
+    return LLVMBuildExtractValue(builder, wide_multiply(builder, a, b, false), 0, "");
+}
+
+// the pair llvm.smul.with.overflow and the unsigned one give
+func wide_multiply(builder: *u8, a: *u8, b: *u8, signed: bool) -> *u8 {
+    ikwid {
+        ty = LLVMTypeOf(a);
+        out = LLVMBuildAlloca(builder, ty, "");
+        word = LLVMInt64TypeInContext(builder);
+        args = Vec.from([out, low_of(builder, a), high_of(builder, a), low_of(builder, b), high_of(builder, b), word_of(u64(int(signed)))]);
+        mut params: Vec[*u8] = Vec.new();
+        for arg in args {
+            params.push(LLVMTypeOf(arg));
+        }
+        f_type = LLVMFunctionType(word, params.as_ptr(), u32(len(params)), 0);
+        mut f = LLVMGetNamedFunction(builder, "nili_wide_multiply");
+        if is_null(f) {
+            f = LLVMAddFunction(builder, "nili_wide_multiply", f_type);
+        }
+        over = LLVMBuildCall2(builder, f_type, f, args.as_ptr(), u32(len(args)), "");
+        return wide_pair(builder, LLVMBuildLoad2(builder, ty, out, ""), LLVMBuildICmp(builder, i32(INT_NE), over, word_of(0), ""));
+    }
+}
+
+func wide_pair(builder: *u8, value: *u8, over: *u8) -> *u8 {
+    ikwid {
+        fields = Vec.from([LLVMTypeOf(value), give(bool_type())]);
+        pair = LLVMGetPoison(LLVMStructTypeInContext(builder, fields.as_ptr(), 2, 0));
+        return LLVMBuildInsertValue(builder, LLVMBuildInsertValue(builder, pair, value, 0, ""), over, 1, "");
+    }
+}
+
+func wide_checked(builder: *u8, name: str, a: *u8, b: *u8) -> *u8 {
+    signed = name.starts_with("llvm.s");
+    if name.contains("mul.") {
+        return wide_multiply(builder, a, b, signed);
+    }
+    adds = name.contains("add.");
+    result = two(builder, if adds { Op.Add } else { Op.Sub }, a, b);
+    if !signed {
+        return wide_pair(builder, result, LLVMBuildICmp(builder, i32(INT_ULT), if adds { result } else { a }, if adds { a } else { b }, ""));
+    }
+    // a sign that neither side had, or that b took away from a
+    x = high_of(builder, a);
+    y = high_of(builder, b);
+    z = high_of(builder, result);
+    turned = two(builder, Op.And, two(builder, Op.Xor, x, z), if adds { two(builder, Op.Xor, y, z) } else { two(builder, Op.Xor, x, y) });
+    return wide_pair(builder, result, LLVMBuildICmp(builder, i32(INT_SLT), turned, word_of(0), ""));
+}
+
 func cast(builder: *u8, op: Op, value: *u8, ty: *u8) -> *u8 {
+    if is_wide(vals[id(value)].ty) {
+        return if is_wide(id(ty)) { value } else { cast(builder, op, low_of(builder, value), ty) };
+    }
+    if is_wide(id(ty)) {
+        low = cast(builder, op, value, LLVMInt64TypeInContext(builder));
+        return wide_of(builder, low, if op == Op.SExt { two(builder, Op.AShr, low, word_of(63)) } else { word_of(0) });
+    }
     from = types[vals[id(value)].ty].bits;
     if op != Op.SToF && op != Op.UToF && from == types[id(ty)].bits {
         return put(builder, instr(Op.Same, id(ty), id(value), 0));
@@ -700,6 +827,23 @@ pub func LLVMBuildInsertValue(builder: *u8, aggregate: *u8, value: *u8, index: u
     return put(builder, v);
 }
 pub func LLVMBuildICmp(builder: *u8, predicate: i32, a: *u8, b: *u8, name: str) -> *u8 {
+    if is_wide(vals[id(a)].ty) {
+        al = low_of(builder, a);
+        ah = high_of(builder, a);
+        bl = low_of(builder, b);
+        bh = high_of(builder, b);
+        if int(predicate) == INT_EQ || int(predicate) == INT_NE {
+            other = two(builder, Op.Or, two(builder, Op.Xor, al, bl), two(builder, Op.Xor, ah, bh));
+            return LLVMBuildICmp(builder, predicate, other, word_of(0), "");
+        }
+        // the low words only count when the high ones are the same, and they have no sign
+        p = int(predicate);
+        below = if p == INT_SLT { INT_ULT } else if p == INT_SLE { INT_ULE } else if p == INT_SGT { INT_UGT }
+                else if p == INT_SGE { INT_UGE } else { p };
+        same = LLVMBuildICmp(builder, i32(INT_EQ), ah, bh, "");
+        return LLVMBuildSelect(builder, same, LLVMBuildICmp(builder, i32(below), al, bl, ""),
+                               LLVMBuildICmp(builder, predicate, ah, bh, ""), "");
+    }
     mut v = instr(Op.Icmp, bool_type(), id(a), id(b));
     v.c = int(predicate);
     return put(builder, v);
@@ -716,6 +860,11 @@ pub func LLVMBuildSelect(builder: *u8, cond: *u8, a: *u8, b: *u8, name: str) -> 
 }
 pub func LLVMBuildCall2(builder: *u8, ty: *u8, function: *u8, args: **u8, count: u32, name: str) -> *u8 {
     ikwid {
+        called = vals[id(function)];
+        if called.kind == Kind.Func && funcs[called.a].name.contains(".with.overflow") && is_wide(vals[id(args.read())].ty) {
+            which = funcs[called.a].name.clone();
+            return wide_checked(builder, which, args.read(), args.offset(1).read());
+        }
         v = instr(Op.Call, types[id(ty)].elem, id(function), id(ty));
         return put(builder, with_list(v, &ids(args, int(count))));
     }

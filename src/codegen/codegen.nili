@@ -1061,6 +1061,13 @@ impl Codegen {
         return self.part(self.variant_type(t, v), at, f - self.l.s.types.infos[self.at(t)].variant_starts[v] + 1);
     }
 
+    // no items, but the words get the alignment of ty, a 128 bit number needs more than they have
+    func align_like(mut self, ty: *u8, fields: &mut Vec[*u8]) {
+        if self.abi_layout(ty).align > 8 {
+            ikwid { fields.push(llvm.LLVMArrayType2(self.whole_number(16), 0)); }
+        }
+    }
+
     // 8 bytes at a time: a pointer where every variant has one, so the optimizer still sees it is one, else an int
     func shared_words(mut self, t: int, fields: &mut Vec[*u8]) {
         ikwid {
@@ -1070,14 +1077,13 @@ impl Codegen {
             }
             if len(words) > 32 {
                 fields.push(llvm.LLVMArrayType2(self.i64_type(), u64(len(words) - 1)));
-                return;
-            }
-            for i in 1..len(words) {
-                if words[i] == WORD_PTR {
-                    fields.push(self.ptr_type());
-                } else {
-                    fields.push(self.i64_type());
+            } else {
+                for i in 1..len(words) {
+                    fields.push(if words[i] == WORD_PTR { self.ptr_type() } else { self.i64_type() });
                 }
+            }
+            for v in 0..len(self.l.s.types.infos[self.at(t)].variant_sizes) {
+                self.align_like(self.variant_type(t, v), &mut *fields);
             }
         }
     }
@@ -1136,6 +1142,9 @@ impl Codegen {
             }
             if t == type.I32 || t == type.U32 || t == type.CHAR {
                 return llvm.LLVMInt32TypeInContext(c);
+            }
+            if type.is_wide(t) {
+                return llvm.LLVMInt128TypeInContext(c);
             }
             if t == type.BOOL {
                 return llvm.LLVMInt1TypeInContext(c);
@@ -1233,7 +1242,7 @@ impl Codegen {
                     if bits < 64 {
                         value = value & ((u64(1) << u64(bits)) - 1);
                     }
-                    return llvm.LLVMConstInt(self.llvm_type(o.ty), value, 0);
+                    return llvm.LLVMConstInt(self.llvm_type(o.ty), value, i32(int(o.ty == type.I128)));
                 }
                 ir.OperandKind.Float => {
                     return llvm.LLVMConstReal(self.llvm_type(o.ty), o.value);
@@ -1385,8 +1394,8 @@ impl Codegen {
             self.emit_check(at, llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), b, llvm.LLVMConstInt(ty, 0, 0), ""),
                             "division by zero");
             if type.is_signed(t) {
-                min = u64(1) << u64(type.bits(t) - 1);
-                is_min = llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), a, llvm.LLVMConstInt(ty, min, 0), "");
+                min = llvm.LLVMBuildShl(bu, llvm.LLVMConstInt(ty, 1, 0), llvm.LLVMConstInt(ty, u64(type.bits(t) - 1), 0), "");
+                is_min = llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), a, min, "");
                 is_minus_one = llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), b, llvm.LLVMConstAllOnes(ty), "");
                 self.emit_check(at, llvm.LLVMBuildAnd(bu, is_min, is_minus_one, ""), "division overflow");
             }
@@ -1418,6 +1427,9 @@ impl Codegen {
             signed = type.is_signed(t);
             if op == ir.Op.Div || op == ir.Op.Rem {
                 self.check_division(at, t, a, b);
+                if type.is_wide(t) {
+                    return self.wide_divide(op, t, a, b);
+                }
             }
 
             // llvm makes shifting by the width or more poison, and a negative count is just as wrong
@@ -1468,6 +1480,28 @@ impl Codegen {
                 return llvm.LLVMBuildSRem(bu, a, b, "");
             }
             return llvm.LLVMBuildURem(bu, a, b, "");
+        }
+    }
+
+    // llvm calls a library that is not there to divide 128 bits, so the runtime does it. the words of one:
+    func words(mut self, value: *u8) -> [*u8; 2] {
+        ikwid {
+            bu = self.builder;
+            up = llvm.LLVMBuildLShr(bu, value, llvm.LLVMConstInt(llvm.LLVMTypeOf(value), 64, 0), "");
+            return [llvm.LLVMBuildTrunc(bu, value, self.i64_type(), ""), llvm.LLVMBuildTrunc(bu, up, self.i64_type(), "")];
+        }
+    }
+
+    func wide_divide(mut self, op: ir.Op, t: int, a: *u8, b: *u8) -> *u8 {
+        ikwid {
+            ty = self.llvm_type(t);
+            out = self.entry_alloca(ty);
+            left = self.words(a);
+            right = self.words(b);
+            how = int(type.is_signed(t)) + 2 * int(op == ir.Op.Rem);
+            args = Vec.from([out, left[0], left[1], right[0], right[1], self.i64_const(how)]);
+            self.call_runtime("nili_wide_divide", self.void_type(), &args);
+            return llvm.LLVMBuildLoad2(self.builder, ty, out, "");
         }
     }
 
@@ -1942,6 +1976,24 @@ impl Codegen {
             bu = self.builder;
             ty = self.llvm_type(t);
             types = one(ty);
+            if type.is_wide(t) && op != ir.Op.RotateLeft && op != ir.Op.RotateRight {
+                w = self.words(a);
+                if op == ir.Op.SwapBytes {
+                    up = llvm.LLVMBuildZExt(bu, self.emit_bits(op, type.UINT, w[0], by), ty, "");
+                    down = llvm.LLVMBuildZExt(bu, self.emit_bits(op, type.UINT, w[1], by), ty, "");
+                    return llvm.LLVMBuildOr(bu, llvm.LLVMBuildShl(bu, up, llvm.LLVMConstInt(ty, 64, 0), ""), down, "");
+                }
+                low = self.emit_bits(op, type.UINT, w[0], by);
+                high = self.emit_bits(op, type.UINT, w[1], by);
+                if op == ir.Op.CountOnes {
+                    return llvm.LLVMBuildAdd(bu, low, high, "");
+                }
+                // the word that is looked at first, and the other one when that is all zeros
+                near = if op == ir.Op.LeadingZeros { high } else { low };
+                far = if op == ir.Op.LeadingZeros { low } else { high };
+                empty = llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), near, self.i64_const(64), "");
+                return llvm.LLVMBuildSelect(bu, empty, llvm.LLVMBuildAdd(bu, far, self.i64_const(64), ""), near, "");
+            }
             if op == ir.Op.SwapBytes {
                 args = one(a);
                 return if type.bits(t) == 8 { a } else { self.call_intrinsic("llvm.bswap", &types, &args) };
@@ -3615,6 +3667,9 @@ impl Codegen {
             // a basic, String or str key is hashed and compared here, any other key goes through its own function in the runtime
             inlineable = key == type.STRING || key == type.STR || self.kind(key) == type.Kind.Basic;
             key_size = llvm.LLVMSizeOf(self.llvm_type(key));
+            // a key that wants 16 byte steps is at byte 16 of an entry, a size below 0 says so to the runtime
+            layout = self.abi_layout(self.llvm_type(key));
+            told_size = if layout.align > 8 { self.i64_const(-layout.size) } else { key_size };
             file = self.source_name;
             line = self.line_const(at.line);
             column = self.i32_const(at.column);
@@ -3635,7 +3690,7 @@ impl Codegen {
                 args.push(a);
                 args.push(size);
                 args.push(kind);
-                args.push(key_size);
+                args.push(told_size);
                 args.push(data);
                 args.push(length);
                 args.push(fresh);
@@ -3704,7 +3759,7 @@ impl Codegen {
                     found = self.map_probe_inline(a, entry, data, length, key, b, word, key_size, self.nothing, false);
                 } else {
                     mut args = three(a, size, kind);
-                    args.push(key_size);
+                    args.push(told_size);
                     args.push(data);
                     args.push(length);
                     found = self.call_runtime("nili_map_find", p, &args);
@@ -3725,7 +3780,7 @@ impl Codegen {
                 zero = llvm.LLVMConstInt(llvm.LLVMInt8TypeInContext(self.context), 0, 0);
                 llvm.LLVMBuildMemSet(bu, slot, zero, llvm.LLVMSizeOf(entry), 1);
                 mut args = three(a, size, kind);
-                args.push(key_size);
+                args.push(told_size);
                 args.push(data);
                 args.push(length);
                 args.push(slot);
@@ -3755,7 +3810,7 @@ impl Codegen {
                 args.push(a);
                 args.push(size);
                 args.push(kind);
-                args.push(key_size);
+                args.push(told_size);
                 self.call_runtime("nili_map_keys", self.void_type(), &args);
                 // the runtime gives a String its own text, any other key gets its copy here
                 if self.owned(key) && key != type.STRING {
@@ -3799,7 +3854,7 @@ impl Codegen {
             }
             if at.op == ir.Op.MapShrink {
                 mut args = three(a, size, kind);
-                args.push(key_size);
+                args.push(told_size);
                 self.call_runtime("nili_map_shrink", self.void_type(), &args);
                 return self.nothing;
             }
@@ -4353,7 +4408,7 @@ impl Codegen {
 
             // a char must be a unicode scalar, the unsigned compare also catches negative ints
             if to == type.CHAR {
-                t64 = self.i64_type();
+                t64 = if type.is_wide(from) { self.llvm_type(from) } else { self.i64_type() };
                 value = llvm.LLVMBuildIntCast2(bu, value_in, t64, i32(from_signed), "");
                 too_big = llvm.LLVMBuildICmp(bu, i32(llvm.INT_UGT), value, llvm.LLVMConstInt(t64, 1114111, 0), "");
                 offset = llvm.LLVMBuildSub(bu, value, llvm.LLVMConstInt(t64, 55296, 0), "");
@@ -4366,6 +4421,11 @@ impl Codegen {
                 if type.is_float(from) {
                     return llvm.LLVMBuildFPCast(bu, value_in, target, "");
                 }
+                if type.is_wide(from) {
+                    w = self.words(value_in);
+                    args = three(w[0], w[1], self.i64_const(from_signed));
+                    return self.call_runtime(if to == type.F32 { "nili_wide_to_f32" } else { "nili_wide_to_float" }, target, &args);
+                }
                 if from_signed == 1 {
                     return llvm.LLVMBuildSIToFP(bu, value_in, target, "");
                 }
@@ -4373,6 +4433,13 @@ impl Codegen {
             }
 
             if type.is_float(from) {
+                if type.is_wide(to) {
+                    out = self.entry_alloca(target);
+                    whole = llvm.LLVMBuildFPCast(bu, value_in, self.llvm_type(type.FLOAT), "");
+                    self.call_runtime("nili_wide_from_float", self.void_type(),
+                                      &three(out, whole, self.i64_const(int(type.is_signed(to)))));
+                    return llvm.LLVMBuildLoad2(bu, target, out, "");
+                }
                 types = two(target, self.llvm_type(from));
                 args = one(value_in);
                 if type.is_signed(to) {
@@ -4416,6 +4483,9 @@ impl Codegen {
                         value = llvm.LLVMBuildFPExt(bu, value, self.llvm_type(type.FLOAT), "");
                     }
                     self.call_print("nili_print_float", one(value));
+                } else if type.is_wide(t) {
+                    w = self.words(value);
+                    self.call_print("nili_print_wide", three(w[0], w[1], self.i64_const(int(type.is_signed(t)))));
                 } else if type.is_integer(t) {
                     if type.bits(t) < 64 {
                         mut signed = 0;

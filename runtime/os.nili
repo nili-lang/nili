@@ -215,6 +215,15 @@ extern func nili_print_uint(value: u64) {
     }
 }
 
+extern func nili_print_wide(low: u64, high: u64, signed: int) {
+    ikwid {
+        mut buffer: [u8; 40] = [0; 40];
+        end = ptr_to(buffer[0]).offset(40);
+        count = wide_digits(low, high, signed, end);
+        nili_print_text(end.offset(0 - count), count);
+    }
+}
+
 extern func nili_print_float(value: float) {
     ikwid {
         mut buffer: [u8; 32] = [0; 32];

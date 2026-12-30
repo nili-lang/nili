@@ -521,6 +521,29 @@ extern func nili_format_radix_int(file: *u8, line: u32, column: u32, out: *Text,
     }
 }
 
+// the same for 128 bits, each digit is 1, 3 or 4 of them
+extern func nili_format_radix_wide(file: *u8, line: u32, column: u32, out: *Text, low: u64, high: u64, signed: int,
+                                   radix: int, upper: int) {
+    ikwid {
+        negative = signed != 0 && high >> 63 == 1;
+        mut rest = if negative { minus_wide(Wide { high: high, low: low }) } else { Wide { high: high, low: low } };
+        by: u64 = if radix == 16 { 4 } else if radix == 8 { 3 } else { 1 };
+        mut buffer: [u8; 129] = [0; 129];
+        mut at = 129;
+        while at == 129 || rest.low > 0 || rest.high > 0 {
+            digit = u8(rest.low & (u64(radix) - 1));
+            rest = Wide { high: rest.high >> by, low: (rest.low >> by) | (rest.high << (64 - by)) };
+            at -= 1;
+            buffer[at] = digit + if digit < 10 { 48 } else if upper != 0 { 55 } else { 87 };
+        }
+        if negative {
+            at -= 1;
+            buffer[at] = 45;
+        }
+        nili_string_from(file, line, column, out, ptr_to(buffer[0]).offset(at), 129 - at);
+    }
+}
+
 extern func nili_format_radix_uint(file: *u8, line: u32, column: u32, out: *Text, value: u64, radix: int, upper: int) {
     ikwid {
         push_radix(file, line, column, out, value, false, radix, upper);
@@ -1192,8 +1215,8 @@ extern func nili_vec_copy(file: *u8, line: u32, column: u32, out: *Text, data: *
     }
 }
 
-// Map is {entries, len, cap}. an entry is {int used, key, value} and size bytes long, the key always starts at
-// byte 8. used is 0 for an empty one. for keys that are not one word it is the hash with the top bit set, so other
+// Map is {entries, len, cap}. an entry is {int used, key, value} and size bytes long, the key starts at
+// byte 8, or at 16 when it has 128 bit numbers in it, which a key_size below 0 says. used is 0 for an empty one. for keys that are not one word it is the hash with the top bit set, so other
 // keys are told apart without reading them and a map grows without hashing them again. kind 0 keys are compared as key_size bytes, kind 1 (String) and 2 (str) by their text. any other kind is
 // the address of the function for a key of more parts, see ask_key
 ikwid func word_at(at: *u8) -> int {
@@ -1287,6 +1310,9 @@ ikwid func entry_key(entry: *u8, kind: int, key_size: int) -> Key {
         return Key { bytes: entry, count: key_size };
     }
     if kind == 0 || kind > 2 {
+        if key_size < 0 {
+            return Key { bytes: entry.offset(16), count: -key_size };
+        }
         return Key { bytes: entry.offset(8), count: key_size };
     }
     return Key { bytes: ptr_from(uint(word_at(entry.offset(8)))), count: word_at(entry.offset(16)) };
@@ -1578,9 +1604,9 @@ extern func nili_map_keys(file: *u8, line: u32, column: u32, out: *Text, m: *Tex
         for i in 0..m.cap.read() {
             entry = m.ptr.read().offset(i * size);
             if is_used(m, size, kind, u64(i)) {
-                slot = nili_vec_push(file, line, column, out, key_size);
+                slot = nili_vec_push(file, line, column, out, abs(key_size));
                 if kind != 1 {
-                    memcpy(slot, entry.offset(if kind < 0 { 0 } else { 8 }), uint(key_size));
+                    memcpy(slot, entry.offset(if kind < 0 { 0 } else if key_size < 0 { 16 } else { 8 }), uint(abs(key_size)));
                 } else {
                     key = entry_key(entry, kind, key_size);
                     text: *Text = ptr_from(uint(slot));
@@ -1601,6 +1627,205 @@ func multiply(a: u64, b: u64) -> Wide {
     one = (a >> 32) * (b & 0xffffffff) + (low >> 32);
     two = (a & 0xffffffff) * (b >> 32) + (one & 0xffffffff);
     return Wide { high: (a >> 32) * (b >> 32) + (one >> 32) + (two >> 32), low: wrapping_mul(a, b) };
+}
+
+func minus_wide(w: Wide) -> Wide {
+    return Wide { high: wrapping_add(!w.high, u64(int(w.low == 0))), low: wrapping_sub(u64(0), w.low) };
+}
+
+// high and low as one number over by, which is more than high. two digits of 32 bits, each guessed from the top of by and
+// then put right (knuth's algorithm d)
+func divide_two(high: u64, low: u64, by: u64) -> u64 {
+    up = u64(by.leading_zeros());
+    b = by << up;
+    b1 = b >> 32;
+    b0 = b & 0xffffffff;
+    top = if up == 0 { high } else { (high << up) | (low >> (64 - up)) };
+    rest = low << up;
+    mut q1 = top / b1;
+    mut left = top % b1;
+    while q1 >> 32 != 0 || q1 * b0 > ((left << 32) | (rest >> 32)) {
+        q1 -= 1;
+        left += b1;
+        if left >> 32 != 0 { break; }
+    }
+    middle = wrapping_sub((top << 32) | (rest >> 32), wrapping_mul(q1, b));
+    mut q0 = middle / b1;
+    left = middle % b1;
+    while q0 >> 32 != 0 || q0 * b0 > ((left << 32) | (rest & 0xffffffff)) {
+        q0 -= 1;
+        left += b1;
+        if left >> 32 != 0 { break; }
+    }
+    return (q1 << 32) + q0;
+}
+
+struct Divided { whole: Wide, rest: Wide }
+
+func divide_wide(a: Wide, b: Wide) -> Divided {
+    if b.high == 0 {
+        if a.high == 0 {
+            return Divided { whole: Wide { high: 0, low: a.low / b.low }, rest: Wide { high: 0, low: a.low % b.low } };
+        }
+        high = a.high / b.low;
+        low = divide_two(a.high % b.low, a.low, b.low);
+        return Divided { whole: Wide { high: high, low: low },
+                         rest: Wide { high: 0, low: wrapping_sub(a.low, wrapping_mul(low, b.low)) } };
+    }
+    // the result has less than 64 bits here, one round for each
+    mut rest = a;
+    mut whole: u64 = 0;
+    mut up = u64(max(b.high.leading_zeros() - a.high.leading_zeros(), 0));
+    mut by = if up == 0 { b } else { Wide { high: (b.high << up) | (b.low >> (64 - up)), low: b.low << up } };
+    while true {
+        whole = whole << 1;
+        if rest.high > by.high || (rest.high == by.high && rest.low >= by.low) {
+            rest = Wide { high: rest.high - by.high - u64(int(rest.low < by.low)), low: wrapping_sub(rest.low, by.low) };
+            whole = whole | 1;
+        }
+        if up == 0 { break; }
+        by = Wide { high: by.high >> 1, low: (by.low >> 1) | (by.high << 63) };
+        up -= 1;
+    }
+    return Divided { whole: Wide { high: 0, low: whole }, rest: rest };
+}
+
+// of how 1 is for numbers with a sign, 2 for what is left over
+extern func nili_wide_divide(out: *u64, a_low: u64, a_high: u64, b_low: u64, b_high: u64, how: int) {
+    a = Wide { high: a_high, low: a_low };
+    b = Wide { high: b_high, low: b_low };
+    a_minus = how & 1 == 1 && a_high >> 63 == 1;
+    b_minus = how & 1 == 1 && b_high >> 63 == 1;
+    both = divide_wide(if a_minus { minus_wide(a) } else { a }, if b_minus { minus_wide(b) } else { b });
+    mut result = if how & 2 == 2 { both.rest } else { both.whole };
+    if if how & 2 == 2 { a_minus } else { a_minus != b_minus } {
+        result = minus_wide(result);
+    }
+    ikwid {
+        out.write(result.low);
+        out.offset(1).write(result.high);
+    }
+}
+
+// the low 128 bits, and 1 when there were more. only the browser and riscv ask for it, others have an instruction
+extern func nili_wide_multiply(out: *u64, a_low: u64, a_high: u64, b_low: u64, b_high: u64, signed: int) -> int {
+    a_minus = signed == 1 && a_high >> 63 == 1;
+    b_minus = signed == 1 && b_high >> 63 == 1;
+    x = if a_minus { minus_wide(Wide { high: a_high, low: a_low }) } else { Wide { high: a_high, low: a_low } };
+    y = if b_minus { minus_wide(Wide { high: b_high, low: b_low }) } else { Wide { high: b_high, low: b_low } };
+    low = multiply(x.low, y.low);
+    one = multiply(x.high, y.low);
+    two = multiply(x.low, y.high);
+    middle = wrapping_add(one.low, two.low);
+    mut result = Wide { high: wrapping_add(low.high, middle), low: low.low };
+    mut over = (x.high != 0 && y.high != 0) || one.high != 0 || two.high != 0 || middle < one.low || result.high < middle;
+    minus = a_minus != b_minus;
+    if signed == 1 && result.high >> 63 == 1 {
+        over = over || !(minus && result.low == 0 && result.high << 1 == 0);
+    }
+    if minus {
+        result = minus_wide(result);
+    }
+    ikwid {
+        out.write(result.low);
+        out.offset(1).write(result.high);
+    }
+    return int(over);
+}
+
+// the top 64 bits of a number that has more, the last one says too whether anything below was cut off,
+// so the one rounding that follows goes the right way
+func top_of(w: Wide) -> u64 {
+    up = u64(w.high.leading_zeros());
+    top = if up == 0 { w.high } else { (w.high << up) | (w.low >> (64 - up)) };
+    return top | u64(int(w.low << up != 0));
+}
+
+func two_to(power: int) -> float {
+    mut out = 1.0;
+    for i in 0..power {
+        out *= 2.0;
+    }
+    return out;
+}
+
+extern func nili_wide_to_float(low: u64, high: u64, signed: int) -> float {
+    minus = signed == 1 && high >> 63 == 1;
+    w = if minus { minus_wide(Wide { high: high, low: low }) } else { Wide { high: high, low: low } };
+    out = if w.high == 0 { float(w.low) } else { float(top_of(w)) * two_to(64 - w.high.leading_zeros()) };
+    return if minus { -out } else { out };
+}
+
+extern func nili_wide_to_f32(low: u64, high: u64, signed: int) -> f32 {
+    minus = signed == 1 && high >> 63 == 1;
+    w = if minus { minus_wide(Wide { high: high, low: low }) } else { Wide { high: high, low: low } };
+    out = if w.high == 0 { f32(w.low) } else { f32(top_of(w)) * f32(two_to(64 - w.high.leading_zeros())) };
+    return if minus { -out } else { out };
+}
+
+// what does not fit becomes the biggest or the smallest, and nan 0, as for the smaller ones
+extern func nili_wide_from_float(out: *u64, value: float, signed: int) {
+    mut w = Wide { high: 0, low: 0 };
+    size = if value < 0.0 { -value } else { value };
+    most = two_to(if signed == 1 { 127 } else { 128 });
+    if size >= most {
+        w = if signed == 0 { Wide { high: u64.MAX, low: u64.MAX } } else { Wide { high: u64.MAX >> 1, low: u64.MAX } };
+        if value < 0.0 {
+            w = Wide { high: !w.high, low: !w.low };
+        }
+    } else if size >= 1.0 && (signed == 1 || value > 0.0) {
+        // both parts are exact, a float has 53 bits
+        high = u64(size / two_to(64));
+        w = Wide { high: high, low: u64(size - float(high) * two_to(64)) };
+        if value < 0.0 {
+            w = minus_wide(w);
+        }
+    }
+    ikwid {
+        out.write(w.low);
+        out.offset(1).write(w.high);
+    }
+}
+
+// the digits written backwards from end and how many there are, with the sign. 19 of them fit into a word
+ikwid func wide_digits(low: u64, high: u64, signed: int, end: *u8) -> int {
+    minus = signed == 1 && high >> 63 == 1;
+    mut rest = if minus { minus_wide(Wide { high: high, low: low }) } else { Wide { high: high, low: low } };
+    mut count = 0;
+    while rest.high > 0 {
+        both = divide_wide(rest, Wide { high: 0, low: 10000000000000000000 });
+        mut some = digits_of(both.rest.low, end.offset(0 - count));
+        while some < 19 {
+            some += 1;
+            end.offset(0 - count - some).write(48);
+        }
+        count += 19;
+        rest = both.whole;
+    }
+    if rest.low > 0 || count == 0 {
+        count += digits_of(rest.low, end.offset(0 - count));
+    }
+    if minus {
+        count += 1;
+        end.offset(0 - count).write(45);
+    }
+    return count;
+}
+
+extern func nili_string_push_wide(file: *u8, line: u32, column: u32, s: *Text, low: u64, high: u64, signed: int) {
+    ikwid {
+        mut buffer: [u8; 40] = [0; 40];
+        end = ptr_to(buffer[0]).offset(40);
+        count = wide_digits(low, high, signed, end);
+        nili_string_push(file, line, column, s, end.offset(0 - count), count);
+    }
+}
+
+extern func nili_to_string_wide(file: *u8, line: u32, column: u32, out: *Text, low: u64, high: u64, signed: int) {
+    ikwid {
+        empty(out);
+        nili_string_push_wide(file, line, column, out, low, high, signed);
+    }
 }
 
 // the top 128 bits of w * b

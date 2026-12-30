@@ -1,0 +1,4 @@
+tests/errors/i128_extern.nili:1:19: error: cannot pass i128 to c, use numbers, bool, char, str, structs of them or pointers
+ 1 | extern func takes(n: i128);
+   |                   ^
+exit 1

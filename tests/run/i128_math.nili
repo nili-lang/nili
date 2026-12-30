@@ -1,0 +1,560 @@
+// 128 bit math, the wanted output comes from python
+mut hide = 0;
+func keep[T](x: T) -> T { return x; }
+func bits(f: float) -> u64 { mut k = f; ikwid { p: *u64 = ptr_from(uint(ptr_to(k))); return p.read(); } }
+func t0() {
+    a: u128 = keep(434887946468268);
+    b: u128 = keep(79228162514264337593543950335);
+    k: u128 = keep(60);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(60), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(434887946468268.0);
+    print(u128(z));
+    print(int(a), u8(a), u128(int(a)), i32(b));
+}
+func t1() {
+    a: u128 = keep(4294967296);
+    b: u128 = keep(172630312008298324154388656592846143721);
+    k: u128 = keep(99);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(99), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(1431655765.3333333);
+    print(u128(z));
+    print(int(a), u8(a), u128(int(a)), i32(b));
+}
+func t2() {
+    a: i128 = keep(-274895122085419106376513654765);
+    b: i128 = keep(-52609909786077278458624721657374018052);
+    k: i128 = keep(51);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(51), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(-2.748951220854191e+29);
+    print(i128(z));
+    print(int(a), u8(a), i128(int(a)), i32(b));
+}
+func t3() {
+    a: i128 = keep(-39614081238685424723062423553);
+    b: i128 = keep(9223372036854775808);
+    k: i128 = keep(118);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(118), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(-3.9614081238685425e+28);
+    print(i128(z));
+    print(int(a), u8(a), i128(int(a)), i32(b));
+}
+func t4() {
+    a: i128 = keep(16966011877926574678);
+    b: i128 = keep(-22531913662996751603049028632956195034);
+    k: i128 = keep(14);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(14), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(2.544901781688986e+19);
+    print(i128(z));
+    print(int(a), u8(a), i128(int(a)), i32(b));
+}
+func t5() {
+    a: i128 = keep(10141204801825835211973625643007);
+    b: i128 = keep(-158456325028528675187087900672);
+    k: i128 = keep(13);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(13), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(-1024.0);
+    print(i128(z));
+    print(int(a), u8(a), i128(int(a)), i32(b));
+}
+func t6() {
+    a: i128 = keep(1073741824);
+    b: i128 = keep(-4648671939997038602461174601937135);
+    k: i128 = keep(120);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(120), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(357913941.3333333);
+    print(i128(z));
+    print(int(a), u8(a), i128(int(a)), i32(b));
+}
+func t7() {
+    a: u128 = keep(4294967296);
+    b: u128 = keep(128829920101093946873438128402084);
+    k: u128 = keep(123);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(123), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(-64.0);
+    print(u128(z));
+    print(int(a), u8(a), u128(int(a)), i32(b));
+}
+func t8() {
+    a: i128 = keep(10000000000000000000);
+    b: i128 = keep(-1);
+    k: i128 = keep(121);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a * b);
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(121), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(1.5e+19);
+    print(i128(z));
+    print(int(a), u8(a), i128(int(a)), i32(b));
+}
+func t9() {
+    a: i128 = keep(0);
+    b: i128 = keep(-45172164087185337939858766138327656567);
+    k: i128 = keep(59);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a * b);
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(59), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(3.402823669209385e+38);
+    print(i128(z));
+    print(int(a), u8(a), i128(int(a)), i32(b));
+}
+func t10() {
+    a: u128 = keep(340282366920938463463365485112402561725);
+    b: u128 = keep(63278088);
+    k: u128 = keep(106);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(106), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(1.1342745564031281e+38);
+    print(u128(z));
+    print(int(a), u8(a), u128(int(a)), i32(b));
+}
+func t11() {
+    a: i128 = keep(-79228162505040965556689174528);
+    b: i128 = keep(262142);
+    k: i128 = keep(4);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a * b);
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(4), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(-7.9228162505040966e+28);
+    print(i128(z));
+    print(int(a), u8(a), i128(int(a)), i32(b));
+}
+func t12() {
+    a: u128 = keep(79228162514264337593543950335);
+    b: u128 = keep(144676055190256447920199548666481055494);
+    k: u128 = keep(42);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(42), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(2.6409387504754778e+28);
+    print(u128(z));
+    print(int(a), u8(a), u128(int(a)), i32(b));
+}
+func t13() {
+    a: i128 = keep(5070602400912917605986812821503);
+    b: i128 = keep(-79228162514264337593543950337);
+    k: i128 = keep(22);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(22), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(1.6902008003043058e+30);
+    print(i128(z));
+    print(int(a), u8(a), i128(int(a)), i32(b));
+}
+func t14() {
+    a: u128 = keep(170141183539697394236728269272573280256);
+    b: u128 = keep(18170443521031599884);
+    k: u128 = keep(100);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(100), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(-0.7);
+    print(u128(z));
+    print(int(a), u8(a), u128(int(a)), i32(b));
+}
+func t15() {
+    a: u128 = keep(148582803727119941691130129516);
+    b: u128 = keep(170141183460469231750134047789593657343);
+    k: u128 = keep(26);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(26), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(4.952760124237331e+28);
+    print(u128(z));
+    print(int(a), u8(a), u128(int(a)), i32(b));
+}
+func t16() {
+    a: u128 = keep(3912831368551923743);
+    b: u128 = keep(39614081257132168796771975168);
+    k: u128 = keep(30);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(30), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(5.869247052827886e+18);
+    print(u128(z));
+    print(int(a), u8(a), u128(int(a)), i32(b));
+}
+func t17() {
+    a: u128 = keep(44429);
+    b: u128 = keep(340282366902020527166828313850776116019);
+    k: u128 = keep(96);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(96), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(44429.0);
+    print(u128(z));
+    print(int(a), u8(a), u128(int(a)), i32(b));
+}
+func t18() {
+    a: i128 = keep(13592479576378046512);
+    b: i128 = keep(18446744073709551615);
+    k: i128 = keep(38);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(38), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(8.507059173023462e+37);
+    print(i128(z));
+    print(int(a), u8(a), i128(int(a)), i32(b));
+}
+func t19() {
+    a: u128 = keep(340282366920938463463374607431768211454);
+    b: u128 = keep(3);
+    k: u128 = keep(8);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(8), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(3.402823669209385e+38);
+    print(u128(z));
+    print(int(a), u8(a), u128(int(a)), i32(b));
+}
+func t20() {
+    a: u128 = keep(4826948824992889960);
+    b: u128 = keep(170141183500083312988819472512656080896);
+    k: u128 = keep(22);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(22), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(131072.0);
+    print(u128(z));
+    print(int(a), u8(a), u128(int(a)), i32(b));
+}
+func t21() {
+    a: u128 = keep(9437659437366804808);
+    b: u128 = keep(3289892181075084205);
+    k: u128 = keep(123);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a * b);
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(123), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(4503599627370496.0);
+    print(u128(z));
+    print(int(a), u8(a), u128(int(a)), i32(b));
+}
+func t22() {
+    a: u128 = keep(3672990788965859380507317);
+    b: u128 = keep(2596148429267413814265248164610050);
+    k: u128 = keep(98);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(98), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(-5.070602400912918e+30);
+    print(u128(z));
+    print(int(a), u8(a), u128(int(a)), i32(b));
+}
+func t23() {
+    a: i128 = keep(-170141183420855150465331762882257354752);
+    b: i128 = keep(66434042204608460587442698);
+    k: i128 = keep(48);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(48), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(-5.671372780695172e+37);
+    print(i128(z));
+    print(int(a), u8(a), i128(int(a)), i32(b));
+}
+func t24() {
+    a: u128 = keep(76811593651989434278566550750289482248);
+    b: u128 = keep(282877987148540512137697248280907380355);
+    k: u128 = keep(67);
+    print(a, b);
+    print(f"{a} {b:x} {a:b}");
+    print(wrapping_add(a, b), wrapping_sub(a, b), wrapping_mul(a, b));
+    print(a.checked_add(b));
+    print(a.checked_sub(b));
+    print(a.checked_mul(b));
+    print(a / b, a % b);
+    print(a & b, a | b, a ^ b);
+    print(a << k, a >> k);
+    print(a < b, a <= b, a == b, a > b, a >= b, a != b);
+    print(a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+    print(a.rotate_left(67), a.swap_bytes());
+    print(bits(float(a)));
+    z: float = keep(2.5603864550663147e+37);
+    print(u128(z));
+    print(int(a), u8(a), u128(int(a)), i32(b));
+}
+func main() {
+    t0();
+    t1();
+    t2();
+    t3();
+    t4();
+    t5();
+    t6();
+    t7();
+    t8();
+    t9();
+    t10();
+    t11();
+    t12();
+    t13();
+    t14();
+    t15();
+    t16();
+    t17();
+    t18();
+    t19();
+    t20();
+    t21();
+    t22();
+    t23();
+    t24();
+}

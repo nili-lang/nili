@@ -1,0 +1,3 @@
+extern func takes(n: i128);
+
+func main() {}
