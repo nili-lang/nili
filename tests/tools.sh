@@ -43,6 +43,12 @@ case_ asserts "$nili" test asserts.nili
 case_ test_name "$nili" test tests.nili add
 case_ test_name_json "$nili" test --json tests.nili add
 case_ test_name_none "$nili" test tests.nili nope
+case_ cover "$nili" test --coverage cover.nili
+case_ cover_json "$nili" test --json --coverage cover.nili area
+case_ cover_lcov sh -c '"$1" test --coverage="$2/lcov.info" cover.nili > /dev/null; cat "$2/lcov.info"' x "$nili" "$tmp"
+case_ bench sh bench.sh "$nili" "$tmp/bench.d"
+case_ bench_none "$nili" bench tests.nili
+case_ profile sh profile.sh "$nili" "$tmp/profile.d"
 case_ mcp mcp
 case_ hang env NILI_TIME_LIMIT=1 "$nili" test hang.nili
 case_ hang_json env NILI_TIME_LIMIT=1 "$nili" test --json hang.nili

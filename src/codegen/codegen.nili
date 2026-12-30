@@ -275,6 +275,12 @@ pub struct Codegen {
     // functions that can call themselves, see find_deep, and the thread's own lowest stack address they compare with
     deep: Vec[bool],
     stack_limit: *u8,
+    // nili profile: every thread notes which functions it is in, for the runtime to look at. calls is the thread local
+    // place of those notes, call_words what the function has of it and call_depth how many were in there before
+    profile: bool,
+    calls: *u8,
+    call_words: *u8,
+    call_depth: *u8,
     // see guard_list, and the newest guard from before the function being emitted
     guard_words: *u8,
     guarded_before: *u8,
@@ -424,6 +430,10 @@ FILL_LIMIT = 65536;
 BIG = 1024;
 // and one of more than this isn't on the stack, which has 8 MB
 HUGE = 262144;
+
+// the words nili_profile_thread of runtime/os.nili gives: how deep the thread is, two of the runtime, and the names
+CALLS_HEAD = 3;
+CALLS_NOTED = 4096;
 
 // what a thread has, and what is kept free at its end for the functions that do not check
 STACK_SIZE = 8388608;
@@ -619,6 +629,10 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         file_names: Map.new(),
         deep: Vec.new(),
         stack_limit: nothing,
+        profile: false,
+        calls: nothing,
+        call_words: nothing,
+        call_depth: nothing,
         guard_words: nothing,
         guarded_before: nothing,
         bigs: Vec.new(),
@@ -5040,6 +5054,12 @@ impl Codegen {
                 if !is_null(self.guarded_before) {
                     llvm.LLVMBuildStore(bu, self.guarded_before, self.guard_words);
                 }
+                if self.profile {
+                    llvm.LLVMBuildStore(bu, self.call_depth, self.call_words);
+                    if self.l.m.funcs[f].name == "nili_thread_job" {
+                        self.call_runtime("nili_profile_leave", self.void_type(), &one(self.call_words));
+                    }
+                }
                 // a thread that ends leaves its free boxes to the others
                 if self.pools_boxes && self.l.m.funcs[f].name == "nili_thread_job" {
                     lists = one(self.box_word(0, 0));
@@ -5130,6 +5150,39 @@ impl Codegen {
             ikwid {
                 self.stack_limit = self.thread_global(self.i64_type(), "nili.stack_limit");
             }
+        }
+    }
+
+    func note_call(mut self, index: int, starts_thread: bool) {
+        ikwid {
+            bu = self.builder;
+            t64 = self.i64_type();
+            tp = self.ptr_type();
+            if is_null(self.calls) {
+                self.calls = self.thread_global(tp, "nili.calls");
+            }
+            if starts_thread {
+                llvm.LLVMBuildStore(bu, self.call_runtime("nili_profile_thread", tp, &Vec.new()), self.calls);
+            }
+            // a thread that c started has none, its notes go where nobody looks
+            here = llvm.LLVMBuildLoad2(bu, tp, self.calls, "");
+            room = llvm.LLVMArrayType2(t64, u64(CALLS_NOTED + CALLS_HEAD));
+            mut spare = llvm.LLVMGetNamedGlobal(self.module, "nili.no_calls");
+            if is_null(spare) {
+                spare = llvm.LLVMAddGlobal(self.module, room, "nili.no_calls");
+                llvm.LLVMSetInitializer(spare, llvm.LLVMConstNull(room));
+                llvm.LLVMSetLinkage(spare, i32(llvm.INTERNAL_LINKAGE));
+            }
+            none = llvm.LLVMBuildICmp(bu, i32(llvm.INT_EQ), here, llvm.LLVMConstNull(tp), "");
+            self.call_words = llvm.LLVMBuildSelect(bu, none, spare, here, "");
+            self.call_depth = llvm.LLVMBuildLoad2(bu, t64, self.call_words, "");
+            last = self.i64_const(CALLS_NOTED - 1);
+            deep = llvm.LLVMBuildICmp(bu, i32(llvm.INT_UGT), self.call_depth, last, "");
+            slot = llvm.LLVMBuildAdd(bu, llvm.LLVMBuildSelect(bu, deep, last, self.call_depth, ""), self.i64_const(CALLS_HEAD), "");
+            at = one(slot);
+            llvm.LLVMBuildStore(bu, self.const_cstr(self.l.m.funcs[index].name.clone()),
+                                llvm.LLVMBuildGEP2(bu, t64, self.call_words, at.as_ptr(), 1, ""));
+            llvm.LLVMBuildStore(bu, llvm.LLVMBuildAdd(bu, self.call_depth, self.i64_const(1), ""), self.call_words);
         }
     }
 
@@ -5280,6 +5333,9 @@ impl Codegen {
                 }
                 if index < len(self.deep) && self.deep[index] {
                     self.check_stack(index);
+                }
+                if self.profile {
+                    self.note_call(index, starts_thread);
                 }
             }
 
@@ -5815,9 +5871,21 @@ impl Codegen {
             llvm.LLVMBuildCall2(self.builder, set_args_type, set_args, args.as_ptr(), 2, "");
 
             none: Vec[*u8] = Vec.new();
+            for i in 0..len(self.l.m.globals) {
+                if self.l.m.globals[i].is_extern && self.l.m.globals[i].name == ir.COVER {
+                    flags = two(self.global_at(i), self.i64_const(self.l.cover_count));
+                    self.call_runtime("nili_cover", self.void_type(), &flags);
+                }
+            }
             if !is_null(self.stack_limit) {
                 limit = self.call_runtime("nili_stack_limit", self.i64_type(), &none);
                 llvm.LLVMBuildStore(self.builder, limit, self.stack_limit);
+            }
+            if self.profile {
+                if is_null(self.calls) {
+                    self.calls = self.thread_global(self.ptr_type(), "nili.calls");
+                }
+                llvm.LLVMBuildStore(self.builder, self.call_runtime("nili_profile_start", self.ptr_type(), &none), self.calls);
             }
             if init_index != count {
                 init = self.func_at(init_index);
@@ -5968,7 +6036,7 @@ impl Codegen {
         if !self.has_globals {
             // at -O0 one that nobody uses stays in the object as a name without a type, and older ld refuses that
             ikwid {
-                for global in [self.stack_limit, self.glue_left] {
+                for global in [self.stack_limit, self.glue_left, self.calls] {
                     if !is_null(global) && is_null(llvm.LLVMGetFirstUse(global)) {
                         llvm.LLVMDeleteGlobal(global);
                     }
@@ -6894,7 +6962,7 @@ impl Codegen {
         p = plan.make(&self.l, &entry, self.deep.clone(), self.seen_raw.clone(), !is_null(self.stack_limit),
                       !is_null(self.glue_left), level, self.parts_seed);
         how = split.Plan { triple: target.triple.clone(), cpu: target.cpu.clone(), features: target.features.clone(),
-                           level: level, seed: self.parts_seed, on_diagnostic: self.diagnostics() };
+                           level: level, profile: self.profile, seed: self.parts_seed, on_diagnostic: self.diagnostics() };
         count = len(p.keys);
         mut order: Vec[int] = Vec.new();
         mut parts: Vec[split.Part] = Vec.new();
@@ -6989,6 +7057,7 @@ ikwid func make_part(l: *u8, facts: *u8, entry: &String, p: &plan.Plan, i: int, 
     g.deep = p.facts.deep.clone();
     g.seen_raw = p.facts.raw.clone();
     g.level = how.level;
+    g.profile = how.profile;
     g.pools_boxes = how.level > 0;
     g.steady_lines = true;
     g.has_globals = i == len(p.own) - 1;

@@ -329,7 +329,8 @@ FAIL test_double
 0 passed, 1 failed
 ```
 
-`nili test main.nili double` runs only the tests with `double` in their name.
+`nili test main.nili double` runs only the tests with `double` in their name, and `nili test --coverage main.nili` also
+says which lines no test ran.
 
 ## Input and arguments
 

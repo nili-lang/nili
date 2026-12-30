@@ -14,6 +14,7 @@ extern func nili_web_seek(file: *u8, at: int, how: int) -> int;
 extern func nili_web_facts(path: *u8, out: *int) -> i32;
 extern func nili_web_env(name: *u8, value: *u8);
 extern func nili_web_now() -> int;
+extern func nili_web_ticks() -> int;
 extern func nili_web_sleep(ms: int);
 extern func nili_web_local_time(seconds: int, room: *u64);
 
@@ -74,6 +75,10 @@ ikwid func random_word() -> u64 {
 
 func clock_ms() -> int {
     ikwid { return nili_web_now(); }
+}
+
+func clock_ns() -> int {
+    ikwid { return nili_web_ticks(); }
 }
 
 ikwid func make_private(file: *u8) -> bool {

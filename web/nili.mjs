@@ -111,6 +111,7 @@ export async function run(module, { args = [], env: given = {}, files = new Map(
         strtol: at => parseInt(text(at)) || 0,
         clock: () => Math.floor(performance.now() * 1000),
         nili_web_now: () => Date.now(),
+        nili_web_ticks: () => Math.floor(performance.now() * 1e6),
         nili_web_seek(file, at, how) {
             const f = open.get(file);
             const to = at + [0, f.at, f.length][how];

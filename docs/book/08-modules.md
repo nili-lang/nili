@@ -74,8 +74,8 @@ The modules under `std` come with the compiler. `std.fs` has directories and big
 patterns, `std.json`, `std.toml` and `std.csv` data, `std.log` lines about what goes on, `std.zip` and `std.gzip`
 smaller files, `std.http` a server and requests, `std.websocket` messages both ways, `std.url` the parts of a link,
 `std.tls` encrypted connections, `std.hash` sha-256, `std.secret` keys and ids nobody can guess, `std.term` keys and
-the size of the terminal, `std.signal` ctrl c, `std.big` numbers without an end, `std.decimal` exact ones for money,
-`std.math` and `std.random` what they say. This program takes apart a line of a log:
+the size of the terminal, `std.signal` ctrl c, `std.bench` measuring, `std.big` numbers without an end, `std.decimal`
+exact ones for money, `std.math` and `std.random` what they say. This program takes apart a line of a log:
 
 ```nili
 import std.regex;

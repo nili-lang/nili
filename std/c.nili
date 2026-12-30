@@ -34,6 +34,8 @@ pub extern func nili_string_shrink(s: *String);
 pub extern func nili_char_upper(c: u32) -> u32;
 pub extern func nili_char_lower(c: u32) -> u32;
 pub extern func nili_now_ms() -> i64;
+pub extern func nili_ticks() -> int;
+pub extern func nili_hide(at: *u8);
 pub extern func nili_term_is(which: int) -> bool;
 pub extern func nili_term_size(out: *int) -> bool;
 pub extern func nili_term_raw(screen: bool) -> bool;

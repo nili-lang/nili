@@ -278,6 +278,9 @@ pub struct Slot {
     outside: bool,
 }
 
+// the global with a flag for each line, in a build for nili test --coverage
+pub COVER = "nili_cover_lines";
+
 // where a variable can be seen, for the debug info. lines count from the function's, and a to_line of -1 is all of it
 pub struct View {
     slot: i32,

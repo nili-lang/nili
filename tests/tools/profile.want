@@ -1,0 +1,12 @@
+hello ["a", "b"]
+exit 3
+seen main;busy;spin
+seen main;lazy;time.sleep
+seen spin
+not seen nili_
+often
+1
+{"code":N,"ms":N,"looks":N,
+
+exit 1
+exit 0

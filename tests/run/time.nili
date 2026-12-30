@@ -23,5 +23,8 @@ func main() {
     start = time.now_ms();
     time.sleep(30);
     time.sleep(0);
+    ticks = time.ticks();
+    time.sleep(20);
+    print(time.ticks() - ticks >= 19000000);
     print(time.now_ms() - start >= 29, time.now().since_1970() >= start, time.now().year > 2025);
 }

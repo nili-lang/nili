@@ -1,0 +1,10 @@
+exit 1
+bench_fib <time> +- <time>
+bench_empty <time> +- <time>
+FAIL bench_broken
+ before
+ panic at bench.nili:16:15: index 0 out of bounds for length 0
+{"ok":true,"benches":[{"file":"bench.nili","name":"bench_fib","ns":N,"least":N,"spread":N,"runs":N}]}
+bench_fib <time> +- <time> N times as fast
+error: bad.json is not what nili bench --json wrote: expected a key in quotes at 2:1
+exit 0

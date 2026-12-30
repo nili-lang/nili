@@ -1,0 +1,11 @@
+ok   test_area
+ok   test_pick
+FAIL test_fails
+    panic at cover.nili:34:5: assert failed: pick(2) == "one"
+      left:  "two"
+      right: "one"
+2 passed, 1 failed
+cover.nili          72%  not run: 16-17, 38
+cover_shapes.nili   50%  not run: 6, 12-13, 22
+all                 63%
+exit 1

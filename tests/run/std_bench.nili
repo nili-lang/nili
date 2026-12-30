@@ -1,0 +1,14 @@
+// std.bench: how it says times, and values it hides
+import std.bench;
+
+func main() {
+    for ns in [0.0, 0.5, 1.234, 9.996, 12.34, 99.96, 999.4, 999.6, 1500.0, 2500000.0, 59.9e9, 3600.0e9] {
+        print(bench.say(ns));
+    }
+    // it is the same value, and still dropped once
+    words = bench.hide(Vec.from([String.from("a"), String.from("b")]));
+    print(words, bench.hide(5), bench.hide(Some(1.5)));
+    mut n = 0;
+    t = bench.time(func() { n += 1; });
+    print(n > t.runs, t.runs > 1000, t.ns > 0.0, t.least <= t.ns, t.spread >= 0.0);
+}

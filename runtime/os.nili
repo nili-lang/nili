@@ -533,6 +533,32 @@ extern func nili_set_args(count: i32, values: *uint) {
 
 struct Args { count: i32, values: *uint }
 
+mut cover_path: *u8 = ptr_from(0);
+mut cover_flags: *u8 = ptr_from(0);
+mut cover_count = 0;
+
+// a program built for nili test --coverage has a flag for each line. they go behind those of the runs before this one
+extern func nili_cover(flags: *u8, count: int) {
+    ikwid {
+        cover_path = getenv("NILI_COVER\0".as_ptr());
+        if !is_null(cover_path) {
+            cover_flags = flags;
+            cover_count = count;
+            when_program_ends(ptr_from(uint(nili_cover_end)));
+        }
+    }
+}
+
+extern func nili_cover_end() {
+    ikwid {
+        f = open_file(cover_path, "ab\0".as_ptr());
+        if !is_null(f) {
+            fwrite(cover_flags, 1, uint(cover_count), f);
+            fclose(f);
+        }
+    }
+}
+
 extern func nili_arg_count(file: *u8, line: u32, column: u32) -> int {
     return int(arg_count);
 }
@@ -938,6 +964,23 @@ extern func nili_now_ms() -> int {
     }
 }
 
+// nanoseconds since some moment, never less than before
+extern func nili_ticks() -> int {
+    ikwid {
+        if replaying {
+            return tape_int(91);
+        }
+        now = clock_ns();
+        if recording {
+            tape_add_int(91, now);
+        }
+        return now;
+    }
+}
+
+// for std.bench: nothing, but the program is built without knowing that
+extern func nili_hide(at: *u8) {}
+
 // for std.term. which is 0 for stdin, 1 for stdout
 extern func nili_term_is(which: int) -> bool {
     ikwid {
@@ -1068,6 +1111,235 @@ extern func nili_stop_wait() {
             wait_stop();
         }
     }
+}
+
+// ---- nili profile
+
+// each thread has words that say how deep it is and the names of the functions it is in, the program writes them.
+// a thread of ours looks at them every millisecond and counts what it sees in a tree of calls
+CALLS_NOTED = 4096;
+CALLS_HEAD = 3;
+// after that many different ways into functions what is new counts for the last known one on its way
+MOST_SEEN = 1000000;
+
+struct Seen { name: uint, up: int, first: int, next: int, count: int }
+
+mut profile_path: *u8 = ptr_from(0);
+mut profile_lock: *u8 = ptr_from(0);
+mut profile_threads: uint = 0;
+mut profile_start = 0;
+mut profile_looks = 0;
+mut profile_ended = false;
+mut seen_calls: *Seen = ptr_from(0);
+mut seen_count = 0;
+mut seen_room = 0;
+
+// the words of a thread that begins, of one that ended when there are some
+extern func nili_profile_thread() -> *u8 {
+    ikwid {
+        if is_null(profile_lock) {
+            return ptr_from(0);
+        }
+        lock(profile_lock);
+        mut at = profile_threads;
+        while at != 0 {
+            words: *uint = ptr_from(at);
+            if words.offset(1).read() == 0 {
+                break;
+            }
+            at = words.offset(2).read();
+        }
+        if at == 0 {
+            at = uint(calloc(uint(CALLS_HEAD + CALLS_NOTED), 8));
+            if at != 0 {
+                words: *uint = ptr_from(at);
+                words.offset(2).write(profile_threads);
+                profile_threads = at;
+            }
+        }
+        if at != 0 {
+            words: *uint = ptr_from(at);
+            words.write(0);
+            words.offset(1).write(1);
+        }
+        unlock(profile_lock);
+        return ptr_from(at);
+    }
+}
+
+extern func nili_profile_leave(at: *u8) {
+    ikwid {
+        words: *uint = ptr_from(uint(at));
+        words.write(0);
+        words.offset(1).write(0);
+    }
+}
+
+extern func nili_profile_start() -> *u8 {
+    ikwid {
+        profile_path = getenv("NILI_PROFILE\0".as_ptr());
+        if is_null(profile_path) {
+            return ptr_from(0);
+        }
+        profile_lock = nili_shared_new(0);
+        seen_at(0, 0);
+        mine = nili_profile_thread();
+        profile_start = clock_ns();
+        // ctrl+c ends a server, and what it did until then is what one wants to see
+        catch_stop();
+        when_program_ends(ptr_from(uint(nili_profile_end)));
+        thread_start(ptr_from(uint(nili_profile_look)), ptr_from(0));
+        return mine;
+    }
+}
+
+ikwid func same_name(a: uint, b: uint) -> bool {
+    if a == b {
+        return true;
+    }
+    if a == 0 || b == 0 {
+        return false;
+    }
+    x: *u8 = ptr_from(a);
+    y: *u8 = ptr_from(b);
+    mut i = 0;
+    while byte_at(x, i) == byte_at(y, i) {
+        if byte_at(x, i) == 0 {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+// where name, called from up, is in the tree
+ikwid func seen_at(up: int, name: uint) -> int {
+    if seen_count > 0 {
+        parent = seen_calls.offset(up).read();
+        // a function that calls itself is one place, however deep it gets
+        if same_name(parent.name, name) {
+            return up;
+        }
+        mut at = parent.first;
+        while at != 0 {
+            one = seen_calls.offset(at).read();
+            if same_name(one.name, name) {
+                return at;
+            }
+            at = one.next;
+        }
+    }
+    if seen_count == MOST_SEEN {
+        return up;
+    }
+    if seen_count == seen_room {
+        bigger = max(seen_room * 2, 1024);
+        moved = realloc(ptr_from(uint(seen_calls)), uint(bigger) * size_of(Seen));
+        if is_null(moved) {
+            return up;
+        }
+        seen_calls = ptr_from(uint(moved));
+        seen_room = bigger;
+    }
+    at = seen_count;
+    seen_count += 1;
+    mut next = 0;
+    if at > 0 {
+        mut parent = seen_calls.offset(up).read();
+        next = parent.first;
+        parent.first = at;
+        seen_calls.offset(up).write(parent);
+    }
+    seen_calls.offset(at).write(Seen { name: name, up: up, first: 0, next: next, count: 0 });
+    return at;
+}
+
+extern func nili_profile_look(arg: *u8) -> *u8 {
+    ikwid {
+        while true {
+            sleep_ms(1);
+            lock(profile_lock);
+            if profile_ended {
+                unlock(profile_lock);
+                return ptr_from(0);
+            }
+            profile_looks += 1;
+            mut thread = profile_threads;
+            while thread != 0 {
+                words: *uint = ptr_from(thread);
+                depth = min(int(words.atomic_load()), CALLS_NOTED);
+                mut at = 0;
+                for i in 0..depth {
+                    name = words.offset(CALLS_HEAD + i).read();
+                    // the thread goes on meanwhile, a name may not be there yet
+                    if name != 0 {
+                        at = seen_at(at, name);
+                    }
+                }
+                if at != 0 {
+                    mut one = seen_calls.offset(at).read();
+                    one.count += 1;
+                    seen_calls.offset(at).write(one);
+                }
+                thread = words.offset(2).read();
+            }
+            unlock(profile_lock);
+            stopped = ptr_to(stop_number).atomic_load();
+            if stopped != 0 && !stop_caught {
+                exit(128 + stopped);
+            }
+        }
+        return ptr_from(0);
+    }
+}
+
+// a line with how long it ran and how often we looked, then main;load;parse 12 for each way that was seen
+extern func nili_profile_end() {
+    ikwid {
+        lock(profile_lock);
+        profile_ended = true;
+        f = open_file(profile_path, "wb\0".as_ptr());
+        if !is_null(f) {
+            write_number(f, clock_ns() - profile_start);
+            fwrite(" ".as_ptr(), 1, 1, f);
+            write_number(f, profile_looks);
+            fwrite("\n".as_ptr(), 1, 1, f);
+            for i in 1..seen_count {
+                count = seen_calls.offset(i).read().count;
+                if count > 0 {
+                    write_way(f, i);
+                    fwrite(" ".as_ptr(), 1, 1, f);
+                    write_number(f, count);
+                    fwrite("\n".as_ptr(), 1, 1, f);
+                }
+            }
+            fclose(f);
+        }
+        unlock(profile_lock);
+    }
+}
+
+ikwid func write_number(f: *u8, n: int) {
+    mut digits: [u8; 20] = [0; 20];
+    mut at = 20;
+    mut left = n;
+    while at == 20 || left > 0 {
+        at -= 1;
+        digits[at] = u8(48 + left % 10);
+        left = left / 10;
+    }
+    fwrite(ptr_to(digits[at]), 1, uint(20 - at), f);
+}
+
+// from the outside in, the tree is only linked the other way. it is at most CALLS_NOTED deep
+ikwid func write_way(f: *u8, i: int) {
+    one = seen_calls.offset(i).read();
+    if one.up != 0 {
+        write_way(f, one.up);
+        fwrite(";".as_ptr(), 1, 1, f);
+    }
+    name: *u8 = ptr_from(one.name);
+    fwrite(name, 1, uint(c_length(name)), f);
 }
 
 // for std.secret: bytes nobody can guess, false when the os has none
