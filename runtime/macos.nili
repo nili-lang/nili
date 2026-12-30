@@ -55,6 +55,13 @@ ikwid func random_word() -> u64 {
     return (u64(arc4random()) << 32) | u64(arc4random());
 }
 
+ikwid func random_fill(at: *u8, count: int) -> bool {
+    for i in 0..count {
+        at.offset(i).write(u8(arc4random() & 255));
+    }
+    return true;
+}
+
 // milliseconds since 1970
 func clock_ms() -> int {
     mut now = Time { seconds: 0, nanoseconds: 0 };

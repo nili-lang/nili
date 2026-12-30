@@ -71,7 +71,7 @@ keep up to date.
 ## What comes along
 
 The modules under `std` come with the compiler. `std.fs` has directories and big files, `std.time` dates, `std.regex`
-patterns, `std.json` and `std.csv` data, `std.http` a server and requests, `std.hash` sha-256, `std.math` and
+patterns, `std.json` and `std.csv` data, `std.http` a server and requests, `std.hash` sha-256, `std.secret` keys and ids nobody can guess, `std.math` and
 `std.random` what they say. This program takes apart a line of a log:
 
 ```nili

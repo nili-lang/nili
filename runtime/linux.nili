@@ -58,6 +58,20 @@ ikwid func random_word() -> u64 {
     return word;
 }
 
+// waits early in a boot until there is something to give
+ikwid func random_fill(at: *u8, count: int) -> bool {
+    mut done = 0;
+    while done < count {
+        got = getrandom(ptr_from(uint(at.offset(done))), uint(count - done), 0);
+        if got > 0 {
+            done += got;
+        } else if last_error() != 4 {
+            return false;
+        }
+    }
+    return true;
+}
+
 // milliseconds since 1970
 func clock_ms() -> int {
     mut now = Time { seconds: 0, nanoseconds: 0 };

@@ -73,6 +73,17 @@ ikwid func random_word() -> u64 {
     return (u64(high) << 32) | u64(low);
 }
 
+ikwid func random_fill(at: *u8, count: int) -> bool {
+    mut word: u32 = 0;
+    for i in 0..count {
+        if rand_s(ptr_to(word)) != 0 {
+            return false;
+        }
+        at.offset(i).write(u8(word & 255));
+    }
+    return true;
+}
+
 // how many bytes of its steps malloc keeps for itself
 func malloc_head() -> int {
     return 8;

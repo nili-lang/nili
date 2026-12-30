@@ -326,3 +326,10 @@ ikwid func path_facts(path: *u8, follow: bool, out: *int) -> i32 {
 // there is one thread and it stays
 ikwid func when_thread_ends(run: *u8, data: *u8) {
 }
+
+extern func nili_web_random(at: *u8, count: i32);
+
+ikwid func random_fill(at: *u8, count: int) -> bool {
+    nili_web_random(at, i32(count));
+    return true;
+}
