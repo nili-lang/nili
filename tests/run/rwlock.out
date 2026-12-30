@@ -2,4 +2,4 @@
 401 401
 exit 101
 stderr:
-panic at std/thread.nili:446:9: this thread is inside look or change of the same rwlock already, it would wait for itself
+panic at std/thread.nili:461:9: this thread is inside look or change of the same rwlock already, it would wait for itself

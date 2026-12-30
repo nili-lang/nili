@@ -1,0 +1,42 @@
+// nili_try_at keeps what a function has to leave alone and where the stack is, nili_jump takes both back. see os.nili
+ikwid {
+    asm("
+    .text
+    .p2align 2
+    .globl _nili_try_at
+_nili_try_at:
+    stp x29, x30, [sp, #-160]!
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    stp d8, d9, [sp, #96]
+    stp d10, d11, [sp, #112]
+    stp d12, d13, [sp, #128]
+    stp d14, d15, [sp, #144]
+    mov x9, sp
+    str x9, [x0]
+    mov x0, x2
+    blr x1
+    mov w0, #0
+Lnili_tried:
+    ldp x19, x20, [sp, #16]
+    ldp x21, x22, [sp, #32]
+    ldp x23, x24, [sp, #48]
+    ldp x25, x26, [sp, #64]
+    ldp x27, x28, [sp, #80]
+    ldp d8, d9, [sp, #96]
+    ldp d10, d11, [sp, #112]
+    ldp d12, d13, [sp, #128]
+    ldp d14, d15, [sp, #144]
+    ldp x29, x30, [sp], #160
+    ret
+    .globl _nili_jump
+_nili_jump:
+    ldr x9, [x0]
+    mov sp, x9
+    mov w0, #1
+    b Lnili_tried
+");
+}

@@ -20,3 +20,39 @@ nili_start:
     hlt
 ");
 }
+
+// nili_try_at keeps what a function has to leave alone and where the stack is, nili_jump takes both back. see os.nili
+ikwid {
+    asm("
+    .text
+    .globl nili_try_at
+    .type nili_try_at, @function
+nili_try_at:
+    pushq %rbp
+    pushq %rbx
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    subq $8, %rsp
+    movq %rsp, (%rdi)
+    movq %rdx, %rdi
+    call *%rsi
+    xorl %eax, %eax
+.Lnili_tried:
+    addq $8, %rsp
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %rbx
+    popq %rbp
+    ret
+    .globl nili_jump
+    .type nili_jump, @function
+nili_jump:
+    movq (%rdi), %rsp
+    movl $1, %eax
+    jmp .Lnili_tried
+");
+}

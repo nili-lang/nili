@@ -338,6 +338,7 @@ For a program with windows use the package `sealkit` (SDL3): `nili add sealkit`.
   the body is functions, structs and impls. No recursion, no variable number of arguments. Prefer a function.
   `t = async f(a, b);` runs any function (no method, no reference arguments, no `mut` globals) in the background and
   `await t` gives its result, `await t?` is `(await t)?`, `await tasks` takes a `Vec[thread.Task[T]]`.
+  A panic on such a thread ends only that thread: `await t` and `t.join()` panic too, `t.try_join()` is `None`, a request gets a 500.
   The long way: `t = thread.spawn(data, func(d: D) -> R { ... })`, `t.join()`, or `thread.start(data, f)` with no
   result. `data` moves in and `f` can use nothing else from outside. Channel:
   `let (out, inbox): (thread.Sender[T], thread.Receiver[T]) = thread.channel();`, `out.send(x)`, `for x in inbox { }`,

@@ -71,13 +71,68 @@ ikwid func panic_start(file: *u8, line: u32, column: u32) {
     say(": ");
 }
 
+// three words of the running thread: its guards, the nili_try it is in, and whether end_panic is at work. the program has them
+extern func nili_guards() -> *uint;
+// assembly: runs run(arg) and gives 0. nili_jump(at) goes back to there from anywhere below it, and then it gives 1
+extern func nili_try_at(at: *Catch, run: *u8, arg: *u8) -> i32;
+extern func nili_jump(at: *Catch);
+
+// a variable with something in it that has a drop of its own, and whether it is still there. see emit_guard in codegen
+struct Guarded { next: *Guarded, value: *u8, there: *bool, drop: *u8 }
+
+// the stack pointer comes first, assembly writes it
+struct Catch { stack: uint, guards: *Guarded, outer: *Catch }
+
+// run(arg), false when it panicked. what it held of locks, channels, files and the like is let go then, its other memory
+// is lost
+extern func nili_try(run: *u8, arg: *u8) -> bool {
+    ikwid {
+        words = nili_guards();
+        mut here = Catch { stack: 0, guards: ptr_from(words.read()), outer: ptr_from(words.offset(1).read()) };
+        words.offset(1).write(uint(ptr_to(here)));
+        fine = nili_try_at(ptr_to(here), run, arg) == 0;
+        words.offset(1).write(uint(here.outer));
+        return fine;
+    }
+}
+
+// the end of a panic that was said already: of the program, or of what nili_try runs. a second one on the way ends all
+ikwid func end_panic() {
+    tape_save();
+    words = nili_guards();
+    catch: *Catch = ptr_from(words.offset(1).read());
+    if is_null(catch) || words.offset(2).read() != 0 {
+        exit(101);
+    }
+    words.offset(2).write(1);
+    to = catch.guards.read();
+    mut at: *Guarded = ptr_from(words.read());
+    while uint(at) != uint(to) {
+        one = at.read();
+        if one.there.read() {
+            one.there.write(false);
+            drop: *func(*u8) = ptr_from(uint(ptr_to(one.drop)));
+            run = drop.read();
+            run(one.value);
+        }
+        at = one.next;
+    }
+    words.write(uint(to));
+    words.offset(2).write(0);
+    nili_jump(catch);
+}
+
+// a panic of another thread goes on in this one, it was said there
+extern func nili_panic_on() {
+    ikwid { end_panic(); }
+}
+
 extern func nili_panic(file: *u8, line: u32, column: u32, message: *u8, length: int) {
     ikwid {
         panic_start(file, line, column);
         fwrite(message, 1, uint(length), standard_error());
         say("\n");
-        tape_save();
-        exit(101);
+        end_panic();
     }
 }
 
@@ -89,8 +144,7 @@ extern func nili_panic_index(file: *u8, line: u32, column: u32, index: u64, is_s
         say(" out of bounds for length ");
         say_number(length, false);
         say("\n");
-        tape_save();
-        exit(101);
+        end_panic();
     }
 }
 
@@ -105,8 +159,7 @@ extern func nili_panic_slice(file: *u8, line: u32, column: u32, start: u64, star
         say(" out of bounds for length ");
         say_number(length, false);
         say("\n");
-        tape_save();
-        exit(101);
+        end_panic();
     }
 }
 
@@ -246,6 +299,8 @@ mut box_lock: *u8 = ptr_from(0);
 mut pool_queue: Vec[PoolPart] = Vec.new();
 mut pool_left: Vec[int] = Vec.new();
 mut pool_free_ids: Vec[int] = Vec.new();
+// the jobs one of whose parts panicked
+mut pool_failed: Vec[bool] = Vec.new();
 mut pool_started = false;
 
 ikwid func lock_pool() {
@@ -288,9 +343,11 @@ extern func nili_pool_begin(count: int) -> int {
         if len(pool_free_ids) > 0 {
             job = pool_free_ids.pop().unwrap();
             pool_left[job] = count;
+            pool_failed[job] = false;
         } else {
             job = len(pool_left);
             pool_left.push(count);
+            pool_failed.push(false);
         }
         unlock_pool();
         return job;
@@ -319,8 +376,27 @@ ikwid func run_pool_func(f: &func(int), start: int, end: int) {
     }
 }
 
-ikwid func run_pool_part(part: PoolPart) {
-    run_pool_func(ptr_from(uint(part.f)), part.start, part.end);
+extern func run_pool_try(arg: *u8) -> *u8 {
+    ikwid {
+        at: *PoolPart = ptr_from(uint(arg));
+        part = at.read();
+        run_pool_func(ptr_from(uint(part.f)), part.start, part.end);
+        return ptr_from(0);
+    }
+}
+
+// the rest of a job that failed is not worth doing
+ikwid func run_pool_part(given: PoolPart) {
+    mut part = given;
+    lock_pool();
+    skip = pool_failed[part.job];
+    unlock_pool();
+    if skip || nili_try(ptr_from(uint(run_pool_try)), ptr_from(uint(ptr_to(part)))) {
+        return;
+    }
+    lock_pool();
+    pool_failed[part.job] = true;
+    unlock_pool();
 }
 
 // one part done, anyone waiting on its job is woken when it is the last one
@@ -346,6 +422,16 @@ extern func nili_pool_work() {
             run_pool_part(part);
             pool_done(part.job);
         }
+    }
+}
+
+// whether a part of a job that is done panicked
+extern func nili_pool_failed(job: int) -> bool {
+    ikwid {
+        lock_pool();
+        failed = pool_failed[job];
+        unlock_pool();
+        return failed;
     }
 }
 

@@ -72,6 +72,9 @@ pub enum Op {
     VecSwap,
     // for undo: *a = a copy of *b that shares nothing with it, *a = *b taking b's value, only the first b items of *a stay
     Copy, PutBack, Cut,
+    // slot holds something with a drop of its own and the bool in slot b says whether it is still there. a panic that only
+    // ends its thread drops those
+    Guard,
 }
 
 pub struct SlotRef {
@@ -429,7 +432,7 @@ impl Module {
                 return "invalid branch target";
             }
         }
-        if at.op == Op.Load || at.op == Op.Store || at.op == Op.Addr {
+        if at.op == Op.Load || at.op == Op.Store || at.op == Op.Addr || at.op == Op.Guard {
             mut slots = len(f.slots);
             if at.slot.is_global {
                 slots = len(self.globals);
@@ -702,7 +705,7 @@ pub OPS = [
     Op.AtomicOr, Op.AtomicXor, Op.AtomicCas, Op.CountOnes, Op.LeadingZeros, Op.TrailingZeros, Op.RotateLeft,
     Op.RotateRight, Op.SwapBytes, Op.FuncAddr, Op.SizeOf, Op.AlignOf, Op.Asm, Op.MapInsert, Op.MapGet,
     Op.MapContains, Op.MapRemove, Op.MapKeys, Op.MapClear, Op.MapShrink, Op.MapAt, Op.MapEntries, Op.MapZero,
-    Op.Call, Op.Ret, Op.Jmp, Op.Br, Op.Unreachable, Op.VecSwap, Op.Copy, Op.PutBack, Op.Cut
+    Op.Call, Op.Ret, Op.Jmp, Op.Br, Op.Unreachable, Op.VecSwap, Op.Copy, Op.PutBack, Op.Cut, Op.Guard
 ];
 pub KINDS = [OperandKind.NoOperand, OperandKind.Temp, OperandKind.Param, OperandKind.Int, OperandKind.Float, OperandKind.Bool,
          OperandKind.Str, OperandKind.Zero];
@@ -1051,6 +1054,7 @@ func op_name(op: Op) -> str {
         Op.MapShrink => { return "map.shrink"; }
         Op.MapAt => { return "map.at"; }
         Op.Call => { return "call"; }
+        Op.Guard => { return "guard"; }
         Op.Ret => { return "ret"; }
         Op.Jmp => { return "jmp"; }
         Op.Br => { return "br"; }
@@ -1154,6 +1158,11 @@ impl Printer {
         if op == Op.Load || op == Op.Addr {
             self.out.push_char(' ');
             self.slot(m, f, i.slot);
+        } else if op == Op.Guard {
+            self.out.push_char(' ');
+            self.slot(m, f, i.slot);
+            self.out.push(", ");
+            self.slot(m, f, SlotRef { is_global: false, index: int(i.b.bits) });
         } else if op == Op.Store {
             self.out.push_char(' ');
             self.slot(m, f, i.slot);
