@@ -2,6 +2,8 @@
 nili=$1
 dir=$2
 mkdir -p "$dir"
+# the way nili is told it on windows
+command -v cygpath > /dev/null && dir=$(cygpath -m "$dir")
 no_times='s/ *$/ /; s/[0-9][0-9.]* [num]*s /<time> /g; s/[0-9][0-9.]* times/N times/; s/  *$//; s/  */ /g'
 "$nili" bench bench.nili > "$dir/out" 2>&1
 echo "exit $?"
