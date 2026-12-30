@@ -1,0 +1,14 @@
+let go of b
+let go of a
+Some(5)
+let go of a
+let go of b
+None
+5
+let go of a
+let go of b
+exit 101
+stderr:
+panic at tests/run/thread_panic_join.nili:13:13: index 2 out of bounds for length 1
+panic at tests/run/thread_panic_join.nili:21:54: division by zero
+panic at tests/run/thread_panic_join.nili:13:13: index 2 out of bounds for length 1
