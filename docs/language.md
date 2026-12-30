@@ -1064,7 +1064,8 @@ own imports can use.
   - `https` goes through the `curl` program, which Linux, macOS and Windows 10 and later have. The url, headers and body
     go to curl on its stdin, so a key never shows on a command line. Plain `http` needs no other program, unless a
     proxy is set. `Err` means there was no answer at all, a 404 is a `Response`
-- `std.hash`: `sha256(text) -> String` in hex, `sha256_bytes(&bytes) -> Vec[u8]`. Not for passwords
+- `std.hash`: `sha256(text) -> String` in hex, `sha256_bytes(&bytes) -> Vec[u8]`. Not for passwords.
+  `hmac_sha256(key, text)` and `hmac_sha256_bytes(&key, &bytes)` sign something with a key
 - `std.base64`: `encode(&bytes) -> String`, `decode(text) -> Result[Vec[u8], String]`
 - `std.csv`: `parse(text, separator = ',') -> Result[Vec[Vec[String]], String]` and `write(&rows, separator = ',')`. Fields
   in quotes can hold the separator, quotes and new lines
@@ -1073,6 +1074,11 @@ own imports can use.
   - `r.below(n)`, from 0 up to `n`; `r.between(low, high)`, `high` included
   - `r.fraction()`, from 0.0 up to 1.0
   - `r.coin()`
+- `std.secret`, random values from the system that nobody can guess:
+  - `secret.token() -> String`, 32 random bytes in hex, `token(n)` for another count, and `secret.bytes(n) -> Vec[u8]`
+  - `secret.below(n)`, from 0 up to `n`; `secret.uuid()`, a version 4 one
+  - `secret.same(a, b)` compares two secrets in a time that doesn't tell how much of them was right
+  - A recording of the program (`NILI_RECORD`) has these values in it
 - `std.thread`, work spread over the cores. `map`, `each` and `both` return when everything they started is done:
   - `map(n, f) -> Vec[T]` works out `f(0)` up to `f(n - 1)` on several threads at once, the results in order
   - `each(n, f)` runs `f(i)` for every `i` from 0 up to `n`, `both(a, b)` runs two functions side by side

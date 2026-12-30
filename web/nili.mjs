@@ -146,6 +146,10 @@ export async function run(module, { args = [], env: given = {}, files = new Map(
         },
         getchar: () => read < stdin.length ? stdin[read++] : -1,
         exit(code) { throw new Exit(code & 255); },
+        nili_web_random(at, count) {
+            // it gives 65536 bytes at most at once
+            for (let i = 0; i < count; i += 65536) crypto.getRandomValues(memory().subarray(at + i, at + Math.min(count, i + 65536)));
+        },
         nili_try_at(at, run, arg) {
             const { stack, table } = instance.exports;
             const before = stack.value;

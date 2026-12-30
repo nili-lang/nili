@@ -925,6 +925,27 @@ extern func nili_now_ms() -> int {
     }
 }
 
+// for std.secret: bytes nobody can guess, false when the os has none
+extern func nili_random(at: *u8, count: int) -> bool {
+    ikwid {
+        if replaying {
+            input = tape_next(88, 88);
+            if input.count != count {
+                replay_lost(input.number);
+            }
+            memcpy(at, input.bytes, uint(count));
+            return true;
+        }
+        if !random_fill(at, count) {
+            return false;
+        }
+        if recording {
+            tape_add(88, at, count);
+        }
+        return true;
+    }
+}
+
 // for std.os: getenv, through the tape
 extern func nili_env(name: *u8) -> *u8 {
     ikwid {

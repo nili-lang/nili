@@ -297,10 +297,11 @@ For a program with windows use the package `sealkit` (SDL3): `nili add sealkit`.
   `lines(s)`, `from_bytes(&bytes) -> Result[String, String]`, `to_hex(&bytes)`, `from_hex(s) -> Result[Vec[u8], String]`.
 - `std.math`: `PI TAU E sqrt cbrt pow exp ln log2 log10 sin cos tan asin acos atan atan2 floor ceil round trunc
   fmod hypot is_nan radians degrees` on float, `gcd ipow` on int.
-- `std.hash`: `sha256(text) -> String`, `sha256_bytes(&bytes)`. `std.base64`: `encode(&bytes)`, `decode(text)?`. `std.csv`:
+- `std.hash`: `sha256(text) -> String`, `sha256_bytes(&bytes)`, `hmac_sha256(key, text)`. `std.base64`: `encode(&bytes)`, `decode(text)?`. `std.csv`:
   `parse(text)? -> Vec[Vec[String]]`, `write(&rows)`, a `separator` after either.
 - `std.random`: `r = random.new(seed)` or `random.from_time()`, `r.next() r.below(n) r.between(lo, hi)
   r.fraction() r.coin()`. Not for secrets.
+- `std.secret`, for keys and ids: `token() -> String` (hex), `bytes(n)`, `below(n)`, `uuid()`, `same(a, b)` to compare two.
 - `std.os`: `eprint(s)`, `exit(code)`, `env(name) -> Option[String]`, `now_ms()`, `shell(command) -> int` (the
   exit code), `is_windows()`, and `run(program, &args, input) -> Result[Output, String]` with `Output { code,
   out, err }`. `run` passes each argument as it is, without a shell reading it. Also `env_or(name, fallback)`,
