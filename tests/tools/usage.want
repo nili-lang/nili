@@ -5,6 +5,7 @@ usage: nili check [--json] <file>, the errors without building
        nili -t|-p|-c|-i|-l <file>
        nili build <file> -o <out> [-O0..-O3] [-g] [--march=native] [-Ldir -lname -Wl,opt -static lib.a part.c...]
        nili build <file> -o <out> --target linux|linux-arm|macos|windows, a program for another system
+       nili build <file> -o <out> --lib, a library with its extern funcs for c, python and others, and a .h next to it
        nili build <file> -o <out.o> --freestanding [--target x86_64|aarch64|riscv64]
        nili run <file> [args...]
        nili run|build|test|check, without a file they work on the project: main in nili.toml, or main.nili

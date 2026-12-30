@@ -2698,8 +2698,8 @@ impl Codegen {
                 llvm.LLVMSetLinkage(global, i32(llvm.INTERNAL_LINKAGE));
             }
             llvm.LLVMSetThreadLocal(global, 1);
-            // on windows that would take for granted that the program is the first with thread locals
-            if !dest.is_windows() {
+            // that takes for granted that the program is the first with thread locals, which no library is
+            if !dest.is_windows() && !dest.is_library() {
                 llvm.LLVMSetThreadLocalMode(global, llvm.LOCAL_EXEC_TLS_MODEL);
             }
             return global;
@@ -5842,6 +5842,10 @@ impl Codegen {
                     main_index = i;
                 }
             }
+            if dest.is_library() {
+                self.emit_library(init_index);
+                return true;
+            }
             if main_index == count {
                 return self.fail("missing func main");
             }
@@ -5903,6 +5907,26 @@ impl Codegen {
         }
     }
 
+    // what runs when a library is loaded: the runtime gets ready, then the globals get their values. where the stack of
+    // the thread that does it ends is not known, so only threads the library starts itself look out for that
+    func emit_library(mut self, init: int) {
+        ikwid {
+            none: Vec[*u8] = Vec.new();
+            void = llvm.LLVMFunctionType(self.void_type(), none.as_ptr(), 0, 0);
+            f = llvm.LLVMAddFunction(self.module, "nili_load", void);
+            llvm.LLVMPositionBuilderAtEnd(self.builder, llvm.LLVMAppendBasicBlockInContext(self.context, f, ""));
+            self.call_runtime("nili_load_start", self.void_type(), &none);
+            if init < len(self.l.m.funcs) {
+                llvm.LLVMBuildCall2(self.builder, self.func_types[init], self.func_at(init), none.as_ptr(), 0, "");
+            }
+            llvm.LLVMBuildRetVoid(self.builder);
+            // windows calls DllMain in the runtime, and an elf library says itself what runs first
+            if dest.is_macos() {
+                self.run_first(f);
+            }
+        }
+    }
+
     // with no runtime, every panic goes to the program's own ikwid func panic(message: str), and stays there
     // if it ever returns
     func emit_panics(mut self) -> bool {
@@ -5951,19 +5975,24 @@ impl Codegen {
     func add_init(mut self) {
         ikwid {
             for i in 0..len(self.l.m.funcs) {
-                if !self.l.m.funcs[i].is_init {
-                    continue;
+                if self.l.m.funcs[i].is_init {
+                    self.run_first(self.funcs[i]);
                 }
-                p = self.ptr_type();
-                t32 = self.i32_type();
-                fields = three(t32, p, p);
-                entry = llvm.LLVMStructTypeInContext(self.context, fields.as_ptr(), 3, 0);
-                values = three(llvm.LLVMConstInt(t32, 65535, 0), self.funcs[i], llvm.LLVMConstNull(p));
-                first = one(llvm.LLVMConstNamedStruct(entry, values.as_ptr(), 3));
-                ctors = llvm.LLVMAddGlobal(self.module, llvm.LLVMArrayType2(entry, 1), "llvm.global_ctors");
-                llvm.LLVMSetInitializer(ctors, llvm.LLVMConstArray2(entry, first.as_ptr(), 1));
-                llvm.LLVMSetLinkage(ctors, i32(llvm.APPENDING_LINKAGE));
             }
+        }
+    }
+
+    func run_first(mut self, f: *u8) {
+        ikwid {
+            p = self.ptr_type();
+            t32 = self.i32_type();
+            fields = three(t32, p, p);
+            entry = llvm.LLVMStructTypeInContext(self.context, fields.as_ptr(), 3, 0);
+            values = three(llvm.LLVMConstInt(t32, 65535, 0), f, llvm.LLVMConstNull(p));
+            first = one(llvm.LLVMConstNamedStruct(entry, values.as_ptr(), 3));
+            ctors = llvm.LLVMAddGlobal(self.module, llvm.LLVMArrayType2(entry, 1), "llvm.global_ctors");
+            llvm.LLVMSetInitializer(ctors, llvm.LLVMConstArray2(entry, first.as_ptr(), 1));
+            llvm.LLVMSetLinkage(ctors, i32(llvm.APPENDING_LINKAGE));
         }
     }
 

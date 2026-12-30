@@ -1,0 +1,4 @@
+// an extern func in a module of the library's own is there for others too
+extern("seal_match") func matches(a: bool, b: char) -> bool {
+    return a && b == 'x';
+}

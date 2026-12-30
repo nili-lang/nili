@@ -66,6 +66,34 @@ pub func functions(library: str, before: str, after: str) -> String {
     return out;
 }
 
+// what makes a program or a library of the objects, for ld.lld. script is a file that names what a library shows, all else
+// is only for itself. it stays loaded, threads that used it give something back when they end
+pub func shape(out: &String, script: &String) -> Vec[String] {
+    mut args: Vec[String] = Vec.new();
+    if dest.is_library() {
+        for flag in ["-shared", "-z", "nodelete", "-z", "defs", "--defsym=main=0", "-init=nili_load"] {
+            args.push(String.from(flag));
+        }
+        args.push(f"-soname={dest.file_name(out)}");
+        args.push(f"--version-script={script}");
+    } else {
+        for flag in ["-pie", "-e", "nili_start"] {
+            args.push(String.from(flag));
+        }
+    }
+    return args;
+}
+
+// the script for shape, empty when it can't be made
+pub func exports_script() -> String {
+    mut text = String.from("{ global: ");
+    for name in dest.exports() {
+        text.push(f"{name}; ");
+    }
+    text.push("local: *; };\n");
+    return new_file(".map", &text);
+}
+
 // a new file that ends in suffix, empty when it can't be made
 pub func new_file(suffix: str, text: &String) -> String {
     ikwid {

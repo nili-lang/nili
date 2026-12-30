@@ -14,6 +14,7 @@ fail() {
 
 for target in linux linux-arm macos windows; do
     "$nili" build tests/cross/main.nili -o "$out/main-$target" --target $target || fail "$target does not build"
+    "$nili" build tests/library/seal.nili -o "$out/seal-$target" --lib --target $target || fail "a library for $target"
 done
 # elf for x86-64 and arm64, mach-o for arm64, and an exe
 begins() {
@@ -26,13 +27,13 @@ begins "$out/main-macos" 'cffaedfe0c000001*'
 begins "$out/main-windows.exe" '4d5a*'
 
 case $(uname -s)-$(uname -m) in
-    Linux-x86_64) mine=main-linux ;;
-    Linux-aarch64) mine=main-linux-arm ;;
-    Darwin-arm64) mine=main-macos ;;
-    *_NT*) mine=main-windows.exe ;;
+    Linux-x86_64) mine=main-linux lib=seal-linux.so ;;
+    Linux-aarch64) mine=main-linux-arm lib=seal-linux-arm.so ;;
+    Darwin-arm64) mine=main-macos lib=seal-macos.dylib ;;
+    *_NT*) mine=main-windows.exe lib=seal-windows.dll ;;
     *) mine= ;;
 esac
-[ -z "$mine" ] || sh tests/cross/run.sh "$out/$mine" || fail "$mine"
+[ -z "$mine" ] || sh tests/cross/run.sh "$out/$mine" "$out/$lib" || fail "$mine"
 
 # a project puts them next to its own
 mkdir -p "$tmp/p"

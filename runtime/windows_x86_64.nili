@@ -15,6 +15,8 @@ nili_start:
     call exit
     int3
 
+    .globl nili_no_start
+nili_no_start:
     .globl nili_no_constructors
 nili_no_constructors:
     ret

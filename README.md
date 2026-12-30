@@ -149,7 +149,7 @@ and no files, programs, environment, unchecked
 | Command | What it does |
 | :-- | :-- |
 | `nili run` | builds the project and runs it, or a single file |
-| `nili build` | makes a program to keep, for another system with `--target windows`, `macos`, `linux` or `linux-arm`, or a kernel object with `--freestanding` |
+| `nili build` | makes a program to keep, for another system with `--target windows`, `macos`, `linux` or `linux-arm`, a library for C and Python with `--lib`, or a kernel object with `--freestanding` |
 | `nili test` | runs the `test_` functions |
 | `nili fmt` | formats a file |
 | `nili add` | fetches a [package](https://www.nili-lang.org/packages), `nili update` and `nili remove` do the rest |

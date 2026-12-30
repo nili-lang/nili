@@ -43,7 +43,37 @@ pub func is_macos() -> bool {
     return triple().contains("apple") || triple().contains("darwin") || triple().contains("macos");
 }
 
-// a program needs it to be started by name
-pub func exe_suffix() -> str {
+// nili build --lib: a library for programs in other languages, with these functions in it
+mut names: Vec[String] = Vec.new();
+mut library = false;
+
+pub func make_library() {
+    library = true;
+}
+
+pub func is_library() -> bool {
+    return library;
+}
+
+pub func export(funcs: Vec[String]) {
+    names = funcs;
+}
+
+pub func exports() -> Vec[String] {
+    return names.clone();
+}
+
+// a program needs it to be started by name, a library to be found by it
+pub func suffix() -> str {
+    if library {
+        return if is_windows() { ".dll" } else if is_macos() { ".dylib" } else { ".so" };
+    }
     return if is_windows() { ".exe" } else { "" };
+}
+
+// without the directories before it
+pub func file_name(path: str) -> String {
+    slashes = path.replace("\\", "/");
+    parts = slashes.split("/");
+    return parts[len(parts) - 1].clone();
 }

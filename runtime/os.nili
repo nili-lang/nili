@@ -531,6 +531,18 @@ extern func nili_set_args(count: i32, values: *uint) {
     }
 }
 
+// a library that nili build --lib made has no main, this is called when it is loaded. the program may have threads
+// already, so nothing waits for the first one of ours. it can't be recorded, that is about whole programs
+extern func nili_load_start() {
+    ikwid {
+        box_lock = nili_shared_new(0);
+        nili_hash_seed = random_word();
+        pool_at = nili_shared_new(0);
+        make_print_lock();
+        threads_started = true;
+    }
+}
+
 struct Args { count: i32, values: *uint }
 
 mut cover_path: *u8 = ptr_from(0);
