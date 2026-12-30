@@ -16,10 +16,10 @@ CXX_LIB = $(if $(MACOS)$(WINDOWS),-lc++,-lstdc++)
 # msys2's llvm-config names import libraries like -lzstd.dll, which would keep the dll even with -static.
 # macos has no -static, a release passes ZSTD=/path/to/libzstd.a so it does not need homebrew
 ZSTD = -lzstd
-# lld links the programs nili builds
+# lld links the programs nili builds, those for the other systems too
 # homebrew keeps lld apart from llvm, so there it is given
 LLD_DIR = $(shell $(LLVM_CONFIG) --libdir)
-LLD_LIBS = -L$(LLD_DIR) -llld$(if $(WINDOWS),COFF,$(if $(MACOS),MachO,ELF)) -llldCommon $(if $(LLVM_STATIC)$(WINDOWS)$(MACOS),,-lz -lzstd)
+LLD_LIBS = -L$(LLD_DIR) -llldELF -llldCOFF -llldMachO -llldCommon $(if $(LLVM_STATIC)$(MACOS),,-lz -lzstd)
 LLVM_PARTS = core target native passes analysis x86 aarch64 riscv lto dtlto option bitreader bitwriter objcarcopts textapi libdriver windowsdriver windowsmanifest debuginfopdb debuginfodwarf demangle
 LLVM_LIBS = $(LLD_LIBS) $(if $(LLVM_STATIC),$(STATIC_FLAGS)) \
 	$(patsubst -lzstd,$(ZSTD),$(filter-out -lPolly%,$(patsubst -l%.dll,-l%,$(shell $(LLVM_CONFIG) $(LLVM_LINK) --ldflags --system-libs --libs $(LLVM_PARTS))))) \
@@ -36,11 +36,11 @@ STAGE1 = build/nili-stage1$(EXE)
 TARGET = build/nili$(EXE)
 # the runtime nili puts into each program and std, as nili strings
 RUNTIME_TEXT = src/codegen/runtime_text.nili
-# the linker part of the compiler for this os
+# what the linkers need of this os
 LINK_HOST = src/link/host.nili
 LINK_OS = $(if $(WINDOWS),windows,$(if $(MACOS),macos,linux))
 COMPILER_SRC = $(sort $(filter-out $(RUNTIME_TEXT) $(LINK_HOST),$(shell find src -name '*.nili')))
-NILI_SRC = $(COMPILER_SRC) $(RUNTIME_TEXT) $(LINK_HOST) src/debug/views.py
+NILI_SRC = $(COMPILER_SRC) $(RUNTIME_TEXT) $(LINK_HOST) src/debug/views.py src/link/names.txt
 # nili drives llvm through its c api
 NILI_LIBS = $(LLVM_LIBS) $(WIN_RES)
 TOOLCHAIN = build/toolchain.conf
@@ -82,17 +82,17 @@ STD_SRC = $(sort $(wildcard std/*.nili))
 RUNTIME_SRC = $(sort $(wildcard runtime/*.nili))
 
 # BUILD tells compilers apart, so one never links a runtime another one left in the cache
-$(RUNTIME_TEXT): $(COMPILER_SRC) src/debug/views.py $(RUNTIME_SRC) $(STD_SRC) docs/llms.txt skills/nili/SKILL.md runtime/text.sh
+$(RUNTIME_TEXT): $(COMPILER_SRC) src/debug/views.py src/link/names.txt $(RUNTIME_SRC) $(STD_SRC) docs/llms.txt skills/nili/SKILL.md runtime/text.sh
 	{ echo '// made by make from runtime/ and std/, edit those instead'; \
-	  echo "pub BUILD = \"$$(cat $(COMPILER_SRC) src/debug/views.py | cksum)\";"; \
+	  echo "pub BUILD = \"$$(cat $(COMPILER_SRC) src/debug/views.py src/link/names.txt | cksum)\";"; \
 	  sh runtime/text.sh runtime_source $(RUNTIME_SRC); \
 	  sh runtime/text.sh std_source $(STD_SRC); \
 	  sh runtime/text.sh doc_source docs/llms.txt skills/nili/SKILL.md; } > $(RUNTIME_TEXT)
 
 # lld starts every cpu llvm knows, and llvm its plugin polly. nili has no use for those, so they get empty functions
 # and stay out of a static build
-$(LINK_HOST): src/link/$(LINK_OS).nili $(TOOLCHAIN)
-	{ cat src/link/$(LINK_OS).nili; \
+$(LINK_HOST): src/link/host_$(LINK_OS).nili src/link/no_xml.nili $(TOOLCHAIN)
+	{ cat src/link/host_$(LINK_OS).nili $(if $(LLVM_STATIC)$(WINDOWS),src/link/no_xml.nili); \
 	  for t in $(filter-out X86 AArch64 RISCV,$(shell $(LLVM_CONFIG) --targets-built)); do \
 	      for part in TargetInfo Target TargetMC AsmParser AsmPrinter; do \
 	          echo "extern func LLVMInitialize$$t$$part() { }"; \
@@ -109,6 +109,7 @@ test: $(TARGET)
 	sh tests/cli_dispatch.sh $(TARGET)
 	sh tests/pkg_identity.sh $(TARGET)
 	sh tests/link.sh $(TARGET)
+	sh tests/cross.sh $(TARGET)
 	python3 tests/cabi.py $(TARGET)
 	sh tests/bind.sh $(TARGET)
 	sh tests/parts.sh $(TARGET)

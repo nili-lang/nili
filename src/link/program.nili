@@ -1,0 +1,17 @@
+// links a program with the linker of the system it is for
+import dest;
+import link.linux;
+import link.macos;
+import link.windows;
+
+// false when it cannot, loud says why. inputs are the -L, -l, .a, .o and the like of the program
+pub func link(objects: &Vec[String], runtime: &String, inputs: &Vec[String], out: &String, loud: bool, debug: bool) -> bool {
+    triple = dest.triple();
+    if dest.is_windows() {
+        return windows.link(objects, runtime, inputs, out, &triple, loud, debug);
+    }
+    if dest.is_macos() {
+        return macos.link(objects, runtime, inputs, out, &triple, loud);
+    }
+    return linux.link(objects, runtime, inputs, out, &triple, loud);
+}

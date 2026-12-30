@@ -1,18 +1,22 @@
-// what the three linkers share. lld is c++, its functions are called by the names c++ gives them
+// what the three linkers share
+import dest;
+import link.host;
+import platform;
+import std.os;
 
-pub extern func _ZN4llvm4errsEv() -> *u8;
-pub extern func _ZN4llvm5nullsEv() -> *u8;
-pub extern func _ZN3lld19CommonLinkerContext7destroyEv();
+extern func _ZN4llvm4errsEv() -> *u8;
+extern func _ZN4llvm5nullsEv() -> *u8;
+extern func _ZN3lld19CommonLinkerContext7destroyEv();
 
 // where lld writes what it has to say
-pub ikwid func messages(loud: bool) -> *u8 {
+ikwid func messages(loud: bool) -> *u8 {
     if loud {
         return _ZN4llvm4errsEv();
     }
     return _ZN4llvm5nullsEv();
 }
 
-pub func c_texts(args: &Vec[String]) -> Vec[Vec[u8]] {
+func c_texts(args: &Vec[String]) -> Vec[Vec[u8]] {
     mut out: Vec[Vec[u8]] = Vec.new();
     for i in 0..len(args) {
         mut bytes = args[i].bytes();
@@ -23,12 +27,63 @@ pub func c_texts(args: &Vec[String]) -> Vec[Vec[u8]] {
 }
 
 // only good as long as the texts are
-pub ikwid func pointers(texts: &Vec[Vec[u8]]) -> Vec[*u8] {
+ikwid func pointers(texts: &Vec[Vec[u8]]) -> Vec[*u8] {
     mut out: Vec[*u8] = Vec.new();
     for i in 0..len(texts) {
         out.push(texts[i].as_ptr());
     }
     return out;
+}
+
+// the first of the arguments says which linker
+pub func run(args: &Vec[String], loud: bool) -> bool {
+    texts = c_texts(args);
+    ikwid {
+        list = pointers(&texts);
+        ok = host.run(args[0], ptr_from(uint(list.as_ptr())), len(list), messages(loud));
+        _ZN3lld19CommonLinkerContext7destroyEv();
+        return ok;
+    }
+}
+
+// a line for each library of the other systems, its name and then the functions in it. a program for another system is
+// linked with a file made from that, for nobody has those libraries here
+KNOWN = include_str("names.txt");
+
+// the functions of a library, with what goes before and after each
+pub func functions(library: str, before: str, after: str) -> String {
+    mut out = String.new();
+    for line in KNOWN.split("\n") {
+        if !line.starts_with(f"{library} ") {
+            continue;
+        }
+        for name in line.slice(len(library) + 1, len(line)).split(" ") {
+            out.push(before);
+            out.push(name);
+            out.push(after);
+        }
+    }
+    return out;
+}
+
+// a new file that ends in suffix, empty when it can't be made
+pub func new_file(suffix: str, text: &String) -> String {
+    ikwid {
+        path = platform.create_new(&platform.temp_dir(), suffix);
+        if path != "" && write_file(path, *text).is_err() {
+            platform.delete(&path);
+            return String.new();
+        }
+        return path;
+    }
+}
+
+pub func delete_all(files: &Vec[String]) {
+    for file in files {
+        if file != "" {
+            ikwid { platform.delete(file); }
+        }
+    }
 }
 
 pub func starts_with(text: str, prefix: str) -> bool {

@@ -1,0 +1,9 @@
+hello ["a b"]
+0.8414709848078965 1.4142135623730951 6366805760909027985741435139224001
+Point { x: 1, y: Some(Point { x: 2, y: None }) }
+[0, 1, 4, 9]
+true true 16
+true true Ok("ağaç
+")
+true true false
+None

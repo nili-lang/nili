@@ -48,6 +48,18 @@ jobs:
           docker run --rm -v "$PWD:/nili:ro" -w /tmp debian:12-slim sh -c '
               ! command -v cc gcc clang ld && /nili/build/nili run /nili/examples/hello.nili'
 
+      - name: programs for the other systems
+        if: matrix.name == 'linux'
+        run: |
+          sh tests/cross.sh build/nili cross
+          tar czf cross.tar.gz cross
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.name == 'linux'
+        with:
+          name: cross
+          path: cross.tar.gz
+
       - name: package
         run: |
           name=nili-${GITHUB_REF_NAME//\//-}-linux-${{ matrix.cpu }}
@@ -83,7 +95,7 @@ jobs:
           mkdir lld-src && tar xf lld.tar.xz -C lld-src --strip-components 1 $src/lld $src/cmake $src/libunwind/include
           cmake -S lld-src/lld -B lld-build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DLLVM_INCLUDE_TESTS=OFF \
               -DLLD_BUILD_TOOLS=OFF -DLLVM_DIR=$($LLVM_CONFIG --cmakedir)
-          cmake --build lld-build -j 4 --target lldMachO lldCommon
+          cmake --build lld-build -j 4 --target lldELF lldCOFF lldMachO lldCommon
           lld=$(dirname $(find $PWD/lld-build -name liblldMachO.a))
           rm -f build/nili build/nili-stage1
           make LLVM_CONFIG=$LLVM_CONFIG LLD_DIR=$lld LLVM_LINK=--link-static ZSTD=$(brew --prefix zstd)/lib/libzstd.a
@@ -162,9 +174,35 @@ jobs:
           name: windows
           path: nili-*.zip
 
+  # what nili on linux built for the others runs there
+  cross:
+    name: cross-${{ matrix.name }}
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows, runner: windows-latest, program: main-windows.exe }
+          - { name: macos, runner: macos-latest, program: main-macos }
+          - { name: linux-arm, runner: ubuntu-22.04-arm, program: main-linux-arm }
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: cross
+
+      - run: |
+          tar xzf cross.tar.gz
+          sh tests/cross/run.sh cross/${{ matrix.program }}
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, macos, windows]
+    needs: [linux, macos, windows, cross]
     runs-on: ubuntu-22.04
     permissions:
       contents: write

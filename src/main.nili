@@ -7,7 +7,9 @@ import sema.sema;
 import ir.lower;
 import codegen.codegen;
 import codegen.runtime_text;
+import dest;
 import link.host;
+import link.program;
 import fmt.fmt;
 import lsp.lsp;
 import std.fs;
@@ -32,6 +34,8 @@ extern func getenv(name: str) -> *u8;
 RUNTIME_PATH = "<runtime>";
 // the link inputs after build, cc gets them as they are
 mut link_flags: Vec[String] = Vec.new();
+// what --target of nili build says, empty without it
+mut named_target = String.new();
 // nili build and nili check have nothing to do after it, and the os takes the memory back faster than drops do
 mut leaves = false;
 // what it says it built, for a project
@@ -639,7 +643,7 @@ func runtime_source() -> String {
         return text;
     }
     text.push(runtime_text.runtime_source("os"));
-    triple = codegen.host_triple();
+    triple = dest.triple();
     mut name = String.from("linux");
     if triple.contains("windows") {
         name = String.from("windows");
@@ -809,7 +813,8 @@ func build_project(root: &String, path: &String, given: &String, is_last: bool) 
             put(2, f"error: cannot make the directory {dir}\n");
             return 1;
         }
-        out = f"{dir}/{name}";
+        // those for other systems don't take the place of the one that runs here
+        out = if named_target == "" { f"{dir}/{name}" } else { f"{dir}/{name}-{named_target}" };
     }
     leaves = is_last;
     built_name = out.clone();
@@ -887,7 +892,7 @@ mut records_outside: u64 = 0;
 
 // one file for a program whatever its optimization, the ir is the same
 func records_key(path: &String) -> u64 {
-    mut h = cache.text_hash(runtime_text.BUILD, cache.text_hash(codegen.host_triple(), cache.HASH_START));
+    mut h = cache.text_hash(runtime_text.BUILD, cache.text_hash(dest.triple(), cache.HASH_START));
     h = cache.text_hash(os.current_dir().unwrap_or(String.new()), h);
     return cache.text_hash(f"{debug_info} {path}", h);
 }
@@ -1077,10 +1082,10 @@ func print_tree(path: str) -> int {
 // links the object and the runtime. nili does it alone, unless the program has link inputs of its own or needs more
 // than the system's c library, then cc does. the link inputs come last
 func link_object(objects: &Vec[String], runtime_path: &String, out_path: str) -> int {
-    mut program = String.from(out_path);
-    suffix = platform.exe_suffix();
+    mut out = String.from(out_path);
+    suffix = dest.exe_suffix();
     if len(out_path) < len(suffix) || out_path.slice(len(out_path) - len(suffix), len(out_path)) != suffix {
-        program.push(suffix);
+        out.push(suffix);
     }
     mut inputs = project_flags.clone();
     for flag in link_flags {
@@ -1091,7 +1096,7 @@ func link_object(objects: &Vec[String], runtime_path: &String, out_path: str) ->
         delete_all(&made);
         return 1;
     }
-    status = link_inputs(objects, runtime_path, &inputs, &program);
+    status = link_inputs(objects, runtime_path, &inputs, &out);
     delete_all(&made);
     return status;
 }
@@ -1110,6 +1115,10 @@ func compile_c(inputs: &mut Vec[String], made: &mut Vec[String]) -> bool {
     for i in 0..len(others) {
         if !others[i].ends_with(".c") || others[i].starts_with("-") {
             continue;
+        }
+        if dest.is_named() {
+            put(2, f"error: {others[i]} can't be compiled for another system here\n  = help: compile it with a c compiler for that system and give the .o\n");
+            return false;
         }
         if !platform.has_cc() {
             put(2, f"error: {others[i]} needs a c compiler, and there is none here\n");
@@ -1134,14 +1143,17 @@ func compile_c(inputs: &mut Vec[String], made: &mut Vec[String]) -> bool {
     return true;
 }
 
-func link_inputs(objects: &Vec[String], runtime_path: &String, inputs: &Vec[String], program: &String) -> int {
-    triple = codegen.host_triple();
-    if host.link(objects, runtime_path, inputs, program, &triple, false, debug_info) {
+func link_inputs(objects: &Vec[String], runtime_path: &String, inputs: &Vec[String], out: &String) -> int {
+    // no c compiler here knows how to link for another system
+    if dest.is_named() {
+        return if program.link(objects, runtime_path, inputs, out, true, debug_info) { 0 } else { 1 };
+    }
+    if program.link(objects, runtime_path, inputs, out, false, debug_info) {
         return 0;
     }
     if !platform.has_cc() {
         // No C link driver can report the error, so show the built-in linker's diagnostics.
-        if host.link(objects, runtime_path, inputs, program, &triple, true, debug_info) {
+        if program.link(objects, runtime_path, inputs, out, true, debug_info) {
             return 0;
         }
         put(2, "error: cannot link the program; no C link driver was found\n");
@@ -1153,7 +1165,7 @@ func link_inputs(objects: &Vec[String], runtime_path: &String, inputs: &Vec[Stri
     }
     argv.push(runtime_path.clone());
     argv.push(String.from("-o"));
-    argv.push(program.clone());
+    argv.push(out.clone());
     for flag in inputs {
         argv.push(flag.clone());
     }
@@ -1232,7 +1244,7 @@ func cached_runtime() -> String {
 
 // all that an object depends on beside the program: the compiler and the flags
 func flags_hash() -> u64 {
-    mut h = cache.text_hash(runtime_text.BUILD, cache.text_hash(codegen.host_triple(), cache.HASH_START));
+    mut h = cache.text_hash(runtime_text.BUILD, cache.text_hash(dest.triple(), cache.HASH_START));
     if march_native {
         // a native object only runs on this cpu with these features, so another machine must not read it back
         h = cache.text_hash(codegen.host_cpu(), h);
@@ -1269,7 +1281,7 @@ func prune_objects(kind: str, limit: int, just_stored: &Vec[String]) {
     mut name_at = 19;
     if platform.is_windows() {
         name_at = 8;
-    } else if codegen.host_triple().contains("apple") {
+    } else if dest.triple().contains("apple") {
         name_at = 21;
     }
     mut objects: Vec[String] = Vec.new();
@@ -1423,7 +1435,7 @@ func link_program(objects: &Vec[String], out_path: str) -> int {
 
 // the dwarf of a mac program stays in its object, which lldb finds through the path the linker wrote down
 func keeps_object() -> bool {
-    return debug_info && codegen.host_triple().contains("apple");
+    return debug_info && dest.triple().contains("apple");
 }
 
 // None when the cache does not have the objects of the program
@@ -1765,7 +1777,7 @@ VIEWS = include_str("debug/views.py");
 
 // nili debug: the program built for a debugger, in gdb or lldb, stopped at the first line of main
 func debug(path: &String, first: int) -> int {
-    is_mac = codegen.host_triple().contains("apple");
+    is_mac = dest.triple().contains("apple");
     mut tool = platform.env("NILI_DEBUGGER");
     if tool == "" {
         for name in if is_mac { ["lldb", "gdb"] } else { ["gdb", "lldb"] } {
@@ -4712,10 +4724,18 @@ func build_options(count: int, first: int, skip: int) -> bool {
         return false;
     }
     for i in first..count {
-        if i == skip || i == skip + 1 {
+        if i == skip || i == skip + 1 || (i > first && arg(i - 1) == "--target") {
             continue;
         }
         flag = arg(i);
+        if flag == "--target" {
+            named_target = if i + 1 < count { arg(i + 1) } else { String.new() };
+            if !dest.set(named_target) {
+                put(2, f"error: no target '{named_target}', there are {dest.NAMES}\n");
+                os.exit(1);
+            }
+            continue;
+        }
         match flag {
             "-g" => { debug_info = true; }
             "--march=native" => { march_native = true; }
@@ -4730,6 +4750,10 @@ func build_options(count: int, first: int, skip: int) -> bool {
                 link_flags.push(flag);
             }
         }
+    }
+    if march_native && dest.is_named() {
+        put(2, "error: --march=native is for programs that run on this machine, not for a --target\n");
+        os.exit(1);
     }
     return true;
 }
@@ -5170,6 +5194,7 @@ func main() -> int {
     put(2, "       nili profile [--json] [--stacks=out.txt] [file] [args...], where the time goes: runs it and says how long it was in which function\n");
     put(2, "       nili -t|-p|-c|-i|-l <file>\n");
     put(2, "       nili build <file> -o <out> [-O0..-O3] [-g] [--march=native] [-Ldir -lname -Wl,opt -static lib.a part.c...]\n");
+    put(2, "       nili build <file> -o <out> --target linux|linux-arm|macos|windows, a program for another system\n");
     put(2, "       nili build <file> -o <out.o> --freestanding [--target x86_64|aarch64|riscv64]\n");
     put(2, "       nili run <file> [args...]\n");
     put(2, "       nili run|build|test|check, without a file they work on the project: main in nili.toml, or main.nili\n");

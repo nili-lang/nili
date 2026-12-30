@@ -1623,6 +1623,7 @@ without `ikwid` is an error.
 ```
 nili build app.nili -o app [-O0..-O3] [-g] [--march=native] [-Ldir -lname -Wl,opt -static lib.a...]
                                            build a program
+nili build app.nili -o app --target windows  build it for another system, see below
 nili build k.nili -o k.o --freestanding [--target cpu]
                                            build an object for a kernel
 nili run app.nili [args...]                build it, run it with the args and give back its exit code
@@ -1716,6 +1717,14 @@ Waiting counts as well, only threads with nothing to do are left out. The progra
 function that it runs, so one that mostly calls tiny functions gets slower, up to twice. `--stacks=out.txt` writes the ways
 that led to each function, one per line with a count, what speedscope.app and flamegraph.pl make pictures of. `--json`
 gives the report as json. Windows only looks every 16 ms.
+
+`nili build app.nili -o app --target windows` builds the program for windows, wherever nili runs. The targets are `linux`,
+`linux-arm`, `macos` and `windows`, on x86-64 and for `linux-arm` and `macos` on arm64, and nothing else has to be
+installed for them. In a project `nili build --target macos` makes `build/name-macos`. Such a program takes nothing from the
+machine it is built on, so `--target linux` on a new linux also gives one that runs on older ones, back to glibc 2.28 or
+so. nili knows the functions of the c library, and on windows those of `kernel32` and `ws2_32`. Other libraries have to be
+there for that system: `-Ldir -lname`, a `.a` or a `.o`. A `.c` file has to be compiled before. With `SDKROOT` set to the
+sdk of a mac, frameworks work too.
 
 `nili debug app.nili` does all of it: it builds the program that way and opens it in gdb, or lldb on macOS, stopped at the
 first line of `main`. What comes after the file are arguments of the program. `NILI_DEBUGGER` names another gdb or lldb.

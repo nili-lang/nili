@@ -49,6 +49,14 @@ hello, world
 `nili build` checks the program, compiles it and leaves a program you can run. On Windows it is called
 `hello.exe`. The program needs nothing else to run, not even Nili.
 
+A program for another system is made with `--target`, from any of them for any of them:
+
+```
+$ nili build hello.nili -o hello --target windows
+```
+
+The others are `macos`, `linux` and `linux-arm`.
+
 `main` is where the program starts. `print` takes any number of values, writes them separated by spaces and ends
 the line:
 
