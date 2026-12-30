@@ -1,0 +1,32 @@
+https://ada:pw@example.com:8080/a/b?q=1&r=two+words%21#top Some("example.com") Some(8080) Some("ada:pw") [("q", "1"), ("r", "two words!")]
+file:///etc/hosts Some("") None None []
+mailto:a@b.c None None None []
+http://[::1]:80 Some("::1") Some(80) None []
+http://x?y Some("x") None None [("y", "")]
+http://a@b@c/ Some("c") None Some("a@b") []
+error: :99999 is not a port
+error: :8a is not a port
+error: a url begins like https:// : nothing
+error: a url has no spaces or line ends, encode them: http://a b/
+error: evil.com\@good.com is not a host
+g:h -> g:h
+g -> http://a/b/c/g
+./g/ -> http://a/b/c/g/
+/g -> http://a/g
+//g -> http://g
+?y -> http://a/b/c/d;p?y
+#s -> http://a/b/c/d;p?q#s
+ -> http://a/b/c/d;p?q
+. -> http://a/b/c/
+.. -> http://a/b/
+../g -> http://a/b/g
+../../../g -> http://a/g
+/./g -> http://a/g
+g.. -> http://a/b/c/g..
+./g/. -> http://a/b/c/g/
+g/../h -> http://a/b/c/h
+g?y/../x -> http://a/b/c/g?y/../x
+Some("a&b") Some("2") None
+a%20b%2F%C3%A7%26%3D~ Some("a b/ç") None None None
+a%20b=1%262&c=
+exit 0

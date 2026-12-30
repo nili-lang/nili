@@ -1,0 +1,719 @@
+// the way gzip and zip make bytes smaller, rfc 1951, for std.gzip and std.zip
+
+ENDED = "the compressed data ends too early";
+BROKEN = "the compressed data is damaged";
+
+// how long a copy is and how far back it goes: where each code starts and how many bits say the rest
+LENGTHS = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+LENGTH_BITS = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+DISTANCES = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145,
+             8193, 12289, 16385, 24577];
+DISTANCE_BITS = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+// the order the lengths of the codes for lengths come in
+ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+// ---- out of it
+
+// most codes are found with their first bits
+FAST = 10;
+
+struct Codes {
+    // value * 16 + length of the code that begins with these bits, 0 for a longer one
+    fast: Vec[u16],
+    // how many codes have each length, and the values in the order of their codes
+    counts: Vec[int],
+    values: Vec[int],
+}
+
+// None when the lengths make no code. one that is not full is fine for a single value only
+func codes_of(lengths: &Vec[int]) -> Option[Codes] {
+    mut counts = [0; 16];
+    for n in lengths {
+        counts[n] += 1;
+    }
+    used = len(lengths) - counts[0];
+    counts[0] = 0;
+    mut left = 1;
+    mut starts = [0; 17];
+    mut firsts = [0; 17];
+    for n in 1..16 {
+        left = left * 2 - counts[n];
+        if left < 0 {
+            return None;
+        }
+        starts[n + 1] = starts[n] + counts[n];
+        firsts[n + 1] = (firsts[n] + counts[n]) * 2;
+    }
+    if left > 0 && used > 1 {
+        return None;
+    }
+    mut fast: Vec[u16] = Vec.new();
+    fast.resize(1 << FAST, 0);
+    mut values: Vec[int] = Vec.new();
+    values.resize(len(lengths), 0);
+    for value in 0..len(lengths) {
+        n = lengths[value];
+        if n == 0 {
+            continue;
+        }
+        values[starts[n]] = value;
+        starts[n] += 1;
+        code = firsts[n];
+        firsts[n] += 1;
+        if n <= FAST {
+            mut at = turned(code, n);
+            while at < 1 << FAST {
+                fast[at] = u16(value * 16 + n);
+                at += 1 << n;
+            }
+        }
+    }
+    return Some(Codes { fast: fast, counts: Vec.from(counts), values: values });
+}
+
+// the low n bits the other way around, codes are written from their first bit on
+func turned(code: int, n: int) -> int {
+    mut out = 0;
+    for i in 0..n {
+        out = out * 2 + (code >> i & 1);
+    }
+    return out;
+}
+
+struct In {
+    from: *u8,
+    count: int,
+    at: int,
+    // bits that are read and not used yet
+    bits: uint,
+    held: int,
+}
+
+impl In {
+    func fill(mut self) {
+        while self.held <= 48 && self.at < self.count {
+            ikwid { self.bits |= uint(self.from.offset(self.at).read()) << uint(self.held); }
+            self.at += 1;
+            self.held += 8;
+        }
+    }
+
+    // the next n bits, -1 at the end
+    func take(mut self, n: int) -> int {
+        if self.held < n {
+            self.fill();
+            if self.held < n {
+                return -1;
+            }
+        }
+        got = int(self.bits & ((1 << uint(n)) - 1));
+        self.bits = self.bits >> uint(n);
+        self.held -= n;
+        return got;
+    }
+
+    // the value of the next code. -1 when there is none
+    func code(mut self, codes: &Codes) -> int {
+        if self.held < 15 {
+            self.fill();
+        }
+        quick = int(codes.fast[int(self.bits & 1023)]);
+        n = quick % 16;
+        if n > 0 && n <= self.held {
+            self.bits = self.bits >> uint(n);
+            self.held -= n;
+            return quick / 16;
+        }
+        mut code = 0;
+        mut first = 0;
+        mut index = 0;
+        for k in 1..16 {
+            bit = self.take(1);
+            if bit < 0 {
+                return -1;
+            }
+            code = code * 2 + bit;
+            count = codes.counts[k];
+            if code - first < count {
+                return codes.values[index + code - first];
+            }
+            index += count;
+            first = (first + count) * 2;
+        }
+        return -1;
+    }
+}
+
+pub struct Got {
+    bytes: Vec[u8],
+    // where in data it ended
+    end: int,
+}
+
+// what is packed in data from start on. more than most bytes is an error, a few can stand for very many
+pub func inflate(data: &Vec[u8], start: int, most: int) -> Result[Got, String] {
+    mut out: Vec[u8] = Vec.new();
+    ikwid {
+        mut r = In { from: data.as_ptr(), count: len(data), at: start, bits: 0, held: 0 };
+        mut last = 0;
+        while last == 0 {
+            last = r.take(1);
+            kind = r.take(2);
+            if last < 0 || kind < 0 {
+                return Err(String.from(ENDED));
+            }
+            if kind == 0 {
+                stored(&mut r, &mut out, most)?;
+            } else if kind == 1 {
+                mut lengths: Vec[int] = Vec.new();
+                for i in 0..288 {
+                    lengths.push(if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else { 8 });
+                }
+                mut far: Vec[int] = Vec.new();
+                far.resize(32, 5);
+                block(&mut r, &codes_of(&lengths).unwrap(), &codes_of(&far).unwrap(), &mut out, most)?;
+            } else if kind == 2 {
+                let (near, far) = read_codes(&mut r)?;
+                block(&mut r, &near, &far, &mut out, most)?;
+            } else {
+                return Err(String.from(BROKEN));
+            }
+        }
+        // whole bytes it has not used
+        return Ok(Got { bytes: out, end: r.at - r.held / 8 });
+    }
+}
+
+func stored(r: &mut In, out: &mut Vec[u8], most: int) -> Result[bool, String] {
+    r.take(r.held % 8);
+    n = r.take(16);
+    check = r.take(16);
+    if n < 0 || check < 0 {
+        return Err(String.from(ENDED));
+    }
+    if n + check != 65535 {
+        return Err(String.from(BROKEN));
+    }
+    if len(out) + n > most {
+        return Err(too_big(most));
+    }
+    for _ in 0..n {
+        b = r.take(8);
+        if b < 0 {
+            return Err(String.from(ENDED));
+        }
+        out.push(u8(b));
+    }
+    return Ok(true);
+}
+
+func too_big(most: int) -> String {
+    return f"it has more than {most} bytes when it is unpacked";
+}
+
+func read_codes(r: &mut In) -> Result[(Codes, Codes), String] {
+    near = r.take(5) + 257;
+    far = r.take(5) + 1;
+    count = r.take(4) + 4;
+    mut lengths: Vec[int] = Vec.new();
+    lengths.resize(19, 0);
+    for i in 0..count {
+        n = r.take(3);
+        if n < 0 {
+            return Err(String.from(ENDED));
+        }
+        lengths[ORDER[i]] = n;
+    }
+    let Some(small) = codes_of(&lengths) else {
+        return Err(String.from(BROKEN));
+    };
+    lengths = Vec.new();
+    while len(lengths) < near + far {
+        n = r.code(&small);
+        if n < 0 {
+            return Err(String.from(BROKEN));
+        }
+        if n < 16 {
+            lengths.push(n);
+            continue;
+        }
+        mut again = 0;
+        mut times = 0;
+        if n == 16 {
+            if len(lengths) == 0 {
+                return Err(String.from(BROKEN));
+            }
+            again = lengths[len(lengths) - 1];
+            times = 3 + r.take(2);
+        } else if n == 17 {
+            times = 3 + r.take(3);
+        } else {
+            times = 11 + r.take(7);
+        }
+        for _ in 0..times {
+            lengths.push(again);
+        }
+    }
+    if len(lengths) > near + far || lengths[256] == 0 {
+        return Err(String.from(BROKEN));
+    }
+    first: Vec[int] = Vec.from(lengths[..near]);
+    second: Vec[int] = Vec.from(lengths[near..]);
+    if let Some(a) = codes_of(&first) {
+        if let Some(b) = codes_of(&second) {
+            return Ok((a, b));
+        }
+    }
+    return Err(String.from(BROKEN));
+}
+
+func block(r: &mut In, near: &Codes, far: &Codes, out: &mut Vec[u8], most: int) -> Result[bool, String] {
+    while true {
+        code = r.code(near);
+        if code < 0 {
+            return Err(String.from(if r.at == r.count { ENDED } else { BROKEN }));
+        }
+        if code == 256 {
+            return Ok(true);
+        }
+        if len(out) >= most {
+            return Err(too_big(most));
+        }
+        if code < 256 {
+            out.push(u8(code));
+            continue;
+        }
+        if code > 285 {
+            return Err(String.from(BROKEN));
+        }
+        more = r.take(LENGTH_BITS[code - 257]);
+        n = LENGTHS[code - 257] + more;
+        place = r.code(far);
+        if more < 0 || place < 0 || place > 29 {
+            return Err(String.from(if r.at == r.count { ENDED } else { BROKEN }));
+        }
+        rest = r.take(DISTANCE_BITS[place]);
+        from = len(out) - DISTANCES[place] - rest;
+        if rest < 0 || from < 0 {
+            return Err(String.from(BROKEN));
+        }
+        if len(out) + n > most {
+            return Err(too_big(most));
+        }
+        for i in 0..n {
+            out.push(out[from + i]);
+        }
+    }
+    return Ok(true);
+}
+
+// ---- into it
+
+WINDOW = 32768;
+// how many earlier places that begin the same are tried
+TRIES = 64;
+// how many letters and copies share one code
+BLOCK = 32768;
+
+struct Out {
+    bytes: Vec[u8],
+    bits: uint,
+    held: int,
+}
+
+impl Out {
+    func put(mut self, value: int, n: int) {
+        self.bits |= uint(value) << uint(self.held);
+        self.held += n;
+        while self.held >= 8 {
+            self.bytes.push(u8(self.bits & 255));
+            self.bits = self.bits >> 8;
+            self.held -= 8;
+        }
+    }
+}
+
+// which code a length or a distance has
+func place_of(starts: []int, value: int) -> int {
+    mut low = 0;
+    mut high = len(starts) - 1;
+    while low < high {
+        middle = (low + high + 1) / 2;
+        if starts[middle] <= value {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    return low;
+}
+
+pub func deflate(data: &Vec[u8]) -> Vec[u8] {
+    mut out = Out { bytes: Vec.new(), bits: 0, held: 0 };
+    size = len(data);
+    // the last place with each hash, and for each place in the window the one before it with the same
+    mut heads: Vec[int] = Vec.new();
+    heads.resize(WINDOW, -1);
+    mut before: Vec[int] = Vec.new();
+    before.resize(WINDOW, -1);
+    // a letter, or 256 + length + 1024 * distance
+    mut words: Vec[int] = Vec.new();
+    mut from = 0;
+    mut at = 0;
+    // what was found one byte earlier and waits whether this byte does better
+    mut old_n = 0;
+    mut old_far = 0;
+    mut waits = false;
+    while at < size {
+        mut n = 0;
+        mut far = 0;
+        if at + 2 < size {
+            hash = hash_at(data, at);
+            // nothing is worth a look when there is a long one already
+            if old_n < 32 {
+                mut seen = heads[hash];
+                most = min(258, size - at);
+                for _ in 0..TRIES {
+                    if seen < 0 || at - seen > WINDOW {
+                        break;
+                    }
+                    if n == 0 || (n < most && data[seen + n] == data[at + n]) {
+                        mut k = 0;
+                        while k < most && data[seen + k] == data[at + k] {
+                            k += 1;
+                        }
+                        if k > n {
+                            n = k;
+                            far = at - seen;
+                            if n == most {
+                                break;
+                            }
+                        }
+                    }
+                    next = before[seen % WINDOW];
+                    if next >= seen {
+                        break;
+                    }
+                    seen = next;
+                }
+                // three bytes from far away cost more than they save
+                if n < 3 || (n == 3 && far > 4096) {
+                    n = 0;
+                }
+            }
+            before[at % WINDOW] = heads[hash];
+            heads[hash] = at;
+        }
+        if waits && old_n >= max(n, 3) {
+            words.push(256 + old_n + 1024 * old_far);
+            // it began at at - 1, and these two are in the table
+            end = at - 1 + old_n;
+            at += 1;
+            while at < end {
+                if at + 2 < size {
+                    hash = hash_at(data, at);
+                    before[at % WINDOW] = heads[hash];
+                    heads[hash] = at;
+                }
+                at += 1;
+            }
+            waits = false;
+            old_n = 0;
+        } else {
+            if waits {
+                words.push(int(data[at - 1]));
+            }
+            waits = true;
+            old_n = n;
+            old_far = far;
+            at += 1;
+        }
+        if len(words) >= BLOCK {
+            done = if waits { at - 1 } else { at };
+            write_block(&mut out, data, from, done, &words, false);
+            from = done;
+            words.clear();
+        }
+    }
+    if waits {
+        words.push(int(data[size - 1]));
+    }
+    write_block(&mut out, data, from, size, &words, true);
+    if out.held > 0 {
+        out.put(0, 8 - out.held);
+    }
+    return out.bytes;
+}
+
+func hash_at(data: &Vec[u8], at: int) -> int {
+    three = uint(data[at]) << 16 | uint(data[at + 1]) << 8 | uint(data[at + 2]);
+    return int((three * 2654435761 & 0xFFFFFFFF) >> 17);
+}
+
+// how many bits the code of each value gets, at most most. what is seen often gets few
+func lengths_for(seen: &Vec[int], most: int) -> Vec[int] {
+    mut out: Vec[int] = Vec.new();
+    out.resize(len(seen), 0);
+    // sorted by how often, the value in the low bits
+    mut all: Vec[int] = Vec.new();
+    for i in 0..len(seen) {
+        if seen[i] > 0 {
+            all.push(seen[i] * 1024 + i);
+        }
+    }
+    all.sort();
+    n = len(all);
+    if n < 2 {
+        // a code needs a bit, and a reader wants two of them
+        first = if n == 1 { all[0] % 1024 } else { 0 };
+        out[first] = 1;
+        out[if first == 0 { 1 } else { 0 }] = 1;
+        return out;
+    }
+    // the two rarest become one again and again. the new ones come out sorted too
+    mut sums: Vec[int] = Vec.new();
+    mut parents: Vec[int] = Vec.new();
+    parents.resize(2 * n - 1, 0);
+    mut leaf = 0;
+    mut made = 0;
+    for k in 0..n - 1 {
+        mut sum = 0;
+        for _ in 0..2 {
+            if leaf < n && (made == len(sums) || all[leaf] / 1024 <= sums[made]) {
+                sum += all[leaf] / 1024;
+                parents[leaf] = n + k;
+                leaf += 1;
+            } else {
+                sum += sums[made];
+                parents[n + made] = n + k;
+                made += 1;
+            }
+        }
+        sums.push(sum);
+    }
+    mut depths: Vec[int] = Vec.new();
+    depths.resize(2 * n - 1, 0);
+    mut counts: Vec[int] = Vec.new();
+    counts.resize(most + 1, 0);
+    mut i = 2 * n - 3;
+    while i >= 0 {
+        depths[i] = depths[parents[i]] + 1;
+        if i < n {
+            counts[min(depths[i], most)] += 1;
+        }
+        i -= 1;
+    }
+    // too deep ones were moved up, others go down until there is room for all again
+    mut room = 0;
+    for k in 1..most + 1 {
+        room += counts[k] << (most - k);
+    }
+    while room > 1 << most {
+        counts[most] -= 1;
+        mut k = most - 1;
+        while counts[k] == 0 {
+            k -= 1;
+        }
+        counts[k] -= 1;
+        counts[k + 1] += 2;
+        room -= 1;
+    }
+    mut at = 0;
+    mut k = most;
+    while k > 0 {
+        for _ in 0..counts[k] {
+            out[all[at] % 1024] = k;
+            at += 1;
+        }
+        k -= 1;
+    }
+    return out;
+}
+
+// the codes for these lengths, turned around the way they are written
+func codes_for(lengths: &Vec[int]) -> Vec[int] {
+    mut counts = [0; 17];
+    for n in lengths {
+        counts[n + 1] += int(n > 0);
+    }
+    mut next = [0; 17];
+    for n in 1..16 {
+        next[n] = (next[n - 1] + counts[n]) * 2;
+    }
+    mut out: Vec[int] = Vec.new();
+    for n in lengths {
+        out.push(if n == 0 { 0 } else { turned(next[n], n) });
+        next[n] += 1;
+    }
+    return out;
+}
+
+func write_block(out: &mut Out, data: &Vec[u8], from: int, to: int, words: &Vec[int], last: bool) {
+    mut near: Vec[int] = Vec.new();
+    near.resize(286, 0);
+    mut far: Vec[int] = Vec.new();
+    far.resize(30, 0);
+    near[256] = 1;
+    for w in words {
+        if w < 256 {
+            near[w] += 1;
+        } else {
+            near[257 + place_of(LENGTHS[..], w % 1024 - 256)] += 1;
+            far[place_of(DISTANCES[..], w / 1024)] += 1;
+        }
+    }
+    near_bits = lengths_for(&near, 15);
+    far_bits = lengths_for(&far, 15);
+
+    // the lengths themselves, with runs written short: a value, and what comes behind it
+    mut near_end = 286;
+    while near_end > 257 && near_bits[near_end - 1] == 0 {
+        near_end -= 1;
+    }
+    mut far_end = 30;
+    while far_end > 1 && far_bits[far_end - 1] == 0 {
+        far_end -= 1;
+    }
+    mut all: Vec[int] = Vec.from(near_bits[..near_end]);
+    all.extend(Vec.from(far_bits[..far_end]));
+    mut runs: Vec[(int, int)] = Vec.new();
+    mut small: Vec[int] = Vec.new();
+    small.resize(19, 0);
+    mut at = 0;
+    while at < len(all) {
+        value = all[at];
+        mut n = 1;
+        while at + n < len(all) && all[at + n] == value {
+            n += 1;
+        }
+        mut run = (value, 0);
+        if value == 0 && n >= 3 {
+            n = min(n, 138);
+            run = if n < 11 { (17, n - 3) } else { (18, n - 11) };
+        } else if at > 0 && all[at - 1] == value && n >= 3 {
+            n = min(n, 6);
+            run = (16, n - 3);
+        } else {
+            n = 1;
+        }
+        small[run.0] += 1;
+        runs.push(run);
+        at += n;
+    }
+    small_bits = lengths_for(&small, 7);
+    mut order_end = 19;
+    while order_end > 4 && small_bits[ORDER[order_end - 1]] == 0 {
+        order_end -= 1;
+    }
+
+    // as it is when that is not longer
+    mut size = 17 + 3 * order_end;
+    for run in &runs {
+        size += small_bits[run.0] + run_bits(run.0);
+    }
+    for i in 0..286 {
+        size += near[i] * (near_bits[i] + if i > 256 { LENGTH_BITS[i - 257] } else { 0 });
+    }
+    for i in 0..30 {
+        size += far[i] * (far_bits[i] + DISTANCE_BITS[i]);
+    }
+    if size / 8 >= to - from + 5 * ((to - from) / 65535 + 1) {
+        mut start = from;
+        while true {
+            n = min(to - start, 65535);
+            out.put(int(last && start + n == to), 3);
+            if out.held > 0 {
+                out.put(0, 8 - out.held);
+            }
+            out.put(n, 16);
+            out.put(65535 - n, 16);
+            for i in start..start + n {
+                out.bytes.push(data[i]);
+            }
+            start += n;
+            if start == to {
+                return;
+            }
+        }
+    }
+
+    out.put(int(last) + 4, 3);
+    out.put(near_end - 257, 5);
+    out.put(far_end - 1, 5);
+    out.put(order_end - 4, 4);
+    for i in 0..order_end {
+        out.put(small_bits[ORDER[i]], 3);
+    }
+    small_codes = codes_for(&small_bits);
+    for run in &runs {
+        out.put(small_codes[run.0], small_bits[run.0]);
+        out.put(run.1, run_bits(run.0));
+    }
+    near_codes = codes_for(&near_bits);
+    far_codes = codes_for(&far_bits);
+    for w in words {
+        if w < 256 {
+            out.put(near_codes[w], near_bits[w]);
+            continue;
+        }
+        n = w % 1024 - 256;
+        k = place_of(LENGTHS[..], n);
+        out.put(near_codes[257 + k], near_bits[257 + k]);
+        out.put(n - LENGTHS[k], LENGTH_BITS[k]);
+        d = place_of(DISTANCES[..], w / 1024);
+        out.put(far_codes[d], far_bits[d]);
+        out.put(w / 1024 - DISTANCES[d], DISTANCE_BITS[d]);
+    }
+    out.put(near_codes[256], near_bits[256]);
+}
+
+func run_bits(value: int) -> int {
+    return if value == 16 { 2 } else if value == 17 { 3 } else if value == 18 { 7 } else { 0 };
+}
+
+// ---- the sum both formats check with
+
+// crc-32
+pub func crc(data: &Vec[u8]) -> u32 {
+    // four tables, so four bytes go at once
+    mut tables: [[u32; 256]; 4] = [[0; 256]; 4];
+    for i in 0..256 {
+        mut c = u32(i);
+        for _ in 0..8 {
+            c = if c & 1 == 1 { c >> 1 ^ 0xEDB88320 } else { c >> 1 };
+        }
+        tables[0][i] = c;
+    }
+    for i in 0..256 {
+        for k in 1..4 {
+            c = tables[k - 1][i];
+            tables[k][i] = c >> 8 ^ tables[0][int(c & 255)];
+        }
+    }
+    mut c: u32 = 0xFFFFFFFF;
+    mut i = 0;
+    while i + 4 <= len(data) {
+        c ^= u32(data[i]) | u32(data[i + 1]) << 8 | u32(data[i + 2]) << 16 | u32(data[i + 3]) << 24;
+        c = tables[3][int(c & 255)] ^ tables[2][int(c >> 8 & 255)] ^ tables[1][int(c >> 16 & 255)] ^ tables[0][int(c >> 24)];
+        i += 4;
+    }
+    while i < len(data) {
+        c = c >> 8 ^ tables[0][int((c ^ u32(data[i])) & 255)];
+        i += 1;
+    }
+    return c ^ 0xFFFFFFFF;
+}
+
+pub func number(data: &Vec[u8], at: int, bytes: int) -> int {
+    mut out = 0;
+    for i in 0..bytes {
+        out |= int(data[at + i]) << (8 * i);
+    }
+    return out;
+}
+
+pub func push_number(out: &mut Vec[u8], value: int, bytes: int) {
+    for i in 0..bytes {
+        out.push(u8(value >> (8 * i) & 255));
+    }
+}

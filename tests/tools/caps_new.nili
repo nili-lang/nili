@@ -1,0 +1,24 @@
+import std.log;
+import std.tls;
+import std.url;
+import std.zip;
+
+func keep(text: str) {
+    log.to_file("app.log").expect("log");
+    log.info(text);
+}
+
+func take() {
+    z = zip.new();
+    print(z.extract("d"), url.encode("a b"));
+}
+
+func ask() {
+    print(tls.connect("a", 1).is_ok());
+}
+
+func main() {
+    take();
+    keep("x");
+    ask();
+}

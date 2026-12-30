@@ -1,0 +1,10 @@
+true
+false
+INFO  started
+DEBUG there
+WARN  slow port=80 who="ada \"x\""
+ERROR two\nlines port=80 who="ada \"x\"" more=true
+,"level":"error","message":"bad\nthing","port":"80","who":"ada \"x\""}
+201
+true
+exit 0

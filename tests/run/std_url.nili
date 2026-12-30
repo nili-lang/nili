@@ -1,0 +1,20 @@
+// urls taken apart, put together and seen from another one
+import std.url;
+
+func main() {
+    for link in ["https://ada:pw@Example.com:8080/a/b?q=1&r=two+words%21#top", "file:///etc/hosts", "mailto:a@b.c", "http://[::1]:80",
+                 "HTTP://X?y", "http://a@b@c/", "http://x:99999/", "http://x:8a/", "nothing", "http://a b/", "http://evil.com\\@good.com/"] {
+        match url.parse(link) {
+            Ok(u) => { print(u, u.host, u.port, u.user, u.params()); }
+            Err(e) => { print("error:", e); }
+        }
+    }
+    base = url.parse("http://a/b/c/d;p?q").unwrap();
+    for link in ["g:h", "g", "./g/", "/g", "//g", "?y", "#s", "", ".", "..", "../g", "../../../g", "/./g", "g..", "./g/.", "g/../h", "g?y/../x"] {
+        print(link, "->", base.join(link).unwrap());
+    }
+    u = url.parse("https://x.y/find?q=a%26b&page=2&q=c").unwrap();
+    print(u.param("q"), u.param("page"), u.param("none"));
+    print(url.encode("a b/ç&=~"), url.decode("a%20b%2F%C3%A7"), url.decode("%zz"), url.decode("%ff"), url.decode("%4"));
+    print(url.query(&Vec.from([(String.from("a b"), String.from("1&2")), (String.from("c"), String.new())])));
+}

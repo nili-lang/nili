@@ -1,0 +1,15 @@
+true true true
+true true
+true
+true
+false
+Ok("hello from gzip")
+Ok("one two")
+Err("this is not gzip data")
+Err("this is not gzip data")
+true
+true
+true
+true
+Err("it has more than 4999 bytes when it is unpacked")
+exit 0

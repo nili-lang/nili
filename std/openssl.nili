@@ -119,7 +119,7 @@ ikwid func look() -> uint {
 
 // two threads that both look for it at first find the same, one of the two stays around unused
 ikwid func library() -> Option[Library] {
-    place = c.nili_tls_words().offset(FOUND);
+    place = c.nili_shared_words().offset(FOUND);
     mut at = place.atomic_load();
     if at == 0 {
         at = look();
@@ -357,7 +357,7 @@ pub extern func nili_openssl_close(state: *u8) {
 
 // the context all connections to servers use, null with the reason in problem
 ikwid func client_context(lib: &Library, roots: *u8, problem: *String) -> *u8 {
-    place = c.nili_tls_words().offset(CLIENT);
+    place = c.nili_shared_words().offset(CLIENT);
     at = place.atomic_load();
     if at != 0 {
         return ptr_from(at);

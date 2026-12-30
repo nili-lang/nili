@@ -604,6 +604,42 @@ pub struct CapPath {
 // shortcut: more single items than this in one undo and the whole thing is copied, raise it if that ever costs
 MAX_KEPT_ITEMS = 8;
 
+// which of CAPS a function of a std module needs, or -1
+func std_reaches(module: str, name: str, is_method: bool) -> int {
+    files = 0;
+    network = 1;
+    if module == "os" {
+        return match name {
+            "run" => 2,
+            "shell" => 2,
+            "start" => 2,
+            "env" => 3,
+            "env_or" => 3,
+            "set_env" => 3,
+            "unset_env" => 3,
+            "remove_file" => files,
+            "current_dir" => files,
+            "change_dir" => files,
+            _ => -1,
+        };
+    }
+    if module == "zip" {
+        return if name == "extract" { files } else { -1 };
+    }
+    // the methods of these need a value that one of the functions gave
+    if is_method {
+        return -1;
+    }
+    return match module {
+        "fs" => files,
+        "log" => if name == "to_file" { files } else { -1 },
+        "net" => network,
+        "http" => if name == "decode" || name == "reason" { -1 } else { network },
+        "tls" => if name == "works" { -1 } else if name == "identity" { files } else { network },
+        _ => -1,
+    };
+}
+
 // nili lsp puts this name where the cursor is and asks what could be there
 pub ASKED = "nili_asks_what_goes_here";
 
@@ -9099,7 +9135,7 @@ impl Sema {
         if type.is_integer(t) && (word == "MIN" || word == "MAX") {
             turned = if type.is_signed(t) { word == "MIN" } else { word == "MAX" };
             digits = if t == type.I128 { String.from("170141183460469231731687303715884105727") }
-                     else { to_string(if type.is_signed(t) { (uint(1) << uint(type.bits(t) - 1)) - 1 } else { 0 }) };
+            else { to_string(if type.is_signed(t) { (uint(1) << uint(type.bits(t) - 1)) - 1 } else { 0 }) };
         } else if type.is_float(t) {
             single = t == type.F32;
             if word == "MIN" || word == "MAX" {
@@ -12663,17 +12699,10 @@ impl Sema {
         }
     }
 
-    // what of CAPS a call into std reaches: the functions of std.os and std.http that go outside the program
+    // what of CAPS a call into std reaches: the functions of std that go outside the program
     func std_cap(mut self, decl: int, at: int) {
         m = self.stmt_module[decl];
-        if m < 0 {
-            return;
-        }
-        os_module = self.tree.files[m].path == "std/os.nili";
-        fs_module = self.tree.files[m].path == "std/fs.nili";
-        net_module = self.tree.files[m].path == "std/net.nili";
-        http_module = self.tree.files[m].path == "std/http.nili";
-        if !os_module && !http_module && !fs_module && !net_module {
+        if m < 0 || !is_std_path(&self.tree.files[m].path) {
             return;
         }
         mut name = String.new();
@@ -12685,26 +12714,11 @@ impl Sema {
                 return;
             }
         }
-        mut what = -1;
-        if os_module {
-            if name == "run" || name == "shell" || name == "start" {
-                what = 2;
-            } else if name == "env" || name == "env_or" || name == "set_env" || name == "unset_env" {
-                what = 3;
-            } else if name == "remove_file" || name == "current_dir" || name == "change_dir" {
-                what = 0;
-            }
-        } else if http_module && (name == "get" || name == "post" || name == "request" || name == "listen") {
-            what = 1;
-        } else if net_module && self.func_owner[self.func_of(decl)] == type.UNKNOWN {
-            what = 1;
-        } else if fs_module && self.func_owner[self.func_of(decl)] == type.UNKNOWN {
-            what = 0;
-        }
+        path = &self.tree.files[m].path;
+        module = path.slice(4, len(path) - 5);
+        what = std_reaches(module, name, self.func_owner[self.func_of(decl)] != type.UNKNOWN);
         if what >= 0 {
-            mut shown = String.from(if os_module { "os." } else if fs_module { "fs." } else if net_module { "net." } else { "http." });
-            shown.push(name);
-            self.uses_cap(what, shown, at, -1);
+            self.uses_cap(what, f"{module}.{name}", at, -1);
         }
     }
 

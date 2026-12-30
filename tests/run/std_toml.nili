@@ -1,0 +1,79 @@
+// toml in and out, and into a struct through json
+import std.json;
+import std.toml;
+
+struct Server {
+    host: String,
+    port: int,
+    tags: Vec[String],
+}
+
+SOURCE = """
+# a comment
+title = "café" # behind
+"quoted key" = 'C:\\raw'
+big = 1_000_000
+hex = 0xDEAD_beef
+part = -1.5e3
+odd = [inf, -0.0, true]
+when = 1979-05-27 07:32z
+site."nili-lang.org" = true
+
+[server]
+host = "localhost"
+port = 8080
+tags = [
+    "a", # one
+    "b",
+]
+
+[[user]]
+name = "ada"
+extra = { x.y = 1, z = {} }
+
+[[user]]
+name = "bob"
+
+[user.more]
+deep = true
+""";
+
+func show(text: str) {
+    match toml.parse(text) {
+        Ok(v) => { print(json.write(&v)); }
+        Err(e) => { print(e); }
+    }
+}
+
+func main() {
+    v = toml.parse(SOURCE).expect("parse");
+    print(json.write(&v));
+    print(json.text_at(&v, "user.1.name"), json.int_at(&v, "server.port"));
+    if let Object(all) = &v {
+        server: Server = json.from_json(&all["server"]).expect("server");
+        print(server.host, server.port, server.tags);
+    }
+    again = toml.write(&v).expect("write");
+    print(again);
+    print(json.write(&toml.parse(again).expect("again")) == json.write(&v));
+
+    show("a = 1\na = 2");
+    show("[a]\n[a]");
+    show("a = 1\n[a.b]");
+    show("a = {b = 1}\n[a.c]");
+    show("a.b = 1\n[a]");
+    show("a = [1]\n[[a]]");
+    show("a = hello");
+    show("a = \"never");
+    show("a = 01");
+    show("a = 1__0");
+    show("a = 9223372036854775808");
+    show("a = 2023-02-29");
+    show("a = 1 b = 2");
+    show("a = \"\\q\"");
+    show("= 1");
+    show(f"a = {"[".repeat(1000)}");
+    show("");
+    print(toml.write(&json.parse("[1]").expect("json")));
+    print(toml.write(&json.parse("{\"a\": null, \"b\": [null]}").expect("json")));
+}

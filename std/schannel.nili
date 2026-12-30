@@ -44,7 +44,7 @@ ikwid func symbol(library: *u8, name: str) -> uint {
 
 // found once and shared by all threads, in the first of the runtime's words
 ikwid func library() -> Library {
-    place = c.nili_tls_words();
+    place = c.nili_shared_words();
     mut at = place.atomic_load();
     if at == 0 {
         secur = c.nili_library("secur32.dll");

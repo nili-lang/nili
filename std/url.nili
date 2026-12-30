@@ -1,0 +1,258 @@
+// the parts of a url, a link seen from another one, and text to put into one
+import std.text;
+
+// ada@example.com and 8080 in https://ada@example.com:8080/a/b?q=1#top. a part that is not there is None, the text in
+// them is the way it is written in the url, decode turns it back
+pub struct Url {
+    // in small letters
+    scheme: String,
+    // a name, or a name and a password with a : between them
+    user: Option[String],
+    // in small letters, and an address with : in it without its [ ]
+    host: Option[String],
+    port: Option[int],
+    path: String,
+    query: Option[String],
+    fragment: Option[String],
+}
+
+// a whole url, with its scheme
+pub func parse(link: str) -> Result[Url, String] {
+    for b in link.bytes() {
+        if b <= 32 || b == 127 {
+            return Err(f"a url has no spaces or line ends, encode them: {link}");
+        }
+    }
+    scheme = scheme_of(link);
+    if scheme == "" {
+        return Err(f"a url begins like https:// : {link}");
+    }
+    return split(scheme, link.slice(len(scheme) + 1, len(link)));
+}
+
+// what is in front of the first :, empty when that is not a scheme
+func scheme_of(link: str) -> String {
+    out = link.slice(0, link.find(":").unwrap_or(0)).to_lower();
+    for i in 0..len(out) {
+        b = out.bytes()[i];
+        letter = b >= u8('a') && b <= u8('z');
+        if !letter && (i == 0 || !((b >= u8('0') && b <= u8('9')) || b == u8('+') || b == u8('-') || b == u8('.'))) {
+            return String.new();
+        }
+    }
+    return out;
+}
+
+func split(scheme: str, link: str) -> Result[Url, String] {
+    mut out = Url { scheme: String.from(scheme), user: None, host: None, port: None, path: String.new(), query: None, fragment: None };
+    mut rest = String.from(link);
+    if let Some((before, after)) = text.split_once(rest, "#") {
+        out.fragment = Some(after);
+        rest = before;
+    }
+    if let Some((before, after)) = text.split_once(rest, "?") {
+        out.query = Some(after);
+        rest = before;
+    }
+    if !rest.starts_with("//") {
+        out.path = rest;
+        return Ok(out);
+    }
+    slash = rest.slice(2, len(rest)).find("/").unwrap_or(len(rest) - 2) + 2;
+    mut place = rest.slice(2, slash);
+    // some programs take a \ for a / and would go to another host than we do
+    if place.contains("\\") {
+        return Err(f"{place} is not a host");
+    }
+    out.path = rest.slice(slash, len(rest));
+    // the last @, so a password can't make it look like another host
+    if let Some(at) = text.find_last(place, "@") {
+        out.user = Some(place.slice(0, at));
+        place = place.slice(at + 1, len(place));
+    }
+    mut host_end = len(place);
+    if place.starts_with("[") {
+        let Some(end) = place.find("]") else {
+            return Err(f"a [ without its ] in {place}");
+        };
+        host_end = end + 1;
+        out.host = Some(place.slice(1, end).to_lower());
+    } else {
+        host_end = place.find(":").unwrap_or(len(place));
+        host = place.slice(0, host_end).to_lower();
+        if host.contains("[") || host.contains("]") {
+            return Err(f"{host} is not a host");
+        }
+        out.host = Some(host);
+    }
+    port = place.slice(host_end, len(place));
+    if len(port) > 1 || (port != "" && port != ":") {
+        mut n = 0;
+        for i in 1..len(port) {
+            b = port.bytes()[i];
+            n = if b >= u8('0') && b <= u8('9') { min(n * 10 + int(b - u8('0')), 65536) } else { 65536 };
+        }
+        if !port.starts_with(":") || n > 65535 {
+            return Err(f"{port} is not a port");
+        }
+        out.port = Some(n);
+    }
+    return Ok(out);
+}
+
+impl Url {
+    // where link leads when it is on this page: ../b, /b, ?q=2, //host/b, #top or a whole url
+    func join(&self, link: str) -> Result[Url, String] {
+        if scheme_of(link) != "" {
+            mut out = parse(link)?;
+            if out.host.is_some() {
+                out.path = without_dots(out.path);
+            }
+            return Ok(out);
+        }
+        // the checks of parse
+        mut out = parse(f"{self.scheme}:{link}")?;
+        if out.host.is_some() {
+            out.path = without_dots(out.path);
+            return Ok(out);
+        }
+        out.user = self.user.clone();
+        out.host = self.host.clone();
+        out.port = self.port;
+        if out.path == "" {
+            out.path = self.path.clone();
+            if out.query.is_none() {
+                out.query = self.query.clone();
+            }
+        } else if out.path.starts_with("/") {
+            out.path = without_dots(out.path);
+        } else {
+            folder = self.path.slice(0, text.find_last(self.path, "/").map(func(at: int) -> int { return at + 1; }).unwrap_or(0));
+            start = if folder == "" && self.host.is_some() { "/" } else { "" };
+            out.path = without_dots(f"{start}{folder}{out.path}");
+        }
+        return Ok(out);
+    }
+
+    // the values of the query, turned back into what they mean, in their order
+    func params(&self) -> Vec[(String, String)] {
+        return if let Some(q) = &self.query { params(q) } else { Vec.new() };
+    }
+
+    // the first one of that name
+    func param(&self, name: str) -> Option[String] {
+        for pair in self.params() {
+            if pair.0 == name {
+                return Some(pair.1.clone());
+            }
+        }
+        return None;
+    }
+}
+
+impl Show for Url {
+    func show(&self) -> String {
+        mut out = f"{self.scheme}:";
+        if let Some(host) = &self.host {
+            out.push("//");
+            if let Some(user) = &self.user {
+                out.push(f"{user}@");
+            }
+            place = if host.contains(":") { f"[{host}]" } else { host.clone() };
+            out.push(place);
+            if let Some(port) = self.port {
+                out.push(f":{port}");
+            }
+        }
+        out.push(self.path);
+        if let Some(query) = &self.query {
+            out.push(f"?{query}");
+        }
+        if let Some(fragment) = &self.fragment {
+            out.push(f"#{fragment}");
+        }
+        return out;
+    }
+}
+
+// /a/./b/../c is /a/c
+func without_dots(path: str) -> String {
+    mut out: Vec[String] = Vec.new();
+    parts = path.split("/");
+    for i in 0..len(parts) {
+        part = parts[i].clone();
+        if part == ".." && len(out) > 1 {
+            out.pop();
+        }
+        if part != "." && part != ".." {
+            out.push(part);
+        } else if i == len(parts) - 1 {
+            // the folder itself
+            out.push(String.new());
+        }
+    }
+    return text.join(&out, "/");
+}
+
+// text as one part of a path or a query: all but letters, digits and -._~ becomes %20 and the like
+pub func encode(part: str) -> String {
+    mut out = String.new();
+    for b in part.bytes() {
+        c = char(b & 127);
+        if b < 128 && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || "-._~".contains(f"{c}")) {
+            out.push_char(c);
+        } else {
+            out.push(f"%{b:02X}");
+        }
+    }
+    return out;
+}
+
+// what encode was given. a + stays, in a query it is a space and params knows that. None when it is not text then, or
+// a % has no two hex digits
+pub func decode(part: str) -> Option[String] {
+    bytes = part.bytes();
+    mut out: Vec[u8] = Vec.new();
+    mut i = 0;
+    while i < len(bytes) {
+        if bytes[i] == u8('%') {
+            if i + 2 >= len(bytes) || bytes[i + 1] > 127 || bytes[i + 2] > 127 {
+                return None;
+            }
+            let Ok(two) = text.from_hex(part.slice(i + 1, i + 3)) else {
+                return None;
+            };
+            out.push(two[0]);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    return text.from_bytes(&out).ok();
+}
+
+// a=1&b=two+words taken apart and turned back. what can't be stays as it is
+pub func params(query: str) -> Vec[(String, String)] {
+    mut out: Vec[(String, String)] = Vec.new();
+    for pair in query.split("&") {
+        if pair != "" {
+            plain = pair.replace("+", " ");
+            let (key, value) = text.split_once(plain, "=").unwrap_or((plain.clone(), String.new()));
+            out.push((decode(key).unwrap_or(key.clone()), decode(value).unwrap_or(value.clone())));
+        }
+    }
+    return out;
+}
+
+// the other way around, for the part behind the ? and for what a form sends
+pub func query(pairs: &Vec[(String, String)]) -> String {
+    mut out = String.new();
+    for i in 0..len(pairs) {
+        if i > 0 {
+            out.push("&");
+        }
+        out.push(f"{encode(pairs[i].0)}={encode(pairs[i].1)}");
+    }
+    return out;
+}

@@ -1,0 +1,50 @@
+// gzip there and back, what another program packed, and data that is damaged
+import std.base64;
+import std.gzip;
+import std.random;
+import std.text;
+
+func back(data: &Vec[u8]) -> int {
+    packed = gzip.pack(data);
+    assert(gzip.unpack(&packed).expect("unpack") == data.clone());
+    return len(packed);
+}
+
+func main() {
+    print(back(&Vec.new()) < 30, back(&"x".bytes()) < 30, back(&"a".repeat(100000).bytes()) < 200);
+    mut r = random.new(7);
+    mut noise: Vec[u8] = Vec.new();
+    mut words: Vec[u8] = Vec.new();
+    for _ in 0..100000 {
+        noise.push(u8(r.next() & 255));
+        words.push(u8(97 + r.next() % 3));
+    }
+    print(back(&noise) < 100100, back(&words) < 25000);
+    // the same again just inside and just outside of what a copy reaches back to
+    for n in [32767, 32768, 32769] {
+        mut twice: Vec[u8] = Vec.from(noise[..n]);
+        twice.extend(Vec.from(noise[..n]));
+        print(back(&twice) < 40000);
+    }
+    // printf 'hello from gzip' | gzip | base64
+    one = base64.decode("H4sIAAAAAAAAA8tIzcnJV0grys9VSK/KLAAAZKqOtQ8AAAA=").expect("base64");
+    match gzip.unpack(&one) {
+        Ok(b) => { print(text.from_bytes(&b)); }
+        Err(e) => { print(e); }
+    }
+    mut two = gzip.pack(&"one ".bytes());
+    two.extend(gzip.pack(&"two".bytes()));
+    print(text.from_bytes(&gzip.unpack(&two).expect("two")));
+
+    print(gzip.unpack(&"no gzip at all, just text".bytes()));
+    print(gzip.unpack(&Vec.new()));
+    packed = gzip.pack(&"hello hello hello hello".bytes());
+    for n in [5, 15, len(packed) - 3] {
+        cut: Vec[u8] = Vec.from(packed[..n]);
+        print(gzip.unpack(&cut).is_err());
+    }
+    mut wrong = packed.clone();
+    wrong[12] = wrong[12] ^ 4;
+    print(gzip.unpack(&wrong).is_err());
+    print(gzip.unpack(&gzip.pack(&"a".repeat(5000).bytes()), 4999));
+}

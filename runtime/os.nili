@@ -2199,11 +2199,11 @@ extern func nili_net_put(handle: *u8, bytes: *u8, count: int) -> int {
     }
 }
 
-// what std.tls keeps for all threads
-mut tls_words: [uint; 2] = [0; 2];
+// what std.tls and std.log keep for all threads: two words, then three
+mut shared_words: [uint; 5] = [0; 5];
 
-extern func nili_tls_words() -> *uint {
-    ikwid { return ptr_to(tls_words[0]); }
+extern func nili_shared_words() -> *uint {
+    ikwid { return ptr_to(shared_words[0]); }
 }
 
 // a library of the system, null when it is not there

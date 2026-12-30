@@ -1,0 +1,39 @@
+// lines with a level and values, to a file. the time is cut off here
+import std.fs;
+import std.log;
+import std.os;
+import std.secret;
+import std.thread;
+
+func main() {
+    path = f"{os.temp_dir()}/nili_log_{secret.token(8)}";
+    log.to_file(path).expect("file");
+    log.level(log.Level.Info);
+    log.info("started");
+    log.debug("not there");
+    log.level(log.Level.Debug);
+    log.debug("there");
+    who = log.with("port", 80).with("who", "ada \"x\"");
+    who.warn("slow");
+    who.with("more", true).error("two\nlines");
+    log.as_json();
+    who.error("bad\nthing");
+    log.as_json(false);
+    print(log.is_on(log.Level.Info));
+    log.level(log.Level.Off);
+    log.error("not there");
+    print(log.is_on(log.Level.Error));
+    for line in read_file(path).expect("read").trim().split("\n") {
+        if line.starts_with("{") {
+            print(line.slice(line.find(",").unwrap(), len(line)));
+        } else {
+            print(line.slice(25, len(line)));
+        }
+    }
+    log.level(log.Level.Info);
+    thread.map(200, func(i: int) -> int { log.with("i", i).info("from a thread"); return i; });
+    parts = read_file(path).expect("read").split(" from a thread i=");
+    print(len(parts));
+    fs.remove_all(path).expect("remove");
+    print(log.to_file("/nowhere/at/all").is_err());
+}

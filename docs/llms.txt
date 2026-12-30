@@ -305,6 +305,12 @@ For a program with windows use the package `sealkit` (SDL3): `nili add sealkit`.
   fmod hypot is_nan radians degrees` on float, `gcd ipow` on int.
 - `std.hash`: `sha256(text) -> String`, `sha256_bytes(&bytes)`, `hmac_sha256(key, text)`. `std.base64`: `encode(&bytes)`, `decode(text)?`. `std.csv`:
   `parse(text)? -> Vec[Vec[String]]`, `write(&rows)`, a `separator` after either.
+- `std.toml`: `parse(text)? -> json.Json`, `write(&v)?`, read it with `json.text_at` or `json.from_json`. `std.url`:
+  `u = url.parse(link)?`, `u.host u.port u.path u.query`, `u.param("q")`, `u.join("../b")?`, `url.encode(s)`, `url.decode(s)`.
+- `std.log`: `log.info(text)`, `debug warn error`, `log.with("id", 7).info(text)`, `log.level(log.Level.Debug)`,
+  `log.to_file(path)?`, `log.as_json()`.
+- `std.gzip`: `pack(&bytes)`, `unpack(&bytes)?`. `std.zip`: `zip.open(bytes)?`, `z.entries`, `z.read(name)?`, `z.extract(dir)?`,
+  `mut z = zip.new()`, `z.add(name, &bytes)?`, `z.bytes()`. Bytes of a file: `fs.read_bytes(path)?`, `fs.write_bytes(path, &bytes)?`.
 - `std.random`: `r = random.new(seed)` or `random.from_time()`, `r.next() r.below(n) r.between(lo, hi)
   r.fraction() r.coin()`. Not for secrets.
 - `std.term`: `term.size() -> Option[Size]` (`columns`, `rows`), `mut keys = term.keys(true)?;` for a full screen program, then

@@ -1,0 +1,269 @@
+// zip files, to read and to make
+import std.deflate;
+import std.fs;
+import std.os;
+import std.text;
+import std.time;
+
+// one file in it, or a folder, whose name ends with /
+pub struct Entry {
+    name: String,
+    // unpacked
+    size: int,
+    // in milliseconds since 1970, zip only knows every second one and no time zone, this takes it as utc
+    modified: int,
+    private method: int,
+    private sum: int,
+    private start: int,
+    private packed: int,
+}
+
+// shortcut: without the zip64 parts, so up to 65535 files and 4 GB, which is held in memory anyway
+pub struct Zip {
+    entries: Vec[Entry],
+    private data: Vec[u8],
+}
+
+// an empty one, for add
+pub func new() -> Zip {
+    return Zip { entries: Vec.new(), data: Vec.new() };
+}
+
+DAMAGED = "the zip file is damaged";
+NOT_ZIP = "this is not a zip file";
+MOST = 0xFFFFFFFF;
+
+// the content of a .zip file. it only looks at the list of what is there, read unpacks one
+pub func open(data: Vec[u8]) -> Result[Zip, String] {
+    // the end is a block of 22 bytes with a comment behind it
+    mut end = len(data) - 22;
+    while end >= 0 && !(is_mark(&data, end, 0x06054b50) && end + 22 + deflate.number(&data, end + 20, 2) == len(data)) {
+        end -= 1;
+        if end < len(data) - 22 - 65535 {
+            end = -1;
+        }
+    }
+    if end < 0 {
+        return Err(String.from(NOT_ZIP));
+    }
+    count = deflate.number(&data, end + 10, 2);
+    mut at = deflate.number(&data, end + 16, 4);
+    if count == 65535 || at == MOST {
+        return Err(String.from("the zip file has more than 65535 files or 4 GB, that is not read yet"));
+    }
+    mut entries: Vec[Entry] = Vec.new();
+    for _ in 0..count {
+        if at + 46 > end || !is_mark(&data, at, 0x02014b50) {
+            return Err(String.from(DAMAGED));
+        }
+        flags = deflate.number(&data, at + 8, 2);
+        method = deflate.number(&data, at + 10, 2);
+        name_size = deflate.number(&data, at + 28, 2);
+        next = at + 46 + name_size + deflate.number(&data, at + 30, 2) + deflate.number(&data, at + 32, 2);
+        if next > end {
+            return Err(String.from(DAMAGED));
+        }
+        bytes: Vec[u8] = Vec.from(data[at + 46..at + 46 + name_size]);
+        name = text.from_bytes(&bytes).unwrap_or_else(func(_e: String) -> String {
+            // from the time before utf-8
+            mut out = String.new();
+            for b in &bytes {
+                out.push_char(if b < 128 { char(b) } else { '_' });
+            }
+            return out;
+        });
+        entries.push(Entry { name: name, size: deflate.number(&data, at + 24, 4), modified: when(deflate.number(&data, at + 12, 4)),
+                             method: if flags & 1 == 1 { -1 } else { method }, sum: deflate.number(&data, at + 16, 4),
+                             start: deflate.number(&data, at + 42, 4), packed: deflate.number(&data, at + 20, 4) });
+        at = next;
+    }
+    return Ok(Zip { entries: entries, data: data });
+}
+
+func is_mark(data: &Vec[u8], at: int, mark: int) -> bool {
+    return deflate.number(data, at, 4) == mark;
+}
+
+// the time and the date ms-dos had
+func when(stamp: int) -> int {
+    date = stamp >> 16;
+    day = clamp(date & 31, 1, 31);
+    month = clamp(date >> 5 & 15, 1, 12);
+    year = 1980 + (date >> 9);
+    days = time.date(year, month, min(day, time.days_in(year, month))).since_1970();
+    return days + ((stamp >> 11 & 31) * 3600 + (stamp >> 5 & 63) * 60 + (stamp & 31) * 2) * 1000;
+}
+
+func stamp_of(ms: int) -> int {
+    t = time.utc(ms);
+    if t.year < 1980 || t.year > 2107 {
+        // the first day it knows
+        return 1 << 21 | 1 << 16;
+    }
+    return (t.year - 1980) << 25 | t.month << 21 | t.day << 16 | t.hour << 11 | t.minute << 5 | t.second / 2;
+}
+
+func clamp(n: int, low: int, high: int) -> int {
+    return max(low, min(n, high));
+}
+
+impl Zip {
+    // what is in the file of that name. more than most bytes is an error, a small zip may unpack to very much
+    func read(&self, name: str, most: int = 1000000000) -> Result[Vec[u8], String] {
+        // the last one counts when there are two, like in other programs
+        mut i = len(self.entries) - 1;
+        while i >= 0 {
+            if self.entries[i].name == name {
+                return self.unpack(&self.entries[i], most);
+            }
+            i -= 1;
+        }
+        return Err(f"there is no {name} in the zip file");
+    }
+
+    func unpack(&self, e: &Entry, most: int) -> Result[Vec[u8], String] {
+        data = &self.data;
+        if e.method == -1 {
+            return Err(f"{e.name} is locked with a password, that is not read");
+        }
+        if e.start + 30 > len(data) || !is_mark(data, e.start, 0x04034b50) {
+            return Err(String.from(DAMAGED));
+        }
+        from = e.start + 30 + deflate.number(data, e.start + 26, 2) + deflate.number(data, e.start + 28, 2);
+        if from + e.packed > len(data) {
+            return Err(String.from(DAMAGED));
+        }
+        if e.size > most {
+            return Err(f"{e.name} has more than {most} bytes when it is unpacked");
+        }
+        mut out: Vec[u8] = Vec.new();
+        if e.method == 0 {
+            out = Vec.from(data[from..from + e.packed]);
+        } else if e.method == 8 {
+            got = deflate.inflate(data, from, e.size)?;
+            out = got.bytes;
+        } else {
+            return Err(f"{e.name} is packed in a way that is not read");
+        }
+        if len(out) != e.size || int(deflate.crc(&out)) != e.sum {
+            return Err(f"{e.name} is damaged in the zip file");
+        }
+        return Ok(out);
+    }
+
+    // one more file, or a folder when name ends with / . a name has / between its folders on every system
+    func add(mut self, name: str, content: &Vec[u8], modified: int = 0) -> Result[bool, String] {
+        if !is_safe(name) {
+            return Err(f"{name} is not a name for a file in a zip");
+        }
+        packed = deflate.deflate(content);
+        smaller = len(packed) < len(content);
+        start = len(self.data);
+        sum = int(deflate.crc(content));
+        e = Entry { name: String.from(name), size: len(content), modified: modified, method: if smaller { 8 } else { 0 }, sum: sum,
+                    start: start, packed: if smaller { len(packed) } else { len(content) } };
+        if len(self.entries) == 65534 || start + e.packed > MOST - 1000000 || len(name) > 65535 || e.size > MOST - 1 {
+            return Err(String.from("the zip file would have more than 65534 files or 4 GB"));
+        }
+        deflate.push_number(&mut self.data, 0x04034b50, 4);
+        push_about(&mut self.data, &e);
+        self.data.extend(name.bytes());
+        self.data.extend(if smaller { packed } else { content.clone() });
+        self.entries.push(e);
+        return Ok(true);
+    }
+
+    // all of it, what a .zip file has in it
+    func bytes(&self) -> Vec[u8] {
+        mut made: Vec[Entry] = Vec.new();
+        mut out: Vec[u8] = Vec.new();
+        for e in &self.entries {
+            // one that was opened may have holes and other things in between, only the files are taken along
+            head = e.start + 30;
+            from = if head > len(self.data) { len(self.data) } else {
+                head + deflate.number(&self.data, e.start + 26, 2) + deflate.number(&self.data, e.start + 28, 2)
+            };
+            mut again = e.clone();
+            again.start = len(out);
+            deflate.push_number(&mut out, 0x04034b50, 4);
+            push_about(&mut out, &again);
+            out.extend(e.name.bytes());
+            out.extend(Vec.from(self.data[min(from, len(self.data))..min(from + e.packed, len(self.data))]));
+            made.push(again);
+        }
+        start = len(out);
+        for e in &made {
+            deflate.push_number(&mut out, 0x02014b50, 4);
+            // made by a unix, so the rights below count
+            deflate.push_number(&mut out, 3 << 8 | 20, 2);
+            push_about(&mut out, e);
+            folder = e.name.ends_with("/");
+            deflate.push_number(&mut out, 0, 6);
+            deflate.push_number(&mut out, if folder { 0o40755 << 16 | 16 } else { 0o100644 << 16 }, 4);
+            deflate.push_number(&mut out, e.start, 4);
+            out.extend(e.name.bytes());
+        }
+        size = len(out) - start;
+        deflate.push_number(&mut out, 0x06054b50, 4);
+        deflate.push_number(&mut out, 0, 4);
+        deflate.push_number(&mut out, len(made), 2);
+        deflate.push_number(&mut out, len(made), 2);
+        deflate.push_number(&mut out, size, 4);
+        deflate.push_number(&mut out, start, 4);
+        deflate.push_number(&mut out, 0, 2);
+        return out;
+    }
+
+    // puts all files into dir, which is made. one with a name that leads out of dir is an error before anything is
+    // written, and so is more than most bytes in all
+    func extract(&self, dir: str, most: int = 1000000000) -> Result[bool, String] {
+        mut all = 0;
+        for e in &self.entries {
+            all += e.size;
+            if !is_safe(e.name) {
+                return Err(f"{e.name} in the zip file is a name that leads somewhere else");
+            }
+        }
+        if all > most {
+            return Err(f"the zip file has more than {most} bytes when it is unpacked");
+        }
+        fs.make_dir(dir)?;
+        for e in &self.entries {
+            path = os.path_join(dir, e.name);
+            if e.name.ends_with("/") {
+                fs.make_dir(path)?;
+            } else {
+                fs.make_dir(os.path_dir(path))?;
+                fs.write_bytes(path, &self.unpack(e, most)?)?;
+            }
+        }
+        return Ok(true);
+    }
+}
+
+// the part a file's own head and the list have in common
+func push_about(out: &mut Vec[u8], e: &Entry) {
+    deflate.push_number(out, 20, 2);
+    // the name is utf-8
+    deflate.push_number(out, 0x800, 2);
+    deflate.push_number(out, max(e.method, 0), 2);
+    deflate.push_number(out, stamp_of(e.modified), 4);
+    deflate.push_number(out, e.sum, 4);
+    deflate.push_number(out, e.packed, 4);
+    deflate.push_number(out, e.size, 4);
+    deflate.push_number(out, len(e.name), 2);
+    deflate.push_number(out, 0, 2);
+}
+
+// a path below the folder it goes into, on windows too
+func is_safe(name: str) -> bool {
+    if name == "" || name.starts_with("/") || name.contains("\\") || name.contains(":") || name.contains("\0") {
+        return false;
+    }
+    for part in name.split("/") {
+        if part == ".." || part == "." {
+            return false;
+        }
+    }
+    return true;
+}
