@@ -1,0 +1,171 @@
+> nili publish
+error: this is no git repo with a commit in it
+  = help: git init, git add and git commit first, then push it somewhere public
+exit 1
+> nili publish
+error: there are changes that are not in a commit, nobody else would get them
+exit 1
+> nili publish
+error: the repo has no remote called origin, others have to be able to fetch it from somewhere
+exit 1
+> nili publish
+error: this commit has no version
+  = help: git tag v0.1.0 && git push origin v0.1.0
+exit 1
+> nili publish
+error: there is no LICENSE file, without one nobody may use the package
+exit 1
+> nili publish
+error: which license is LICENSE?
+  = help: nili publish --license MIT, or its short name
+exit 1
+> nili publish
+error: a new package needs a sentence about it
+  = help: nili publish "Named colors and palettes for the terminal"
+exit 1
+> nili publish Colors, "named" ones
+error: others can't read https://github.com/me/nili-colors
+
+exit 1
+> nili publish Colors, "named" ones
+error: https://github.com/me/nili-colors does not have v0.1.0 of this commit
+  = help: git push origin v0.1.0
+exit 1
+> nili publish Colors, "named" ones --dry-run
+packages/nili_colors.toml for https://github.com/nili-lang/packages:
+
+about = "Colors, \"named\" ones"
+url = "https://github.com/me/nili-colors"
+license = "MIT"
+version = "v0.1.0"
+commit = "<commit>"
+
+everything is fine, nili publish without --dry-run opens the pull request
+exit 0
+> nili publish Colors, "named" ones --dry-run --name my-colors
+packages/my_colors.toml for https://github.com/nili-lang/packages:
+
+about = "Colors, \"named\" ones"
+url = "https://github.com/me/nili-colors"
+license = "MIT"
+version = "v0.1.0"
+commit = "<commit>"
+
+everything is fine, nili publish without --dry-run opens the pull request
+exit 0
+> nili publish Colors, "named" ones
+packages/nili_colors.toml for https://github.com/nili-lang/packages:
+
+about = "Colors, \"named\" ones"
+url = "https://github.com/me/nili-colors"
+license = "MIT"
+version = "v0.1.0"
+commit = "<commit>"
+
+open a pull request at nili-lang/packages with it? [y/N] nothing was sent
+exit 0
+
+gh api user -q .login
+> nili publish Colors, "named" ones
+packages/nili_colors.toml for https://github.com/nili-lang/packages:
+
+about = "Colors, \"named\" ones"
+url = "https://github.com/me/nili-colors"
+license = "MIT"
+version = "v0.1.0"
+commit = "<commit>"
+
+open a pull request at nili-lang/packages with it? [y/N] https://github.com/nili-lang/packages/pull/7
+exit 0
+gh api user -q .login
+gh api repos/nili-lang/packages -q .permissions.push
+gh api repos/nili-lang/packages/forks -X POST -q .full_name
+gh api repos/nili-lang/packages/git/ref/heads/main -q .object.sha
+gh api repos/me/packages-1/git/refs -X POST -f ref=refs/heads/nili_colors-v0.1.0 -f sha=<commit>
+gh api repos/me/packages-1/contents/packages/nili_colors.toml?ref=nili_colors-v0.1.0 -q .sha
+gh api repos/me/packages-1/contents/packages/nili_colors.toml -X PUT --input -
+{"message":"nili_colors v0.1.0","branch":"nili_colors-v0.1.0","content":"<text>"}
+gh pr create -R nili-lang/packages --base main --head me:nili_colors-v0.1.0 --title nili_colors v0.1.0 --body Colors, "named" ones
+> nili publish Colors, "named" ones --yes
+packages/nili_colors.toml for https://github.com/nili-lang/packages:
+
+about = "Colors, \"named\" ones"
+url = "https://github.com/me/nili-colors"
+license = "MIT"
+version = "v0.1.0"
+commit = "<commit>"
+
+https://github.com/nili-lang/packages/pull/7
+exit 0
+gh api user -q .login
+gh api repos/nili-lang/packages -q .permissions.push
+gh api repos/nili-lang/packages/git/ref/heads/main -q .object.sha
+gh api repos/nili-lang/packages/git/refs -X POST -f ref=refs/heads/nili_colors-v0.1.0 -f sha=<commit>
+gh api repos/nili-lang/packages/contents/packages/nili_colors.toml?ref=nili_colors-v0.1.0 -q .sha
+gh api repos/nili-lang/packages/contents/packages/nili_colors.toml -X PUT --input -
+{"message":"nili_colors v0.1.0","branch":"nili_colors-v0.1.0","content":"<text>"}
+gh pr create -R nili-lang/packages --base main --head nili_colors-v0.1.0 --title nili_colors v0.1.0 --body Colors, "named" ones
+> nili publish Colors, "named" ones --yes
+error: me/packages-1 has a branch nili_colors-v0.1.0 already, is there a pull request for this version?
+packages/nili_colors.toml for https://github.com/nili-lang/packages:
+
+about = "Colors, \"named\" ones"
+url = "https://github.com/me/nili-colors"
+license = "MIT"
+version = "v0.1.0"
+commit = "<commit>"
+
+exit 1
+> nili publish Colors, "named" ones
+packages/nili_colors.toml for https://github.com/nili-lang/packages:
+
+about = "Colors, \"named\" ones"
+url = "https://github.com/me/nili-colors"
+license = "MIT"
+version = "v0.1.0"
+commit = "<commit>"
+
+gh is not here or not signed in. open this page and send the pull request there:
+https://github.com/nili-lang/packages/new/main?filename=packages%2Fnili_colors.toml&value=<text>
+exit 0
+> nili publish
+colors v0.1.0 is on the list already
+exit 0
+> nili publish --yes
+packages/colors.toml for https://github.com/nili-lang/packages:
+
+about = "Named colors"
+url = "https://github.com/me/nili-colors"
+license = "MIT"
+version = "v0.2.0"
+commit = "<commit>"
+
+https://github.com/nili-lang/packages/pull/7
+exit 0
+gh api user -q .login
+gh api repos/nili-lang/packages -q .permissions.push
+gh api repos/nili-lang/packages/forks -X POST -q .full_name
+gh api repos/nili-lang/packages/git/ref/heads/main -q .object.sha
+gh api repos/me/packages-1/git/refs -X POST -f ref=refs/heads/colors-v0.2.0 -f sha=<commit>
+gh api repos/me/packages-1/contents/packages/colors.toml?ref=colors-v0.2.0 -q .sha
+gh api repos/me/packages-1/contents/packages/colors.toml -X PUT --input -
+{"message":"colors v0.2.0","branch":"colors-v0.2.0","content":"<text>","sha":"2222"}
+gh pr create -R nili-lang/packages --base main --head me:colors-v0.2.0 --title colors v0.2.0 --body v0.1.0 -> v0.2.0
+> nili publish
+colors.nili:4:1: error: expected expression
+ 4 | 
+   | ^
+error: colors.nili has errors, see above
+exit 1
+> nili publish
+error: nili.toml takes words from ../words, which only you have
+  = help: nili add words@version takes a version of it
+exit 1
+> nili publish
+error: std can't be the name of a package, it starts with a letter and is in a-z, 0-9 and _
+exit 1
+> nili publish
+error: there is a package colors already, Named colors
+  = help: nili publish --name gives yours another name
+exit 1
+exit 0

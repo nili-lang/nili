@@ -68,6 +68,10 @@ command -v git > /dev/null && ! command -v cygpath > /dev/null && case_ add sh -
     sed -E "s/[0-9a-f]{40}/<commit>/g; s#$2/add.d#<dir>#g; s#> $1#> nili#; / needs /!{/^(fatal|warning|Please make|and the repo|$)/d;}; s/@(main|master)$/@<branch>/; s/^bare (main|master)/bare <branch>/"' x "$nili" "$tmp"
 command -v git > /dev/null && ! command -v cygpath > /dev/null && case_ workspace sh -c 'NO_COLOR=1 sh workspace.sh "$1" "$2/workspace.d" 2>&1 |
     sed -E "s/[0-9a-f]{40}/<commit>/g; s#$2/workspace.d#<dir>#g; s#> $1#> nili#"' x "$nili" "$tmp"
+for t in packages install publish; do
+    command -v git > /dev/null && ! command -v cygpath > /dev/null && case_ $t sh -c 'NO_COLOR=1 sh $3.sh "$1" "$2/$3.d" 2>&1 |
+        sed -E "s/value=[^ ]*/value=<text>/; s/[0-9a-f]{40}/<commit>/g; s/-[0-9a-f]{16}-/-<url>-/; s/[0-9a-f]{8} -> [0-9a-f]{8}$/<old> -> <new>/; s#$2/$3.d#<dir>#g; s#> $1#> nili#; /^(fatal|warning|Please make|and the repo)/{/ needs /!d;}; s/^loud (main|master)/loud <branch>/; s/content\":\"[^\"]*/content\":\"<text>/"' x "$nili" "$tmp" $t
+done
 case_ project sh -c 'NO_COLOR=1 sh project.sh "$1" "$2" 2>&1 | sed "s#> $1#> nili#"' x "$nili" "$tmp/project.d"
 case_ replay sh replay.sh "$nili" "$tmp/replay.d"
 case_ debug sh debug.sh "$nili" "$tmp/dbg.d"

@@ -18,7 +18,7 @@ cd app
 echo "exit $?"
 "$nili" get
 echo "exit $?"
-cat nili.lock
+sed "s# file:.*/lib# <url>#" nili.lock
 "$nili" run main.nili
 echo "exit $?"
 # the tag moves to another commit: nili get refuses it and leaves the cache as it was

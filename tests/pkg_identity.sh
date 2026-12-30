@@ -47,7 +47,7 @@ grep -q 'not fetched yet, run nili get' "$tmp/got"
 mv "$tmp/app_a.lock.bak" "$tmp/app_a/nili.lock"
 
 # Tampered cached HEAD commit is rejected offline against nili.lock.
-commit_a=$(awk '{print $3}' "$tmp/app_a/nili.lock")
+commit_a=$(awk '/^greet / {print $3}' "$tmp/app_a/nili.lock")
 head_a=$(find "$tmp/cache/nili/pkg/greet" -name HEAD -path "*-${commit_a}/.git/HEAD")
 test -f "$head_a"
 cp "$head_a" "$tmp/head_a.bak"

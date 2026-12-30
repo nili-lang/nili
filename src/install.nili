@@ -1,0 +1,220 @@
+// programs from packages: nili install builds one and puts it where the shell finds it, nili uninstall takes it away
+import pkg;
+import platform;
+import project;
+import std.fs;
+
+// what this nili put into the directory, a line `program url tag commit` each. a directory instead of a url has - behind it
+struct Installed { name: String, url: String, tag: String, commit: String }
+
+// where the installer of nili puts nili itself too
+func bin_dir() -> String {
+    given = platform.env("NILI_INSTALL");
+    if given != "" {
+        return given.replace("\\", "/");
+    }
+    if platform.is_windows() {
+        return f"{platform.env("LOCALAPPDATA")}/Programs/nili".replace("\\", "/");
+    }
+    return f"{platform.env("HOME")}/.local/bin";
+}
+
+func read_installed(dir: &String) -> Vec[Installed] {
+    mut out: Vec[Installed] = Vec.new();
+    for line in read_file(f"{dir}/.nili-installed").unwrap_or(String.new()).split("\n") {
+        // the url goes last, a directory can have spaces
+        w = line.split(" ");
+        if len(w) >= 4 && project.is_name(&w[0]) {
+            out.push(Installed { name: w[0].clone(), tag: w[1].clone(), commit: w[2].clone(),
+                                 url: line.slice(len(w[0]) + len(w[1]) + len(w[2]) + 3, len(line)) });
+        }
+    }
+    return out;
+}
+
+func write_installed(dir: &String, all: &Vec[Installed]) -> Result[int, String] {
+    mut lines: Vec[String] = Vec.new();
+    for i in all {
+        lines.push(f"{i.name} {i.tag} {i.commit} {i.url}\n");
+    }
+    lines.sort();
+    return write_file(f"{dir}/.nili-installed", lines.join(""));
+}
+
+func on_path(dir: &String) -> bool {
+    for p in platform.env("PATH").split(if platform.is_windows() { ";" } else { ":" }) {
+        if p != "" && project.same(&p.replace("\\", "/"), dir) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// what the compiler does for an install: builds the program that starts in a file, and says in words what it can reach
+pub struct Maker { build: func(&String, &String) -> bool, reaches: func(&String) -> String }
+
+// nili install: what is a name of the list, a url or a directory. force takes the place of a file that is not from here
+pub func add(what: &String, force: bool, make: &Maker) -> Result[bool, String] {
+    return put(what, &String.new(), force, make);
+}
+
+// called is the name it has already, empty for a new one
+func put(what: &String, called: &String, force: bool, make: &Maker) -> Result[bool, String] {
+    mut root = what.replace("\\", "/");
+    mut entry = Installed { name: String.new(), url: String.new(), tag: String.from("-"), commit: String.from("-") };
+    if pkg.is_place(what) {
+        if !fs.is_dir(root) {
+            return Err(f"there is no directory {what}");
+        }
+        while len(root) > 1 && root.ends_with("/") {
+            root = root.slice(0, len(root) - 1);
+        }
+        entry.url = project.whole(&root);
+        entry.name = project.last_part(&entry.url);
+    } else {
+        got = pkg.one(what)?;
+        root = pkg.dir(&got);
+        entry.url = got.url.clone();
+        entry.tag = got.tag.clone();
+        entry.commit = got.commit.clone();
+        // without a name of its own it is called what was asked for, nili-dive and not nili_dive
+        entry.name = project.last_part(&what.split("@")[0]);
+        if what.contains("/") {
+            entry.name = project.last_part(&got.url);
+        }
+        if entry.name.ends_with(".git") {
+            entry.name = entry.name.slice(0, len(entry.name) - 4);
+        }
+    }
+    if len(called) > 0 {
+        entry.name = called.clone();
+    }
+    mut main = String.from("main.nili");
+    if platform.exists(&f"{root}/nili.toml") {
+        p = project.read_package(&root)?;
+        if len(p.projects) > 0 {
+            return Err(f"{what} has several projects, install the directory of one of them");
+        }
+        main = p.main;
+        if p.name != "" {
+            entry.name = p.name;
+        }
+    }
+    if !project.is_name(&entry.name) {
+        return Err(f"{entry.name} can't be the name of a program, it is in letters, digits, _ and -");
+    }
+    main = project.join(&root, main);
+    if !platform.exists(&main) {
+        return Err(f"{what} is no program, it has no {project.last_part(&main)}\n  = help: nili add {what} puts a library into a project");
+    }
+
+    dir = bin_dir();
+    fs.make_dir(dir)?;
+    path = f"{dir}/{entry.name}{platform.exe_suffix()}";
+    mut all = read_installed(&dir);
+    mut old = -1;
+    for i in 0..len(all) {
+        if all[i].name == entry.name {
+            old = i;
+        }
+    }
+    if platform.exists(&path) && !force {
+        if old < 0 {
+            return Err(f"{path} is there already and not from nili install\n  = help: nili install {what} --force takes its place");
+        }
+        if all[old].url != entry.url && entry.tag != "-" && all[old].tag != "-" {
+            return Err(f"{path} is from {all[old].url}\n  = help: nili uninstall {entry.name} first, or --force takes its place");
+        }
+    }
+
+    // somebody else's program is built with the versions its author had
+    pkg.give(&root, pkg.solve(&pkg.asked_by(&root)?, &root)?);
+    reaches = (make.reaches)(&main);
+    part = platform.create_new(&dir, platform.exe_suffix());
+    if part == "" {
+        return Err(f"cannot write into {dir}");
+    }
+    if !(make.build)(&main, &part) {
+        platform.delete(&part);
+        return Err(f"{entry.name} does not build with this nili");
+    }
+    if let Err(e) = fs.rename(part, path) {
+        platform.delete(&part);
+        return Err(f"cannot put {path} there, is it running?\n{e}");
+    }
+    said = if entry.tag == "-" { entry.name.clone() } else { f"{entry.name} {entry.tag}" };
+    if old >= 0 {
+        all.remove(old);
+    }
+    all.push(entry);
+    write_installed(&dir, &all)?;
+    print(f"installed {said} as {path}");
+    print(if reaches == "" { String.from("it reaches nothing outside itself") } else { f"it can reach {reaches}" });
+    if !on_path(&dir) {
+        print(f"{dir} is not on your PATH, add it to start programs by their name");
+    }
+    return Ok(true);
+}
+
+// nili uninstall
+pub func remove(name: &String) -> Result[bool, String] {
+    dir = bin_dir();
+    mut all = read_installed(&dir);
+    for i in 0..len(all) {
+        if all[i].name == *name || all[i].name.replace("_", "-") == name.replace("_", "-") {
+            path = f"{dir}/{all[i].name}{platform.exe_suffix()}";
+            platform.delete(&path);
+            if platform.exists(&path) {
+                return Err(f"cannot remove {path}, is it running?");
+            }
+            all.remove(i);
+            write_installed(&dir, &all)?;
+            print(f"removed {path}");
+            return Ok(true);
+        }
+    }
+    return Err(f"nili install did not put a {name} into {dir}\n  = help: nili install without a name lists what it did");
+}
+
+// nili install without a name
+pub func list() -> String {
+    dir = bin_dir();
+    mut out = String.new();
+    for i in read_installed(&dir) {
+        tag = if i.tag == "-" { String.new() } else { f"{i.tag} " };
+        out.push(f"{i.name} {tag}from {i.url}\n");
+    }
+    return if out == "" { String.from("nothing is installed, nili install name puts a program there\n") } else { out };
+}
+
+// nili install --update: everything that is from git, at its newest version
+pub func update(make: &Maker) -> Result[bool, String] {
+    mut problems: Vec[String] = Vec.new();
+    mut changed = false;
+    for i in read_installed(&bin_dir()) {
+        if i.tag == "-" {
+            continue;
+        }
+        match pkg.newest_listed(&i.url) {
+            Ok(tag) => {
+                if pkg.is_newer(&tag, &i.tag) {
+                    print(f"{i.name} {i.tag} -> {tag}");
+                    changed = true;
+                    if let Err(e) = put(&f"{i.url}@{tag}", &i.name, false, make) {
+                        problems.push(f"{i.name}: {e}");
+                    }
+                }
+            }
+            Err(e) => {
+                problems.push(f"{i.name}: {e}");
+            }
+        }
+    }
+    if len(problems) > 0 {
+        return Err(problems.join("\n"));
+    }
+    if !changed {
+        print("everything is at its newest version");
+    }
+    return Ok(changed);
+}

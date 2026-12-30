@@ -1,18 +1,24 @@
-// packages from git. nili.toml lists them, or nili.pkg, a line `name url tag` each, in older projects. nili get clones every
-// one at its tag into the cache, and nili.lock keeps the commit the tag was, so a tag moved later is caught
+// packages from git. nili.toml lists those the program asks for, or nili.pkg, a line `name url tag` each, in older projects.
+// nili.lock has every package of the program, also what those need themselves, each with the commit its tag was. a build
+// only reads the two and the cache, all that talks to git is nili get, add, update and remove
+import cache;
 import platform;
 import project;
+import std.fs;
 
 pub struct Pkg {
     name: String,
     url: String,
     tag: String,
     commit: String,
-    // the directory of a project next to this one, which is not from git. empty for packages
+    // the directory it is in when it is not from git: a project next to this one, or a package with a path
     here: String,
+    // whether nili.toml has it, and at which version. the program can have a newer one that another package needs
+    direct: bool,
+    asked: String,
 }
 
-func is_name(text: &String) -> bool {
+pub func is_name(text: &String) -> bool {
     if len(text) == 0 {
         return false;
     }
@@ -35,48 +41,84 @@ func words(line: &String) -> Vec[String] {
     return out;
 }
 
-// the commit nili.lock has for this version of a package, empty when it has none
-func locked_commit(locked: &Vec[Vec[String]], name: &String, tag: &String) -> String {
+// what nili.lock has: a line `name tag commit url asked` for each, asked is the version in nili.toml or - when only another
+// package needs it. older ones have only the first three and only what nili.toml lists
+struct Locked {
+    name: String,
+    tag: String,
+    commit: String,
+    url: String,
+    asked: String,
+}
+
+func read_lock(root: &String) -> Vec[Locked] {
+    mut out: Vec[Locked] = Vec.new();
+    for raw in read_file(f"{root}/nili.lock").unwrap_or(String.new()).split("\n") {
+        w = words(&raw.trim());
+        if (len(w) == 3 || len(w) == 5) && is_name(&w[0]) && is_commit_hex(&w[2]) {
+            is_old = len(w) == 3;
+            out.push(Locked { name: w[0].clone(), tag: w[1].clone(), commit: w[2].clone(), url: if is_old { String.new() } else { w[3].clone() },
+                              asked: w[if is_old { 1 } else { 4 }].clone() });
+        }
+    }
+    return out;
+}
+
+func write_lock(pkgs: &Vec[Pkg]) -> String {
+    mut lines: Vec[String] = Vec.new();
+    for p in pkgs {
+        if p.here == "" {
+            asked = if p.direct { p.asked.clone() } else { String.from("-") };
+            lines.push(f"{p.name} {p.tag} {p.commit} {p.url} {asked}\n");
+        }
+    }
+    lines.sort();
+    return if len(lines) == 0 { String.new() } else { f"# made by nili, keep it in git\n{lines.join("")}" };
+}
+
+// the commit this version was, empty when nobody wrote it down
+func locked_commit(locked: &Vec[Locked], p: &Pkg) -> String {
     for l in locked {
-        if l[0] == *name && l[1] == *tag {
-            return l[2].clone();
+        if l.name == p.name && l.tag == p.tag && (l.url == "" || same_url(&l.url, &p.url)) {
+            return l.commit.clone();
         }
     }
     return String.new();
 }
 
-// the packages root/nili.toml or root/nili.pkg lists, none when there is no such file
-pub func read(root: &String) -> Result[Vec[Pkg], String] {
+pub func same_url(a: &String, b: &String) -> bool {
+    return plain_url(a) == plain_url(b);
+}
+
+pub func plain_url(url: &String) -> String {
+    mut out = url.clone();
+    while out.ends_with("/") {
+        out = out.slice(0, len(out) - 1);
+    }
+    return if out.ends_with(".git") { out.slice(0, len(out) - 4) } else { out };
+}
+
+// the packages root/nili.toml or root/nili.pkg asks for, none when there is no such file. is_ours is false for the
+// one of a package
+func asked_in(root: &String, is_ours: bool) -> Result[Vec[Pkg], String] {
     mut out: Vec[Pkg] = Vec.new();
-    mut path = root.clone();
-    path.push("/nili.pkg");
+    path = f"{root}/nili.pkg";
     if platform.exists(&f"{root}/nili.toml") {
         if platform.exists(&path) {
             return Err(f"{root} has both nili.toml and nili.pkg\n  = help: put the packages into nili.toml and delete nili.pkg");
         }
-        listed = project.read(root)?;
-        locked = read_lock(&f"{root}/nili.lock");
+        listed = if is_ours { project.read(root)? } else { project.read_package(root)? };
         for n in listed.packages {
-            out.push(Pkg { name: n.name.clone(), url: n.url.clone(), tag: n.version.clone(),
-                           commit: locked_commit(&locked, &n.name, &n.version), here: String.new() });
+            here = if n.path == "" { String.new() } else { project.join(root, n.path) };
+            out.push(Pkg { name: n.name.clone(), url: n.url.clone(), tag: n.version.clone(), commit: String.new(), here: here,
+                           direct: true, asked: n.version.clone() });
         }
         return Ok(out);
     }
     if !platform.exists(&path) {
         return Ok(out);
     }
-    mut text = String.new();
-    match read_file(path) {
-        Ok(t) => {
-            text = t;
-        }
-        Err(e) => {
-            return Err(e);
-        }
-    }
-    mut lock_path = root.clone();
-    lock_path.push("/nili.lock");
-    locked = read_lock(&lock_path);
+    text = read_file(path)?;
     mut number = 0;
     for raw in text.split("\n") {
         number += 1;
@@ -88,13 +130,62 @@ pub func read(root: &String) -> Result[Vec[Pkg], String] {
         if len(w) != 3 || !is_name(&w[0]) {
             return Err(f"{path}:{number}: a line is `name url tag`, the name in a-z, 0-9 and _");
         }
-        for i in 0..len(out) {
-            if out[i].name == w[0] {
-                return Err(f"{path}:{number}: {w[0]} is listed twice");
+        if position(&out, &w[0]) >= 0 {
+            return Err(f"{path}:{number}: {w[0]} is listed twice");
+        }
+        out.push(Pkg { name: w[0].clone(), url: w[1].clone(), tag: w[2].clone(), commit: String.new(), here: String.new(),
+                       direct: true, asked: w[2].clone() });
+    }
+    return Ok(out);
+}
+
+func position(all: &Vec[Pkg], name: &String) -> int {
+    for i in 0..len(all) {
+        if all[i].name == *name {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// what was wrong with each package a build looked at, so that it looks once
+mut looked_at: Map[String, String] = Map.new();
+
+// the packages of a program that nobody writes a nili.lock for, nili install works them out
+mut given_root = String.new();
+mut given: Vec[Pkg] = Vec.new();
+
+pub func give(root: &String, pkgs: Vec[Pkg]) {
+    given_root = root.clone();
+    given = pkgs;
+}
+
+pub func given_to() -> String {
+    return given_root.clone();
+}
+
+// every package of the program in root as nili.lock has them. one without a commit was not fetched, or nili.toml says
+// something else by now
+pub func read(root: &String) -> Result[Vec[Pkg], String] {
+    looked_at.clear();
+    if given_root != "" && *root == given_root {
+        return Ok(given.clone());
+    }
+    mut out = asked_in(root, true)?;
+    locked = read_lock(root);
+    for i in 0..len(out) {
+        for l in locked {
+            if out[i].here == "" && l.name == out[i].name && l.asked == out[i].asked && (l.url == "" || same_url(&l.url, &out[i].url)) {
+                out[i].tag = l.tag.clone();
+                out[i].commit = l.commit.clone();
             }
         }
-        commit = locked_commit(&locked, &w[0], &w[2]);
-        out.push(Pkg { name: w[0].clone(), url: w[1].clone(), tag: w[2].clone(), commit: commit, here: String.new() });
+    }
+    for l in locked {
+        if l.asked == "-" && position(&out, &l.name) < 0 {
+            out.push(Pkg { name: l.name.clone(), url: l.url.clone(), tag: l.tag.clone(), commit: l.commit.clone(), here: String.new(),
+                           direct: false, asked: String.new() });
+        }
     }
     return Ok(out);
 }
@@ -177,23 +268,6 @@ func git(args: Vec[String]) -> platform.Captured {
     return platform.run_captured(&argv, &String.new());
 }
 
-// what nili.lock says each package was, a line `name tag commit` each
-func read_lock(path: &String) -> Vec[Vec[String]] {
-    mut out: Vec[Vec[String]] = Vec.new();
-    match read_file(path) {
-        Ok(text) => {
-            for raw in text.split("\n") {
-                w = words(&raw.trim());
-                if len(w) == 3 {
-                    out.push(w);
-                }
-            }
-        }
-        Err(e) => {}
-    }
-    return out;
-}
-
 // whether a package was fetched: a locked commit with a finished checkout
 pub func fetched(p: &Pkg) -> bool {
     if p.here != "" {
@@ -262,96 +336,321 @@ pub func verify_checkout(p: &Pkg) -> String {
         return f"package {p.name} {p.tag} is not fetched yet, run nili get";
     }
     d = dir(p);
-    actual = checkout_head(&d);
+    if let Some(known) = looked_at.get(&d) {
+        return known;
+    }
+    problem = wrong_in(p, &d);
+    looked_at.insert(d, problem.clone());
+    return problem;
+}
+
+func wrong_in(p: &Pkg, d: &String) -> String {
+    actual = checkout_head(d);
     if len(actual) == 0 {
         return f"{d} is not a git checkout, delete it and run nili get again";
     }
     if actual != p.commit {
         return moved(p, &actual, &p.commit);
     }
+    file = changed_file(d);
+    if file != "" {
+        return f"package {p.name} {p.tag} is not what it was, {d}/{file} was changed\n  = help: nili get fetches it again, without the change. to work on a package, clone it and let nili add take its directory";
+    }
     return String.new();
 }
 
-// nili get: fetches the packages root lists, says each with its commit and writes nili.lock. what went wrong, empty when
-// everything is there and as locked
-pub func get(root: &String) -> String {
-    mut pkgs: Vec[Pkg] = Vec.new();
-    match read(root) {
-        Ok(p) => {
-            pkgs = p;
+// what the files of a checkout were when it was fetched, a line `size modified hash name` each
+func files_list(d: &String) -> String {
+    return f"{d}/.git/nili-files";
+}
+
+func hash_of(path: str) -> String {
+    match read_file(path) {
+        Ok(text) => {
+            return to_string(cache.text_hash(text, cache.HASH_START));
+        }
+        Err(e) => {
+            return String.new();
+        }
+    }
+}
+
+func write_files_list(d: &String) {
+    mut out = String.new();
+    for file in git_line(f"-C\n{d}\nls-files\n-z").out.split("\0") {
+        path = f"{d}/{file}";
+        if file != "" && !file.contains("\n") && !fs.is_dir(path) {
+            if let Ok(size) = fs.size(path) {
+                out.push(f"{size} {fs.modified(path).unwrap_or(0)} {hash_of(path)} {file}\n");
+            }
+        }
+    }
+    // without it nobody notices a change, nothing else is lost
+    _unwritten = write_file(files_list(d), out).is_err();
+}
+
+// a file of the checkout that is not as it was fetched, empty when there is none. only one that was written again is read
+func changed_file(d: &String) -> String {
+    for line in read_file(files_list(d)).unwrap_or(String.new()).split("\n") {
+        parts = line.split(" ");
+        if len(parts) < 4 {
+            continue;
+        }
+        name = line.slice(len(parts[0]) + len(parts[1]) + len(parts[2]) + 3, len(line));
+        path = f"{d}/{name}";
+        size = fs.size(path).unwrap_or(-1);
+        if to_string(size) != parts[0] || (to_string(fs.modified(path).unwrap_or(0)) != parts[1] && hash_of(path) != parts[2]) {
+            return name;
+        }
+    }
+    return String.new();
+}
+
+// git with these arguments, one a line. none of what goes in here can have a line end
+pub func git_line(args: str) -> platform.Captured {
+    return git(args.split("\n"));
+}
+
+// makes sure the cache has this version of a package and gives the commit it is. locked is what it has to be, or empty
+func fetch(p: &Pkg, locked: &String) -> Result[String, String] {
+    mut at = p.clone();
+    at.commit = locked.clone();
+    if fetched(&at) {
+        d = dir(&at);
+        commit = checkout_head(&d);
+        if len(commit) == 0 {
+            return Err(f"{d} is not a git checkout, delete it and run nili get again");
+        }
+        if commit != *locked {
+            return Err(moved(p, &commit, locked));
+        }
+        // one that an older nili fetched has no list yet
+        if !platform.exists(&files_list(&d)) && git_line(f"-C\n{d}\nstatus\n--porcelain").out.trim() == "" {
+            write_files_list(&d);
+        }
+        if platform.exists(&files_list(&d)) && changed_file(&d) == "" {
+            return Ok(commit);
+        }
+        print(f"{p.name} {p.tag} was changed in the cache, fetching it again");
+        platform.remove_dir(&d);
+    }
+    // cloned next to its place and only moved there once it is the locked commit, so neither a clone cut
+    // short nor a moved tag is ever built
+    part = f"{dir_base(p)}.part";
+    platform.remove_dir(&part);
+    // a url that starts with - is not an option for git
+    out = git_line(f"clone\n-q\n--depth\n1\n-c\nadvice.detachedHead=false\n--branch\n{p.tag}\n--\n{p.url}\n{part}");
+    if out.code != 0 {
+        return Err(f"cannot fetch {p.name} {p.tag} from {p.url}\n{out.err.trim()}");
+    }
+    commit = head(&part);
+    if len(commit) == 0 {
+        platform.remove_dir(&part);
+        return Err(f"{part} is not a git checkout, delete it and run nili get again");
+    }
+    if len(locked) > 0 && commit != *locked {
+        platform.remove_dir(&part);
+        return Err(moved(p, &commit, locked));
+    }
+    at.commit = commit.clone();
+    d = dir(&at);
+    if fetched(&at) && checkout_head(&d) == commit && platform.exists(&files_list(&d)) && changed_file(&d) == "" {
+        platform.remove_dir(&part);
+        return Ok(commit);
+    }
+    if fetched(&at) {
+        platform.remove_dir(&d);
+    }
+    if !platform.move_file(&part, &d) {
+        return Err(f"cannot move {part} to {d}, if a directory is there already, delete it");
+    }
+    write_files_list(&d);
+    return Ok(commit);
+}
+
+// what a package that is there needs itself
+func needs_of(p: &Pkg) -> Result[Vec[Pkg], String] {
+    mut out = asked_in(&dir(p), false)?;
+    for i in 0..len(out) {
+        out[i].direct = false;
+        out[i].asked = String.new();
+        // a path of somebody else's computer is nothing here
+        if p.here == "" && out[i].here != "" {
+            if out[i].url == "" {
+                return Err(f"{p.name} {p.tag} takes {out[i].name} from a directory of its author\n  = help: only a version with a url for it can be used");
+            }
+            out[i].here = String.new();
+        }
+    }
+    return Ok(out);
+}
+
+// every package of a program that asks for these, all fetched. there is one version of each, the oldest one that is new
+// enough for everybody who needs it, so nothing changes only because time went by
+pub func solve(asked: &Vec[Pkg], root: &String) -> Result[Vec[Pkg], String] {
+    return solve_with(asked, &read_lock(root));
+}
+
+func solve_with(asked: &Vec[Pkg], locked: &Vec[Locked]) -> Result[Vec[Pkg], String] {
+    // versions only go up in here, so it ends
+    mut raised: Map[String, String] = Map.new();
+    while true {
+        mut all = asked.clone();
+        for i in 0..len(all) {
+            all[i].tag = raised.get(&all[i].name).unwrap_or(all[i].tag.clone());
+        }
+        mut by: Map[String, String] = Map.new();
+        mut again = false;
+        mut i = 0;
+        while i < len(all) && !again {
+            if all[i].here == "" {
+                commit = fetch(&all[i], &locked_commit(locked, &all[i]))?;
+                all[i].commit = commit;
+            } else if !fs.is_dir(all[i].here) {
+                return Err(f"{all[i].name} is taken from {all[i].here}, but there is no such directory");
+            }
+            for n in needs_of(&all[i])? {
+                at = position(&all, &n.name);
+                if at < 0 {
+                    mut more = n.clone();
+                    if let Some(tag) = raised.get(&n.name) {
+                        if suits(&tag, &n.tag) {
+                            more.tag = tag;
+                        }
+                    }
+                    by.insert(n.name.clone(), f"{all[i].name} needs {n.name} {n.tag}");
+                    all.push(more);
+                    continue;
+                }
+                // a directory is taken as it is, and what nili.toml says goes first. quarrels tells of those
+                if all[at].here != "" || n.here != "" {
+                    continue;
+                }
+                same = same_url(&all[at].url, &n.url);
+                if same && suits(&all[at].tag, &n.tag) {
+                    continue;
+                }
+                if same && suits(&n.tag, &all[at].tag) {
+                    raised.insert(n.name.clone(), n.tag.clone());
+                    again = true;
+                    break;
+                }
+                if !all[at].direct {
+                    first = by.get(&n.name).unwrap_or(String.new());
+                    if !same {
+                        return Err(f"{first} from {all[at].url}, and {all[i].name} needs one of that name from {n.url}");
+                    }
+                    return Err(f"{first}, and {all[i].name} needs {n.name} {n.tag}\n  = help: nili add {n.url}@{n.tag} takes that one for both, if it works");
+                }
+            }
+            i += 1;
+        }
+        if !again {
+            return Ok(all);
+        }
+    }
+}
+
+// solves what is asked for, says every package, and writes nili.lock and the text of nili.toml or nili.pkg, when there is a
+// new one. nothing is written when something goes wrong. what that was, or empty
+func settle(root: &String, asked: &Vec[Pkg], locked: &Vec[Locked], text: Option[String], listed: &Vec[Listed]) -> String {
+    mut all: Vec[Pkg] = Vec.new();
+    match solve_with(asked, locked) {
+        Ok(a) => {
+            all = a;
         }
         Err(e) => {
             return e;
         }
     }
-    if len(pkgs) == 0 {
-        return f"there are no packages to get in {root}, nili add puts one there";
-    }
-    mut lock_path = root.clone();
-    lock_path.push("/nili.lock");
-    mut lock = String.new();
-    for p in pkgs {
-        locked_commit = p.commit.clone();
-        mut commit = String.new();
-        if fetched(p) {
-            d = dir(p);
-            commit = checkout_head(&d);
-            if len(commit) == 0 {
-                return f"{d} is not a git checkout, delete it and run nili get again";
-            }
-            if commit != locked_commit {
-                return moved(p, &commit, &locked_commit);
-            }
-        } else {
-            // cloned next to its place and only moved there once it is the locked commit, so neither a clone cut
-            // short nor a moved tag is ever built
-            mut part = dir_base(p);
-            part.push(".part");
-            platform.remove_dir(&part);
-            mut args: Vec[String] = Vec.new();
-            for a in ["clone", "-q", "--depth", "1", "-c", "advice.detachedHead=false", "--branch"] {
-                args.push(String.from(a));
-            }
-            args.push(p.tag.clone());
-            // a url that starts with - is not an option for git
-            args.push(String.from("--"));
-            args.push(p.url.clone());
-            args.push(part.clone());
-            out = git(args);
-            if out.code != 0 {
-                return f"cannot fetch {p.name} {p.tag} from {p.url}\n{out.err.trim()}";
-            }
-            commit = head(&part);
-            if len(commit) == 0 {
-                platform.remove_dir(&part);
-                return f"{part} is not a git checkout, delete it and run nili get again";
-            }
-            if len(locked_commit) > 0 && commit != locked_commit {
-                platform.remove_dir(&part);
-                return moved(p, &commit, &locked_commit);
-            }
-            pinned = Pkg { name: p.name.clone(), url: p.url.clone(), tag: p.tag.clone(), commit: commit.clone(), here: String.new() };
-            d = dir(&pinned);
-            if fetched(&pinned) && checkout_head(&d) == commit {
-                platform.remove_dir(&part);
-            } else if !platform.move_file(&part, &d) {
-                return f"cannot move {part} to {d}, if a directory is there already, delete it";
+    for p in all {
+        for l in listed {
+            if p.here == "" && l.commit != "" && l.commit != p.commit && l.version == p.tag && same_url(&l.url, &p.url) &&
+               locked_commit(locked, p) == "" {
+                return f"{p.name} {p.tag} is commit {p.commit}, the list has {l.commit}\n  = help: the tag was moved after the package was looked at. nili add {p.url}@{p.tag} takes it anyway";
             }
         }
-        print(p.name, p.tag, commit);
-        lock.push(f"{p.name} {p.tag} {commit}\n");
     }
-    match write_file(lock_path, lock) {
-        Ok(n) => {}
+    path = list_file(root);
+    before = read_file(path);
+    has_text = text.is_some();
+    if let Some(t) = text {
+        if let Err(e) = write_file(path, t) {
+            return f"cannot write {path}: {e}";
+        }
+    }
+    lock_path = f"{root}/nili.lock";
+    lock = write_lock(&all);
+    mut problem = String.new();
+    if lock == "" {
+        platform.delete(&lock_path);
+    } else if let Err(e) = write_file(lock_path, lock) {
+        problem = f"cannot write {lock_path}: {e}";
+        if has_text {
+            problem.push(put_back(&path, before.is_ok(), &before.unwrap_or(String.new())));
+        }
+    }
+    if len(problem) > 0 {
+        return problem;
+    }
+    all.sort_by(func(a: &Pkg, b: &Pkg) -> bool { return a.name < b.name; });
+    for p in all {
+        if p.here != "" {
+            print(f"{p.name} from {p.here}");
+            continue;
+        }
+        who = needers(&all, p);
+        mut why = String.new();
+        if !p.direct {
+            why = f" for {who.join(", ")}";
+        } else if p.asked != p.tag {
+            why = f" instead of {p.asked}, for {who.join(", ")}";
+        }
+        print(f"{p.name} {p.tag} {p.commit}{why}");
+    }
+    return problem;
+}
+
+// the packages that need exactly this version of p, or any when none does
+func needers(all: &Vec[Pkg], p: &Pkg) -> Vec[String] {
+    mut exact: Vec[String] = Vec.new();
+    mut rest: Vec[String] = Vec.new();
+    for a in all {
+        for n in needs_of(a).unwrap_or(Vec.new()) {
+            if n.name == p.name {
+                rest.push(a.name.clone());
+                if n.tag == p.tag {
+                    exact.push(a.name.clone());
+                }
+            }
+        }
+    }
+    return if len(exact) > 0 { exact } else { rest };
+}
+
+func list_file(root: &String) -> String {
+    is_toml = platform.exists(&f"{root}/nili.toml") || !platform.exists(&f"{root}/nili.pkg");
+    return if is_toml { f"{root}/nili.toml" } else { f"{root}/nili.pkg" };
+}
+
+// nili get: fetches the packages of root, says each with its commit and writes nili.lock. what went wrong, empty when
+// everything is there and as locked
+pub func get(root: &String) -> String {
+    match asked_in(root, true) {
+        Ok(asked) => {
+            if len(asked) == 0 {
+                return f"there are no packages to get in {root}, nili add puts one there";
+            }
+            return settle(root, &asked, &read_lock(root), None, &Vec.new());
+        }
         Err(e) => {
-            return f"cannot write {lock_path}: {e}";
+            return e;
         }
     }
-    return String.new();
 }
 
 // where the list of packages is: packages/name.toml for each, with its url, version and commit
-func index_url() -> String {
+pub func index_url() -> String {
     own = platform.packages_url();
     if len(own) > 0 {
         return own;
@@ -367,6 +666,7 @@ pub struct Listed {
     // the version somebody looked at and the commit it was, empty in a list.txt
     version: String,
     commit: String,
+    license: String,
 }
 
 // the list as it is now, or the last one that was fetched when there is no network
@@ -440,7 +740,7 @@ func read_recipes(kept: &String, names: &Vec[String]) -> Result[Vec[Listed], Str
         path = f"{kept}/packages/{name}.toml";
         keys = project.read_texts(&path)?;
         l = Listed { name: name.clone(), url: text_of(&keys, "url"), about: text_of(&keys, "about"),
-                     version: text_of(&keys, "version"), commit: text_of(&keys, "commit") };
+                     version: text_of(&keys, "version"), commit: text_of(&keys, "commit"), license: text_of(&keys, "license") };
         if len(l.url) == 0 || len(l.version) == 0 || !is_commit_hex(&l.commit) {
             return Err(f"{path} needs a url, a version and the commit of that version");
         }
@@ -464,7 +764,7 @@ func read_index(text: &String) -> Vec[Listed] {
             }
             about.push(w[i].clone());
         }
-        out.push(Listed { name: w[0].clone(), url: w[1].clone(), about: about, version: String.new(), commit: String.new() });
+        out.push(Listed { name: w[0].clone(), url: w[1].clone(), about: about, version: String.new(), commit: String.new(), license: String.new() });
     }
     return out;
 }
@@ -503,33 +803,37 @@ func newer(a: &Vec[int], b: &Vec[int]) -> bool {
     return false;
 }
 
-// the newest version tag of a repo
-func newest(url: &String) -> Result[String, String] {
-    mut args: Vec[String] = Vec.new();
-    for a in ["ls-remote", "--tags", "--refs", "--"] {
-        args.push(String.from(a));
-    }
-    args.push(url.clone());
-    out = git(args);
+// the version tags of a repo
+func versions(url: &String) -> Result[Vec[String], String] {
+    out = git_line(f"ls-remote\n--tags\n--refs\n--\n{url}");
     if out.code != 0 {
         return Err(f"cannot read the versions of {url}\n{out.err.trim()}");
     }
-    mut best = String.new();
-    mut best_version: Vec[int] = Vec.new();
+    mut tags: Vec[String] = Vec.new();
     for raw in out.out.split("\n") {
         parts = raw.trim().split("refs/tags/");
-        if len(parts) != 2 {
-            continue;
-        }
-        tag = String.from(parts[1]);
-        v = version(&tag);
-        if len(v) > 0 && (len(best) == 0 || newer(&v, &best_version)) {
-            best = tag;
-            best_version = v;
+        if len(parts) == 2 && len(version(&parts[1])) > 0 {
+            tags.push(parts[1].clone());
         }
     }
+    return Ok(tags);
+}
+
+// the newest of these, or of those that code written for the version needs works with. empty when there is none
+pub func newest_of(tags: &Vec[String], need: &String) -> String {
+    mut best = String.new();
+    for t in tags {
+        if (len(need) == 0 || suits(t, need)) && (len(best) == 0 || newer(&version(t), &version(&best))) {
+            best = t.clone();
+        }
+    }
+    return best;
+}
+
+pub func newest(url: &String) -> Result[String, String] {
+    best = newest_of(&versions(url)?, &String.new());
     if len(best) == 0 {
-        return Err(f"{url} has no version tag like v1.0.0\n  = help: name a tag or branch yourself, nili add {url}@main");
+        return Err(f"{url} has no version tag like v1.0.0\n  = help: name a tag or branch yourself, like {url}@main");
     }
     return Ok(best);
 }
@@ -555,51 +859,6 @@ func with_line(text: &String, name: &String, url: &String, tag: &String) -> Stri
     return out;
 }
 
-// what the packages of root need themselves and root does not list yet
-func missing(root: &String) -> Result[Vec[Pkg], String] {
-    mut out: Vec[Pkg] = Vec.new();
-    mut names: Vec[String] = Vec.new();
-    mut pkgs: Vec[Pkg] = Vec.new();
-    match read(root) {
-        Ok(p) => {
-            pkgs = p;
-        }
-        Err(e) => {
-            return Err(e);
-        }
-    }
-    for p in pkgs {
-        names.push(p.name.clone());
-    }
-    for p in pkgs {
-        match read(&dir(p)) {
-            Ok(needs) => {
-                for n in needs {
-                    mut known = false;
-                    for name in names {
-                        known = known || *name == n.name;
-                    }
-                    for i in 0..len(out) {
-                        // two of them need it, the newer version is for both
-                        if out[i].name == n.name && out[i].url == n.url && newer(&version(&n.tag), &version(&out[i].tag)) {
-                            out[i].tag = n.tag.clone();
-                        }
-                    }
-                    if !known {
-                        names.push(n.name.clone());
-                        out.push(Pkg { name: n.name.clone(), url: n.url.clone(), tag: n.tag.clone(), commit: String.new(), here: String.new() });
-                        print(f"{p.name} needs {n.name}");
-                    }
-                }
-            }
-            Err(e) => {
-                return Err(e);
-            }
-        }
-    }
-    return Ok(out);
-}
-
 // whether code written for the version need works with have: the same or newer, with the same first number. before
 // 1.0.0 it is the second one that says what changed
 func suits(have: &String, need: &String) -> bool {
@@ -615,27 +874,28 @@ func suits(have: &String, need: &String) -> bool {
 // a program has one version of each package. what needs another one than that, a line each
 pub func quarrels(root: &String) -> Vec[String] {
     mut out: Vec[String] = Vec.new();
-    listed = read(root).unwrap_or(Vec.new());
-    for p in listed {
-        for n in read(&dir(p)).unwrap_or(Vec.new()) {
-            for have in listed {
-                if have.name != n.name {
-                    continue;
-                }
-                if have.url != n.url {
-                    out.push(f"{p.name} needs {n.name} from {n.url}, here it is from {have.url}");
-                } else if !suits(&have.tag, &n.tag) {
-                    out.push(f"{p.name} needs {n.name} {n.tag}, here it is {have.tag}\n  = help: nili add {n.name}@{n.tag} takes that one, if the others work with it");
-                }
+    all = read(root).unwrap_or(Vec.new());
+    for p in all {
+        for n in needs_of(p).unwrap_or(Vec.new()) {
+            at = position(&all, &n.name);
+            if at < 0 || all[at].here != "" || n.here != "" {
+                continue;
+            }
+            if !same_url(&all[at].url, &n.url) {
+                out.push(f"{p.name} needs {n.name} from {n.url}, here it is from {all[at].url}");
+            } else if !suits(&all[at].tag, &n.tag) {
+                out.push(f"{p.name} needs {n.name} {n.tag}, here it is {all[at].tag}\n  = help: nili add {n.name}@{n.tag} takes that one, if the others work with it");
             }
         }
     }
     return out;
 }
 
-// nili add: puts a package into nili.toml, or the nili.pkg that is there, and fetches it, with what it needs. what is a name of the list or a url,
-// with @tag behind it for another version than the newest. what went wrong, and then nothing was changed
-pub func add(root: &String, what: &String) -> String {
+// where a package is that somebody named: by its name in the list or in known, or by its url, with @tag behind it for
+// another version than the newest. the list comes back with it when it was read
+pub struct Source { pkg: Pkg, list: Vec[Listed] }
+
+pub func source(what: &String, known: &Vec[Pkg]) -> Result[Source, String] {
     mut name = what.clone();
     mut tag = String.new();
     // the @ of git@github.com:a/b is no version
@@ -644,124 +904,369 @@ pub func add(root: &String, what: &String) -> String {
     if last > 0 && !at[last].contains(":") {
         tag = at[last].clone();
         name = what.slice(0, len(what) - len(tag) - 1);
-        if len(tag) == 0 || len(words(&tag)) != 1 {
-            return f"{what} has no version after the @";
+        if len(tag) == 0 || len(words(&tag)) != 1 || tag.starts_with("-") {
+            return Err(f"{what} has no version after the @");
         }
     }
     mut url = String.new();
-    // the commit the list has for this version
-    mut reviewed = String.new();
+    mut list: Vec[Listed] = Vec.new();
     if name.contains("/") {
         url = name.clone();
-        parts = url.split("/");
-        name = parts[len(parts) - 1].clone();
-        if name.ends_with(".git") {
-            name = name.slice(0, len(name) - 4);
-        }
-        if !is_name(&name) || len(words(&url)) != 1 {
-            return f"{url} can't be a package, the last part has to be a name in a-z, 0-9 and _";
+        name = import_name(&project.last_part(&plain_url(&url)));
+        if !is_name(&name) || len(words(&url)) != 1 || url.starts_with("-") {
+            return Err(f"{url} can't be a package, the last part has to be a name in a-z, 0-9 and _");
         }
     } else {
-        match index() {
-            Ok(list) => {
-                for l in list {
-                    if l.name == name {
-                        url = l.url.clone();
-                        if len(tag) == 0 {
-                            tag = l.version.clone();
-                        }
-                        if tag == l.version {
-                            reviewed = l.commit.clone();
-                        }
-                    }
+        name = import_name(&name);
+        read_list = index();
+        if let Ok(l) = &read_list {
+            list = l.clone();
+        }
+        for l in list {
+            if l.name == name {
+                url = l.url.clone();
+                if len(tag) == 0 {
+                    tag = l.version.clone();
                 }
             }
-            Err(e) => {
-                return e;
-            }
+        }
+        k = position(known, &name);
+        // without the list nobody can say which version was looked at, one that is named is fine
+        if len(url) == 0 && k >= 0 && known[k].url != "" && (read_list.is_ok() || len(tag) > 0) {
+            url = known[k].url.clone();
         }
         if len(url) == 0 {
-            return f"there is no package {name}\n  = help: nili search lists them all. one that is not listed is added by its url";
+            if let Err(e) = &read_list {
+                return Err(e.clone());
+            }
+            return Err(f"there is no package {name}\n  = help: nili search lists them all. one that is not listed is added by its url");
         }
     }
-    is_toml = platform.exists(&f"{root}/nili.toml") || !platform.exists(&f"{root}/nili.pkg");
-    path = if is_toml { f"{root}/nili.toml" } else { f"{root}/nili.pkg" };
-    lock_path = f"{root}/nili.lock";
-    mut before = String.new();
-    had = platform.exists(&path);
-    if had {
-        match read_file(path) {
-            Ok(text) => {
-                before = text;
-            }
-            Err(e) => {
-                return e;
-            }
-        }
+    if len(tag) == 0 {
+        tag = newest(&url)?;
     }
-    match read(root) {
-        Ok(listed) => {
-            for l in listed {
-                if l.name == name && l.url != url {
-                    return f"{path} has {name} from {l.url}, not from {url}\n  = help: delete its line first to take the other one";
-                }
-            }
+    return Ok(Source { pkg: Pkg { name: name, url: url, tag: tag.clone(), commit: String.new(), here: String.new(), direct: true, asked: tag },
+                       list: list });
+}
+
+// repos are called nili-colors, but - can't be in an import
+func import_name(text: &String) -> String {
+    return text.replace("-", "_");
+}
+
+// whether what somebody named is a directory, like ../colors
+pub func is_place(what: &String) -> bool {
+    return what == "." || what == ".." || what.starts_with("./") || what.starts_with("../") || what.starts_with(".\\") ||
+           what.starts_with("..\\") || project.is_whole(what);
+}
+
+// a directory that was named from here, as root sees it
+func seen_from(root: &String, what: &String) -> String {
+    path = what.replace("\\", "/");
+    if root == "." || project.is_whole(path) {
+        return path;
+    }
+    base = project.whole(root).split("/");
+    full = project.whole(&path).split("/");
+    mut same = 0;
+    while same < min(len(base), len(full)) && base[same] == full[same] {
+        same += 1;
+    }
+    mut out: Vec[String] = Vec.new();
+    for i in same..len(base) {
+        out.push(String.from(".."));
+    }
+    for i in same..len(full) {
+        out.push(full[i].clone());
+    }
+    return if len(out) == 0 { String.from(".") } else { out.join("/") };
+}
+
+// nili add: puts a package into nili.toml, or the nili.pkg that is there, and fetches it, with what it needs. what is a
+// name of the list, a url or a directory. what went wrong, and then nothing was changed
+pub func add(root: &String, what: &String) -> String {
+    match added(root, what) {
+        Ok(done) => {
+            return String.new();
         }
         Err(e) => {
             return e;
         }
     }
-    if len(tag) == 0 {
-        match newest(&url) {
-            Ok(t) => {
-                tag = t;
-            }
-            Err(e) => {
-                return e;
-            }
+}
+
+func added(root: &String, what: &String) -> Result[bool, String] {
+    mut asked = asked_in(root, true)?;
+    path = list_file(root);
+    mut list: Vec[Listed] = Vec.new();
+    mut need = project.Need { name: String.new(), url: String.new(), version: String.new(), path: String.new() };
+    if is_place(what) {
+        need.path = seen_from(root, what);
+        need.name = import_name(&project.last_part(&project.whole(what)));
+        if !fs.is_dir(*what) {
+            return Err(f"there is no directory {what}");
+        }
+        if !is_name(&need.name) {
+            return Err(f"{what} can't be a package, its name has to be in a-z, 0-9 and _");
+        }
+        if path.ends_with(".pkg") {
+            return Err(f"{path} can't have a directory, only nili.toml can\n  = help: put the packages into nili.toml and delete nili.pkg");
+        }
+        if project.same(root, what) {
+            return Err(f"{what} is this project itself");
+        }
+        // the version stays written down, for everybody who does not have the directory
+        at = position(&asked, &need.name);
+        if at >= 0 {
+            need.url = asked[at].url.clone();
+            need.version = asked[at].asked.clone();
+        }
+    } else {
+        s = source(what, &asked)?;
+        need.name = s.pkg.name.clone();
+        need.url = s.pkg.url.clone();
+        need.version = s.pkg.tag.clone();
+        list = s.list;
+    }
+    at = position(&asked, &need.name);
+    if at >= 0 && asked[at].url != "" && !same_url(&asked[at].url, &need.url) {
+        return Err(f"{path} has {need.name} from {asked[at].url}, not from {need.url}\n  = help: nili remove {need.name} first to take the other one");
+    }
+    fresh = Pkg { name: need.name.clone(), url: need.url.clone(), tag: need.version.clone(), commit: String.new(),
+                  here: if need.path == "" { String.new() } else { project.join(root, need.path) }, direct: true, asked: need.version.clone() };
+    if at >= 0 {
+        asked[at] = fresh;
+    } else {
+        asked.push(fresh);
+    }
+    before = if platform.exists(&path) { read_file(path)? } else { String.new() };
+    mut text = String.new();
+    if path.ends_with(".toml") {
+        text = project.with_package(&before, &need);
+    } else {
+        text = with_line(&before, &need.name, &need.url, &need.version);
+    }
+    problem = settle(root, &asked, &read_lock(root), Some(text), &list);
+    return if len(problem) == 0 { Ok(true) } else { Err(problem) };
+}
+
+// nili remove: takes a package out of nili.toml, and with it what only that one needed
+pub func remove(root: &String, name: &String) -> String {
+    mut asked: Vec[Pkg] = Vec.new();
+    match asked_in(root, true) {
+        Ok(a) => {
+            asked = a;
+        }
+        Err(e) => {
+            return e;
         }
     }
-    had_lock = platform.exists(&lock_path);
-    lock_before = read_file(lock_path).unwrap_or(String.new());
-    mut text = if is_toml { project.with_package(&before, &name, &url, &tag) } else { with_line(&before, &name, &url, &tag) };
-    mut problem = String.new();
-    mut more = true;
-    while more && len(problem) == 0 {
-        more = false;
-        if let Err(e) = write_file(path, text) {
-            problem = f"cannot write {path}: {e}";
-            break;
+    path = list_file(root);
+    called = import_name(name);
+    before = read(root).unwrap_or(Vec.new());
+    at = position(&asked, &called);
+    if at < 0 {
+        i = position(&before, &called);
+        if i >= 0 {
+            return f"{called} is here because {needers(&before, &before[i]).join(" and ")} needs it";
         }
-        problem = get(root);
-        if len(problem) > 0 {
-            break;
-        }
-        got = locked_commit(&read_lock(&lock_path), &name, &tag);
-        if len(reviewed) > 0 && got != reviewed {
-            problem = f"{name} {tag} is commit {got}, the list has {reviewed}\n  = help: the tag was moved after the package was looked at. nili add {url}@{tag} takes it anyway";
-            break;
-        }
-        match missing(root) {
-            Ok(needs) => {
-                for n in needs {
-                    if is_toml {
-                        text = project.with_package(&text, &n.name, &n.url, &n.tag);
-                    } else {
-                        text = with_line(&text, &n.name, &n.url, &n.tag);
-                    }
-                    more = true;
-                }
-            }
-            Err(e) => {
-                problem = e;
-            }
-        }
+        return f"{path} has no package {called}";
     }
+    asked.remove(at);
+    text = read_file(path).unwrap_or(String.new());
+    after = if path.ends_with(".toml") { project.without_package(&text, &called) } else { without_line(&text, &called) };
+    problem = settle(root, &asked, &read_lock(root), Some(after), &Vec.new());
     if len(problem) > 0 {
-        problem.push(put_back(&path, had, &before));
-        problem.push(put_back(&lock_path, had_lock, &lock_before));
+        return problem;
     }
-    return problem;
+    now = read(root).unwrap_or(Vec.new());
+    for p in before {
+        if position(&now, &p.name) < 0 {
+            print(f"removed {p.name}");
+        } else if p.name == called {
+            print(f"removed {called} from {path}, but others still need it");
+        }
+    }
+    return String.new();
+}
+
+// nili update: every package of nili.toml, or only the one called name, to the newest version that is not made for other
+// code, see suits. with only_look it says what there is and changes nothing
+pub func update(root: &String, name: &String, only_look: bool) -> String {
+    match updated(root, &import_name(name), only_look) {
+        Ok(done) => {
+            return String.new();
+        }
+        Err(e) => {
+            return e;
+        }
+    }
+}
+
+func updated(root: &String, name: &String, only_look: bool) -> Result[bool, String] {
+    mut asked = asked_in(root, true)?;
+    path = list_file(root);
+    if len(asked) == 0 {
+        return Err(f"{path} has no packages");
+    }
+    if name != "" && position(&asked, name) < 0 {
+        return Err(f"{path} has no package {name}");
+    }
+    current = read(root)?;
+    mut locked = read_lock(root);
+    list = index().unwrap_or(Vec.new());
+    mut text = read_file(path)?;
+    mut said: Vec[String] = Vec.new();
+    mut changes = 0;
+    for i in 0..len(asked) {
+        p = asked[i].clone();
+        if (name != "" && p.name != *name) || p.here != "" {
+            continue;
+        }
+        if len(version(&p.tag)) == 0 {
+            // a branch stays the branch, its newest commit is another one. only main would be x/main too
+            out = git_line(f"ls-remote\n--\n{p.url}\nrefs/heads/{p.tag}");
+            if out.code != 0 {
+                return Err(f"cannot read the versions of {p.url}\n{out.err.trim()}");
+            }
+            commit = out.out.split("\t")[0].trim();
+            old = locked_commit(&locked, &p);
+            if is_commit_hex(&commit) && commit != old {
+                changes += 1;
+                said.push(f"{p.name} {p.tag} {short(&old)} -> {short(&commit)}");
+                locked = locked.filter(func(l: &Locked) -> bool { return l.name != p.name; });
+            }
+            continue;
+        }
+        mut tags: Vec[String] = Vec.new();
+        for l in list {
+            // somebody looked at the version in the list, so not at a newer one
+            if same_url(&l.url, &p.url) && l.version != "" {
+                tags.push(l.version.clone());
+            }
+        }
+        if len(tags) == 0 {
+            tags = versions(&p.url)?;
+        }
+        at = position(&current, &p.name);
+        have = if at >= 0 { current[at].tag.clone() } else { p.tag.clone() };
+        best = newest_of(&tags, &p.tag);
+        all = newest_of(&tags, &String.new());
+        if best != "" && newer(&version(&best), &version(&p.tag)) {
+            if newer(&version(&best), &version(&have)) {
+                said.push(f"{p.name} {have} -> {best}");
+            }
+            changes += 1;
+            asked[i].tag = best.clone();
+            asked[i].asked = best.clone();
+            if path.ends_with(".toml") {
+                text = project.with_package(&text, &project.Need { name: p.name.clone(), url: p.url.clone(), version: best, path: String.new() });
+            } else {
+                text = with_line(&text, &p.name, &p.url, &best);
+            }
+        }
+        if all != "" && newer(&version(&all), &version(&asked[i].tag)) {
+            said.push(f"{p.name} {asked[i].tag}, {all} is out but can need changes: nili add {p.name}@{all}");
+        }
+    }
+    if only_look || changes == 0 {
+        for line in said {
+            print(line);
+        }
+        if len(said) == 0 {
+            print("everything is at its newest version");
+        }
+        return Ok(true);
+    }
+    problem = settle(root, &asked, &locked, Some(text), &list);
+    if len(problem) > 0 {
+        return Err(problem);
+    }
+    for line in said {
+        print(line);
+    }
+    return Ok(true);
+}
+
+func short(commit: &String) -> String {
+    return if len(commit) > 8 { commit.slice(0, 8) } else { String.from("nothing") };
+}
+
+// a program somebody named, fetched, for nili install
+pub func one(what: &String) -> Result[Pkg, String] {
+    s = source(what, &Vec.new())?;
+    mut p = s.pkg.clone();
+    p.commit = fetch(&p, &String.new())?;
+    for l in s.list {
+        if l.commit != "" && same_url(&l.url, &p.url) && l.version == p.tag && l.commit != p.commit {
+            return Err(f"{p.name} {p.tag} is commit {p.commit}, the list has {l.commit}\n  = help: the tag was moved after the program was looked at");
+        }
+    }
+    return Ok(p);
+}
+
+pub func asked_by(root: &String) -> Result[Vec[Pkg], String] {
+    return asked_in(root, false);
+}
+
+// the version of the list, or the newest one there is when the url is not listed
+pub func newest_listed(url: &String) -> Result[String, String] {
+    for l in index().unwrap_or(Vec.new()) {
+        if same_url(&l.url, url) && l.version != "" {
+            return Ok(l.version.clone());
+        }
+    }
+    return newest(url);
+}
+
+pub func is_newer(a: &String, b: &String) -> bool {
+    return newer(&version(a), &version(b));
+}
+
+// nili tree: which package needs which
+pub func tree(root: &String) -> Result[String, String] {
+    all = read(root)?;
+    if len(all) == 0 {
+        return Err(f"{list_file(root)} has no packages");
+    }
+    for p in all {
+        problem = verify_checkout(p);
+        if problem != "" {
+            return Err(problem);
+        }
+    }
+    mut out = String.new();
+    mut seen: Vec[String] = Vec.new();
+    for p in all {
+        if p.direct {
+            branch(&all, p, &p.asked, 0, &mut seen, &mut out)?;
+        }
+    }
+    return Ok(out);
+}
+
+func branch(all: &Vec[Pkg], p: &Pkg, need: &String, depth: int, seen: &mut Vec[String], out: &mut String) -> Result[bool, String] {
+    for i in 0..depth {
+        out.push("  ");
+    }
+    out.push(f"{p.name} {if p.here == "" { p.tag.clone() } else { f"from {p.here}" }}");
+    if p.here == "" && *need != p.tag {
+        out.push(f" (asks for {need})");
+    }
+    needs = needs_of(p)?;
+    if seen.contains(p.name.clone()) {
+        out.push(if len(needs) > 0 { " (see above)\n" } else { "\n" });
+        return Ok(true);
+    }
+    seen.push(p.name.clone());
+    out.push("\n");
+    for n in needs {
+        at = position(all, &n.name);
+        if at >= 0 {
+            branch(all, &all[at], &n.tag, depth + 1, seen, out)?;
+        }
+    }
+    return Ok(true);
 }
 
 func lower(text: &String) -> String {
@@ -786,6 +1291,17 @@ func put_back(path: &String, there: bool, text: &String) -> String {
     return String.new();
 }
 
+func without_line(text: &String, name: &String) -> String {
+    mut out: Vec[String] = Vec.new();
+    for line in text.split("\n") {
+        w = words(&line.trim());
+        if len(w) == 0 || w[0] != *name {
+            out.push(line.clone());
+        }
+    }
+    return out.join("\n");
+}
+
 // nili search: the packages whose name or description has the word in it, all of them without one
 pub func search(word: &String) -> Result[String, String] {
     mut found: Vec[Listed] = Vec.new();
@@ -796,8 +1312,7 @@ pub func search(word: &String) -> Result[String, String] {
             for l in list {
                 if lower(&f"{l.name} {l.about}").contains(wanted) {
                     wide = max(wide, len(l.name));
-                    found.push(Listed { name: l.name.clone(), url: l.url.clone(), about: l.about.clone(), version: l.version.clone(),
-                                        commit: l.commit.clone() });
+                    found.push(l.clone());
                 }
             }
         }

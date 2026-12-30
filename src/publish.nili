@@ -1,0 +1,269 @@
+// nili publish: puts the package in a directory on the list, or a new version of it. it looks at everything the list looks
+// at first, then opens the pull request through gh, the program of github. without gh it says what to do by hand
+import lsp.lsp;
+import pkg;
+import platform;
+import project;
+import std.base64;
+import std.fs;
+import std.time;
+
+pub struct Options {
+    // what it is called on the list, when that is not the name in nili.toml or of the repo
+    name: String,
+    about: String,
+    license: String,
+    // only says what it would do
+    dry: bool,
+    // doesn't ask before the pull request
+    sure: bool,
+}
+
+func git(root: &String, args: str) -> platform.Captured {
+    return pkg.git_line(f"-C\n{root}\n{args}");
+}
+
+func gh(args: str, input: &String) -> platform.Captured {
+    mut argv = Vec.from([String.from("gh")]);
+    for a in args.split("\n") {
+        argv.push(a.clone());
+    }
+    return platform.run_captured(&argv, input);
+}
+
+// the short name of a license text, empty for one that is not known here
+func license_of(text: &String) -> str {
+    t = text.words().join(" ");
+    if t.contains("Permission is hereby granted, free of charge") { return "MIT"; }
+    if t.contains("Apache License") && t.contains("Version 2.0") { return "Apache-2.0"; }
+    if t.contains("GNU AFFERO GENERAL PUBLIC LICENSE") { return "AGPL-3.0"; }
+    if t.contains("GNU LESSER GENERAL PUBLIC LICENSE") { return "LGPL-3.0"; }
+    if t.contains("GNU GENERAL PUBLIC LICENSE") { return if t.contains("Version 2,") { "GPL-2.0" } else { "GPL-3.0" }; }
+    if t.contains("Mozilla Public License") { return "MPL-2.0"; }
+    if t.contains("Permission to use, copy, modify, and/or distribute this software") { return "ISC"; }
+    if t.contains("Redistribution and use in source and binary forms") {
+        return if t.contains("Neither the name") { "BSD-3-Clause" } else { "BSD-2-Clause" };
+    }
+    if t.contains("This is free and unencumbered software") { return "Unlicense"; }
+    if t.contains("Boost Software License") { return "BSL-1.0"; }
+    return "";
+}
+
+// git@github.com:a/b.git is https://github.com/a/b for everybody else
+func public_url(remote: &String) -> String {
+    mut url = remote.trim();
+    if url.starts_with("ssh://git@") {
+        url = f"https://{url.slice(10, len(url))}";
+    } else if url.starts_with("git@") {
+        url = f"https://{url.slice(4, len(url)).replace(":", "/")}";
+    }
+    return pkg.plain_url(&url);
+}
+
+// github.com/a/b as a/b, empty for another place
+func github_name(url: &String) -> String {
+    start = "https://github.com/";
+    return if url.starts_with(start) { pkg.plain_url(url).slice(len(start), len(pkg.plain_url(url))) } else { String.new() };
+}
+
+func toml(text: &String) -> String {
+    return f"\"{text.replace("\\", "\\\\").replace("\"", "\\\"")}\"";
+}
+
+// for a url
+func escaped(text: &String) -> String {
+    hex = "0123456789ABCDEF";
+    mut out = String.new();
+    for b in text.bytes() {
+        c = char(b);
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' {
+            out.push_char(c);
+        } else {
+            out.push(f"%{hex.slice(int(b) / 16, int(b) / 16 + 1)}{hex.slice(int(b) % 16, int(b) % 16 + 1)}");
+        }
+    }
+    return out;
+}
+
+// checks says whether a file has no errors, and prints those it has
+pub func run(root: &String, o: &Options, checks: &func(&String) -> bool) -> Result[bool, String] {
+    if git(root, "rev-parse\nHEAD").code != 0 {
+        return Err(String.from("this is no git repo with a commit in it\n  = help: git init, git add and git commit first, then push it somewhere public"));
+    }
+    if git(root, "status\n--porcelain").out.trim() != "" {
+        return Err(String.from("there are changes that are not in a commit, nobody else would get them"));
+    }
+    remote = git(root, "remote\nget-url\norigin");
+    if remote.code != 0 {
+        return Err(String.from("the repo has no remote called origin, others have to be able to fetch it from somewhere"));
+    }
+    url = public_url(&remote.out);
+    commit = git(root, "rev-parse\nHEAD").out.trim();
+    tag = pkg.newest_of(&git(root, "tag\n--points-at\nHEAD").out.trim().split("\n"), &String.new());
+    if tag == "" {
+        return Err(String.from("this commit has no version\n  = help: git tag v0.1.0 && git push origin v0.1.0"));
+    }
+
+    mut name = project.last_part(&url);
+    if platform.exists(&f"{root}/nili.toml") {
+        p = project.read(root)?;
+        if len(p.projects) > 0 {
+            return Err(String.from("a repo with several projects can't be a package, the package has to be at its top"));
+        }
+        if p.name != "" {
+            name = p.name.clone();
+        }
+        for n in p.packages {
+            if n.path != "" {
+                return Err(f"nili.toml takes {n.name} from {n.path}, which only you have\n  = help: nili add {n.name}@version takes a version of it");
+            }
+        }
+    }
+    if o.name != "" {
+        name = o.name.clone();
+    }
+    list = pkg.index()?;
+    name = name.replace("-", "_");
+    mut recipe = pkg.Listed { name: name.clone(), url: url.clone(), about: o.about.clone(), version: tag.clone(), commit: commit.clone(),
+                              license: o.license.clone() };
+    mut before = String.new();
+    for l in list {
+        if pkg.same_url(&l.url, &url) {
+            if l.version == tag {
+                if l.commit == commit {
+                    print(f"{l.name} {tag} is on the list already");
+                    return Ok(false);
+                }
+                return Err(f"{l.name} {tag} is on the list with another commit, a version never changes\n  = help: tag a new one");
+            }
+            before = l.version.clone();
+            recipe.name = l.name.clone();
+            if recipe.about == "" {
+                recipe.about = l.about.clone();
+            }
+            if recipe.license == "" {
+                recipe.license = l.license.clone();
+            }
+        }
+    }
+    for l in list {
+        if before == "" && l.name == recipe.name {
+            return Err(f"there is a package {name} already, {l.about}\n  = help: nili publish --name gives yours another name");
+        }
+    }
+    if !pkg.is_name(&recipe.name) || len(recipe.name) > 40 || (recipe.name >= "0" && recipe.name < "a") ||
+       recipe.name == "std" || recipe.name == "main" || recipe.name == "test" || recipe.name == "nili" {
+        return Err(f"{recipe.name} can't be the name of a package, it starts with a letter and is in a-z, 0-9 and _");
+    }
+
+    mut modules: Vec[String] = Vec.new();
+    mut license = String.new();
+    for file in fs.list(*root)? {
+        if file.ends_with(".nili") {
+            modules.push(file.clone());
+        }
+        small = file.to_lower();
+        if small.starts_with("license") || small.starts_with("copying") {
+            license = file.clone();
+        }
+    }
+    if len(modules) == 0 {
+        return Err(String.from("there is no .nili file at the top of the repo, that is where an import looks"));
+    }
+    if license == "" {
+        return Err(String.from("there is no LICENSE file, without one nobody may use the package"));
+    }
+    if recipe.license == "" {
+        recipe.license = String.from(license_of(&read_file(project.join(root, license)).unwrap_or(String.new())));
+        if recipe.license == "" {
+            return Err(f"which license is {license}?\n  = help: nili publish --license MIT, or its short name");
+        }
+    }
+    if recipe.about == "" {
+        return Err(String.from("a new package needs a sentence about it\n  = help: nili publish \"Named colors and palettes for the terminal\""));
+    }
+    if len(recipe.about) > 100 || recipe.about.contains("\n") {
+        return Err(String.from("the sentence about it can have up to 100 characters and is one line"));
+    }
+    for m in modules {
+        if !checks(&project.join(root, m)) {
+            return Err(f"{m} has errors, see above");
+        }
+    }
+    pushed = pkg.git_line(f"ls-remote\n--tags\n--\n{url}\n{tag}\n{tag}^{{}}");
+    if pushed.code != 0 {
+        return Err(f"others can't read {url}\n{pushed.err.trim()}");
+    }
+    if !pushed.out.contains(commit) {
+        return Err(f"{url} does not have {tag} of this commit\n  = help: git push origin {tag}");
+    }
+
+    text = f"about = {toml(&recipe.about)}\nurl = {toml(&recipe.url)}\nlicense = {toml(&recipe.license)}\nversion = {toml(&recipe.version)}\ncommit = {toml(&recipe.commit)}\n";
+    file = f"packages/{recipe.name}.toml";
+    index = pkg.index_url();
+    print(f"{file} for {index}:\n\n{text}");
+    if o.dry {
+        print("everything is fine, nili publish without --dry-run opens the pull request");
+        return Ok(true);
+    }
+    there = github_name(&index);
+    empty = String.new();
+    login = if there == "" { platform.Captured { code: 1, out: String.new(), err: String.new() } } else { gh("api\nuser\n-q\n.login", &empty) };
+    if login.code != 0 {
+        if before == "" && there != "" {
+            print(f"gh is not here or not signed in. open this page and send the pull request there:\nhttps://github.com/{there}/new/main?filename={escaped(&file)}&value={escaped(&text)}");
+        } else {
+            print(f"gh is not here or not signed in. put this into {file} of {index} and open a pull request");
+        }
+        return Ok(true);
+    }
+    if !o.sure {
+        print_inline(f"open a pull request at {there} with it? [y/N] ");
+        answer = read_line().unwrap_or(String.new()).trim().to_lower();
+        if answer != "y" && answer != "yes" {
+            print("nothing was sent");
+            return Ok(false);
+        }
+    }
+    me = login.out.trim();
+    mut home = there.clone();
+    mut from = String.new();
+    if gh(f"api\nrepos/{there}\n-q\n.permissions.push", &empty).out.trim() != "true" {
+        // the name of the fork can be another one when there is a repo of that name already
+        forked = must(gh(f"api\nrepos/{there}/forks\n-X\nPOST\n-q\n.full_name", &empty))?;
+        home = forked;
+        from = f"{me}:";
+    }
+    title = f"{recipe.name} {tag}";
+    side = f"{recipe.name}-{tag}";
+    base = must(gh(f"api\nrepos/{there}/git/ref/heads/main\n-q\n.object.sha", &empty))?;
+    // a fork that was just made needs a moment until it takes something
+    mut made = platform.Captured { code: 1, out: String.new(), err: String.new() };
+    for i in 0..10 {
+        made = gh(f"api\nrepos/{home}/git/refs\n-X\nPOST\n-f\nref=refs/heads/{side}\n-f\nsha={base}", &empty);
+        if made.code == 0 || made.err.contains("already exists") {
+            break;
+        }
+        time.sleep(1000);
+    }
+    if made.code != 0 {
+        if made.err.contains("already exists") {
+            return Err(f"{home} has a branch {side} already, is there a pull request for this version?");
+        }
+        must(made)?;
+    }
+    old = gh(f"api\nrepos/{home}/contents/{file}?ref={side}\n-q\n.sha", &empty);
+    body = f"{{\"message\":{lsp.quote(&title)},\"branch\":{lsp.quote(&side)},\"content\":\"{base64.encode(&text.bytes())}\"{if old.code == 0 { f",\"sha\":\"{old.out.trim()}\"" } else { String.new() }}}}";
+    must(gh(f"api\nrepos/{home}/contents/{file}\n-X\nPUT\n--input\n-", &body))?;
+    about = if before == "" { recipe.about.clone() } else { f"{before} -> {tag}" };
+    request = must(gh(f"pr\ncreate\n-R\n{there}\n--base\nmain\n--head\n{from}{side}\n--title\n{title}\n--body\n{about}", &empty))?;
+    print(request);
+    return Ok(true);
+}
+
+func must(done: platform.Captured) -> Result[String, String] {
+    if done.code != 0 {
+        return Err(f"gh could not do it\n{done.err.trim()}");
+    }
+    return Ok(done.out.trim());
+}

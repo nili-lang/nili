@@ -1,0 +1,117 @@
+> nili install
+nothing is installed, nili install name puts a program there
+exit 0
+> nili install my-game
+installed my-game v1.0.0 as <dir>/bin/my-game
+it reaches nothing outside itself
+<dir>/bin is not on your PATH, add it to start programs by their name
+exit 0
+game 1 3
+> nili install file://<dir>/tool
+installed the-tool v1.0.0 as <dir>/bin/the-tool
+it can reach files
+exit 0
+tool 1 words 1 true
+> nili install
+my-game v1.0.0 from file://<dir>/game
+the-tool v1.0.0 from file://<dir>/tool
+exit 0
+> nili install file://<dir>/bare
+error: file://<dir>/bare is no program, it has no main.nili
+  = help: nili add file://<dir>/bare puts a library into a project
+exit 1
+> nili install nothing
+error: there is no package nothing
+  = help: nili search lists them all. one that is not listed is added by its url
+exit 1
+> nili install file://<dir>/tool@v3
+error: cannot fetch tool v3 from file://<dir>/tool
+exit 1
+.:
+
+<dir>/bin:
+.nili-installed
+my-game
+the-tool
+> nili install file://<dir>/game
+error: <dir>/bin/game is there already and not from nili install
+  = help: nili install file://<dir>/game --force takes its place
+exit 1
+mine
+> nili uninstall game
+error: nili install did not put a game into <dir>/bin
+  = help: nili install without a name lists what it did
+exit 1
+> nili install file://<dir>/game --force
+installed game v1.0.0 as <dir>/bin/game
+it reaches nothing outside itself
+exit 0
+game 1 1
+> nili uninstall game
+removed <dir>/bin/game
+exit 0
+> nili install file://<dir>/other-tool
+error: <dir>/bin/the-tool is from file://<dir>/tool
+  = help: nili uninstall the-tool first, or --force takes its place
+exit 1
+> nili install --update
+the-tool v1.0.0 -> v1.1.0
+installed the-tool v1.1.0 as <dir>/bin/the-tool
+it can reach files
+exit 0
+game 1 1
+tool 2 words 1 true
+> nili install --update
+my-game v1.0.0 -> v2.0.0
+installed my-game v2.0.0 as <dir>/bin/my-game
+it reaches nothing outside itself
+exit 0
+game 2
+> nili install --update
+everything is at its newest version
+exit 0
+> nili install my-game@v1.0.0
+installed my-game v1.0.0 as <dir>/bin/my-game
+it reaches nothing outside itself
+exit 0
+game 1 1
+> nili install ../tool
+installed the-tool as <dir>/bin/the-tool
+it can reach files
+exit 0
+tool now words 1 true
+.git
+nili.toml
+src
+> nili install .
+main.nili:1:15: error: undefined name 'nothing'
+ 1 | func main() { nothing(); }
+   |               ^
+error: work does not build with this nili
+exit 1
+> nili install
+my-game v1.0.0 from file://<dir>/game
+the-tool from <dir>/tool
+exit 0
+> nili uninstall my_game
+removed <dir>/bin/my-game
+exit 0
+> nili uninstall the-tool
+removed <dir>/bin/the-tool
+exit 0
+> nili uninstall the-tool
+error: nili install did not put a the-tool into <dir>/bin
+  = help: nili install without a name lists what it did
+exit 1
+> nili install
+nothing is installed, nili install name puts a program there
+exit 0
+.nili-installed
+> nili install file://<dir>/game@v3.0.0
+<dir>/cache/nili/pkg/game/v3.0.0-<url>-<commit>/main.nili:1:15: error: undefined name 'nothing'
+ 1 | func main() { nothing(); }
+   |               ^
+error: game does not build with this nili
+exit 1
+.nili-installed
+exit 0

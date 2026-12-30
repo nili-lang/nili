@@ -19,6 +19,13 @@ usage: nili check [--json] <file>, the errors without building
        nili caps [--json] [--deny network,files,...] <file>, what outside the program it can reach
        nili add <name|url>[@version], put a package into nili.toml and fetch it, the newest without a version
        nili search [word], the packages of github.com/nili-lang/packages
+       nili add <../directory>, take a package from a directory here, as it is
+       nili remove <name>, take a package out of nili.toml
+       nili update [name] [--check], the packages of nili.toml at their newest versions, or only say which there are
+       nili tree, which package needs which
        nili get [dir], fetch the packages dir/nili.toml lists
+       nili install [name|url|directory] [--force|--update], build a program and put it where the shell finds it
+       nili uninstall <name>
+       nili publish ["what it is"] [--name N] [--license MIT] [--dry-run] [--yes], put the package here on the list, or its new version
        nili --version
 exit 1
