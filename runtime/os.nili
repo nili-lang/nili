@@ -52,6 +52,10 @@ ikwid func say_number(value: u64, is_signed: bool) {
 }
 
 ikwid func panic_start(file: *u8, line: u32, column: u32) {
+    // a panic that ends the program is said on the screen from before
+    if nili_guards().offset(1).read() == 0 {
+        nili_term_back();
+    }
     mut path = file;
     mut at = line;
     // in a big program the line counts from where its function starts: a 1, that line and then the path. see line_start in
@@ -922,6 +926,101 @@ extern func nili_now_ms() -> int {
             tape_add_int(84, now);
         }
         return now;
+    }
+}
+
+// for std.term. which is 0 for stdin, 1 for stdout
+extern func nili_term_is(which: int) -> bool {
+    ikwid {
+        if replaying {
+            return tape_int(81) != 0;
+        }
+        is = term_is(which);
+        if recording {
+            tape_add_int(81, if is { 1 } else { 0 });
+        }
+        return is;
+    }
+}
+
+// columns and rows into out, false when there is no terminal
+extern func nili_term_size(out: *int) -> bool {
+    ikwid {
+        if replaying {
+            out.write(tape_int(81));
+            out.offset(1).write(tape_int(81));
+            return out.read() > 0;
+        }
+        out.write(0);
+        found = term_size(out);
+        if recording {
+            tape_add_int(81, out.read());
+            tape_add_int(81, out.offset(1).read());
+        }
+        return found;
+    }
+}
+
+mut term_raw = false;
+mut term_screen = false;
+mut term_hooked = false;
+
+ikwid func term_say(text: str) {
+    fwrite(text.as_ptr(), 1, uint(len(text)), standard_output());
+    fflush(standard_output());
+}
+
+// keys come one by one and are not shown, with screen on a screen of its own without a cursor. all that is taken back at
+// the end of the program too, also after a panic. false when it is taken already or stdin is no terminal
+extern func nili_term_raw(screen: bool) -> bool {
+    ikwid {
+        if replaying {
+            return true;
+        }
+        if term_raw || !term_is(0) || !term_take() {
+            return false;
+        }
+        if !term_hooked {
+            term_hooked = true;
+            when_program_ends(ptr_from(uint(nili_term_back)));
+        }
+        term_raw = true;
+        term_screen = screen;
+        if screen {
+            term_say("\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H");
+        }
+        return true;
+    }
+}
+
+extern func nili_term_back() {
+    ikwid {
+        if !term_raw {
+            return;
+        }
+        term_raw = false;
+        if term_screen {
+            term_say("\x1b[0m\x1b[?25h\x1b[?1049l");
+        }
+        term_give();
+    }
+}
+
+// what was typed goes to the end of out: how many bytes, 0 when nothing came in ms and -1 at the end of stdin
+extern func nili_term_read(ms: int, out: *Text) -> int {
+    ikwid {
+        if replaying {
+            return replay_result(89, out);
+        }
+        mut bytes: [u8; 256] = [0; 256];
+        fflush(standard_output());
+        got = term_read(ms, ptr_to(bytes[0]), 256);
+        from = out.len.read();
+        nili_string_push("term\0".as_ptr(), 0, 0, out, ptr_to(bytes[0]), max(got, 0));
+        if recording {
+            tape_result(89, got, out, from);
+        }
+        return got;
     }
 }
 

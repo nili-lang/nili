@@ -344,3 +344,27 @@ ikwid func wait_stop() {
     say("panic: in the browser nothing asks a program to stop, so it would wait forever\n");
     exit(101);
 }
+
+// ---- the terminal, there is none
+
+ikwid func when_program_ends(run: *u8) {
+}
+
+ikwid func term_is(which: int) -> bool {
+    return false;
+}
+
+ikwid func term_size(out: *int) -> bool {
+    return false;
+}
+
+ikwid func term_take() -> bool {
+    return false;
+}
+
+ikwid func term_give() {
+}
+
+ikwid func term_read(ms: int, bytes: *u8, room: int) -> int {
+    return -1;
+}
