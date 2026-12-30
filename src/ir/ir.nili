@@ -75,6 +75,8 @@ pub enum Op {
     // slot holds something with a drop of its own and the bool in slot b says whether it is still there. a panic that only
     // ends its thread drops those
     Guard,
+    // the address of what drops an a.ty, as a uint
+    DropAddr,
 }
 
 pub struct SlotRef {
@@ -705,7 +707,7 @@ pub OPS = [
     Op.AtomicOr, Op.AtomicXor, Op.AtomicCas, Op.CountOnes, Op.LeadingZeros, Op.TrailingZeros, Op.RotateLeft,
     Op.RotateRight, Op.SwapBytes, Op.FuncAddr, Op.SizeOf, Op.AlignOf, Op.Asm, Op.MapInsert, Op.MapGet,
     Op.MapContains, Op.MapRemove, Op.MapKeys, Op.MapClear, Op.MapShrink, Op.MapAt, Op.MapEntries, Op.MapZero,
-    Op.Call, Op.Ret, Op.Jmp, Op.Br, Op.Unreachable, Op.VecSwap, Op.Copy, Op.PutBack, Op.Cut, Op.Guard
+    Op.Call, Op.Ret, Op.Jmp, Op.Br, Op.Unreachable, Op.VecSwap, Op.Copy, Op.PutBack, Op.Cut, Op.Guard, Op.DropAddr
 ];
 pub KINDS = [OperandKind.NoOperand, OperandKind.Temp, OperandKind.Param, OperandKind.Int, OperandKind.Float, OperandKind.Bool,
          OperandKind.Str, OperandKind.Zero];
@@ -1055,6 +1057,7 @@ func op_name(op: Op) -> str {
         Op.MapAt => { return "map.at"; }
         Op.Call => { return "call"; }
         Op.Guard => { return "guard"; }
+        Op.DropAddr => { return "drop_addr"; }
         Op.Ret => { return "ret"; }
         Op.Jmp => { return "jmp"; }
         Op.Br => { return "br"; }

@@ -489,6 +489,10 @@ impl Types {
                 continue;
             }
             kind = self.kind(p);
+            // nobody knows what a boxed func keeps
+            if kind == Kind.Box && self.kind(self.elem(p)) == Kind.Func {
+                return true;
+            }
             mut inner: Vec[int] = Vec.new();
             if kind == Kind.Box || kind == Kind.Vec || kind == Kind.Array {
                 inner.push(self.elem(p));

@@ -1820,6 +1820,9 @@ impl Lowerer {
             if self.named(name, "assert") {
                 return self.lower_assert(e, callee, count);
             }
+            if self.named(name, "box") && self.kind(self.ty(self.call_arg(e, 0))) == type.Kind.Func {
+                return self.boxed_func(e, callee, self.call_arg(e, 0));
+            }
             if self.named(name, "box") {
                 mut b = self.at_expr(ir.Op.Box, callee);
                 b.a = self.lower_expr(self.call_arg(e, 0));
@@ -2223,6 +2226,53 @@ impl Lowerer {
             self.put_word(base, k + 2, word);
         }
         mut out = base;
+        out.ty = self.ty(e);
+        return out;
+    }
+
+    // a boxed func starts with the words of a &func, so it is lent and called as one. a third word is what drops the
+    // box, and what the func keeps is behind that
+    func boxed_func(mut self, e: int, callee: int, given: int) -> ir.Operand {
+        l = self.s.notes[given].lambda;
+        mut fn_word = ir.none();
+        mut kept = Vec.from([type.UINT, type.UINT, type.UINT]);
+        mut places: Vec[int] = Vec.new();
+        if l >= 0 {
+            mut addr = ir.instr(ir.Op.FuncAddr);
+            addr.target = self.ids[self.s.lambdas[l].decl];
+            addr.dst = self.temp(type.UINT);
+            self.emit(addr);
+            fn_word = addr.dst;
+            places = self.s.lambdas[l].places.clone();
+        } else {
+            mut convert = ir.instr(ir.Op.Convert);
+            convert.a = self.lower_expr(given);
+            convert.a.ty = self.ptr(type.U8);
+            convert.dst = self.temp(type.UINT);
+            self.emit(convert);
+            fn_word = convert.dst;
+        }
+        for p in places {
+            kept.push(self.ty(p));
+        }
+        whole = self.s.types.tuple(&kept);
+        box_type = self.s.types.box_of(whole);
+        mut drops = ir.instr(ir.Op.DropAddr);
+        drops.a = ir.zero(box_type);
+        drops.dst = self.temp(type.UINT);
+        self.emit(drops);
+        mut parts = Vec.from([fn_word, ir.int_operand(type.UINT, uint(len(places) > 0)), drops.dst]);
+        for p in places {
+            parts.push(self.lower_expr(p));
+        }
+        mut made = ir.instr(ir.Op.Struct);
+        made.dst = self.temp(whole);
+        self.emit_args(made, &parts);
+        mut b = self.at_expr(ir.Op.Box, callee);
+        b.a = made.dst;
+        b.dst = self.temp(box_type);
+        self.emit(b);
+        mut out = b.dst;
         out.ty = self.ty(e);
         return out;
     }
@@ -3944,6 +3994,16 @@ impl Lowerer {
             }
             // a reference is the address of its place
             ast.Expr.Ref(is_mut, operand) => {
+                // the one in a box is such an object already
+                if !is_mut && self.kind(self.ty(operand)) == type.Kind.Func {
+                    if let ast.Expr.Deref(b) = self.s.tree.exprs[operand] {
+                        if self.kind(self.ty(b)) == type.Kind.Box {
+                            mut lent = self.lower_expr(b);
+                            lent.ty = t;
+                            return lent;
+                        }
+                    }
+                }
                 // a plain function lent as a &func goes in an object a closure call can read
                 if !is_mut && self.kind(self.ty(operand)) == type.Kind.Func {
                     mut f = self.lower_expr(operand);
@@ -5471,11 +5531,16 @@ impl Lowerer {
             for k in 0..len(self.s.lambdas[l].syms) {
                 sym = self.s.lambdas[l].syms[k];
                 t = self.ptr(self.s.symbols[sym].ty);
-                word = self.read_word(env, k + 2);
                 mut convert = ir.instr(ir.Op.Convert);
-                convert.a = word;
                 convert.dst = self.temp(t);
-                self.emit(convert);
+                if self.s.lambdas[l].kept != type.UNKNOWN {
+                    mut whole = env;
+                    whole.ty = self.ptr(self.s.lambdas[l].kept);
+                    self.op2(ir.Op.Field, convert.dst, whole, ir.int_operand(type.INT, uint(k + 3)));
+                } else {
+                    convert.a = self.read_word(env, k + 2);
+                    self.emit(convert);
+                }
                 slot = self.declare_slot(self.s.symbols[sym].name, t);
                 self.store(slot, convert.dst);
                 self.bindings[len(self.bindings) - 1].is_ref = true;

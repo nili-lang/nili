@@ -1803,10 +1803,18 @@ impl Codegen {
                 llvm.LLVMBuildCondBr(bu, llvm.LLVMBuildIsNull(bu, inner, ""), done, some);
 
                 llvm.LLVMPositionBuilderAtEnd(bu, some);
-                if self.owned(self.elem(t)) {
-                    self.call_drop(self.elem(t), inner);
+                if self.kind(self.elem(t)) == type.Kind.Func {
+                    // it says itself what drops it, see boxed_func in lower.nili
+                    third = one(self.i64_const(2));
+                    how = llvm.LLVMBuildLoad2(bu, self.ptr_type(), llvm.LLVMBuildGEP2(bu, self.i64_type(), inner, third.as_ptr(), 1, ""), "");
+                    args = one(at);
+                    llvm.LLVMBuildCall2(bu, self.drop_type(), how, args.as_ptr(), 1, "");
+                } else {
+                    if self.owned(self.elem(t)) {
+                        self.call_drop(self.elem(t), inner);
+                    }
+                    self.free_box(self.elem(t), inner);
                 }
-                self.free_box(self.elem(t), inner);
                 llvm.LLVMBuildBr(bu, done);
                 llvm.LLVMPositionBuilderAtEnd(bu, done);
             } else if k == type.Kind.Array {
@@ -2522,6 +2530,10 @@ impl Codegen {
         k = self.kind(t);
         if !self.owned(t) || (k != type.Kind.Box && k != type.Kind.Vec && k != type.Kind.Map) {
             return false;
+        }
+        // a boxed func may keep another one, and that one the next
+        if k == type.Kind.Box && self.kind(self.elem(t)) == type.Kind.Func {
+            return true;
         }
         mut seen: Map[int, bool] = Map.new();
         mut left: Vec[int] = Vec.new();
@@ -4847,6 +4859,8 @@ impl Codegen {
                 result = llvm.LLVMAlignOf(self.llvm_type(at.a.ty));
             } else if op == ir.Op.Asm {
                 return self.emit_asm(at);
+            } else if op == ir.Op.DropAddr {
+                result = llvm.LLVMBuildPtrToInt(bu, self.drop_func(int(at.a.ty)), self.i64_type(), "");
             } else if op == ir.Op.FuncAddr {
                 // uint(f) is a number, a function value stays a pointer
                 start = self.func_at(at.target);

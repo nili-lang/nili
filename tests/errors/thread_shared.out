@@ -1,7 +1,7 @@
 tests/errors/thread_shared.nili:3:43: error: this func uses 'x' from around it, so it can only be lent
  3 | func a() { mut x = 1; t = thread.spawn(1, func(n: int) -> int { return n + x; }); x = 2; print(t.join(), x); }
    |                                           ^
-   = help: pass it straight to a parameter of type &func(...), or give it what it needs as parameters
+   = help: pass it straight to a parameter of type &func(...), or let it keep that with box(func...), a Box[func(...)]
 tests/errors/thread_shared.nili:4:104: error: use of moved value 'm'
  4 | func b() { m = thread.mutex(1); thread.start(m, func(k: thread.Mutex[int]) { print(k.get()); }); print(m.get()); }
    |                                                                                                        ^

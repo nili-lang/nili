@@ -1,0 +1,9 @@
+// a long chain of boxed funcs, each keeping the one before, goes away without a call per link
+func main() {
+    mut f = box(func(x: int) -> int { return x; });
+    for i in 0..1000000 {
+        next = f;
+        f = box(func(x: int) -> int { return if x < 0 { next(x) } else { x + i }; });
+    }
+    print(f(1));
+}

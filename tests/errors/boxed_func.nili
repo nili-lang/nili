@@ -1,0 +1,23 @@
+struct Pair { f: Box[func(int)], n: int }
+
+impl Pair {
+    func again(mut self) { self.f(self.other()); }
+    func other(mut self) -> int {
+        self.f = box(func(n: int) {});
+        return 1;
+    }
+}
+
+func keeps(s: &String) -> Box[func()] { return box(func() { print(s); }); }
+
+func main() {
+    mut n = 0;
+    f = box(func() { n += 1; });
+    s = String.from("a");
+    g = box(func() { print(s); });
+    print(s);
+    h = *g;
+    i = g.clone();
+    print(g == g, g);
+    k: Box[func()] = func() { print(n); };
+}

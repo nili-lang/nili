@@ -355,6 +355,26 @@ each(5, func(i: int) { total += i; });     // total is 10
 A `&func` parameter also takes a plain function or func value, so the callee doesn't care which it gets.
 A closure can't move what it uses away, and a call can't also lend a variable it changes with `&mut`.
 
+`box(func...)` makes one that keeps what it uses, a `Box[func(...)]`. It can be given back, go into a field, a `Vec` or a
+variable, and be sent to another thread:
+
+```
+func adder(n: int) -> Box[func(int) -> int] {
+    return box(func(x: int) -> int { return x + n; });
+}
+
+struct Button { on_click: Box[func(int)] }
+
+add = adder(5);
+print(add(1));                             // 6
+b = Button { on_click: box(func(n: int) { print("clicked", n); }) };
+b.on_click(2);
+```
+
+What owns memory is moved into the box, a number is copied, and a reference can't go in. The func only looks at what it
+keeps: something that changes sits in a `thread.mutex`. A boxed func is called like any other and lent with `&f` to a
+`&func` parameter. It can't be copied or compared. A plain function goes in too, `box(double)`.
+
 Generic, extern and builtin functions are not values. A `String` given for a `str` parameter of a function
 value is not lent to it, since nothing says whether it keeps it.
 

@@ -236,7 +236,9 @@ func main() {
 - `for x in v` over a `Vec` of owned items lends each item to `x`; `v` can't change during the loop. Note what
   to change and do it after, or loop with an index: `for i in 0..len(v) { v[i].count += 1; }`.
 - In one call, a variable is lent `&mut` once, or `&` many times, not both.
-- A closure that uses variables around it is only passed to a `&func(...)` parameter, it can't be stored.
+- A closure that uses variables around it is only passed to a `&func(...)` parameter. To store or return one write
+  `box(func(x: int) -> int { return x + n; })`, a `Box[func(int) -> int]`: it takes what it uses with it (moved, or copied for
+  numbers), can't change that, and is called as `f(3)` or `self.on_click(3)`.
 - Mutable trees and graphs are kept in a `std.pool`: `mut nodes: pool.Pool[Node] = pool.new(); key = nodes.add(node);`, a
   struct keeps `pool.Key`s instead of references, `if let Some(n) = nodes.get_mut(key) { n.hp += 1; }`. Also `get(key)
   remove(key) contains(key) values() keys() len()`. The key of a removed item gives `None`. When nothing is ever removed,
