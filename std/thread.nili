@@ -247,6 +247,17 @@ impl Receiver[T] {
         }
     }
 
+    // no sender gets rid of anything more, what is in there can still be taken
+    func close(&self) {
+        ikwid {
+            lock = lock_of(self.at);
+            c.nili_lock(lock);
+            shut(self.at, ptr_from(uint(self.at)));
+            c.nili_wake(lock);
+            c.nili_unlock(lock);
+        }
+    }
+
     // how many values wait to be taken
     func waiting(&self) -> int {
         ikwid {

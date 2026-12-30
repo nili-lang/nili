@@ -301,6 +301,8 @@ For a program with windows use the package `sealkit` (SDL3): `nili add sealkit`.
   `parse(text)? -> Vec[Vec[String]]`, `write(&rows)`, a `separator` after either.
 - `std.random`: `r = random.new(seed)` or `random.from_time()`, `r.next() r.below(n) r.between(lo, hi)
   r.fraction() r.coin()`. Not for secrets.
+- `std.signal`: ctrl c and `kill` without ending at once: `signal.catch()`, `signal.asked() -> bool`, `signal.wait()`. A server
+  finishes its requests with `server.stop_on_signal();` before `for req in server`.
 - `std.secret`, for keys and ids: `token() -> String` (hex), `bytes(n)`, `below(n)`, `uuid()`, `same(a, b)` to compare two.
 - `std.os`: `eprint(s)`, `exit(code)`, `env(name) -> Option[String]`, `now_ms()`, `shell(command) -> int` (the
   exit code), `is_windows()`, and `run(program, &args, input) -> Result[Output, String]` with `Output { code,

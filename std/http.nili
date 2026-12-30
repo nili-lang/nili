@@ -2,6 +2,7 @@
 // all have. the url, headers and body go to curl on its stdin, never on its command line, so other users can't see a
 // key in them
 import std.net;
+import std.signal;
 import std.os;
 import std.text;
 import std.thread;
@@ -514,12 +515,14 @@ pub struct Server {
     private host: String,
     private requests: thread.Receiver[Request],
     private open: thread.Mutex[bool],
+    private running: thread.Mutex[int],
 }
 
 struct Doors {
     listener: net.Listener,
     out: thread.Sender[Request],
     open: thread.Mutex[bool],
+    running: thread.Mutex[int],
     most: int,
 }
 
@@ -527,7 +530,24 @@ struct Guest {
     conn: net.Conn,
     out: thread.Sender[Request],
     inside: thread.Mutex[int],
+    running: thread.Mutex[int],
     most: int,
+}
+
+// a request that is not answered yet, counted for finish
+struct Running {
+    count: thread.Mutex[int],
+}
+
+func start_running(count: &thread.Mutex[int]) -> Running {
+    count.change(func(n: &mut int) { *n += 1; });
+    return Running { count: count.share() };
+}
+
+impl Drop for Running {
+    func drop(mut self) {
+        self.count.change(func(n: &mut int) { *n -= 1; });
+    }
 }
 
 // how long a client may take for each part of a request, and how many can be connected at once
@@ -542,8 +562,9 @@ pub func listen(host: str, port: int, max_body: int = 10000000) -> Result[Server
     got = listener.port;
     let (out, requests): (thread.Sender[Request], thread.Receiver[Request]) = thread.channel();
     open = thread.mutex(true);
-    thread.start(Doors { listener: listener, out: out, open: open.share(), most: max_body }, take_in);
-    return Ok(Server { port: got, host: String.from(host), requests: requests, open: open });
+    running = thread.mutex(0);
+    thread.start(Doors { listener: listener, out: out, open: open.share(), running: running.share(), most: max_body }, take_in);
+    return Ok(Server { port: got, host: String.from(host), requests: requests, open: open, running: running });
 }
 
 func take_in(d: Doors) {
@@ -555,7 +576,8 @@ func take_in(d: Doors) {
                 failed = 0;
                 if inside.get() < MOST_GUESTS && d.open.get() {
                     inside.change(func(n: &mut int) { *n += 1; });
-                    thread.start(Guest { conn: conn, out: d.out.share(), inside: inside.share(), most: d.most }, attend);
+                    thread.start(Guest { conn: conn, out: d.out.share(), inside: inside.share(), running: d.running.share(),
+                                         most: d.most }, attend);
                 }
             }
             // out of files for a moment, or the client left already
@@ -571,16 +593,16 @@ func take_in(d: Doors) {
 }
 
 func attend(g: Guest) {
-    let Guest { conn, out, inside, most } = g;
+    let Guest { conn, out, inside, running, most } = g;
     mut c = conn;
     c.timeout(PATIENCE);
-    while converse(&mut c, &out, most) {
+    while converse(&mut c, &out, &running, most) {
     }
     inside.change(func(n: &mut int) { *n -= 1; });
 }
 
 // one request and its answer, true when the connection stays for another
-func converse(conn: &mut net.Conn, out: &thread.Sender[Request], most: int) -> bool {
+func converse(conn: &mut net.Conn, out: &thread.Sender[Request], running: &thread.Mutex[int], most: int) -> bool {
     mut first = String.new();
     match conn.read_line(16384) {
         Ok(Some(line)) => { first = line; }
@@ -639,6 +661,7 @@ func converse(conn: &mut net.Conn, out: &thread.Sender[Request], most: int) -> b
     cut = words[1].find("?").unwrap_or(len(words[1]));
     let (answer, inbox): (thread.Sender[Reply], thread.Receiver[Reply]) = thread.channel();
     is_head = words[0] == "HEAD";
+    _running = start_running(running);
     sent = out.send(Request {
         method: words[0].clone(),
         path: words[1].slice(0, cut),
@@ -710,15 +733,37 @@ pub func reason(status: int) -> str {
     };
 }
 
+// how long the requests that are being answered may still take once a server stops
+LAST_WISHES = 10000;
+
+impl Server {
+    // the loop over the requests ends when the program is asked to stop, see std.signal: requests that came by then are
+    // still answered, and the end waits up to 10 seconds for those being answered on other threads
+    func stop_on_signal(&self) {
+        signal.catch();
+        thread.start(self.requests.share(), func(requests: thread.Receiver[Request]) {
+            signal.wait();
+            requests.close();
+        });
+    }
+}
+
 impl Iter for Server {
     func next(mut self) -> Option[Request] {
-        return self.requests.receive();
+        next = self.requests.receive();
+        mut waited = 0;
+        while next.is_none() && self.running.get() > 0 && waited < LAST_WISHES {
+            time.sleep(10);
+            waited += 10;
+        }
+        return next;
     }
 }
 
 impl Drop for Server {
     func drop(mut self) {
         self.open.change(func(o: &mut bool) { *o = false; });
+        self.requests.close();
         // it waits for a connection, so it gets one and sees that it is over
         mut here = self.host.clone();
         if here == "0.0.0.0" { here = String.from("127.0.0.1"); }

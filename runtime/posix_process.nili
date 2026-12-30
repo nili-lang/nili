@@ -353,6 +353,42 @@ ikwid func thread_detach(thread: u64) {
     pthread_detach(thread);
 }
 
+// ---- being asked to stop
+
+extern func signal(number: i32, run: *u8) -> *u8;
+extern func _exit(code: i32);
+
+mut stop_ends: [i32; 2] = [0; 2];
+
+// a signal may come in the middle of anything, so this only does what is allowed then
+extern func nili_stop_signal(number: i32) {
+    ikwid {
+        if ptr_to(stop_number).atomic_swap(number) != 0 {
+            _exit(128 + number);
+        }
+        error = last_error();
+        // whoever reads the other end finds it closed, now and later
+        close(stop_ends[1]);
+        set_error(error);
+    }
+}
+
+ikwid func catch_stop() -> bool {
+    if !make_pipe(ptr_to(stop_ends[0])) {
+        return false;
+    }
+    // SIGINT and SIGTERM
+    signal(2, ptr_from(uint(nili_stop_signal)));
+    signal(15, ptr_from(uint(nili_stop_signal)));
+    return true;
+}
+
+ikwid func wait_stop() {
+    mut byte: u8 = 0;
+    while read(stop_ends[0], ptr_to(byte), 1) < 0 {
+    }
+}
+
 // ---- sockets
 
 extern func socket(family: i32, kind: i32, protocol: i32) -> i32;

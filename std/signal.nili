@@ -1,0 +1,24 @@
+// being asked to stop: ctrl c in the terminal, kill or a service manager, on windows also a closed window
+import std.c;
+
+// from here on being asked to stop doesn't end the program by itself, it finds out with asked or wait. asked a
+// second time it ends at once
+pub func catch() {
+    ikwid {
+        if !c.nili_catch_stop() {
+            panic("cannot catch the signals to stop");
+        }
+    }
+}
+
+// whether the program was asked to stop since catch
+pub func asked() -> bool {
+    catch();
+    ikwid { return c.nili_stop_asked(); }
+}
+
+// waits until the program is asked to stop
+pub func wait() {
+    catch();
+    ikwid { c.nili_stop_wait(); }
+}

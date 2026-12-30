@@ -925,6 +925,43 @@ extern func nili_now_ms() -> int {
     }
 }
 
+// for std.signal: what asked the program to stop, 0 before that
+mut stop_number: i32 = 0;
+mut stop_caught = false;
+
+extern func nili_catch_stop() -> bool {
+    ikwid {
+        lock(box_lock);
+        if !stop_caught && !replaying {
+            stop_caught = catch_stop();
+        }
+        fine = stop_caught || replaying;
+        unlock(box_lock);
+        return fine;
+    }
+}
+
+extern func nili_stop_asked() -> bool {
+    ikwid {
+        if replaying {
+            return tape_int(71) != 0;
+        }
+        asked = ptr_to(stop_number).atomic_load() != 0;
+        if recording {
+            tape_add_int(71, if asked { 1 } else { 0 });
+        }
+        return asked;
+    }
+}
+
+extern func nili_stop_wait() {
+    ikwid {
+        if !replaying {
+            wait_stop();
+        }
+    }
+}
+
 // for std.secret: bytes nobody can guess, false when the os has none
 extern func nili_random(at: *u8, count: int) -> bool {
     ikwid {

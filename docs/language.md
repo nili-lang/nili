@@ -1053,6 +1053,8 @@ own imports can use.
   - `listen(host, port, max_body = 10000000) -> Result[Server, String]`, then `for req in server { }`. Each connection
     is read on a thread of its own, so a slow client holds up nobody, and `thread.start(req, handle)` answers many at
     once
+  - `server.stop_on_signal()` before the loop ends it on ctrl c, `kill` or a service manager's stop. What came by then is
+    still answered, and the loop waits up to 10 seconds for requests other threads are answering
   - A `Request` has `method`, `path`, `query`, `headers`, `body` and `peer`, `req.header(name)` and `req.param(name)`
     give an `Option`, the second one from the query with `%20` and `+` turned back. `http.decode(s)` does that for a path
   - Answer it once: `req.text(body)`, `req.html(body)`, `req.json(body)` or `req.reply(status, &headers, body)`. One
@@ -1074,6 +1076,9 @@ own imports can use.
   - `r.below(n)`, from 0 up to `n`; `r.between(low, high)`, `high` included
   - `r.fraction()`, from 0.0 up to 1.0
   - `r.coin()`
+- `std.signal`, being asked to stop by ctrl c, `kill` or a service manager, on Windows also by closing the window:
+  - `signal.catch()`, from then on the program doesn't end by itself, a second one ends it at once
+  - `signal.asked() -> bool` for a loop, `signal.wait()` waits for it. Both catch too
 - `std.secret`, random values from the system that nobody can guess:
   - `secret.token() -> String`, 32 random bytes in hex, `token(n)` for another count, and `secret.bytes(n) -> Vec[u8]`
   - `secret.below(n)`, from 0 up to `n`; `secret.uuid()`, a version 4 one
@@ -1093,7 +1098,7 @@ own imports can use.
     ends doesn't wait for its threads
   - `let (out, inbox): (thread.Sender[Job], thread.Receiver[Job]) = thread.channel();` is a channel. `out.send(x)`
     never waits and is false when nobody will take `x`, `inbox.receive()` waits and is `None` once every `Sender` is
-    gone or `out.close()` was called, `inbox.try_receive()` doesn't wait, and `for job in inbox { }` runs to the end.
+    gone or `out.close()` or `inbox.close()` was called, `inbox.try_receive()` doesn't wait, and `for job in inbox { }` runs to the end.
     `share()` on either makes another handle for another thread
   - `thread.mutex(value)` is a value several threads change one at a time: `m.change(func(v: &mut int) { *v += 1; })`,
     `m.get()` for a copy, and `m.share()` for another handle. `change` inside `change` of the same one panics
