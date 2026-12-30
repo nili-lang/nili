@@ -135,12 +135,22 @@ made=$(($(cached part | wc -l) - all))
 if [ "$(uname -s)" = Linux ]; then
     cached '*' | while read -r f; do rm "$f"; done
     program 400 > big.nili
-    sed 's/^func main() {/func deep(n: int) -> int { if n == 0 { return 0; } return 1 + deep(n - 1); }\n&\n    print(deep(50));/' big.nili > edited.nili
+    # deep is handed a func, so each part that calls it gets a copy, but what calls itself does not go into its callers
+    { sed 's/^    return sum + twice(\(.*\), sum % 5);/    if x > 5 { return deep(\1, sum % 5); }\n&/
+           s/^func main() {/&\n    print(deep(func(n: int) -> int { return n; }, 9));/' big.nili
+      echo 'func deep(f: &func(int) -> int, n: int) -> int { if n == 0 { return 5; } return f(n) + deep(f, n - 1); }'
+    } > edited.nili
     mv edited.nili big.nili
     build with_cc -O0 -lm
     [ "$(./with_cc | head -1)" = 50 ] || fail "with_cc prints something else"
+    build fast -O3
+    [ "$(./fast)" = "$(./with_cc)" ] || fail "fast prints something else"
     if command -v readelf > /dev/null 2>&1; then
-        cached part | while read -r f; do readelf -sW "$f" 2> /dev/null; done | grep 'NOTYPE.*nili\.\(stack_limit\|glue_left\)' && fail "a part has a name without a type"
+        cached part | while read -r f; do readelf -sW "$f" 2> /dev/null; done | awk '
+            $4 == "TLS" { local[$8] = 1 }
+            $4 == "NOTYPE" { bare[$8] = 1 }
+            END { for (name in local) { some = 1; if (name in bare) print name } if (!some) print "no thread local at all" }' > bare
+        [ -s bare ] && fail "a part has a name without a type: $(cat bare)"
     fi
 fi
 
