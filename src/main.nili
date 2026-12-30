@@ -5351,7 +5351,11 @@ func main() -> int {
         }
         looks_for = if benches { "bench_" } else { "test_" };
         // a file and a part of a name, either can be left out
-        has_file = count > first && (arg(first).ends_with(".nili") || platform.exists(&arg(first)));
+        has_file = count > first && (arg(first).ends_with(".nili") || fs.exists(arg(first)));
+        if has_file && !as_json && fs.is_dir(arg(first)) {
+            put(2, f"cannot read {arg(first)}: Is a directory\n");
+            return 1;
+        }
         name_at = if has_file { first + 1 } else { first };
         if count == name_at || count == name_at + 1 {
             only = if count > name_at { arg(name_at) } else { String.new() };

@@ -203,7 +203,8 @@ pub ikwid func remove_dir(dir: &String) -> bool {
     mut argv: Vec[String] = Vec.new();
     if is_windows() {
         argv.push(dir.clone());
-        system(shell_line(&String.from("rmdir /s /q "), &argv, &Vec.new()));
+        // it says so when there is none
+        system(shell_line(&String.from("2>nul rmdir /s /q "), &argv, &Vec.new()));
     } else {
         argv.push(String.from("rm"));
         argv.push(String.from("-rf"));

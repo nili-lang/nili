@@ -8,6 +8,8 @@ should work and doesn't is already a good contribution.
 [Open an issue](https://github.com/nili-lang/nili/issues/new/choose) with the smallest program that shows it, what
 you expected, what happened and what `nili --version` says. An error message that didn't help you counts as a bug.
 
+Something that others could use to attack people goes to [SECURITY.md](SECURITY.md) instead, not into an issue.
+
 ## An idea for the language
 
 Open an issue before you write code, with a program that is awkward today and how it would look with your idea.

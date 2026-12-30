@@ -5,6 +5,9 @@ export XDG_CACHE_HOME="$2/cache" LOCALAPPDATA="$2/cache"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$2/gitconfig" LC_ALL=C
 
+# a path of windows has no / in front
+case $2 in /*) here=file://$2 ;; *) here=file:///$2 ;; esac
+
 say() {
     echo "> $*"
     "$@"
@@ -52,7 +55,7 @@ echo 'pub NEAR = "near";' > client/src/near.nili
 
 # a package added in one of them is for all, in the one nili.toml
 cd server
-say "$nili" add "file://$2/words@v1.0.0"
+say "$nili" add "$here/words@v1.0.0"
 cd ..
 cat nili.toml nili.lock
 ls server
@@ -77,7 +80,7 @@ say "$nili" test line
 say "$nili" test client
 cd client
 say "$nili" test
-say "$nili" add "file://$2/words"
+say "$nili" add "$here/words"
 cd ..
 cat nili.lock
 say "$nili" run server/main.nili

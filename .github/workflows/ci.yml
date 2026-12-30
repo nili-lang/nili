@@ -137,8 +137,9 @@ jobs:
             mingw-w64-clang-x86_64-llvm-tools
             mingw-w64-clang-x86_64-python
 
+      # git is the one people have on windows, not the one of msys2
       - name: test
-        run: make test
+        run: PATH="$PATH:/c/Program Files/Git/cmd" make test
 
       - name: build the release compiler
         run: |

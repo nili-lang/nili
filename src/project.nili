@@ -90,11 +90,9 @@ pub func whole(path: &String) -> String {
             out.push(part.clone());
         }
     }
-    mut full_path = String.new();
-    for part in out {
-        full_path.push(f"/{part}");
-    }
-    return full_path;
+    // C:/ of windows has nothing in front
+    rest = out.join("/");
+    return if rest.slice(0, min(2, len(rest))).ends_with(":") { rest } else { f"/{rest}" };
 }
 
 pub func same(a: &String, b: &String) -> bool {

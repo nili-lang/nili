@@ -5,7 +5,8 @@ mkdir -p "$2" && cd "$2" || exit 1
 export XDG_CACHE_HOME="$2/cache" LOCALAPPDATA="$2/cache"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$2/gitconfig" LC_ALL=C
-here=file://$2
+# a path of windows has no / in front
+case $2 in /*) here=file://$2 ;; *) here=file:///$2 ;; esac
 export NILI_PACKAGES="$here/list"
 
 say() {
