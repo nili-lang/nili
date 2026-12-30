@@ -210,6 +210,14 @@ ikwid func address_at() -> uint {
     return 24;
 }
 
+ikwid func open_library(name: *u8) -> *u8 {
+    return ptr_from(0);
+}
+
+ikwid func library_symbol(library: *u8, name: *u8) -> *u8 {
+    return ptr_from(0);
+}
+
 ikwid func start_sockets() {
 }
 

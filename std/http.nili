@@ -1,11 +1,11 @@
-// an http server, and requests to one. https goes through the curl program, which linux, macos and windows 10 and later
-// all have. the url, headers and body go to curl on its stdin, never on its command line, so other users can't see a
-// key in them
+// an http server, and requests to one, with https by std.tls. only what goes through a proxy is left to the curl program.
+// the url, headers and body go to curl on its stdin, never on its command line, so other users can't see a key in them
 import std.net;
 import std.signal;
 import std.os;
 import std.text;
 import std.thread;
+import std.tls;
 import std.time;
 
 NO_LIMIT = 9223372036854775807;
@@ -47,7 +47,7 @@ pub func request(method: str, url: str, headers: &Vec[String], body: str) -> Res
             next = Url.parse(answer.next);
             mut same = false;
             if let Some(to) = &next {
-                same = to.host == at.host && to.port == at.port;
+                same = to.host == at.host && to.port == at.port && to.secure == at.secure;
             }
             if !same {
                 // what lets us in here is not for anybody else
@@ -107,7 +107,7 @@ func through_curl(method: str, url: str, headers: &Vec[String], body: str) -> Re
             if done.code != 0 {
                 mut message = String.new();
                 if done.code == 127 || done.code == -1 {
-                    message = String.from("std.http needs the curl program, and it is not there: ");
+                    message = String.from("this needs the curl program, and it is not there: ");
                 }
                 message.push(done.err.trim());
                 return Err(message);
@@ -159,6 +159,7 @@ func quoted(value: str) -> String {
 // ---- http without curl
 
 struct Url {
+    secure: bool,
     host: String,
     port: int,
     // the path and the query
@@ -166,17 +167,25 @@ struct Url {
 }
 
 impl Url {
-    // None for what only curl can do: https, a user and password in it, or a proxy that is set
+    // None for what only curl can do: a user and password in it, a proxy that is set, or https without a library for it
     func parse(url: str) -> Option[Url] {
-        if !url.to_lower().starts_with("http://") || has_control(url) || url.contains(" ") {
+        low = url.to_lower();
+        secure = low.starts_with("https://");
+        if (!secure && !low.starts_with("http://")) || has_control(url) || url.contains(" ") {
             return None;
         }
-        ikwid {
-            if os.env("http_proxy").is_some() || os.env("all_proxy").is_some() || os.env("ALL_PROXY").is_some() {
+        // HTTP_PROXY is left out like curl does, a cgi program gets it from whoever asks
+        own = if secure { "https_proxy" } else { "http_proxy" };
+        loud = if secure { "HTTPS_PROXY" } else { own };
+        for name in [own, loud, "all_proxy", "ALL_PROXY"] {
+            if os.env(name).unwrap_or(String.new()) != "" {
                 return None;
             }
         }
-        rest = url.slice(7, len(url));
+        if secure && !tls.works() {
+            return None;
+        }
+        rest = url.slice(if secure { 8 } else { 7 }, len(url));
         mut end = len(rest);
         for mark in ["/", "?", "#"] {
             end = min(end, rest.find(mark).unwrap_or(len(rest)));
@@ -186,7 +195,7 @@ impl Url {
         if !target.starts_with("/") {
             target = f"/{target}";
         }
-        mut port = 80;
+        mut port = if secure { 443 } else { 80 };
         // the last : is the port's unless it is inside [::1]
         parts = host.split(":");
         last = parts[len(parts) - 1].clone();
@@ -202,7 +211,7 @@ impl Url {
         if host == "" || port < 1 || port > 65535 {
             return None;
         }
-        return Some(Url { host: host, port: port, target: target });
+        return Some(Url { secure: secure, host: host, port: port, target: target });
     }
 }
 
@@ -265,12 +274,15 @@ func plain(method: str, at: &Url, headers: &Vec[String], body: str) -> Result[An
     mut head = f"{method} {at.target} HTTP/1.1\r\n";
     if value_of(headers, "host").is_none() {
         head.push(f"Host: {at.host}");
-        if at.port != 80 {
+        if at.port != if at.secure { 443 } else { 80 } {
             head.push(f":{at.port}");
         }
         head.push("\r\n");
     }
     head.push("Connection: close\r\n");
+    if value_of(headers, "user-agent").is_none() {
+        head.push("User-Agent: nili\r\n");
+    }
     if value_of(headers, "accept").is_none() {
         head.push("Accept: */*\r\n");
     }
@@ -287,7 +299,7 @@ func plain(method: str, at: &Url, headers: &Vec[String], body: str) -> Result[An
     if host.starts_with("[") {
         host = host.slice(1, len(host) - 1);
     }
-    mut conn = net.connect(host, at.port)?;
+    mut conn = if at.secure { tls.connect(host, at.port)? } else { net.connect(host, at.port)? };
     conn.write(f"{head}\r\n{body}")?;
     mut status = 100;
     mut got: Vec[String] = Vec.new();
@@ -333,9 +345,10 @@ func plain(method: str, at: &Url, headers: &Vec[String], body: str) -> Result[An
 
 // where a Location leads, seen from at
 func joined(at: &Url, to: str) -> String {
-    here = f"http://{at.host}:{at.port}";
+    kind = if at.secure { "https" } else { "http" };
+    here = f"{kind}://{at.host}:{at.port}";
     if to.starts_with("//") {
-        return f"http:{to}";
+        return f"{kind}:{to}";
     }
     if to.starts_with("/") {
         return f"{here}{to}";
@@ -520,6 +533,7 @@ pub struct Server {
 
 struct Doors {
     listener: net.Listener,
+    identity: Option[tls.Identity],
     out: thread.Sender[Request],
     open: thread.Mutex[bool],
     running: thread.Mutex[int],
@@ -558,12 +572,21 @@ MOST_GUESTS = 512;
 // each connection is read on a thread of its own, so a slow one holds up nobody else.
 // shortcut: a client that sends a byte at a time keeps its place for long, put a proxy in front on the open internet
 pub func listen(host: str, port: int, max_body: int = 10000000) -> Result[Server, String] {
-    listener = net.listen(host, port)?;
+    return open_doors(net.listen(host, port)?, None, host, max_body);
+}
+
+// the same with https. certificate and key are pem files, see tls.identity
+pub func listen_tls(host: str, port: int, certificate: str, key: str, max_body: int = 10000000) -> Result[Server, String] {
+    identity = tls.identity(certificate, key)?;
+    return open_doors(net.listen(host, port)?, Some(identity), host, max_body);
+}
+
+func open_doors(listener: net.Listener, identity: Option[tls.Identity], host: str, max_body: int) -> Result[Server, String] {
     got = listener.port;
     let (out, requests): (thread.Sender[Request], thread.Receiver[Request]) = thread.channel();
     open = thread.mutex(true);
     running = thread.mutex(0);
-    thread.start(Doors { listener: listener, out: out, open: open.share(), running: running.share(), most: max_body }, take_in);
+    thread.start(Doors { listener: listener, identity: identity, out: out, open: open.share(), running: running.share(), most: max_body }, take_in);
     return Ok(Server { port: got, host: String.from(host), requests: requests, open: open, running: running });
 }
 
@@ -572,7 +595,11 @@ func take_in(d: Doors) {
     mut failed = 0;
     while d.open.get() {
         match d.listener.accept() {
-            Ok(conn) => {
+            Ok(came) => {
+                mut conn = came;
+                if let Some(identity) = &d.identity {
+                    conn = identity.accept(conn);
+                }
                 failed = 0;
                 if inside.get() < MOST_GUESTS && d.open.get() {
                     inside.change(func(n: &mut int) { *n += 1; });

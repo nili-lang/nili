@@ -1,0 +1,849 @@
+// schannel, the tls of windows, for std.tls. its structs are written by hand: a block of words, each value where the
+// 64 bit headers have it
+import std.base64;
+import std.c;
+import std.openssl;
+
+struct Library {
+    acquire: extern func(*u8, *u8, u32, *u8, *u8, *u8, *u8, *u8, *u8) -> u32,
+    release: extern func(*u8) -> u32,
+    initialize: extern func(*u8, *u8, *u8, u32, u32, u32, *u8, u32, *u8, *u8, *u8, *u8) -> u32,
+    accept: extern func(*u8, *u8, *u8, u32, u32, *u8, *u8, *u8, *u8) -> u32,
+    query: extern func(*u8, u32, *u8) -> u32,
+    encrypt: extern func(*u8, u32, *u8, u32) -> u32,
+    decrypt: extern func(*u8, *u8, u32, *u8) -> u32,
+    apply: extern func(*u8, *u8) -> u32,
+    delete: extern func(*u8) -> u32,
+    free_buffer: extern func(*u8) -> u32,
+    open_store: extern func(uint, u32, uint, u32, *u8) -> *u8,
+    add: extern func(*u8, u32, *u8, u32, u32, *u8) -> i32,
+    close_store: extern func(*u8, u32) -> i32,
+    free_certificate: extern func(*u8) -> i32,
+    set_property: extern func(*u8, u32, u32, *u8) -> i32,
+    new_engine: extern func(*u8, *u8) -> i32,
+    free_engine: extern func(*u8),
+    chain: extern func(*u8, *u8, *u8, *u8, *u8, u32, *u8, *u8) -> i32,
+    check: extern func(uint, *u8, *u8, *u8) -> i32,
+    free_chain: extern func(*u8),
+    open_provider: extern func(*u8, *u8, u32) -> u32,
+    import_key: extern func(*u8, *u8, *u8, *u8, *u8, *u8, u32, u32) -> u32,
+    delete_key: extern func(*u8, u32) -> u32,
+    free_object: extern func(*u8) -> u32,
+}
+
+ikwid func symbol(library: *u8, name: str) -> uint {
+    mut at: uint = 0;
+    if !is_null(library) {
+        at = uint(c.nili_library_symbol(library, name));
+    }
+    if at == 0 {
+        panic(f"this windows has no {name}");
+    }
+    return at;
+}
+
+// found once and shared by all threads, in the first of the runtime's words
+ikwid func library() -> Library {
+    place = c.nili_tls_words();
+    mut at = place.atomic_load();
+    if at == 0 {
+        secur = c.nili_library("secur32.dll");
+        crypt = c.nili_library("crypt32.dll");
+        keys = c.nili_library("ncrypt.dll");
+        table: *Library = ptr_from(uint(c.malloc(uint(size_of(Library)))));
+        table.write(Library {
+            acquire: ptr_from(symbol(secur, "AcquireCredentialsHandleA")),
+            release: ptr_from(symbol(secur, "FreeCredentialsHandle")),
+            initialize: ptr_from(symbol(secur, "InitializeSecurityContextA")),
+            accept: ptr_from(symbol(secur, "AcceptSecurityContext")),
+            query: ptr_from(symbol(secur, "QueryContextAttributesA")),
+            encrypt: ptr_from(symbol(secur, "EncryptMessage")),
+            decrypt: ptr_from(symbol(secur, "DecryptMessage")),
+            apply: ptr_from(symbol(secur, "ApplyControlToken")),
+            delete: ptr_from(symbol(secur, "DeleteSecurityContext")),
+            free_buffer: ptr_from(symbol(secur, "FreeContextBuffer")),
+            open_store: ptr_from(symbol(crypt, "CertOpenStore")),
+            add: ptr_from(symbol(crypt, "CertAddEncodedCertificateToStore")),
+            close_store: ptr_from(symbol(crypt, "CertCloseStore")),
+            free_certificate: ptr_from(symbol(crypt, "CertFreeCertificateContext")),
+            set_property: ptr_from(symbol(crypt, "CertSetCertificateContextProperty")),
+            new_engine: ptr_from(symbol(crypt, "CertCreateCertificateChainEngine")),
+            free_engine: ptr_from(symbol(crypt, "CertFreeCertificateChainEngine")),
+            chain: ptr_from(symbol(crypt, "CertGetCertificateChain")),
+            check: ptr_from(symbol(crypt, "CertVerifyCertificateChainPolicy")),
+            free_chain: ptr_from(symbol(crypt, "CertFreeCertificateChain")),
+            open_provider: ptr_from(symbol(keys, "NCryptOpenStorageProvider")),
+            import_key: ptr_from(symbol(keys, "NCryptImportKey")),
+            delete_key: ptr_from(symbol(keys, "NCryptDeleteKey")),
+            free_object: ptr_from(symbol(keys, "NCryptFreeObject")),
+        });
+        at = uint(table);
+        place.atomic_store(at);
+    }
+    from: *Library = ptr_from(at);
+    return from.read();
+}
+
+ikwid func put32(at: *u8, offset: int, value: u32) {
+    to: *u32 = ptr_from(uint(at.offset(offset)));
+    to.write(value);
+}
+
+ikwid func put64(at: *u8, offset: int, value: uint) {
+    to: *uint = ptr_from(uint(at.offset(offset)));
+    to.write(value);
+}
+
+ikwid func get32(at: *u8, offset: int) -> u32 {
+    from: *u32 = ptr_from(uint(at.offset(offset)));
+    return from.read();
+}
+
+ikwid func get64(at: *u8, offset: int) -> uint {
+    from: *uint = ptr_from(uint(at.offset(offset)));
+    return from.read();
+}
+
+func nothing() -> *u8 {
+    return ptr_from(0);
+}
+
+// what windows calls utf-16, with a nul at the end. only names of its own and hosts go through here
+func wide(text: str) -> Vec[u16] {
+    mut out: Vec[u16] = Vec.new();
+    for b in text.bytes() {
+        out.push(u16(b));
+    }
+    out.push(0);
+    return out;
+}
+
+// ---- certificates and keys
+
+func first_part(pem: str, kind: str) -> Option[Vec[u8]] {
+    mut all = parts(pem, kind);
+    return if len(all) > 0 { Some(all.remove(0)) } else { None };
+}
+
+// what is in the parts of a pem file that are called kind
+func parts(pem: str, kind: str) -> Vec[Vec[u8]] {
+    mut out: Vec[Vec[u8]] = Vec.new();
+    mut inside = false;
+    mut letters = String.new();
+    for line in pem.split("\n") {
+        clean = line.trim();
+        if clean == f"-----BEGIN {kind}-----" {
+            inside = true;
+            letters = String.new();
+        } else if clean == f"-----END {kind}-----" && inside {
+            inside = false;
+            if let Ok(bytes) = base64.decode(letters) {
+                out.push(bytes);
+            }
+        } else if inside {
+            letters.push(clean);
+        }
+    }
+    return out;
+}
+
+// one value of der: what it is, its length, its bytes
+func der(tag: u8, bytes: Vec[u8]) -> Vec[u8] {
+    mut out: Vec[u8] = Vec.from([tag]);
+    n = len(bytes);
+    if n < 128 {
+        out.push(u8(n));
+    } else {
+        out.push(130);
+        out.push(u8(n / 256));
+        out.push(u8(n % 256));
+    }
+    out.extend(bytes);
+    return out;
+}
+
+// the key as pkcs8, the one way windows reads all kinds. the older ways to write one only lack a cover
+func private_key(pem: str) -> Option[Vec[u8]] {
+    if let Some(key) = first_part(pem, "PRIVATE KEY") {
+        return Some(key);
+    }
+    mut kind: Vec[u8] = Vec.new();
+    mut inner: Vec[u8] = Vec.new();
+    if let Some(key) = first_part(pem, "RSA PRIVATE KEY") {
+        // rsaEncryption and a null
+        kind = Vec.from([6, 9, 42, 134, 72, 134, 247, 13, 1, 1, 1, 5, 0]);
+        inner = key;
+    } else if let Some(key) = first_part(pem, "EC PRIVATE KEY") {
+        // ecPublicKey and the curve, which is in the key behind [0]
+        kind = Vec.from([6, 7, 42, 134, 72, 206, 61, 2, 1]);
+        for i in 0..len(key) - 12 {
+            if key[i] == 160 && key[i + 2] == 6 && key[i + 3] + 2 == key[i + 1] && len(kind) == 9 {
+                for k in i + 2..min(i + 2 + int(key[i + 1]), len(key)) {
+                    kind.push(key[k]);
+                }
+            }
+        }
+        inner = key;
+    } else {
+        return None;
+    }
+    mut whole: Vec[u8] = Vec.from([2, 1, 0]);
+    whole.extend(der(48, kind));
+    whole.extend(der(4, inner));
+    return Some(der(48, whole));
+}
+
+// a store in memory with all certificates of a pem text. the first one goes into first when that is not null
+ikwid func store_of(lib: &Library, pem: str, first: *u8) -> *u8 {
+    open = lib.open_store;
+    // CERT_STORE_PROV_MEMORY, CERT_STORE_CREATE_NEW_FLAG
+    store = open(2, 0, 0, 0x2000, nothing());
+    add = lib.add;
+    mut to = first;
+    for one in parts(pem, "CERTIFICATE") {
+        mut bytes = one.clone();
+        // X509_ASN_ENCODING, CERT_STORE_ADD_ALWAYS
+        add(store, 1, bytes.as_ptr(), u32(len(bytes)), 4, to);
+        to = nothing();
+    }
+    return store;
+}
+
+// a server's certificate with its key. the key is kept by windows under a name of its own while the server runs.
+// shortcut: windows sends the certificates between this one and the root only when it knows them, add them to its store
+struct Context {
+    credential: [u64; 2],
+    certificate: *u8,
+    store: *u8,
+    key: *u8,
+    // the Identity and the connections that have it
+    users: uint,
+}
+
+pub extern func nili_schannel_load(about: *u8, problem: *String) -> int {
+    ikwid {
+        load: *openssl.Load = ptr_from(uint(about));
+        lib = library();
+        mut context = Context { credential: [0; 2], certificate: nothing(), store: nothing(), key: nothing(), users: 1 };
+        certificate_at: *u8 = ptr_from(uint(ptr_to(context.certificate)));
+        context.store = store_of(&lib, from_c(load.certificate.read()), certificate_at);
+        close_store = lib.close_store;
+        if is_null(context.certificate) {
+            problem.write(String.from("there is no certificate in it"));
+            close_store(context.store, 0);
+            return 0;
+        }
+        let Some(found) = private_key(from_c(load.key.read())) else {
+            problem.write(String.from("there is no private key in it"));
+            forget_parts(&lib, &context);
+            return 0;
+        };
+        mut key = found;
+
+        mut number: [u64; 2] = [0; 2];
+        c.nili_random(ptr_from(uint(ptr_to(number[0]))), 16);
+        mut name = wide(f"nili-tls-{number[0]}-{number[1]}");
+        mut provider_name = wide("Microsoft Software Key Storage Provider");
+        mut kind = wide("PKCS8_PRIVATEKEY");
+        mut provider: *u8 = nothing();
+        provider_at: *u8 = ptr_from(uint(ptr_to(provider)));
+        open = lib.open_provider;
+        mut code = open(provider_at, ptr_from(uint(provider_name.as_ptr())), 0);
+        if code == 0 {
+            // a list of one: the key's name, NCRYPTBUFFER_PKCS_KEY_NAME
+            mut item: [u64; 2] = [0; 2];
+            item_at: *u8 = ptr_from(uint(ptr_to(item[0])));
+            put32(item_at, 0, u32(2 * len(name)));
+            put32(item_at, 4, 45);
+            put64(item_at, 8, uint(name.as_ptr()));
+            mut list: [u64; 2] = [0; 2];
+            list_at: *u8 = ptr_from(uint(ptr_to(list[0])));
+            put32(list_at, 4, 1);
+            put64(list_at, 8, uint(item_at));
+            import_key = lib.import_key;
+            // NCRYPT_SILENT_FLAG, NCRYPT_OVERWRITE_PERSISTED_KEY_FLAG
+            code = import_key(provider, nothing(), ptr_from(uint(kind.as_ptr())), list_at, ptr_from(uint(ptr_to(context.key))), key.as_ptr(),
+                              u32(len(key)), 0xC0);
+            free_object = lib.free_object;
+            free_object(provider);
+        }
+        if code != 0 {
+            problem.write(f"windows cannot read the key, {code:x}");
+            forget_parts(&lib, &context);
+            return 0;
+        }
+
+        // CRYPT_KEY_PROV_INFO: where the key of this certificate is
+        mut info: [u64; 6] = [0; 6];
+        info_at: *u8 = ptr_from(uint(ptr_to(info[0])));
+        put64(info_at, 0, uint(name.as_ptr()));
+        put64(info_at, 8, uint(provider_name.as_ptr()));
+        set_property = lib.set_property;
+        set_property(context.certificate, 2, 0, info_at);
+        code = new_credential(&lib, context.certificate, ptr_from(uint(ptr_to(context.credential[0]))));
+        if code != 0 {
+            problem.write(f"windows does not take them, {code:x}");
+            forget_parts(&lib, &context);
+            return 0;
+        }
+        kept: *Context = ptr_from(uint(c.malloc(uint(size_of(Context)))));
+        kept.write(context);
+        load.context.write(ptr_from(uint(kept)));
+        return 1;
+    }
+}
+
+ikwid func forget_parts(lib: &Library, context: &Context) {
+    if !is_null(context.certificate) {
+        free_certificate = lib.free_certificate;
+        free_certificate(context.certificate);
+    }
+    close_store = lib.close_store;
+    close_store(context.store, 0);
+    if !is_null(context.key) {
+        delete_key = lib.delete_key;
+        delete_key(context.key, 0);
+    }
+}
+
+pub ikwid func forget(context: *u8) {
+    lib = library();
+    at: *Context = ptr_from(uint(context));
+    if at.users.atomic_sub(1) != 1 {
+        return;
+    }
+    mut own = at.read();
+    release = lib.release;
+    release(ptr_from(uint(ptr_to(own.credential[0]))));
+    forget_parts(&lib, &own);
+    c.free(context);
+}
+
+// a server's with its certificate, or a client's with null. 0, or what windows says went wrong
+ikwid func new_credential(lib: &Library, certificate: *u8, out: *u8) -> u32 {
+    mut one = certificate;
+    is_server = !is_null(certificate);
+    // SCH_USE_STRONG_CRYPTO, and for a client SCH_CRED_MANUAL_CRED_VALIDATION, SCH_CRED_NO_DEFAULT_CREDS: verify below
+    // checks the server
+    flags = if is_server { 0x400000 } else { 0x400018 };
+    list = if is_server { uint(ptr_to(one)) } else { 0 };
+    mut time: u64 = 0;
+    time_at: *u8 = ptr_from(uint(ptr_to(time)));
+    acquire = lib.acquire;
+    mut package = String.from("Microsoft Unified Security Protocol Provider\0");
+    use = u32(if is_server { 1 } else { 2 });
+    // SCH_CREDENTIALS, the way to tls 1.3
+    mut block: [u64; 10] = [0; 10];
+    at: *u8 = ptr_from(uint(ptr_to(block[0])));
+    put32(at, 0, 5);
+    put32(at, 8, u32(int(is_server)));
+    put64(at, 16, list);
+    put32(at, 52, u32(flags));
+    code = acquire(nothing(), package.as_ptr(), use, nothing(), at, nothing(), nothing(), out, time_at);
+    if code == 0 {
+        return 0;
+    }
+    // SCHANNEL_CRED, for a windows from before that
+    mut old: [u64; 10] = [0; 10];
+    old_at: *u8 = ptr_from(uint(ptr_to(old[0])));
+    put32(old_at, 0, 4);
+    put32(old_at, 4, u32(int(is_server)));
+    put64(old_at, 8, list);
+    put32(old_at, 72, u32(flags));
+    return acquire(nothing(), package.as_ptr(), use, nothing(), old_at, nothing(), nothing(), out, time_at);
+}
+
+// ---- one connection
+
+// what the caller sees of any trouble with tls once it runs, EIO
+BROKEN = -5;
+
+// room for what came and is not read yet, a record has about 18000 bytes at most
+CODED = 65536;
+PLAIN = 32768;
+
+// has the same start as the Layer of the runtime
+struct Side {
+    receive: extern func(*u8, *u8, int) -> int,
+    send: extern func(*u8, *u8, int) -> int,
+    close: extern func(*u8),
+    state: *u8,
+    lib: Library,
+    handle: *u8,
+    is_server: bool,
+    credential: [u64; 2],
+    context: [u64; 2],
+    // whether context is one, whether the greeting is done, whether the other end said that it is over, whether it went
+    // wrong once
+    started: bool,
+    ready: bool,
+    over: bool,
+    broken: bool,
+    host: *u8,
+    // the host is a copy of our own
+    owns_host: bool,
+    // a server's Context
+    identity: *u8,
+    coded: *u8,
+    coded_count: int,
+    plain: *u8,
+    plain_at: int,
+    plain_end: int,
+    // what goes around the text of each record, and how much text one has
+    header: int,
+    trailer: int,
+    most: int,
+}
+
+ikwid func new_side(lib: Library, handle: *u8, is_server: bool, credential: [u64; 2], host: *u8) -> *Side {
+    at: *Side = ptr_from(uint(c.malloc(uint(size_of(Side)))));
+    coded = c.malloc(uint(CODED));
+    plain = c.malloc(uint(PLAIN));
+    if is_null(at) || is_null(coded) || is_null(plain) {
+        panic("out of memory");
+    }
+    at.write(Side { receive: nili_schannel_receive, send: nili_schannel_send, close: nili_schannel_close, state: ptr_from(uint(at)),
+                    lib: lib, handle: handle, is_server: is_server, credential: credential, context: [0; 2], started: false,
+                    ready: false, over: false, broken: false, host: host, owns_host: false,
+                    identity: nothing(), coded: coded, coded_count: 0, plain: plain, plain_at: 0,
+                    plain_end: 0, header: 0, trailer: 0, most: 0 });
+    return at;
+}
+
+DONE: u32 = 0;
+CONTINUE: u32 = 0x90312;
+EXPIRED: u32 = 0x90317;
+WANTS_CERTIFICATE: u32 = 0x90320;
+GREET_AGAIN: u32 = 0x90321;
+INCOMPLETE: u32 = 0x80090318;
+
+// SecBuffer number i of a list: how many bytes, what kind, where
+ikwid func set_buffer(list: *u8, i: int, count: int, kind: u32, at: *u8) {
+    put32(list, 16 * i, u32(count));
+    put32(list, 16 * i + 4, kind);
+    put64(list, 16 * i + 8, uint(at));
+}
+
+// how many bytes at the end of coded nobody has used, they go to its start
+ikwid func keep_rest(s: *Side, list: *u8, count: int) {
+    mut rest = 0;
+    for i in 0..count {
+        // SECBUFFER_EXTRA
+        if get32(list, 16 * i + 4) == 5 {
+            rest = int(get32(list, 16 * i));
+        }
+    }
+    coded = s.coded.read();
+    if rest > 0 {
+        coded.copy_from(coded.offset(s.coded_count.read() - rest), rest);
+    }
+    s.coded_count.write(rest);
+}
+
+// more of what the other end sends. 0, or the error below zero. an end nobody announced is one too
+ikwid func more(s: *Side) -> int {
+    n = s.coded_count.read();
+    if n == CODED {
+        s.broken.write(true);
+        return BROKEN;
+    }
+    got = c.nili_net_get(s.handle.read(), s.coded.read().offset(n), CODED - n);
+    if got <= 0 {
+        return if got == 0 { BROKEN } else { got };
+    }
+    s.coded_count.write(n + got);
+    return 0;
+}
+
+// one step of the greeting, with what is in coded when has_input. what windows wants to have sent is sent, code is what
+// it says
+ikwid func step(s: *Side, has_input: bool, code: &mut u32) -> int {
+    mut input: [u64; 4] = [0; 4];
+    input_at: *u8 = ptr_from(uint(ptr_to(input[0])));
+    // SECBUFFER_TOKEN and SECBUFFER_EMPTY
+    set_buffer(input_at, 0, s.coded_count.read(), 2, s.coded.read());
+    mut input_list: [u64; 2] = [0; 2];
+    input_list_at: *u8 = ptr_from(uint(ptr_to(input_list[0])));
+    put32(input_list_at, 4, 2);
+    put64(input_list_at, 8, uint(input_at));
+    mut output: [u64; 2] = [0; 2];
+    output_at: *u8 = ptr_from(uint(ptr_to(output[0])));
+    set_buffer(output_at, 0, 0, 2, nothing());
+    mut output_list: [u64; 2] = [0; 2];
+    output_list_at: *u8 = ptr_from(uint(ptr_to(output_list[0])));
+    put32(output_list_at, 4, 1);
+    put64(output_list_at, 8, uint(output_at));
+
+    credential: *u8 = ptr_from(uint(s.credential));
+    context: *u8 = ptr_from(uint(s.context));
+    old = if s.started.read() { context } else { nothing() };
+    given = if has_input { input_list_at } else { nothing() };
+    mut facts: u32 = 0;
+    facts_at: *u8 = ptr_from(uint(ptr_to(facts)));
+    mut time: u64 = 0;
+    time_at: *u8 = ptr_from(uint(ptr_to(time)));
+    // replay and sequence detect, confidentiality, memory from windows, an answer to errors, a stream
+    if s.is_server.read() {
+        accept = s.lib.accept.read();
+        *code = accept(credential, old, given, 0x1811C, 0, context, output_list_at, facts_at, time_at);
+    } else {
+        initialize = s.lib.initialize.read();
+        *code = initialize(credential, old, s.host.read(), 0x8C11C, 0, 0, given, 0, context, output_list_at, facts_at, time_at);
+    }
+    if *code == DONE || *code == CONTINUE {
+        s.started.write(true);
+    }
+    if has_input && *code != INCOMPLETE && *code != WANTS_CERTIFICATE {
+        keep_rest(s, input_at, 2);
+    }
+    count = int(get32(output_at, 0));
+    from: *u8 = ptr_from(get64(output_at, 8));
+    mut sent = 0;
+    if !is_null(from) {
+        if count > 0 && *code != INCOMPLETE {
+            sent = c.nili_net_put(s.handle.read(), from, count);
+        }
+        free_buffer = s.lib.free_buffer.read();
+        free_buffer(from);
+    }
+    return sent;
+}
+
+// until both ends know each other. 0, or the error below zero with what windows says in code. reads says that the next
+// step needs something of the other end first
+ikwid func shake(s: *Side, reads: bool, code: &mut u32) -> int {
+    mut waits = reads;
+    mut has_input = reads || s.coded_count.read() > 0;
+    mut asked = false;
+    while true {
+        if waits {
+            problem = more(s);
+            if problem < 0 {
+                return problem;
+            }
+        }
+        sent = step(s, has_input, code);
+        if sent < 0 {
+            s.broken.write(true);
+            return sent;
+        }
+        if *code == DONE {
+            mut sizes: [u64; 3] = [0; 3];
+            sizes_at: *u8 = ptr_from(uint(ptr_to(sizes[0])));
+            query = s.lib.query.read();
+            // SECPKG_ATTR_STREAM_SIZES
+            *code = query(ptr_from(uint(s.context)), 4, sizes_at);
+            if *code == DONE {
+                s.header.write(int(get32(sizes_at, 0)));
+                s.trailer.write(int(get32(sizes_at, 4)));
+                s.most.write(min(int(get32(sizes_at, 8)), 16384));
+                s.ready.write(true);
+                return 0;
+            }
+        }
+        if *code == INCOMPLETE {
+            waits = true;
+        } else if *code == CONTINUE {
+            waits = s.coded_count.read() == 0;
+        } else if *code == WANTS_CERTIFICATE && !asked {
+            // the server asks who we are, the next try with the same input says nobody
+            waits = false;
+            asked = true;
+        } else {
+            s.broken.write(true);
+            return BROKEN;
+        }
+        has_input = true;
+    }
+    return 0;
+}
+
+pub extern func nili_schannel_receive(state: *u8, out: *u8, room: int) -> int {
+    ikwid {
+        s: *Side = ptr_from(uint(state));
+        mut code: u32 = 0;
+        while true {
+            at = s.plain_at.read();
+            left = s.plain_end.read() - at;
+            if left > 0 {
+                n = min(left, room);
+                out.copy_from(s.plain.read().offset(at), n);
+                s.plain_at.write(at + n);
+                return n;
+            }
+            if s.over.read() {
+                return 0;
+            }
+            if s.broken.read() {
+                return BROKEN;
+            }
+            if !s.ready.read() {
+                problem = shake(s, s.coded_count.read() == 0, &mut code);
+                if problem < 0 {
+                    return problem;
+                }
+            }
+            mut waits = s.coded_count.read() == 0;
+            if !waits {
+                mut list: [u64; 8] = [0; 8];
+                list_at: *u8 = ptr_from(uint(ptr_to(list[0])));
+                // SECBUFFER_DATA and three empty ones
+                set_buffer(list_at, 0, s.coded_count.read(), 1, s.coded.read());
+                mut whole: [u64; 2] = [0; 2];
+                whole_at: *u8 = ptr_from(uint(ptr_to(whole[0])));
+                put32(whole_at, 4, 4);
+                put64(whole_at, 8, uint(list_at));
+                decrypt = s.lib.decrypt.read();
+                code = decrypt(ptr_from(uint(s.context)), whole_at, 0, nothing());
+                if code == INCOMPLETE {
+                    waits = true;
+                } else if code == DONE || code == GREET_AGAIN || code == EXPIRED {
+                    s.plain_at.write(0);
+                    s.plain_end.write(0);
+                    for i in 0..4 {
+                        if get32(list_at, 16 * i + 4) == 1 && code != EXPIRED {
+                            count = min(int(get32(list_at, 16 * i)), PLAIN);
+                            s.plain.read().copy_from(ptr_from(get64(list_at, 16 * i + 8)), count);
+                            s.plain_end.write(count);
+                        }
+                    }
+                    keep_rest(s, list_at, 4);
+                    if code == EXPIRED {
+                        s.over.write(true);
+                    } else if code == GREET_AGAIN {
+                        // a ticket or new keys of tls 1.3
+                        problem = shake(s, s.coded_count.read() == 0, &mut code);
+                        if problem < 0 {
+                            return problem;
+                        }
+                    }
+                } else {
+                    s.broken.write(true);
+                }
+            }
+            if waits {
+                problem = more(s);
+                if problem < 0 {
+                    return problem;
+                }
+            }
+        }
+        return 0;
+    }
+}
+
+pub extern func nili_schannel_send(state: *u8, bytes: *u8, count: int) -> int {
+    ikwid {
+        s: *Side = ptr_from(uint(state));
+        if s.broken.read() {
+            return BROKEN;
+        }
+        if !s.ready.read() {
+            mut code: u32 = 0;
+            problem = shake(s, s.coded_count.read() == 0, &mut code);
+            if problem < 0 {
+                return problem;
+            }
+        }
+        header = s.header.read();
+        trailer = s.trailer.read();
+        room = c.malloc(uint(header + s.most.read() + trailer));
+        mut done = 0;
+        mut result = 0;
+        while done < count && result == 0 {
+            n = min(count - done, s.most.read());
+            text = room.offset(header);
+            text.copy_from(bytes.offset(done), n);
+            mut list: [u64; 8] = [0; 8];
+            list_at: *u8 = ptr_from(uint(ptr_to(list[0])));
+            // SECBUFFER_STREAM_HEADER, SECBUFFER_DATA, SECBUFFER_STREAM_TRAILER and an empty one
+            set_buffer(list_at, 0, header, 7, room);
+            set_buffer(list_at, 1, n, 1, text);
+            set_buffer(list_at, 2, trailer, 6, text.offset(n));
+            mut whole: [u64; 2] = [0; 2];
+            whole_at: *u8 = ptr_from(uint(ptr_to(whole[0])));
+            put32(whole_at, 4, 4);
+            put64(whole_at, 8, uint(list_at));
+            encrypt = s.lib.encrypt.read();
+            if encrypt(ptr_from(uint(s.context)), 0, whole_at, 0) != DONE {
+                result = BROKEN;
+            } else {
+                size = int(get32(list_at, 0)) + int(get32(list_at, 16)) + int(get32(list_at, 32));
+                result = c.nili_net_put(s.handle.read(), room, size);
+            }
+            done += n;
+        }
+        c.free(room);
+        if result < 0 {
+            s.broken.write(true);
+        }
+        return result;
+    }
+}
+
+pub extern func nili_schannel_close(state: *u8) {
+    ikwid {
+        s: *Side = ptr_from(uint(state));
+        context: *u8 = ptr_from(uint(s.context));
+        if s.ready.read() && !s.broken.read() {
+            // SCHANNEL_SHUTDOWN, the next step makes the goodbye of it
+            mut bye: u32 = 1;
+            mut item: [u64; 2] = [0; 2];
+            item_at: *u8 = ptr_from(uint(ptr_to(item[0])));
+            set_buffer(item_at, 0, 4, 2, ptr_from(uint(ptr_to(bye))));
+            mut list: [u64; 2] = [0; 2];
+            list_at: *u8 = ptr_from(uint(ptr_to(list[0])));
+            put32(list_at, 4, 1);
+            put64(list_at, 8, uint(item_at));
+            apply = s.lib.apply.read();
+            if apply(context, list_at) == DONE {
+                mut code: u32 = 0;
+                step(s, false, &mut code);
+            }
+        }
+        if s.started.read() {
+            delete = s.lib.delete.read();
+            delete(context);
+        }
+        if !s.is_server.read() {
+            release = s.lib.release.read();
+            release(ptr_from(uint(s.credential)));
+        } else {
+            forget(s.identity.read());
+        }
+        if s.owns_host.read() {
+            c.free(s.host.read());
+        }
+        c.free(s.coded.read());
+        c.free(s.plain.read());
+        c.free(state);
+    }
+}
+
+// whether the server is host by a certificate somebody trusted vouches for. what is wrong, or empty text. roots are the
+// certificates to trust instead of the system's, a pem text or null
+ikwid func verify(s: *Side, roots: *u8) -> String {
+    lib = s.lib.read();
+    mut certificate: *u8 = nothing();
+    query = lib.query;
+    // SECPKG_ATTR_REMOTE_CERT_CONTEXT
+    if query(ptr_from(uint(s.context)), 0x53, ptr_from(uint(ptr_to(certificate)))) != DONE || is_null(certificate) {
+        return String.from("the server has none");
+    }
+    mut engine: *u8 = nothing();
+    mut store: *u8 = nothing();
+    if !is_null(roots) {
+        store = store_of(&lib, from_c(roots), nothing());
+        // CERT_CHAIN_ENGINE_CONFIG with hExclusiveRoot
+        mut config: [u64; 11] = [0; 11];
+        config_at: *u8 = ptr_from(uint(ptr_to(config[0])));
+        put32(config_at, 0, 88);
+        put64(config_at, 64, uint(store));
+        new_engine = lib.new_engine;
+        if new_engine(config_at, ptr_from(uint(ptr_to(engine)))) == 0 {
+            engine = nothing();
+        }
+    }
+    mut problem = String.from("windows cannot check it");
+    if is_null(roots) || !is_null(engine) {
+        // CERT_CHAIN_PARA: a certificate for servers
+        mut usage = String.from("1.3.6.1.5.5.7.3.1\0");
+        mut usage_at = uint(usage.as_ptr());
+        mut wish: [u64; 4] = [0; 4];
+        wish_at: *u8 = ptr_from(uint(ptr_to(wish[0])));
+        put32(wish_at, 0, 32);
+        put32(wish_at, 16, 1);
+        put64(wish_at, 24, uint(ptr_to(usage_at)));
+        mut chain: *u8 = nothing();
+        build = lib.chain;
+        if build(engine, certificate, nothing(), ptr_from(get64(certificate, 32)), wish_at, 0, nothing(), ptr_from(uint(ptr_to(chain)))) != 0 {
+            // CERT_CHAIN_POLICY_SSL with SSL_EXTRA_CERT_CHAIN_POLICY_PARA: AUTHTYPE_SERVER and the name
+            mut name = wide(from_c(s.host.read()));
+            mut more: [u64; 3] = [0; 3];
+            more_at: *u8 = ptr_from(uint(ptr_to(more[0])));
+            put32(more_at, 0, 24);
+            put32(more_at, 4, 2);
+            put64(more_at, 16, uint(name.as_ptr()));
+            mut rule: [u64; 2] = [0; 2];
+            rule_at: *u8 = ptr_from(uint(ptr_to(rule[0])));
+            put32(rule_at, 0, 16);
+            put64(rule_at, 8, uint(more_at));
+            mut result: [u64; 3] = [0; 3];
+            result_at: *u8 = ptr_from(uint(ptr_to(result[0])));
+            put32(result_at, 0, 24);
+            check = lib.check;
+            if check(4, chain, rule_at, result_at) != 0 {
+                problem = match get32(result_at, 4) {
+                    0 => String.new(),
+                    0x800B0101 => String.from("certificate has expired"),
+                    0x800B0109 => String.from("nobody the system trusts vouches for it"),
+                    0x800B010A => String.from("nobody the system trusts vouches for it"),
+                    0x800B010F => String.from("hostname mismatch"),
+                    other => f"{other:x}",
+                };
+            }
+            free_chain = lib.free_chain;
+            free_chain(chain);
+        }
+    }
+    if !is_null(engine) {
+        free_engine = lib.free_engine;
+        free_engine(engine);
+    }
+    if !is_null(store) {
+        close_store = lib.close_store;
+        close_store(store, 0);
+    }
+    free_certificate = lib.free_certificate;
+    free_certificate(certificate);
+    return problem;
+}
+
+pub extern func nili_schannel_start(about: *u8, problem: *String) -> int {
+    ikwid {
+        start: *openssl.Start = ptr_from(uint(about));
+        lib = library();
+        mut credential: [u64; 2] = [0; 2];
+        failed = new_credential(&lib, nothing(), ptr_from(uint(ptr_to(credential[0]))));
+        if failed != 0 {
+            problem.write(f"windows says {failed:x}");
+            return 0;
+        }
+        s = new_side(lib, start.handle.read(), false, credential, start.host.read());
+        mut code: u32 = 0;
+        got = shake(s, false, &mut code);
+        if got < 0 {
+            if s.broken.read() && got == BROKEN {
+                problem.write(f"windows says {code:x}");
+            } else if got == BROKEN {
+                problem.write(String.from("the other end closed the connection"));
+            } else {
+                problem.write(from_c(c.strerror(i32(0 - got))));
+            }
+            nili_schannel_close(ptr_from(uint(s)));
+            return 0;
+        }
+        wrong = verify(s, start.roots.read());
+        if wrong != "" {
+            problem.write(f"its certificate is not trusted, {wrong}");
+            nili_schannel_close(ptr_from(uint(s)));
+            return 0;
+        }
+        // tickets and new keys need the name later too, and start's goes away
+        name = from_c(s.host.read());
+        host = c.malloc(uint(len(name) + 1));
+        host.copy_from(s.host.read(), len(name) + 1);
+        s.host.write(host);
+        s.owns_host.write(true);
+        c.nili_net_layer(start.handle.read(), ptr_from(uint(s)));
+        return 1;
+    }
+}
+
+pub ikwid func greet(handle: *u8, context: *u8) {
+    from: *Context = ptr_from(uint(context));
+    from.users.atomic_add(1);
+    s = new_side(library(), handle, true, from.credential.read(), nothing());
+    s.identity.write(context);
+    c.nili_net_layer(handle, ptr_from(uint(s)));
+}

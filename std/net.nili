@@ -152,6 +152,11 @@ impl Drop for Conn {
     }
 }
 
+// what the runtime knows the connection by, for std.tls
+pub ikwid func handle_of(conn: &Conn) -> *u8 {
+    return conn.handle;
+}
+
 // sends and takes packets, which may get lost or come in another order. it is closed when the value goes away
 pub struct Udp {
     // which one it got, for a port of 0

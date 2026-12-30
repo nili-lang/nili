@@ -359,9 +359,12 @@ For a program with windows use the package `sealkit` (SDL3): `nili add sealkit`.
 - `std.http` server: `for req in http.listen("127.0.0.1", 8080)? { thread.start(req, handle); }` with
   `func handle(req: http.Request)`. `req.method path query headers body peer`, `req.header(name)`, `req.param(name)`,
   and one of `req.text(s)`, `req.html(s)`, `req.json(s)`, `req.reply(status, &headers, body)`.
-- `std.http` requests (https goes through the curl program): `get(url, &headers)`, `post(url, &headers, body)`,
+- `std.http` requests, http and https: `get(url, &headers)`, `post(url, &headers, body)`,
   `request(method, url, &headers, body)`, each `-> Result[Response, String]` with `Response { status, body }`.
-  A header is `"Name: value"`. Headers and body never appear on a command line.
+  A header is `"Name: value"`. Headers and body never appear on a command line. An https server is
+  `http.listen_tls(host, port, "fullchain.pem", "privkey.pem")`.
+- `std.tls`, a `net.Conn` that is encrypted: `tls.connect(host, port)`, `tls.start(conn, host)`,
+  `tls.listen(host, port, cert_file, key_file)` with `accept()`. `SSL_CERT_FILE` names other certificates to trust.
 
 ```nili
 import std.json;

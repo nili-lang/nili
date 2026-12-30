@@ -1,0 +1,465 @@
+// openssl and libressl for std.tls. they work on two buffers in memory, what goes over the socket goes through the
+// runtime, which knows about timeouts and closed connections
+import std.c;
+import std.os;
+
+// what a start needs: the connection, who has to be at the other end, and the certificates to trust instead of the
+// system's or null, for openssl the file they are in. the texts end with a nul
+pub struct Start { handle: *u8, host: *u8, roots: *u8 }
+
+// two paths, for schannel what is in the files
+pub struct Load { certificate: *u8, key: *u8, context: *u8 }
+
+struct Library {
+    client_method: extern func() -> *u8,
+    server_method: extern func() -> *u8,
+    context_new: extern func(*u8) -> *u8,
+    context_free: extern func(*u8),
+    context_ctrl: extern func(*u8, i32, int, *u8) -> int,
+    context_verify: extern func(*u8, i32, *u8),
+    default_paths: extern func(*u8) -> i32,
+    trust: extern func(*u8, *u8, *u8) -> i32,
+    use_chain: extern func(*u8, *u8) -> i32,
+    use_key: extern func(*u8, *u8, i32) -> i32,
+    check_key: extern func(*u8) -> i32,
+    ssl_new: extern func(*u8) -> *u8,
+    ssl_free: extern func(*u8),
+    set_bio: extern func(*u8, *u8, *u8),
+    ctrl: extern func(*u8, i32, int, *u8) -> int,
+    connects: extern func(*u8),
+    accepts: extern func(*u8),
+    handshake: extern func(*u8) -> i32,
+    read: extern func(*u8, *u8, i32) -> i32,
+    write: extern func(*u8, *u8, i32) -> i32,
+    shutdown: extern func(*u8) -> i32,
+    error_of: extern func(*u8, i32) -> i32,
+    verify_result: extern func(*u8) -> int,
+    verify_param: extern func(*u8) -> *u8,
+    // these are in the other half, libcrypto
+    param_host: extern func(*u8, *u8, uint) -> i32,
+    param_ip: extern func(*u8, *u8) -> i32,
+    bio_memory: extern func() -> *u8,
+    bio_new: extern func(*u8) -> *u8,
+    bio_read: extern func(*u8, *u8, i32) -> i32,
+    bio_write: extern func(*u8, *u8, i32) -> i32,
+    verify_text: extern func(int) -> *u8,
+    error_get: extern func() -> uint,
+    error_clear: extern func(),
+    error_text: extern func(uint) -> *u8,
+}
+
+NAMES = ["libssl.so.4", "libssl.so.3", "libssl.so.1.1", "libssl.so", "/usr/lib/libssl.48.dylib", "/usr/lib/libssl.46.dylib",
+         "/opt/homebrew/opt/openssl/lib/libssl.dylib", "/usr/local/opt/openssl/lib/libssl.dylib"];
+
+// two words the whole program shares: the Library once it is found or 1 when there is none, and the context of all
+// connections to servers, reading the trusted certificates takes a while
+FOUND = 0;
+CLIENT = 1;
+
+// the address of a function, or missing counts it
+ikwid func symbol(library: *u8, name: str, missing: &mut int) -> uint {
+    at = uint(c.nili_library_symbol(library, name));
+    *missing += int(at == 0);
+    return at;
+}
+
+ikwid func look() -> uint {
+    for name in NAMES {
+        library = c.nili_library(name);
+        if is_null(library) {
+            continue;
+        }
+        mut n = 0;
+        table = Library {
+            client_method: ptr_from(symbol(library, "TLS_client_method", &mut n)),
+            server_method: ptr_from(symbol(library, "TLS_server_method", &mut n)),
+            context_new: ptr_from(symbol(library, "SSL_CTX_new", &mut n)),
+            context_free: ptr_from(symbol(library, "SSL_CTX_free", &mut n)),
+            context_ctrl: ptr_from(symbol(library, "SSL_CTX_ctrl", &mut n)),
+            context_verify: ptr_from(symbol(library, "SSL_CTX_set_verify", &mut n)),
+            default_paths: ptr_from(symbol(library, "SSL_CTX_set_default_verify_paths", &mut n)),
+            trust: ptr_from(symbol(library, "SSL_CTX_load_verify_locations", &mut n)),
+            use_chain: ptr_from(symbol(library, "SSL_CTX_use_certificate_chain_file", &mut n)),
+            use_key: ptr_from(symbol(library, "SSL_CTX_use_PrivateKey_file", &mut n)),
+            check_key: ptr_from(symbol(library, "SSL_CTX_check_private_key", &mut n)),
+            ssl_new: ptr_from(symbol(library, "SSL_new", &mut n)),
+            ssl_free: ptr_from(symbol(library, "SSL_free", &mut n)),
+            set_bio: ptr_from(symbol(library, "SSL_set_bio", &mut n)),
+            ctrl: ptr_from(symbol(library, "SSL_ctrl", &mut n)),
+            connects: ptr_from(symbol(library, "SSL_set_connect_state", &mut n)),
+            accepts: ptr_from(symbol(library, "SSL_set_accept_state", &mut n)),
+            handshake: ptr_from(symbol(library, "SSL_do_handshake", &mut n)),
+            read: ptr_from(symbol(library, "SSL_read", &mut n)),
+            write: ptr_from(symbol(library, "SSL_write", &mut n)),
+            shutdown: ptr_from(symbol(library, "SSL_shutdown", &mut n)),
+            error_of: ptr_from(symbol(library, "SSL_get_error", &mut n)),
+            verify_result: ptr_from(symbol(library, "SSL_get_verify_result", &mut n)),
+            verify_param: ptr_from(symbol(library, "SSL_get0_param", &mut n)),
+            param_host: ptr_from(symbol(library, "X509_VERIFY_PARAM_set1_host", &mut n)),
+            param_ip: ptr_from(symbol(library, "X509_VERIFY_PARAM_set1_ip_asc", &mut n)),
+            bio_memory: ptr_from(symbol(library, "BIO_s_mem", &mut n)),
+            bio_new: ptr_from(symbol(library, "BIO_new", &mut n)),
+            bio_read: ptr_from(symbol(library, "BIO_read", &mut n)),
+            bio_write: ptr_from(symbol(library, "BIO_write", &mut n)),
+            verify_text: ptr_from(symbol(library, "X509_verify_cert_error_string", &mut n)),
+            error_get: ptr_from(symbol(library, "ERR_get_error", &mut n)),
+            error_clear: ptr_from(symbol(library, "ERR_clear_error", &mut n)),
+            error_text: ptr_from(symbol(library, "ERR_reason_error_string", &mut n)),
+        };
+        if n == 0 {
+            at: *Library = ptr_from(uint(c.malloc(uint(size_of(Library)))));
+            at.write(table);
+            return uint(at);
+        }
+    }
+    return 1;
+}
+
+// two threads that both look for it at first find the same, one of the two stays around unused
+ikwid func library() -> Option[Library] {
+    place = c.nili_tls_words().offset(FOUND);
+    mut at = place.atomic_load();
+    if at == 0 {
+        at = look();
+        place.atomic_store(at);
+    }
+    if at == 1 {
+        return None;
+    }
+    from: *Library = ptr_from(at);
+    return Some(from.read());
+}
+
+MISSING = "the system has no openssl (libssl), install its package";
+
+// what the library says went wrong
+ikwid func reason(lib: &Library) -> String {
+    f = lib.error_get;
+    text_of = lib.error_text;
+    text = text_of(f());
+    return if is_null(text) { String.from("it failed") } else { from_c(text) };
+}
+
+// SSL_CTRL_MODE and the like, macros in c
+SET_MIN_VERSION = 123;
+SET_HOST_NAME = 55;
+TLS_1_2 = 0x303;
+
+ikwid func new_context(lib: &Library, method: *u8) -> *u8 {
+    make = lib.context_new;
+    context = make(method);
+    if !is_null(context) {
+        ctrl = lib.context_ctrl;
+        ctrl(context, i32(SET_MIN_VERSION), TLS_1_2, ptr_from(0));
+    }
+    return context;
+}
+
+pub extern func nili_openssl_works(about: *u8, problem: *String) -> int {
+    ikwid { return int(library().is_some()); }
+}
+
+pub extern func nili_openssl_load(about: *u8, problem: *String) -> int {
+    ikwid {
+        load: *Load = ptr_from(uint(about));
+        let Some(lib) = library() else {
+            problem.write(String.from(MISSING));
+            return 0;
+        };
+        method = lib.server_method;
+        context = new_context(&lib, method());
+        chain = lib.use_chain;
+        key = lib.use_key;
+        check = lib.check_key;
+        clear = lib.error_clear;
+        clear();
+        // 1 is SSL_FILETYPE_PEM
+        if is_null(context) || chain(context, load.certificate.read()) != 1 || key(context, load.key.read(), 1) != 1 || check(context) != 1 {
+            problem.write(reason(&lib));
+            forget(context);
+            return 0;
+        }
+        load.context.write(context);
+        return 1;
+    }
+}
+
+pub ikwid func forget(context: *u8) {
+    if let Some(lib) = library() {
+        free = lib.context_free;
+        free(context);
+    }
+}
+
+// ---- one connection
+
+ROOM = 16384;
+
+// has the same start as the Layer of the runtime. inside is what came from the other end, outside what goes there
+struct Side {
+    receive: extern func(*u8, *u8, int) -> int,
+    send: extern func(*u8, *u8, int) -> int,
+    close: extern func(*u8),
+    state: *u8,
+    lib: Library,
+    handle: *u8,
+    ssl: *u8,
+    inside: *u8,
+    outside: *u8,
+    room: *u8,
+    // it went wrong once, nothing goes over it any more
+    broken: bool,
+}
+
+// EIO, the same number everywhere. what the caller sees of any trouble with tls once it runs
+BROKEN = -5;
+
+ikwid func new_side(lib: Library, handle: *u8, context: *u8) -> *Side {
+    make = lib.ssl_new;
+    ssl = make(context);
+    at: *Side = ptr_from(uint(c.malloc(uint(size_of(Side)))));
+    room = c.malloc(uint(ROOM));
+    if is_null(ssl) || is_null(at) || is_null(room) {
+        panic("out of memory");
+    }
+    memory = lib.bio_memory;
+    new = lib.bio_new;
+    inside = new(memory());
+    outside = new(memory());
+    // the ssl frees them
+    set = lib.set_bio;
+    set(ssl, inside, outside);
+    at.write(Side { receive: nili_openssl_receive, send: nili_openssl_send, close: nili_openssl_close, state: ptr_from(uint(at)), lib: lib,
+                    handle: handle, ssl: ssl, inside: inside, outside: outside, room: room, broken: false });
+    return at;
+}
+
+// sends what the library wants to have sent. 0, or the error below zero
+ikwid func flush(s: *Side) -> int {
+    take = s.lib.bio_read.read();
+    while true {
+        n = int(take(s.outside.read(), s.room.read(), i32(ROOM)));
+        if n <= 0 {
+            return 0;
+        }
+        code = c.nili_net_put(s.handle.read(), s.room.read(), n);
+        if code < 0 {
+            s.broken.write(true);
+            return code;
+        }
+    }
+    return 0;
+}
+
+AGAIN = 1;
+OVER = 0;
+
+// after a call that gave result, which was not enough: AGAIN when more came for another try, OVER when the other end is
+// done, or the error below zero
+ikwid func go_on(s: *Side, result: i32) -> int {
+    error_of = s.lib.error_of.read();
+    why = error_of(s.ssl.read(), result);
+    code = flush(s);
+    if code < 0 {
+        return code;
+    }
+    // SSL_ERROR_ZERO_RETURN
+    if why == 6 {
+        return OVER;
+    }
+    // SSL_ERROR_WANT_WRITE never lasts, SSL_ERROR_WANT_READ waits for the other end. libressl says it too when a read ended
+    // the handshake, and what was sent right after that may be here already
+    pending = s.lib.bio_pending.read();
+    if why == 3 || (why == 2 && pending(s.inside.read()) > 0) {
+        return AGAIN;
+    }
+    if why != 2 {
+        s.broken.write(true);
+        return BROKEN;
+    }
+    got = c.nili_net_get(s.handle.read(), s.room.read(), ROOM);
+    if got <= 0 {
+        // an end nobody announced may be somebody cutting the text short
+        return if got == 0 { BROKEN } else { got };
+    }
+    give = s.lib.bio_write.read();
+    give(s.inside.read(), s.room.read(), i32(got));
+    return AGAIN;
+}
+
+pub extern func nili_openssl_receive(state: *u8, out: *u8, room: int) -> int {
+    ikwid {
+        s: *Side = ptr_from(uint(state));
+        read = s.lib.read.read();
+        clear = s.lib.error_clear.read();
+        while !s.broken.read() {
+            clear();
+            got = read(s.ssl.read(), out, i32(min(room, 1000000000)));
+            if got > 0 {
+                // a new key or a ticket may have to go out. when that fails the next call says so
+                flush(s);
+                return int(got);
+            }
+            next = go_on(s, got);
+            if next != AGAIN {
+                return next;
+            }
+        }
+        return BROKEN;
+    }
+}
+
+pub extern func nili_openssl_send(state: *u8, bytes: *u8, count: int) -> int {
+    ikwid {
+        s: *Side = ptr_from(uint(state));
+        write = s.lib.write.read();
+        clear = s.lib.error_clear.read();
+        mut done = 0;
+        while done < count && !s.broken.read() {
+            clear();
+            sent = write(s.ssl.read(), bytes.offset(done), i32(min(count - done, ROOM)));
+            mut code = 0;
+            if sent > 0 {
+                done += int(sent);
+                code = flush(s);
+            } else {
+                code = go_on(s, sent);
+                if code == OVER {
+                    code = BROKEN;
+                }
+            }
+            if code < 0 {
+                return code;
+            }
+        }
+        return if s.broken.read() { BROKEN } else { 0 };
+    }
+}
+
+pub extern func nili_openssl_close(state: *u8) {
+    ikwid {
+        s: *Side = ptr_from(uint(state));
+        if !s.broken.read() {
+            shutdown = s.lib.shutdown.read();
+            clear = s.lib.error_clear.read();
+            clear();
+            shutdown(s.ssl.read());
+            flush(s);
+        }
+        free = s.lib.ssl_free.read();
+        free(s.ssl.read());
+        c.free(s.room.read());
+        c.free(state);
+    }
+}
+
+// the context all connections to servers use, null with the reason in problem
+ikwid func client_context(lib: &Library, roots: *u8, problem: *String) -> *u8 {
+    place = c.nili_tls_words().offset(CLIENT);
+    at = place.atomic_load();
+    if at != 0 {
+        return ptr_from(at);
+    }
+    method = lib.client_method;
+    context = new_context(lib, method());
+    paths = lib.default_paths;
+    trust = lib.trust;
+    if is_null(context) || (if is_null(roots) { paths(context) } else { trust(context, roots, ptr_from(0)) }) != 1 {
+        problem.write(reason(lib));
+        return ptr_from(0);
+    }
+    // SSL_VERIFY_PEER
+    verify = lib.context_verify;
+    verify(context, 1, ptr_from(0));
+    if !place.atomic_cas(0, uint(context)) {
+        forget(context);
+        return ptr_from(place.atomic_load());
+    }
+    return context;
+}
+
+func is_address(host: str) -> bool {
+    mut numbers = true;
+    for b in host.bytes() {
+        numbers = numbers && ((b >= u8('0') && b <= u8('9')) || b == u8('.'));
+    }
+    return numbers || host.contains(":");
+}
+
+pub extern func nili_openssl_start(about: *u8, problem: *String) -> int {
+    ikwid {
+        start: *Start = ptr_from(uint(about));
+        let Some(lib) = library() else {
+            problem.write(String.from(MISSING));
+            return 0;
+        };
+        clear = lib.error_clear;
+        clear();
+        context = client_context(&lib, start.roots.read(), problem);
+        if is_null(context) {
+            return 0;
+        }
+        s = new_side(lib, start.handle.read(), context);
+        ssl = s.ssl.read();
+        host = start.host.read();
+        // the certificate has to be for this name, or for this address. only a name is said to the server
+        param_of = lib.verify_param;
+        text = from_c(host);
+        mut fits = false;
+        // libressl trusts nobody any more after an address it can't read, so a name never gets there
+        if is_address(text) {
+            param_ip = lib.param_ip;
+            fits = param_ip(param_of(ssl), host) == 1;
+        } else {
+            param_host = lib.param_host;
+            ctrl = lib.ctrl;
+            fits = param_host(param_of(ssl), host, uint(len(text))) == 1 && ctrl(ssl, i32(SET_HOST_NAME), 0, host) == 1;
+        }
+        if !fits {
+            problem.write(String.from("not the name of a host"));
+            nili_openssl_close(ptr_from(uint(s)));
+            return 0;
+        }
+        connects = lib.connects;
+        connects(ssl);
+        shake = lib.handshake;
+        while true {
+            clear();
+            got = shake(ssl);
+            if got == 1 {
+                flush(s);
+                c.nili_net_layer(start.handle.read(), ptr_from(uint(s)));
+                return 1;
+            }
+            next = go_on(s, got);
+            if next == AGAIN {
+                continue;
+            }
+            result_of = lib.verify_result;
+            result = result_of(ssl);
+            if result != 0 {
+                text_of = lib.verify_text;
+                problem.write(f"its certificate is not trusted, {from_c(text_of(result))}");
+            } else if next == OVER || (next == BROKEN && !s.broken.read()) {
+                problem.write(String.from("the other end closed the connection"));
+            } else if s.broken.read() && next == BROKEN {
+                problem.write(reason(&lib));
+            } else {
+                problem.write(from_c(c.strerror(i32(0 - next))));
+            }
+            s.broken.write(true);
+            nili_openssl_close(ptr_from(uint(s)));
+            return 0;
+        }
+        return 0;
+    }
+}
+
+pub ikwid func greet(handle: *u8, context: *u8) {
+    if let Some(lib) = library() {
+        s = new_side(lib, handle, context);
+        accepts = lib.accepts;
+        accepts(s.ssl.read());
+        c.nili_net_layer(handle, ptr_from(uint(s)));
+    }
+}

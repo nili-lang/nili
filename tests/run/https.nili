@@ -1,0 +1,106 @@
+// tls and https, a server and requests to it in one program. the certificate is only for this test
+import std.fs;
+import std.http;
+import std.net;
+import std.os;
+import std.secret;
+import std.thread;
+import std.tls;
+
+CERTIFICATE = include_str("lib/localhost.pem");
+KEY = include_str("lib/localhost_key.pem");
+OLD_KEY = include_str("lib/localhost_old_key.pem");
+
+func handle(req: http.Request) {
+    match req.path {
+        "/hi" => { req.text("hi over tls"); }
+        "/big" => { req.text("x".repeat(3000000)); }
+        "/old" => { req.reply(302, &Vec.from([String.from("Location: /hi")]), ""); }
+        "/echo" => { body = f"{req.method} {len(req.body)}"; req.text(body); }
+        _ => { req.reply(404, &Vec.new(), "nothing here"); }
+    }
+}
+
+func serve(s: http.Server) {
+    for req in s {
+        thread.start(req, handle);
+    }
+}
+
+func answer(l: tls.Listener) -> int {
+    for _ in 0..4 {
+        let Ok(got) = l.accept() else { return 0; };
+        mut conn = got;
+        while let Ok(Some(line)) = conn.read_line() {
+            if conn.write(f"{line}!\n").is_err() { break; }
+        }
+    }
+    return 4;
+}
+
+func show(r: Result[http.Response, String]) {
+    match r {
+        Ok(a) => { if len(a.body) < 100 { print(a.status, a.body); } else { print(a.status, len(a.body)); } }
+        Err(e) => { print("error", e); }
+    }
+}
+
+func main() {
+    dir = f"{os.temp_dir()}/nili_https_{secret.token(8)}";
+    fs.make_dir(dir).expect("dir");
+    certificate = f"{dir}/cert.pem";
+    key = f"{dir}/key.pem";
+    write_file(certificate, CERTIFICATE).expect("write");
+    write_file(key, KEY).expect("write");
+    os.set_env("SSL_CERT_FILE", certificate).expect("env");
+
+    s = http.listen_tls("127.0.0.1", 0, certificate, key).expect("listen");
+    at = f"https://localhost:{s.port}";
+    port = s.port;
+    thread.start(s, serve);
+    none: Vec[String] = Vec.new();
+    show(http.get(f"{at}/hi", &none));
+    show(http.get(f"{at}/old", &none));
+    show(http.get(f"{at}/big", &none));
+    show(http.post(f"{at}/echo", &none, "y".repeat(100000)));
+    show(http.get(f"https://127.0.0.1:{port}/nope", &none));
+    // plain http there gets no answer, and the server goes on
+    print(http.get(f"http://localhost:{port}/hi", &none).is_err());
+    show(http.get(f"{at}/hi", &none));
+
+    l = tls.listen("127.0.0.1", 0, certificate, key).expect("listen");
+    door = l.port;
+    waits = thread.spawn(l, answer);
+    mut a = tls.connect("localhost", door).expect("connect");
+    a.write("one\ntwo\n").expect("write");
+    print(a.read_line(), a.read_line());
+    a.close();
+    mut b = net.connect("127.0.0.1", door).expect("connect");
+    b.write("hello\n").expect("write");
+    b.close();
+    // the certificate is for localhost and 127.0.0.1 only
+    match tls.start(net.connect("127.0.0.1", door).expect("connect"), "example.com") {
+        Ok(_) => { print("trusted the wrong name"); }
+        Err(e) => { print(e.contains("not trusted")); }
+    }
+    mut c = tls.start(net.connect("127.0.0.1", door).expect("connect"), "127.0.0.1").expect("start");
+    c.write("three\n").expect("write");
+    print(c.read_line());
+    c.close();
+    waits.join();
+
+    // the older way to write a key
+    old = f"{dir}/old.pem";
+    write_file(old, OLD_KEY).expect("write");
+    d = tls.listen("127.0.0.1", 0, certificate, old).expect("listen");
+    late = d.port;
+    thread.start(d, func(l: tls.Listener) {
+        mut conn = l.accept().expect("accept");
+        conn.write("old key\n").expect("write");
+    });
+    mut e = tls.connect("localhost", late).expect("connect");
+    print(e.read_line(), e.read_line());
+
+    print(tls.identity(f"{dir}/nope.pem", key).is_err(), tls.identity(certificate, certificate).is_err());
+    fs.remove_all(dir).expect("remove");
+}

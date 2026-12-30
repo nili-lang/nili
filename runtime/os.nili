@@ -1302,8 +1302,10 @@ extern func nili_list_dir(path: *u8, out: *Text) -> i32 {
 }
 
 // an open file or connection: the FILE or null, the socket, where the next byte is in the buffer, where the buffer
-// ends, the buffer
-struct OpenFile { file: *u8, socket: int, at: int, end: int }
+// ends, what the bytes go through on their way when it is not null, the buffer
+struct OpenFile { file: *u8, socket: int, at: int, end: int, layer: *Layer }
+// tls. receive and send are like recv and send, but give an error as a number below zero. state goes to all of them
+struct Layer { receive: extern func(*u8, *u8, int) -> int, send: extern func(*u8, *u8, int) -> int, close: extern func(*u8), state: *u8 }
 NO_SOCKET = -1;
 // a file that is read and written, which has to seek between the two
 EDITED = -2;
@@ -1311,11 +1313,11 @@ EDITED = -2;
 WRITTEN = -3;
 
 ikwid func opened_as(file: *u8, socket: int, room: int) -> *u8 {
-    opened: *OpenFile = ptr_from(uint(malloc(uint(32 + room))));
+    opened: *OpenFile = ptr_from(uint(malloc(uint(40 + room))));
     if is_null(opened) {
         out_of_memory("std.fs\0".as_ptr(), 0, 0);
     }
-    opened.write(OpenFile { file: file, socket: socket, at: 0, end: 0 });
+    opened.write(OpenFile { file: file, socket: socket, at: 0, end: 0, layer: ptr_from(0) });
     return ptr_from(uint(opened));
 }
 
@@ -1361,7 +1363,8 @@ extern func nili_file_read(handle: *u8, out: *Text, max: int, lines: int) -> int
         if replaying {
             return replay_result(70, out);
         }
-        room = handle.offset(32);
+        room = handle.offset(40);
+        layer = f.layer.read();
         is_file = socket < 0;
         first = out.len.read();
         mut status = 0;
@@ -1377,6 +1380,13 @@ extern func nili_file_read(handle: *u8, out: *Text, max: int, lines: int) -> int
                         seek_file(f.file.read(), 0, 1);
                     }
                     got = int(fread(room, 1, uint(FILE_ROOM), f.file.read()));
+                } else if !is_null(layer) {
+                    receive = layer.receive.read();
+                    got = receive(layer.state.read(), room, FILE_ROOM);
+                    if got < 0 {
+                        status = got;
+                        break;
+                    }
                 } else {
                     got = if is_null(f.file.read()) { socket_receive(socket, room, FILE_ROOM) } else { pipe_receive(socket, room, FILE_ROOM) };
                     if got < 0 {
@@ -2016,6 +2026,12 @@ extern func nili_net_write(handle: *u8, bytes: *u8, count: int) -> int {
         f: *OpenFile = ptr_from(uint(handle));
         mut done = 0;
         mut status = 0;
+        layer = f.layer.read();
+        if !is_null(layer) {
+            send_through = layer.send.read();
+            status = 0 - min(send_through(layer.state.read(), bytes, count), 0);
+            done = count;
+        }
         while done < count && status == 0 {
             sent = if is_null(f.file.read()) { socket_send(f.socket.read(), bytes.offset(done), count - done) } else {
                 pipe_send(f.socket.read(), bytes.offset(done), count - done)
@@ -2135,6 +2151,70 @@ extern func nili_net_name(handle: *u8, far: int, out: *Text) -> int {
     }
 }
 
+// runs run(about, out), which does what a replay can't do again. what it gives and what it puts in out is on the tape
+extern func nili_outside(run: extern func(*u8, *Text) -> int, about: *u8, out: *Text) -> int {
+    ikwid {
+        if replaying {
+            return replay_result(78, out);
+        }
+        first = out.len.read();
+        got = run(about, out);
+        if recording {
+            tape_result(78, got, out, first);
+        }
+        return got;
+    }
+}
+
+// from here on what goes over the connection goes through layer, which gets to the socket itself with the two below
+extern func nili_net_layer(handle: *u8, layer: *u8) {
+    ikwid {
+        f: *OpenFile = ptr_from(uint(handle));
+        f.layer.write(ptr_from(uint(layer)));
+    }
+}
+
+// how many bytes came, 0 at the end, or the error below zero
+extern func nili_net_get(handle: *u8, out: *u8, room: int) -> int {
+    ikwid {
+        f: *OpenFile = ptr_from(uint(handle));
+        got = socket_receive(f.socket.read(), out, room);
+        return if got < 0 { 0 - socket_error() } else { got };
+    }
+}
+
+// all of it. 0, or the error below zero
+extern func nili_net_put(handle: *u8, bytes: *u8, count: int) -> int {
+    ikwid {
+        f: *OpenFile = ptr_from(uint(handle));
+        mut done = 0;
+        while done < count {
+            sent = socket_send(f.socket.read(), bytes.offset(done), count - done);
+            if sent < 0 {
+                return 0 - socket_error();
+            }
+            done += sent;
+        }
+        return 0;
+    }
+}
+
+// what std.tls keeps for all threads
+mut tls_words: [uint; 2] = [0; 2];
+
+extern func nili_tls_words() -> *uint {
+    ikwid { return ptr_to(tls_words[0]); }
+}
+
+// a library of the system, null when it is not there
+extern func nili_library(name: *u8) -> *u8 {
+    ikwid { return open_library(name); }
+}
+
+extern func nili_library_symbol(library: *u8, name: *u8) -> *u8 {
+    ikwid { return library_symbol(library, name); }
+}
+
 extern func nili_net_timeout(handle: *u8, ms: int) {
     ikwid {
         f: *OpenFile = ptr_from(uint(handle));
@@ -2148,6 +2228,11 @@ extern func nili_net_close(handle: *u8) {
     ikwid {
         f: *OpenFile = ptr_from(uint(handle));
         if !replaying {
+            layer = f.layer.read();
+            if !is_null(layer) {
+                end = layer.close.read();
+                end(layer.state.read());
+            }
             if is_null(f.file.read()) {
                 socket_close(f.socket.read());
             } else {
