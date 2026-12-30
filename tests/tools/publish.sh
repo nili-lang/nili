@@ -5,6 +5,9 @@ export XDG_CACHE_HOME="$2/cache" LOCALAPPDATA="$2/cache"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$2/gitconfig" LC_ALL=C
 
+# a path of windows has no / in front
+case $2 in /*) here=file://$2 ;; *) here=file:///$2 ;; esac
+
 say() {
     echo "> $*"
     "$@"
@@ -13,8 +16,8 @@ say() {
 
 mkdir -p list/packages bin colors
 # github.com is the directory here, so nothing of this leaves the computer
-git config --file "$2/gitconfig" "url.file://$2/list.insteadOf" https://github.com/nili-lang/packages
-git config --file "$2/gitconfig" "url.file://$2/pushed.insteadOf" https://github.com/me/nili-colors
+git config --file "$2/gitconfig" "url.$here/list.insteadOf" https://github.com/nili-lang/packages
+git config --file "$2/gitconfig" "url.$here/pushed.insteadOf" https://github.com/me/nili-colors
 (cd list && git init -q && printf 'about = "x"\nurl = "https://github.com/me/x"\nlicense = "MIT"\nversion = "v1"\ncommit = "%s"\n' 0123456789012345678901234567890123456789 > packages/x.toml && git add . && git commit -qm one)
 cat > bin/gh <<'X'
 #!/bin/sh
@@ -31,7 +34,35 @@ case "$*" in
 esac
 X
 chmod +x bin/gh
-export PATH="$2/bin:$PATH" GH_LOG="$2/log"
+bin=$2/bin
+# windows starts only an .exe, so there one runs the script
+if command -v cygpath > /dev/null; then
+    bin=$(cygpath -u "$bin")
+    cat > gh.nili <<'X'
+import std.os;
+
+func main() -> int {
+    mut args = Vec.from([os.env("GH_LOG").unwrap().replace("/log", "/bin/gh")]);
+    mut input = String.new();
+    for i in 1..arg_count() {
+        args.push(arg(i));
+        if arg(i) == "--input" {
+            while let Some(line) = read_line() {
+                input.push(line);
+            }
+        }
+    }
+    ikwid {
+        done = os.run("sh", &args, input).unwrap();
+        print_inline(done.out);
+        os.eprint(done.err.trim());
+        return done.code;
+    }
+}
+X
+    "$nili" build gh.nili -o bin/gh.exe && rm gh.nili
+fi
+export PATH="$bin:$PATH" GH_LOG="$2/log"
 
 cd colors
 say "$nili" publish

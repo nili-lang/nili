@@ -4,7 +4,8 @@ mkdir -p "$2" && cd "$2" || exit 1
 export XDG_CACHE_HOME="$2/cache" LOCALAPPDATA="$2/cache" NILI_INSTALL="$2/bin"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$2/gitconfig" LC_ALL=C
-here=file://$2
+# a path of windows has no / in front
+case $2 in /*) here=file://$2 ;; *) here=file:///$2 ;; esac
 export NILI_PACKAGES="$here/list"
 
 say() {
@@ -35,7 +36,9 @@ say "$nili" install
 # the list has my_game, a name with - is the same one
 say "$nili" install my-game
 "$2/bin/my-game" a b
-export PATH="$2/bin:$PATH"
+bin=$2/bin
+command -v cygpath > /dev/null && bin=$(cygpath -u "$bin")
+export PATH="$bin:$PATH"
 say "$nili" install "$here/tool"
 the-tool && rm made
 say "$nili" install
@@ -47,9 +50,11 @@ ls -A "$2/bin" .
 (cd "$2"/cache/nili/pkg/tool/v1.0.0-*/ && git status --porcelain)
 
 # a file that somebody else put there stays
-echo mine > "$2/bin/game"
+exe=
+[ "$OS" = Windows_NT ] && exe=.exe
+echo mine > "$2/bin/game$exe"
 say "$nili" install "$here/game"
-cat "$2/bin/game"
+cat "$2/bin/game$exe"
 say "$nili" uninstall game
 say "$nili" install "$here/game" --force
 game

@@ -68,17 +68,20 @@ case_ new sh -c 'cd "$1" && "$2" new demo && "$2" test demo/main.nili && "$2" ne
 # a second time it brings an old one up to date
 case_ skill sh -c 'mkdir "$1/old" && cd "$1/old" && "$2" skill && echo old > .claude/skills/nili/SKILL.md && "$2" skill &&
     for d in .agents .claude ../demo/.agents ../demo/.claude; do cmp "$d/skills/nili/SKILL.md" "$3" || exit 1; done' x "$tmp" "$nili" "$(cd ../../skills/nili && pwd)/SKILL.md"
-# shortcut: the windows runner has no git, so nili get is only tested where there is one
-command -v git > /dev/null && case_ pkg sh -c 'sh pkg.sh "$1" "$2" 2>&1 | sed "s/[0-9a-f]\{40\}/<commit>/g"' x "$nili" "$tmp"
-# shortcut: file:// urls of the paths msys2 gives are only made right in pkg.sh, so windows skips this one
-command -v git > /dev/null && ! command -v cygpath > /dev/null && case_ add sh -c 'sh add.sh "$1" "$2/add.d" 2>&1 |
-    sed -E "s/[0-9a-f]{40}/<commit>/g; s#$2/add.d#<dir>#g; s#> $1#> nili#; / needs /!{/^(fatal|warning|Please make|and the repo|$)/d;}; s/@(main|master)$/@<branch>/; s/^bare (main|master)/bare <branch>/"' x "$nili" "$tmp"
-command -v git > /dev/null && ! command -v cygpath > /dev/null && case_ workspace sh -c 'NO_COLOR=1 sh workspace.sh "$1" "$2/workspace.d" 2>&1 |
-    sed -E "s/[0-9a-f]{40}/<commit>/g; s#$2/workspace.d#<dir>#g; s#> $1#> nili#"' x "$nili" "$tmp"
-for t in packages install publish; do
-    command -v git > /dev/null && ! command -v cygpath > /dev/null && case_ $t sh -c 'NO_COLOR=1 sh $3.sh "$1" "$2/$3.d" 2>&1 |
-        sed -E "s/value=[^ ]*/value=<text>/; s/[0-9a-f]{40}/<commit>/g; s/-[0-9a-f]{16}-/-<url>-/; s/[0-9a-f]{8} -> [0-9a-f]{8}$/<old> -> <new>/; s#(/private)?$2/$3.d#<dir>#g; s#> $1#> nili#; /^(fatal|warning|Please make|and the repo)/{/ needs /!d;}; s/^loud (main|master)/loud <branch>/; s/content\":\"[^\"]*/content\":\"<text>/"' x "$nili" "$tmp" $t
-done
+# nili wants paths the way windows writes them, with / between
+at=$tmp
+command -v cygpath > /dev/null && at=$(cygpath -m "$tmp")
+paths="s#(/private)?$at/[^/.]*\\.d#<dir>#g; s#file:///<dir>#file://<dir>#g; s#> $nili#> nili#; s#\\.exe##g"
+if command -v git > /dev/null; then
+    case_ pkg sh -c 'sh pkg.sh "$1" "$2" 2>&1 | sed "s/[0-9a-f]\{40\}/<commit>/g"' x "$nili" "$tmp"
+    case_ add sh -c 'sh add.sh "$1" "$2/add.d" 2>&1 |
+        sed -E "s/[0-9a-f]{40}/<commit>/g; $3; / needs /!{/^(fatal|warning|Please make|and the repo|$)/d;}; s/@(main|master)$/@<branch>/; s/^bare (main|master)/bare <branch>/"' x "$nili" "$at" "$paths"
+    case_ workspace sh -c 'NO_COLOR=1 sh workspace.sh "$1" "$2/workspace.d" 2>&1 | sed -E "s/[0-9a-f]{40}/<commit>/g; $3"' x "$nili" "$at" "$paths"
+    for t in packages install publish; do
+        case_ $t sh -c 'NO_COLOR=1 sh $3.sh "$1" "$2/$3.d" 2>&1 |
+            sed -E "s/value=[^ ]*/value=<text>/; s/[0-9a-f]{40}/<commit>/g; s/-[0-9a-f]{16}-/-<url>-/; s/[0-9a-f]{8} -> [0-9a-f]{8}$/<old> -> <new>/; $4; /^(fatal|warning|Please make|and the repo)/{/ needs /!d;}; s/^loud (main|master)/loud <branch>/; s/content\":\"[^\"]*/content\":\"<text>/"' x "$nili" "$at" $t "$paths"
+    done
+fi
 case_ project sh -c 'NO_COLOR=1 sh project.sh "$1" "$2" 2>&1 | sed "s#> $1#> nili#"' x "$nili" "$tmp/project.d"
 case_ replay sh replay.sh "$nili" "$tmp/replay.d"
 case_ debug sh debug.sh "$nili" "$tmp/dbg_d"
