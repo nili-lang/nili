@@ -1,0 +1,268 @@
+// numbers with a point that are exact, 0.1 + 0.2 is 0.3. for money and everything people count in tens
+import std.big;
+
+// digits / 10 to the power of places. it keeps the places it was written with, 2.50 stays 2.50
+pub struct Decimal {
+    private digits: big.Int,
+    private places: int,
+}
+
+// which way a digit that is cut off takes the one before it
+pub enum Rounding {
+    // to the nearest, a 5 to the even one: 0.5 is 0, 1.5 and 2.5 are 2. sums of many stay fair
+    HalfEven,
+    // to the nearest, a 5 away from zero, the way it is learned in school
+    HalfUp,
+    // towards zero, away from it, to the smaller number, to the bigger one
+    Cut,
+    Away,
+    Floor,
+    Ceil,
+}
+
+// more places than this are no number anybody writes, and a short text like 1e-999999999 would need all memory
+MOST_PLACES = 100000;
+// how many digits / works out when the result never ends
+DIGITS = 34;
+
+pub func from(n: int) -> Decimal {
+    return Decimal { digits: big.from(n), places: 0 };
+}
+
+// digits * 10 to the power of -places, new(1999, 2) is 19.99
+pub func new(digits: int, places: int) -> Decimal {
+    return from_big(big.from(digits), places);
+}
+
+pub func from_big(digits: big.Int, places: int = 0) -> Decimal {
+    if places < 0 || places > MOST_PLACES {
+        panic("the places of a decimal are from 0 to 100000");
+    }
+    return Decimal { digits: digits, places: places };
+}
+
+// like 12.50, -3, .5 or 1.2e-3. for a float write parse(f"{x}")
+pub func parse(text: str) -> Option[Decimal] {
+    mut body = String.from(text);
+    mut power = 0;
+    if let Some(e) = body.to_lower().find("e") {
+        power = parse_int(body.slice(e + 1 + int(body.slice(e + 1, len(body)).starts_with("+")), len(body)))?;
+        body = body.slice(0, e);
+    }
+    mut places = 0;
+    if let Some(dot) = body.find(".") {
+        places = len(body) - dot - 1;
+        after = body.slice(dot + 1, len(body));
+        // the sign belongs in front
+        if after.starts_with("-") || after.starts_with("+") {
+            return None;
+        }
+        body = f"{body.slice(0, dot)}{after}";
+    }
+    digits = big.parse(body)?;
+    if power < -MOST_PLACES || power > MOST_PLACES || places - power > MOST_PLACES {
+        return None;
+    }
+    places -= power;
+    if places < 0 {
+        return Some(Decimal { digits: digits * ten(-places), places: 0 });
+    }
+    return Some(Decimal { digits: digits, places: places });
+}
+
+func ten(n: int) -> big.Int {
+    return big.from(10).pow(n);
+}
+
+// a / b as a whole number
+func divided(a: &big.Int, b: &big.Int, how: &Rounding) -> big.Int {
+    let (q, r) = a.div_rem(b);
+    if r.is_zero() {
+        return q;
+    }
+    below = a.is_negative() != b.is_negative();
+    twice = r.abs().shift_left(1);
+    size = b.abs();
+    half = if twice > size { 1 } else if twice == size { 0 } else { -1 };
+    away = match how {
+        HalfEven => half > 0 || (half == 0 && !(q % big.from(2)).is_zero()),
+        HalfUp => half >= 0,
+        Cut => false,
+        Away => true,
+        Floor => below,
+        Ceil => !below,
+    };
+    return if !away { q } else { q + big.from(if below { -1 } else { 1 }) };
+}
+
+impl Decimal {
+    // with this many places behind the point
+    func round(&self, places: int, how: Rounding = Rounding.HalfEven) -> Decimal {
+        if places < 0 || places > MOST_PLACES {
+            panic("the places of a decimal are from 0 to 100000");
+        }
+        if places >= self.places {
+            return Decimal { digits: self.digits * ten(places - self.places), places: places };
+        }
+        return Decimal { digits: divided(&self.digits, &ten(self.places - places), &how), places: places };
+    }
+
+    // self / by with this many places, for when it matters how a result that never ends is cut
+    func divide(&self, by: &Decimal, places: int, how: Rounding = Rounding.HalfEven) -> Decimal {
+        if places < 0 || places > MOST_PLACES {
+            panic("the places of a decimal are from 0 to 100000");
+        }
+        up = places + by.places - self.places;
+        a = if up > 0 { self.digits * ten(up) } else { self.digits.clone() };
+        b = if up < 0 { by.digits * ten(-up) } else { by.digits.clone() };
+        return Decimal { digits: divided(&a, &b, &how), places: places };
+    }
+
+    // in so many parts that together are exactly self: 10.00 in 3 is 3.34 3.33 3.33
+    func split(&self, parts: int) -> Vec[Decimal] {
+        if parts < 1 {
+            panic("split needs at least one part");
+        }
+        let (each, left) = self.digits.div_rem(&big.from(parts));
+        more = left.abs().to_int().unwrap_or(0);
+        step = big.from(if left.is_negative() { -1 } else { 1 });
+        mut out: Vec[Decimal] = Vec.new();
+        for i in 0..parts {
+            digits = if i < more { each + step } else { each.clone() };
+            out.push(Decimal { digits: digits, places: self.places });
+        }
+        return out;
+    }
+
+    // without zeros at the end, 2.50 is 2.5
+    func trimmed(&self) -> Decimal {
+        mut out = self.clone();
+        by = big.from(10);
+        while out.places > 0 {
+            let (q, r) = out.digits.div_rem(&by);
+            if !r.is_zero() {
+                return out;
+            }
+            out = Decimal { digits: q, places: out.places - 1 };
+        }
+        return out;
+    }
+
+    func pow(&self, n: int) -> Decimal {
+        if n < 0 {
+            return from(1) / self.pow(-n);
+        }
+        return from_big(self.digits.pow(n), self.places * n);
+    }
+
+    func abs(&self) -> Decimal {
+        return Decimal { digits: self.digits.abs(), places: self.places };
+    }
+
+    func negated(&self) -> Decimal {
+        return Decimal { digits: self.digits.negated(), places: self.places };
+    }
+
+    func is_zero(&self) -> bool {
+        return self.digits.is_zero();
+    }
+
+    func is_negative(&self) -> bool {
+        return self.digits.is_negative();
+    }
+
+    // how many digits are behind the point
+    func places_of(&self) -> int {
+        return self.places;
+    }
+
+    // what is in front of the point, None when that does not fit
+    func to_int(&self) -> Option[int] {
+        return (self.digits / ten(self.places)).to_int();
+    }
+
+    // the nearest float
+    func to_float(&self) -> float {
+        return parse_float(self.show()).unwrap_or(0.0);
+    }
+
+    func with_places(&self, places: int) -> big.Int {
+        return self.digits * ten(places - self.places);
+    }
+}
+
+impl Show for Decimal {
+    func show(&self) -> String {
+        if self.places == 0 {
+            return self.digits.text();
+        }
+        digits = self.digits.abs().text();
+        zeros = "0".repeat(max(self.places + 1 - len(digits), 0));
+        all = f"{zeros}{digits}";
+        point = len(all) - self.places;
+        return f"{if self.digits.is_negative() { "-" } else { "" }}{all.slice(0, point)}.{all.slice(point, len(all))}";
+    }
+}
+
+// by what it is worth, 2.5 == 2.50
+impl Eq for Decimal {
+    func eq(&self, other: &Decimal) -> bool {
+        return self.cmp(other) == 0;
+    }
+}
+
+impl Ord for Decimal {
+    func cmp(&self, other: &Decimal) -> int {
+        places = max(self.places, other.places);
+        return self.with_places(places).cmp(&other.with_places(places));
+    }
+}
+
+// + - and * are exact, a product has the places of both sides
+impl Add for Decimal {
+    func add(&self, other: &Decimal) -> Decimal {
+        places = max(self.places, other.places);
+        return Decimal { digits: self.with_places(places) + other.with_places(places), places: places };
+    }
+}
+
+impl Sub for Decimal {
+    func sub(&self, other: &Decimal) -> Decimal {
+        places = max(self.places, other.places);
+        return Decimal { digits: self.with_places(places) - other.with_places(places), places: places };
+    }
+}
+
+impl Mul for Decimal {
+    func mul(&self, other: &Decimal) -> Decimal {
+        return from_big(self.digits * other.digits, self.places + other.places);
+    }
+}
+
+// exact when 34 digits are enough, else the 34th is rounded half even. 0 panics
+impl Div for Decimal {
+    func div(&self, by: &Decimal) -> Decimal {
+        if by.is_zero() {
+            panic("division by zero");
+        }
+        if self.is_zero() {
+            return from(0);
+        }
+        // how many digits the result has in front of the point, or how many zeros behind it. off by one at most
+        front = len(self.digits.abs().text()) - self.places - len(by.digits.abs().text()) + by.places;
+        places = max(DIGITS - front, 0);
+        rough = self.divide(by, min(places, MOST_PLACES));
+        // one digit more than 34
+        more = len(rough.digits.abs().text()) - DIGITS;
+        out = if more > 0 && rough.places >= more { self.divide(by, rough.places - more) } else { rough };
+        return out.trimmed();
+    }
+}
+
+// what is left, with the sign of the left side. 0 panics
+impl Rem for Decimal {
+    func rem(&self, by: &Decimal) -> Decimal {
+        places = max(self.places, by.places);
+        return Decimal { digits: self.with_places(places) % by.with_places(places), places: places };
+    }
+}

@@ -1,0 +1,24 @@
+// numbers with a point that are exact
+import std.decimal;
+
+func d(text: str) -> decimal.Decimal {
+    return decimal.parse(text).expect(text);
+}
+
+func main() {
+    print(d("0.1") + d("0.2"), d("0.1") + d("0.2") == d("0.3"), d("2.50") == d("2.5"), d("-1.05") < d("-1"));
+    print(d("19.99") * d("3"), d("1.10") * d("1.10"), d("5") - d("5.00"), d("-0.05"), d(".5"), d("3."), d("1.2e-3"), d("1.5E+3"));
+    print(d("1") / d("3"), d("10") / d("4"), d("2") / d("3"), d("-7") % d("0.4"), d("1000") / d("0.001"));
+    for how in ["2.5", "3.5", "-2.5", "2.51", "2.4"] {
+        n = d(how);
+        print(n.round(0), n.round(0, decimal.Rounding.HalfUp), n.round(0, decimal.Rounding.Cut), n.round(0, decimal.Rounding.Away),
+            n.round(0, decimal.Rounding.Floor), n.round(0, decimal.Rounding.Ceil));
+    }
+    print(d("10.00").split(3), d("-0.05").split(2), d("2").round(2), d("2.500").trimmed(), d("100").trimmed());
+    print(decimal.new(1999, 2), d("1").divide(&d("8"), 2), d("1.05").pow(3), d("2").pow(-2), d("12.99").to_int(), d("0.1").to_float());
+    for bad in ["", ".", "-", "1.2.3", "1.-2", "1e", "1e999999999999", "0x1", "1,5", "e5"] {
+        print_inline(decimal.parse(bad).is_none(), "");
+    }
+    print();
+    print(d("1") / d("0.00"));
+}

@@ -1,0 +1,43 @@
+// whole numbers without an end
+import std.big;
+
+func check(a: &big.Int, b: &big.Int) -> bool {
+    let (q, r) = a.div_rem(b);
+    back = big.parse(a.text(7), 7).unwrap();
+    return q * b + r == a && r.abs() < b.abs() && back == a && (a + b) - b == a && (a * b) / b == a;
+}
+
+func main() {
+    mut f = big.from(1);
+    for i in 1..31 {
+        f = f * big.from(i);
+    }
+    print(f, f.bits(), f.text(16));
+    print(big.parse("-170141183460469231731687303715884105728").unwrap().to_i128(), f.to_i128(), f.to_int());
+    print(big.from(-9223372036854775807 - 1).to_int(), (big.from(9223372036854775807) + big.from(1)).to_int());
+    for bad in ["", "-", "12a", " 1", "1.5", "--1", "1_0"] {
+        print_inline(big.parse(bad).is_none(), "");
+    }
+    print();
+
+    seven = big.from(-7);
+    two = big.from(2);
+    print(seven / two, seven % two, seven.mod(&two), seven.shift_right(1), seven.pow(3), seven < two, seven.negated() == big.from(7));
+    print(two.pow(200).sqrt() == two.pow(100), big.from(48).gcd(&big.from(-18)), big.from(3).pow_mod(&big.from(200), &big.from(13)));
+    print(big.from(3).inverse_mod(&big.from(11)), big.from(4).inverse_mod(&two), big.from(0), big.from(0).negated().is_negative());
+    print(two.pow(80).to_float() == 1208925819614629174706176.0, big.from_bytes(&two.pow(80).to_bytes()) == two.pow(80));
+
+    // sizes on both sides of where each way to multiply and divide takes over
+    mut good = 0;
+    mut total = 0;
+    for n in [1, 63, 64, 65, 128, 1000, 2559, 2561, 9000] {
+        for m in [1, 64, 127, 640, 2560, 5000] {
+            a = two.pow(n) - big.from(1);
+            b = two.pow(m) + big.from(1);
+            good += int(check(&a, &b)) + int(check(&b.negated(), &a)) + int(check(&(a * b), &(b - two)));
+            total += 3;
+        }
+    }
+    print(good == total);
+    print(two / big.from(0));
+}
