@@ -147,6 +147,7 @@ if [ "$(uname -s)" = Linux ]; then
     [ "$(./fast)" = "$(./with_cc)" ] || fail "fast prints something else"
     if command -v readelf > /dev/null 2>&1; then
         cached part | while read -r f; do readelf -sW "$f" 2> /dev/null; done | awk '
+            $8 !~ /^nili\./ { next }
             $4 == "TLS" { local[$8] = 1 }
             $4 == "NOTYPE" { bare[$8] = 1 }
             END { for (name in local) { some = 1; if (name in bare) print name } if (!some) print "no thread local at all" }' > bare
