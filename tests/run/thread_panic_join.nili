@@ -1,0 +1,26 @@
+// the browser runs this one too, thread_panic.nili needs a network
+import std.thread;
+
+struct Loud { name: str }
+
+impl Drop for Loud {
+    func drop(mut self) { print("let go of", self.name); }
+}
+
+func third(v: Vec[int]) -> int {
+    a = Loud { name: "a" };
+    b = Loud { name: "b" };
+    return v[2] + len(a.name) + len(b.name);
+}
+
+func main() {
+    print(thread.spawn(Vec.from([1, 2, 3]), third).try_join());
+    print(thread.spawn(Vec.from([1]), third).try_join());
+    lock = thread.mutex(1);
+    thread.spawn(lock.share(), func(m: thread.Mutex[int]) -> int {
+        m.change(func(n: &mut int) { *n = 5; *n = *n / (*n - 5); });
+        return 0;
+    }).try_join();
+    print(lock.get());
+    print("never", thread.spawn(Vec.from([1]), third).join());
+}

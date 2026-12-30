@@ -2609,7 +2609,10 @@ pub func write_module() -> Result[Vec[u8], String] {
     sleb(&mut part, heap);
     part.push(0x0b);
     section(&mut out, 6, &part);
-    part = Vec.from([4]);
+    part = Vec.from([5]);
+    text(&mut part, "stack");
+    part.push(3);
+    part.push(0);
     text(&mut part, "memory");
     part.push(2);
     part.push(0);
