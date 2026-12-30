@@ -97,6 +97,8 @@ pub extern func nili_net_write(conn: *u8, bytes: *u8, count: int) -> int;
 pub extern func nili_net_name(conn: *u8, far: int, out: *String) -> int;
 pub extern func nili_net_timeout(conn: *u8, ms: int);
 pub extern func nili_net_close(conn: *u8);
+pub extern func nili_net_share(conn: *u8);
+pub extern func nili_net_end(conn: *u8);
 pub extern func nili_net_layer(conn: *u8, layer: *u8);
 pub extern func nili_net_get(conn: *u8, out: *u8, room: int) -> int;
 pub extern func nili_net_put(conn: *u8, bytes: *u8, count: int) -> int;

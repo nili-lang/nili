@@ -369,6 +369,9 @@ For a program with windows use the package `sealkit` (SDL3): `nili add sealkit`.
   `request(method, url, &headers, body)`, each `-> Result[Response, String]` with `Response { status, body }`.
   A header is `"Name: value"`. Headers and body never appear on a command line. An https server is
   `http.listen_tls(host, port, "fullchain.pem", "privkey.pem")`.
+- `std.websocket`: `mut s = websocket.accept(req)?` on an http server or `websocket.connect("wss://host/path")?`, then
+  `while let Some(m) = s.receive()? { match m { Text(t) => { s.send(t)?; } Bytes(b) => {} } }`. `s.sender()` sends from another
+  thread, `s.close()`.
 - `std.tls`, a `net.Conn` that is encrypted: `tls.connect(host, port)`, `tls.start(conn, host)`,
   `tls.listen(host, port, cert_file, key_file)` with `accept()`. `SSL_CERT_FILE` names other certificates to trust.
 

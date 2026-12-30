@@ -1,0 +1,21 @@
+welcome
+welcome
+welcome
+somebody says hello
+somebody says hello
+somebody says hello
+1000 1000
+3 bytes
+true
+true
+true true
+426 this is for a websocket
+HTTP/1.1 101 Switching Protocols
+Upgrade: websocket
+Connection: Upgrade
+Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+[136, 22] [3, 234] Ok("a client has to mask")
+1000 1000
+3 bytes
+true
+exit 0

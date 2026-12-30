@@ -197,7 +197,9 @@ pub ikwid func forget(context: *u8) {
 
 ROOM = 16384;
 
-// has the same start as the Layer of the runtime. inside is what came from the other end, outside what goes there
+// has the same start as the Layer of the runtime. inside is what came from the other end, outside what goes there.
+// one thread may read while another one writes: out_lock is for who sends, in_lock for who waits for the socket, and
+// inside one of those lock is for the ssl itself, held only for as long as it works
 struct Side {
     receive: extern func(*u8, *u8, int) -> int,
     send: extern func(*u8, *u8, int) -> int,
@@ -208,7 +210,13 @@ struct Side {
     ssl: *u8,
     inside: *u8,
     outside: *u8,
-    room: *u8,
+    out_lock: *u8,
+    in_lock: *u8,
+    lock: *u8,
+    out_room: *u8,
+    in_room: *u8,
+    // how many times something came
+    arrivals: int,
     // it went wrong once, nothing goes over it any more
     broken: bool,
 }
@@ -220,7 +228,7 @@ ikwid func new_side(lib: Library, handle: *u8, context: *u8) -> *Side {
     make = lib.ssl_new;
     ssl = make(context);
     at: *Side = ptr_from(uint(c.malloc(uint(size_of(Side)))));
-    room = c.malloc(uint(ROOM));
+    room = c.malloc(uint(2 * ROOM));
     if is_null(ssl) || is_null(at) || is_null(room) {
         panic("out of memory");
     }
@@ -232,19 +240,23 @@ ikwid func new_side(lib: Library, handle: *u8, context: *u8) -> *Side {
     set = lib.set_bio;
     set(ssl, inside, outside);
     at.write(Side { receive: nili_openssl_receive, send: nili_openssl_send, close: nili_openssl_close, state: ptr_from(uint(at)), lib: lib,
-                    handle: handle, ssl: ssl, inside: inside, outside: outside, room: room, broken: false });
+                    handle: handle, ssl: ssl, inside: inside, outside: outside, out_lock: c.nili_shared_new(0),
+                    in_lock: c.nili_shared_new(0), lock: c.nili_shared_new(0), out_room: room, in_room: room.offset(ROOM), arrivals: 0,
+                    broken: false });
     return at;
 }
 
-// sends what the library wants to have sent. 0, or the error below zero
+// sends what the library wants to have sent. 0, or the error below zero. the caller has out_lock
 ikwid func flush(s: *Side) -> int {
     take = s.lib.bio_read.read();
     while true {
-        n = int(take(s.outside.read(), s.room.read(), i32(ROOM)));
+        c.nili_lock(s.lock.read());
+        n = int(take(s.outside.read(), s.out_room.read(), i32(ROOM)));
+        c.nili_unlock(s.lock.read());
         if n <= 0 {
             return 0;
         }
-        code = c.nili_net_put(s.handle.read(), s.room.read(), n);
+        code = c.nili_net_put(s.handle.read(), s.out_room.read(), n);
         if code < 0 {
             s.broken.write(true);
             return code;
@@ -253,58 +265,99 @@ ikwid func flush(s: *Side) -> int {
     return 0;
 }
 
-AGAIN = 1;
-OVER = 0;
+READ = 0;
+WRITE = 1;
+SHAKE = 2;
+AGAIN = -1000001;
 
-// after a call that gave result, which was not enough: AGAIN when more came for another try, OVER when the other end is
-// done, or the error below zero
-ikwid func go_on(s: *Side, result: i32) -> int {
+// one try of what. the count or 1, 0 when the other end is done, AGAIN when more came for another try, or the error
+// below zero
+ikwid func attempt(s: *Side, what: int, bytes: *u8, count: int) -> int {
+    // a read has nothing to send, but for a new key or a ticket now and then
+    if what != READ {
+        c.nili_lock(s.out_lock.read());
+    }
+    c.nili_lock(s.lock.read());
+    clear = s.lib.error_clear.read();
+    clear();
+    ssl = s.ssl.read();
+    pending = s.lib.bio_pending.read();
+    had = pending(s.inside.read());
+    mut result: i32 = 0;
+    if what == READ {
+        run = s.lib.read.read();
+        result = run(ssl, bytes, i32(count));
+    } else if what == WRITE {
+        run = s.lib.write.read();
+        result = run(ssl, bytes, i32(count));
+    } else {
+        run = s.lib.handshake.read();
+        result = run(ssl);
+    }
     error_of = s.lib.error_of.read();
-    why = error_of(s.ssl.read(), result);
-    code = flush(s);
+    why = if result > 0 { 0 } else { int(error_of(ssl, result)) };
+    seen = s.arrivals.read();
+    waits = pending(s.outside.read()) > 0;
+    left = pending(s.inside.read());
+    c.nili_unlock(s.lock.read());
+    if what == READ && waits {
+        c.nili_lock(s.out_lock.read());
+    }
+    code = if what != READ || waits { flush(s) } else { 0 };
+    if what != READ || waits {
+        c.nili_unlock(s.out_lock.read());
+    }
+    if result > 0 && (code == 0 || what == READ) {
+        return int(result);
+    }
     if code < 0 {
         return code;
     }
     // SSL_ERROR_ZERO_RETURN
     if why == 6 {
-        return OVER;
+        return 0;
     }
     // SSL_ERROR_WANT_WRITE never lasts, SSL_ERROR_WANT_READ waits for the other end. libressl says it too when a read ended
     // the handshake, and what was sent right after that may be here already
-    pending = s.lib.bio_pending.read();
-    if why == 3 || (why == 2 && pending(s.inside.read()) > 0) {
+    if why == 3 || (why == 2 && left > 0 && left < had) {
         return AGAIN;
     }
     if why != 2 {
         s.broken.write(true);
         return BROKEN;
     }
-    got = c.nili_net_get(s.handle.read(), s.room.read(), ROOM);
-    if got <= 0 {
-        // an end nobody announced may be somebody cutting the text short
-        return if got == 0 { BROKEN } else { got };
+    return arrive(s, seen);
+}
+
+// waits for more from the other end. seen is how much had come before the try that was not enough
+ikwid func arrive(s: *Side, seen: int) -> int {
+    c.nili_lock(s.in_lock.read());
+    mut out = AGAIN;
+    // the other thread may have got it meanwhile
+    if s.arrivals.read() == seen {
+        got = c.nili_net_get(s.handle.read(), s.in_room.read(), ROOM);
+        if got > 0 {
+            c.nili_lock(s.lock.read());
+            give = s.lib.bio_write.read();
+            give(s.inside.read(), s.in_room.read(), i32(got));
+            s.arrivals.write(seen + 1);
+            c.nili_unlock(s.lock.read());
+        } else {
+            // an end nobody announced may be somebody cutting the text short
+            out = if got == 0 { BROKEN } else { got };
+        }
     }
-    give = s.lib.bio_write.read();
-    give(s.inside.read(), s.room.read(), i32(got));
-    return AGAIN;
+    c.nili_unlock(s.in_lock.read());
+    return out;
 }
 
 pub extern func nili_openssl_receive(state: *u8, out: *u8, room: int) -> int {
     ikwid {
         s: *Side = ptr_from(uint(state));
-        read = s.lib.read.read();
-        clear = s.lib.error_clear.read();
         while !s.broken.read() {
-            clear();
-            got = read(s.ssl.read(), out, i32(min(room, 1000000000)));
-            if got > 0 {
-                // a new key or a ticket may have to go out. when that fails the next call says so
-                flush(s);
-                return int(got);
-            }
-            next = go_on(s, got);
-            if next != AGAIN {
-                return next;
+            got = attempt(s, READ, out, min(room, 1000000000));
+            if got != AGAIN {
+                return got;
             }
         }
         return BROKEN;
@@ -314,27 +367,19 @@ pub extern func nili_openssl_receive(state: *u8, out: *u8, room: int) -> int {
 pub extern func nili_openssl_send(state: *u8, bytes: *u8, count: int) -> int {
     ikwid {
         s: *Side = ptr_from(uint(state));
-        write = s.lib.write.read();
-        clear = s.lib.error_clear.read();
         mut done = 0;
-        while done < count && !s.broken.read() {
-            clear();
-            sent = write(s.ssl.read(), bytes.offset(done), i32(min(count - done, ROOM)));
-            mut code = 0;
-            if sent > 0 {
-                done += int(sent);
-                code = flush(s);
-            } else {
-                code = go_on(s, sent);
-                if code == OVER {
-                    code = BROKEN;
-                }
+        while done < count {
+            if s.broken.read() {
+                return BROKEN;
             }
-            if code < 0 {
-                return code;
+            sent = attempt(s, WRITE, bytes.offset(done), min(count - done, ROOM));
+            if sent > 0 {
+                done += sent;
+            } else if sent != AGAIN {
+                return if sent == 0 { BROKEN } else { sent };
             }
         }
-        return if s.broken.read() { BROKEN } else { 0 };
+        return 0;
     }
 }
 
@@ -350,7 +395,10 @@ pub extern func nili_openssl_close(state: *u8) {
         }
         free = s.lib.ssl_free.read();
         free(s.ssl.read());
-        c.free(s.room.read());
+        for lock in [s.out_lock.read(), s.in_lock.read(), s.lock.read()] {
+            c.nili_shared_free(lock);
+        }
+        c.free(s.out_room.read());
         c.free(state);
     }
 }
@@ -424,16 +472,12 @@ pub extern func nili_openssl_start(about: *u8, problem: *String) -> int {
         }
         connects = lib.connects;
         connects(ssl);
-        shake = lib.handshake;
         while true {
-            clear();
-            got = shake(ssl);
-            if got == 1 {
-                flush(s);
+            next = attempt(s, SHAKE, ptr_from(0), 0);
+            if next == 1 {
                 c.nili_net_layer(start.handle.read(), ptr_from(uint(s)));
                 return 1;
             }
-            next = go_on(s, got);
             if next == AGAIN {
                 continue;
             }
@@ -442,7 +486,7 @@ pub extern func nili_openssl_start(about: *u8, problem: *String) -> int {
             if result != 0 {
                 text_of = lib.verify_text;
                 problem.write(f"its certificate is not trusted, {from_c(text_of(result))}");
-            } else if next == OVER || (next == BROKEN && !s.broken.read()) {
+            } else if next == 0 || (next == BROKEN && !s.broken.read()) {
                 problem.write(String.from("the other end closed the connection"));
             } else if s.broken.read() && next == BROKEN {
                 problem.write(reason(&lib));

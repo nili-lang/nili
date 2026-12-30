@@ -634,6 +634,7 @@ func std_reaches(module: str, name: str, is_method: bool) -> int {
         "fs" => files,
         "log" => if name == "to_file" { files } else { -1 },
         "net" => network,
+        "websocket" => if name == "connect" { network } else { -1 },
         "http" => if name == "decode" || name == "reason" { -1 } else { network },
         "tls" => if name == "works" { -1 } else if name == "identity" { files } else { network },
         _ => -1,

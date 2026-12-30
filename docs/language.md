@@ -1057,6 +1057,8 @@ own imports can use.
   - `c.write(text)?` sends all of it, `c.timeout(ms)` makes a read or write that waits longer an error, `c.peer()` is
     who is at the other end. Both close themselves when they go away
   - For many at once give each one a thread: `thread.start(l.accept()?, serve)`
+  - `c.writer()` gives a `Writer` for another thread, with `write(text)` and with `end()`, after which a `read` that waits is at
+    the end
   - `udp(host, port) -> Result[Udp, String]` takes packets, port 0 for one that is free. `u.send(text, host, port)?`,
     `u.receive()? -> Packet` with `text`, `host` and `port`, and `u.timeout(ms)`. Packets can get lost
 - `std.cli`, command line options. `mut a = cli.new("what the program does");`, then ask for each one with its help:
@@ -1112,6 +1114,8 @@ own imports can use.
     that goes away without an answer gets a 500
   - A request that is not clean http gets a 400 and one with a body over `max_body` a 413 before the program sees it. There
     is a limit of 512 connections at once
+  - `req.take_over(&headers) -> Result[net.Conn, String]` answers with a 101 and gives you the connection, for protocols that
+    begin as http
   - `listen_tls(host, port, certificate, key, max_body = 10000000)` is the same with https, `std.tls` below tells about the
     two files
   - `get(url, &headers)`, `post(url, &headers, body)` and `request(method, url, &headers, body)`, each
@@ -1119,6 +1123,18 @@ own imports can use.
   - `https` is done by `std.tls`. Only with a proxy set, a user and password in the url or a Linux without OpenSSL it all
     goes through the `curl` program, on its stdin, so a key never shows on a command line. `Err` means there was no
     answer at all, a 404 is a `Response`
+- `std.websocket`, a connection that stays open and takes messages both ways:
+  - On a server `websocket.accept(req) -> Result[Socket, String]` for a request of `std.http`. A page of another site gets a
+    403, `accept(req, any_origin = true)` lets it in
+  - `websocket.connect("wss://host/path", &headers)` is the other end, headers can be left out
+  - `s.receive() -> Result[Option[Message], String]`, a `Message` is `Text(String)` or `Bytes(Vec[u8])`, and `None` is the end:
+    `while let Some(m) = s.receive()? { }`. Pings are answered on the way
+  - `s.send(text)?`, `s.send_bytes(&bytes)?`, `s.ping()?` and `s.close(code = 1000, reason = "")`. `s.closed_with()` is the code and the
+    reason of the other end
+  - `s.sender()` is a handle that sends from another thread while this one receives, with `share()` for one more. To tell
+    everybody something keep one of each socket in a `thread.mutex`
+  - `s.timeout(ms)` is how long `receive` waits for a sign of the other end. A message over `most` bytes, 10 MB when nothing is
+    said, ends the connection
 - `std.tls`, connections of `std.net` that nobody on the way can read, by the library the system keeps up to date:
   OpenSSL on Linux, LibreSSL on macOS and Schannel on Windows. A program finds it when it runs, nothing is linked in:
   - `connect(host, port) -> Result[net.Conn, String]`. It is TLS 1.2 or 1.3, and the certificate has to be for that host
@@ -1132,7 +1148,8 @@ own imports can use.
     knows
   - `works()` tells whether the system has a library for it
 - `std.hash`: `sha256(text) -> String` in hex, `sha256_bytes(&bytes) -> Vec[u8]`. Not for passwords.
-  `hmac_sha256(key, text)` and `hmac_sha256_bytes(&key, &bytes)` sign something with a key
+  `hmac_sha256(key, text)` and `hmac_sha256_bytes(&key, &bytes)` sign something with a key. `sha1_bytes(&bytes)` is broken
+  and only there for old formats that ask for it
 - `std.base64`: `encode(&bytes) -> String`, `decode(text) -> Result[Vec[u8], String]`
 - `std.url`, the parts of a url:
   - `parse(link) -> Result[Url, String]` with `scheme`, `path` and, each an `Option`, `user`, `host`, `port`, `query` and

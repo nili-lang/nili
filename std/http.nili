@@ -432,6 +432,8 @@ struct Reply {
     status: int,
     headers: Vec[String],
     body: String,
+    // who gets the connection once this is sent
+    heir: Option[thread.Sender[net.Conn]],
 }
 
 impl Request {
@@ -468,7 +470,18 @@ impl Request {
         if let Err(e) = check_headers(headers) {
             panic(e);
         }
-        self.out.send(Reply { status: status, headers: headers.clone(), body: String.from(body) });
+        self.out.send(Reply { status: status, headers: headers.clone(), body: String.from(body), heir: None });
+    }
+
+    // answers with a 101 and these headers, and the connection is yours from there on. for protocols that begin as http,
+    // like std.websocket
+    func take_over(self, headers: &Vec[String]) -> Result[net.Conn, String] {
+        if let Err(e) = check_headers(headers) {
+            panic(e);
+        }
+        let (out, inbox): (thread.Sender[net.Conn], thread.Receiver[net.Conn]) = thread.channel();
+        self.out.send(Reply { status: 101, headers: headers.clone(), body: String.new(), heir: Some(out) });
+        return inbox.receive().ok_or(String.from("the client is gone"));
     }
 }
 
@@ -594,13 +607,20 @@ func attend(g: Guest) {
     let Guest { conn, out, inside, running, most } = g;
     mut c = conn;
     c.timeout(PATIENCE);
-    while converse(&mut c, &out, &running, most) {
+    mut heirs: Vec[thread.Sender[net.Conn]] = Vec.new();
+    while converse(&mut c, &out, &running, most, &mut heirs) {
+    }
+    if let Some(heir) = heirs.pop() {
+        c.timeout(0);
+        heir.send(c);
     }
     inside.change(func(n: &mut int) { *n -= 1; });
 }
 
-// one request and its answer, true when the connection stays for another
-func converse(conn: &mut net.Conn, out: &thread.Sender[Request], running: &thread.Mutex[int], most: int) -> bool {
+// one request and its answer, true when the connection stays for another. one that somebody takes over is over here, and
+// heirs has who gets it
+func converse(conn: &mut net.Conn, out: &thread.Sender[Request], running: &thread.Mutex[int], most: int,
+              heirs: &mut Vec[thread.Sender[net.Conn]]) -> bool {
     mut first = String.new();
     match conn.read_line(16384) {
         Ok(Some(line)) => { first = line; }
@@ -682,6 +702,13 @@ func converse(conn: &mut net.Conn, out: &thread.Sender[Request], running: &threa
     if reply.status >= 200 && reply.status != 204 {
         head.push(f"Content-Length: {len(reply.body)}\r\n");
     }
+    if let Some(heir) = reply.heir {
+        head.push("\r\n");
+        if conn.write(head).is_ok() {
+            heirs.push(heir);
+        }
+        return false;
+    }
     head.push(f"Connection: {if stays { "keep-alive" } else { "close" }}\r\n\r\n");
     if !is_head && reply.status >= 200 && reply.status != 204 && reply.status != 304 {
         head.push(reply.body);
@@ -704,6 +731,7 @@ func refuse(conn: &mut net.Conn, status: int) -> bool {
 // what a status is called
 pub func reason(status: int) -> str {
     return match status {
+        101 => "Switching Protocols",
         200 => "OK",
         201 => "Created",
         202 => "Accepted",
@@ -722,6 +750,7 @@ pub func reason(status: int) -> str {
         409 => "Conflict",
         413 => "Content Too Large",
         422 => "Unprocessable Content",
+        426 => "Upgrade Required",
         429 => "Too Many Requests",
         500 => "Internal Server Error",
         501 => "Not Implemented",

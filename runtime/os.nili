@@ -1302,8 +1302,8 @@ extern func nili_list_dir(path: *u8, out: *Text) -> i32 {
 }
 
 // an open file or connection: the FILE or null, the socket, where the next byte is in the buffer, where the buffer
-// ends, what the bytes go through on their way when it is not null, the buffer
-struct OpenFile { file: *u8, socket: int, at: int, end: int, layer: *Layer }
+// ends, what the bytes go through on their way when it is not null, how many values of the program have it, the buffer
+struct OpenFile { file: *u8, socket: int, at: int, end: int, layer: *Layer, users: int }
 // tls. receive and send are like recv and send, but give an error as a number below zero. state goes to all of them
 struct Layer { receive: extern func(*u8, *u8, int) -> int, send: extern func(*u8, *u8, int) -> int, close: extern func(*u8), state: *u8 }
 NO_SOCKET = -1;
@@ -1313,11 +1313,11 @@ EDITED = -2;
 WRITTEN = -3;
 
 ikwid func opened_as(file: *u8, socket: int, room: int) -> *u8 {
-    opened: *OpenFile = ptr_from(uint(malloc(uint(40 + room))));
+    opened: *OpenFile = ptr_from(uint(malloc(uint(48 + room))));
     if is_null(opened) {
         out_of_memory("std.fs\0".as_ptr(), 0, 0);
     }
-    opened.write(OpenFile { file: file, socket: socket, at: 0, end: 0, layer: ptr_from(0) });
+    opened.write(OpenFile { file: file, socket: socket, at: 0, end: 0, layer: ptr_from(0), users: 1 });
     return ptr_from(uint(opened));
 }
 
@@ -1363,7 +1363,7 @@ extern func nili_file_read(handle: *u8, out: *Text, max: int, lines: int) -> int
         if replaying {
             return replay_result(70, out);
         }
-        room = handle.offset(40);
+        room = handle.offset(48);
         layer = f.layer.read();
         is_file = socket < 0;
         first = out.len.read();
@@ -2224,9 +2224,30 @@ extern func nili_net_timeout(handle: *u8, ms: int) {
     }
 }
 
+// one more value has it, each of them closes it
+extern func nili_net_share(handle: *u8) {
+    ikwid {
+        f: *OpenFile = ptr_from(uint(handle));
+        f.users.atomic_add(1);
+    }
+}
+
+// nothing comes or goes any more, a read that waits on another thread is at the end
+extern func nili_net_end(handle: *u8) {
+    ikwid {
+        f: *OpenFile = ptr_from(uint(handle));
+        if !replaying {
+            socket_end(f.socket.read());
+        }
+    }
+}
+
 extern func nili_net_close(handle: *u8) {
     ikwid {
         f: *OpenFile = ptr_from(uint(handle));
+        if f.users.atomic_sub(1) != 1 {
+            return;
+        }
         if !replaying {
             layer = f.layer.read();
             if !is_null(layer) {

@@ -256,6 +256,9 @@ ikwid func socket_name(socket: int, far: bool, address: *u8, size: *u32) -> bool
 ikwid func socket_timeout(socket: int, ms: int) {
 }
 
+ikwid func socket_end(socket: int) {
+}
+
 ikwid func socket_close(socket: int) {
 }
 

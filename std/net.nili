@@ -142,7 +142,42 @@ impl Conn {
         }
     }
 
+    // for another thread to write with while this one reads. both together stay whole only when just one of them writes
+    func writer(&self) -> Writer {
+        ikwid { c.nili_net_share(self.handle); }
+        return Writer { handle: self.handle };
+    }
+
     func close(self) {
+    }
+}
+
+// the way out of a connection, which stays open until its Conn and all its writers are gone
+pub struct Writer {
+    private handle: *u8,
+}
+
+impl Writer {
+    // sends all of it
+    func write(mut self, text: str) -> Result[int, String] {
+        ikwid {
+            code = c.nili_net_write(self.handle, text.as_ptr(), len(text));
+            if code != 0 {
+                return Err(reason("cannot write to the connection", code));
+            }
+        }
+        return Ok(len(text));
+    }
+
+    // ends it in both ways, a read that waits on another thread is at the end then
+    func end(&self) {
+        ikwid { c.nili_net_end(self.handle); }
+    }
+}
+
+impl Drop for Writer {
+    func drop(mut self) {
+        ikwid { c.nili_net_close(self.handle); }
     }
 }
 
