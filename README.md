@@ -152,7 +152,8 @@ and no files, programs, environment, unchecked
 | `nili build` | makes a program to keep, or a kernel object with `--freestanding` |
 | `nili test` | runs the `test_` functions |
 | `nili fmt` | formats a file |
-| `nili add` | fetches a [package](https://www.nili-lang.org/packages) |
+| `nili add` | fetches a [package](https://www.nili-lang.org/packages), `nili update` and `nili remove` do the rest |
+| `nili install` | builds a program from a git repo and puts it where your shell finds it |
 | `nili lsp` | helps your editor, the [VS Code extension](https://marketplace.visualstudio.com/items?itemName=nili-lang.nili) brings it along |
 | `nili skill` | teaches the coding agent in your project to write Nili |
 | `nili mcp` | gives the agent the compiler as an [MCP](https://modelcontextprotocol.io) server |

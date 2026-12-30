@@ -62,21 +62,50 @@ packages and `link` of the project count for it too.
 ### Packages
 
 Packages come from git, each at a tag or branch. `nili search [word]` shows those of
-[nili-lang/packages](https://github.com/nili-lang/packages), and `nili add colors` puts one
-into `nili.toml`, together with the packages it needs, and fetches them. It makes the file when there is none. Run
-it again to update. `nili add colors@v1.2.0` takes that version, and
-`nili add https://github.com/someone/colors` one that is not listed, at its highest tag like `v1.2.0`, so a tag like
-`v2.0.0-rc1` is only taken when you name it. When something goes wrong, `nili.toml` and `nili.lock` stay as they were.
+[nili-lang/packages](https://github.com/nili-lang/packages), and `nili add colors` puts one into `nili.toml` and
+fetches it, with the packages it needs. It makes the file when there is none.
+
+| Command | What it does |
+| :-- | :-- |
+| `nili add colors` | the version on the list. again for a newer one |
+| `nili add colors@v1.2.0` | that version, or a branch |
+| `nili add https://github.com/someone/colors` | one that is not on the list, at its highest tag like `v1.2.0`. `v2.0.0-rc1` is only taken when you name it |
+| `nili add ../colors` | the directory next to this one, see below |
+| `nili remove colors` | takes it out again, and with it what only that package needed |
+| `nili update [colors]` | newer versions of all of them, or of one. `--check` only says which there are |
+| `nili tree` | which package needs which |
+| `nili get` | fetches what is in `nili.toml`, after a clone or a change by hand |
+
+When something goes wrong, `nili.toml` and `nili.lock` stay as they were.
 
 The list has a file for each package, `packages/colors.toml`, with the version somebody looked at and the commit it
 was. `nili add colors` takes that version and refuses it when its tag is another commit by now.
 
-`nili get` fetches what `nili.toml` lists into the cache (`~/.cache/nili/pkg/name/tag`) and writes `nili.lock` with
-the commit each tag was. Keep both files in git: when a tag later points somewhere else, `nili get` refuses it
-and says so. Then `import colors.palette;` is `palette.nili` in the package, and inside the package its own
+`nili.toml` has what the program asks for. `nili.lock` has every package of it, also what those need themselves, with
+the version and the commit each tag was. Keep both files in git: everybody gets the same code, and when a tag later points
+somewhere else, `nili get` refuses it and says so. The code itself is in the cache (`~/.cache/nili/pkg`), once for all
+programs. A build never goes to the network, and stops when a file of a package in the cache was changed.
+
+`import colors.palette;` is `palette.nili` in the package, and inside the package its own
 imports are found from its own top directory. `import colors;` is `colors.nili` in the package `colors`, so a
 package of one module needs its name only once. A package wins over a directory of the same name next to the main
-file, but a file `colors.nili` there wins over `import colors;`. A package that needs another one has it listed in the program's `nili.toml` too, `nili add` does that.
+file, but a file `colors.nili` there wins over `import colors;`. A package that is only there because another one needs it
+can't be imported by the program, add it first.
+
+A program has one version of each package: the oldest one that is new enough for `nili.toml` and for every package that
+needs it. So nothing gets newer only because time went by, `nili update` does that. A version is new enough for another one
+with the same first number, before `1.0.0` with the same second one. When two packages can't agree, `nili add` says so and
+changes nothing. Adding the version you want yourself decides it, with a warning for whoever wanted another one.
+
+To work on a package and a program that uses it at the same time, `nili add ../colors` takes the package from its
+directory, as it is right now:
+
+```toml
+colors = { url = "https://github.com/someone/colors", version = "v1.2.0", path = "../colors" }
+```
+
+The version is only there for the way back, `nili add colors@v1.2.0` takes the `path` out again. Whoever uses your package
+gets the version and never the `path`.
 
 The C libraries a package names in its `link`, like `-lSDL3`, are linked into your program too. Everything else in there is
 not, so when a library is in a folder of its own, put its `-L` into the `link` of your program.
@@ -103,16 +132,37 @@ colors = { url = "https://github.com/someone/colors", version = "v1.2.0" }
 - What a project has in its `link` counts for every program that imports something of it.
 - This `nili.toml` has nothing else in it. A project that is not listed is on its own.
 
-A program has one version of each package. When two packages need different ones of a third, `nili add` takes the newer
-one, and it and `nili get` warn when that is not what a package was written for: another first number, before `1.0.0`
-another second one, or an older version.
-
 Older projects have a `nili.pkg` instead, a line `name url tag` each. It is still read, only next to the file that
 is built, and `nili add` keeps using it. A project can't have both.
 
-To list your own package, tag a version and send a pull request with its file to nili-lang/packages, and another one
-for each new version. A list of your own is a git repo with the same `packages` directory, set `NILI_PACKAGES` to its
-url.
+### Programs
+
+`nili install nili-dive` fetches a program from the list, builds it and puts it into `~/.local/bin`, or
+`%LOCALAPPDATA%\Programs\nili` on Windows, where the installer puts `nili` itself. `NILI_INSTALL` is another directory for both.
+A url works too, with or without `@version`, and so does the directory of a program, `nili install .`.
+
+It says what the program can reach outside itself, like `nili caps`. The program is called like the `name` in its
+`nili.toml`, starts in its `main`, and has its packages at the versions in its `nili.lock`. A file of that name that is there
+already stays, unless you say `--force`.
+
+`nili install` without a name lists what it put there, `nili install --update` brings all of it to the newest version, and
+`nili uninstall nili-dive` takes it away.
+
+### Your own package
+
+Put the `.nili` files at the top of a public git repo, with a license, and tag a version like `v0.1.0`. Then, in the repo:
+
+```sh
+nili publish "Named colors and palettes for the terminal"
+```
+
+It checks what the list checks: that everything is in a commit and the tag is where others can get it, that every module has
+no errors, and that there is a license. Then it shows the file for the list, asks, and opens the pull request through
+[gh](https://cli.github.com). Without `gh` it gives you a page to send it from. For the next version tag it, push the tag and
+say `nili publish` again. `--dry-run` only checks. The package is called like the `name` in `nili.toml`, or like the repo,
+`--name` is another one. A program with a `main.nili` can be on the list too.
+
+A list of your own is a git repo with the same `packages` directory, set `NILI_PACKAGES` to its url.
 
 ## Lexical structure
 
@@ -1444,9 +1494,15 @@ nili outline app.nili                      its declarations without bodies, with
 nili info app.nili 12:5                    the type of the name at line 12, byte 5, and where it is declared
 nili new name                              a project set up for coding agents
 nili skill                                 the skill for coding agents, put into this project
-nili add <name|url>[@version]              put a package into nili.toml and fetch it, see Packages
+nili add <name|url|directory>[@version]    put a package into nili.toml and fetch it, see Packages
+nili remove <name>                         take it out again
+nili update [name] [--check]               the packages at their newest versions
+nili tree                                  which package needs which
 nili search [word]                         the packages that are listed, or those about word
 nili get [dir]                             fetch the packages dir/nili.toml lists, see Packages
+nili install [name|url|directory]          build a program and put it where the shell finds it, see Programs
+nili uninstall <name>                      take it away
+nili publish ["what it is"]                put the package here on the list, or its new version
 nili replay crash.rec app.nili             run it again on what NILI_RECORD kept, see Panics
 nili caps [--json] [--deny list] app.nili  what outside the program it can reach, see below
 nili --version
