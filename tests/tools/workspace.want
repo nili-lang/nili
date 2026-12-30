@@ -5,7 +5,8 @@ projects = ["server", "client", "libs/shared"] # all of them
 
 [packages]
 words = { url = "file://<dir>/words", version = "v1.0.0" }
-words v1.0.0 <commit>
+# made by nili, keep it in git
+words v1.0.0 <commit> file://<dir>/words v1.0.0
 deep
 main.nili
 names.nili
@@ -70,7 +71,8 @@ exit 0
 > nili add file://<dir>/words
 words v2.0.0 <commit>
 exit 0
-words v2.0.0 <commit>
+# made by nili, keep it in git
+words v2.0.0 <commit> file://<dir>/words v2.0.0
 > nili run server/main.nili
 server hello, 7 (v2)
 server hello, 7 (v2)

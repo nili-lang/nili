@@ -1,0 +1,236 @@
+> nili add file://<dir>/shout
+shout v1.0.0 <commit>
+words v1.0.0 <commit> for shout
+exit 0
+> nili add file://<dir>/loud
+loud v1.0.0 <commit>
+shout v1.0.0 <commit>
+words v1.1.0 <commit> for loud
+exit 0
+[packages]
+shout = { url = "file://<dir>/shout", version = "v1.0.0" }
+loud = { url = "file://<dir>/loud", version = "v1.0.0" }
+# made by nili, keep it in git
+loud v1.0.0 <commit> file://<dir>/loud v1.0.0
+shout v1.0.0 <commit> file://<dir>/shout v1.0.0
+words v1.1.0 <commit> file://<dir>/words -
+> nili run
+(loud v1.0.0 (words v1.1.0) (shout v1.0.0 (words v1.1.0)))
+exit 0
+> nili tree
+shout v1.0.0
+  words v1.1.0 (asks for v1.0.0)
+loud v1.0.0
+  words v1.1.0
+  shout v1.0.0 (see above)
+exit 0
+> nili add file://<dir>/words@v1.0.0
+loud v1.0.0 <commit>
+shout v1.0.0 <commit>
+words v1.1.0 <commit> instead of v1.0.0, for loud
+exit 0
+> nili tree
+shout v1.0.0
+  words v1.1.0 (asks for v1.0.0)
+loud v1.0.0
+  words v1.1.0
+  shout v1.0.0 (see above)
+words v1.1.0 (asks for v1.0.0)
+exit 0
+> nili run
+(loud v1.0.0 (words v1.1.0) (shout v1.0.0 (words v1.1.0)))
+exit 0
+> nili remove words
+loud v1.0.0 <commit>
+shout v1.0.0 <commit>
+words v1.1.0 <commit> for loud
+removed words from ./nili.toml, but others still need it
+exit 0
+> nili run other.nili
+words is only here because another package needs it
+  = help: nili add words makes it one of this project
+exit 1
+> nili run main.nili
+(loud v1.0.0 (words v1.1.0) (shout v1.0.0 (words v1.1.0)))
+exit 0
+> nili remove words
+error: words is here because loud needs it
+exit 1
+> nili remove nothing
+error: ./nili.toml has no package nothing
+exit 1
+> nili add file://<dir>/old
+error: shout needs words v1.0.0, and old needs words v2.0.0
+  = help: nili add file://<dir>/words@v2.0.0 takes that one for both, if it works
+exit 1
+> nili add file://<dir>/words@v2.0.0
+warning: shout needs words v1.0.0, here it is v2.0.0
+  = help: nili add words@v1.0.0 takes that one, if the others work with it
+warning: loud needs words v1.1.0, here it is v2.0.0
+  = help: nili add words@v1.1.0 takes that one, if the others work with it
+loud v1.0.0 <commit>
+shout v1.0.0 <commit>
+words v2.0.0 <commit>
+exit 0
+> nili remove loud
+warning: shout needs words v1.0.0, here it is v2.0.0
+  = help: nili add words@v1.0.0 takes that one, if the others work with it
+shout v1.0.0 <commit>
+words v2.0.0 <commit>
+removed loud
+exit 0
+> nili remove shout
+words v2.0.0 <commit>
+removed shout
+exit 0
+> nili add file://<dir>/old
+old v1.0.0 <commit>
+words v2.0.0 <commit>
+exit 0
+[packages]
+words = { url = "file://<dir>/words", version = "v2.0.0" }
+old = { url = "file://<dir>/old", version = "v1.0.0" }
+> nili remove words
+old v1.0.0 <commit>
+words v2.0.0 <commit> for old
+removed words from ./nili.toml, but others still need it
+exit 0
+> nili remove old
+removed old
+removed words
+exit 0
+[packages]
+main.nili
+nili.toml
+other.nili
+> nili get
+shout v1.0.0 <commit>
+words v1.0.0 <commit>
+exit 0
+> nili update --check
+words v1.0.0 -> v1.2.0
+words v1.2.0, v2.0.0 is out but can need changes: nili add words@v2.0.0
+exit 0
+> nili update shout
+everything is at its newest version
+exit 0
+> nili update
+shout v1.0.0 <commit>
+words v1.2.0 <commit>
+words v1.0.0 -> v1.2.0
+words v1.2.0, v2.0.0 is out but can need changes: nili add words@v2.0.0
+exit 0
+> nili update
+words v1.2.0, v2.0.0 is out but can need changes: nili add words@v2.0.0
+exit 0
+> nili update nothing
+error: ./nili.toml has no package nothing
+exit 1
+[packages]
+words = { url = "file://<dir>/words", version = "v1.2.0" } # mine
+shout = { url = "file://<dir>/shout", version = "v1.0.0" }
+> nili get
+loud <branch> <commit>
+shout v1.0.0 <commit> for loud
+words v1.1.0 <commit> for loud
+exit 0
+> nili get
+loud <branch> <commit>
+shout v1.0.0 <commit> for loud
+words v1.1.0 <commit> for loud
+exit 0
+> nili update
+loud <branch> <commit>
+loud <branch> <old> -> <new>
+exit 0
+> nili run
+(loud v1.1.0)
+exit 0
+> nili run other.nili
+package words v1.1.0 is not fetched yet, run nili get
+exit 1
+> nili get
+words v1.1.0 <commit>
+exit 0
+> nili run other.nili
+(words v1.1.0)
+exit 0
+> nili run other.nili
+package words v1.1.0 is not what it was, <dir>/cache/nili/pkg/words/v1.1.0-<url>-<commit>/words.nili was changed
+  = help: nili get fetches it again, without the change. to work on a package, clone it and let nili add take its directory
+exit 1
+> nili get
+words v1.1.0 was changed in the cache, fetching it again
+words v1.1.0 <commit>
+exit 0
+> nili run other.nili
+(words v1.1.0)
+exit 0
+> nili run other.nili
+(words v1.1.0)
+exit 0
+> nili run other.nili
+package words v1.1.0 is not what it was, <dir>/cache/nili/pkg/words/v1.1.0-<url>-<commit>/words.nili was changed
+  = help: nili get fetches it again, without the change. to work on a package, clone it and let nili add take its directory
+exit 1
+> nili get
+words v1.1.0 was changed in the cache, fetching it again
+words v1.1.0 <commit>
+exit 0
+> nili add ../dev/words
+words from ../dev/words
+exit 0
+[packages]
+words = { url = "file://<dir>/words", version = "v1.1.0", path = "../dev/words" }
+> nili run other.nili
+not in git yet
+exit 0
+> nili tree
+words from ../dev/words
+exit 0
+> nili add ../../dev/words/
+words from ../../dev/words
+exit 0
+[packages]
+words = { url = "file://<dir>/words", version = "v1.1.0", path = "../dev/words" }
+> nili add ../shout
+shout from ../shout
+words from ../dev/words
+exit 0
+> nili run other.nili
+not in git yet
+exit 0
+> nili update
+everything is at its newest version
+exit 0
+> nili add ../nowhere
+error: there is no directory ../nowhere
+exit 1
+> nili add .
+error: . is this project itself
+exit 1
+> nili add words@v1.2.0
+shout from ../shout
+words v1.2.0 <commit>
+exit 0
+[packages]
+words = { url = "file://<dir>/words", version = "v1.2.0" }
+shout = { path = "../shout" }
+> nili get
+error: words is taken from ../dev/words, but there is no such directory
+exit 1
+> nili run other.nili
+cannot open ../dev/words/words.nili: No such file or directory
+exit 1
+> nili get
+error: nili.toml:2: a package is words = { url = "...", version = "v1.0.0" } or { path = "../words" }
+exit 1
+> nili add file://<dir>/loud@v1.2.0
+error: loud v1.2.0 takes words from a directory of its author
+  = help: only a version with a url for it can be used
+exit 1
+> nili add file://<dir>/loud@v1.3.0
+loud v1.3.0 <commit>
+words v1.0.0 <commit> for loud
+exit 0
+exit 0

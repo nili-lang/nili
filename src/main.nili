@@ -18,9 +18,11 @@ import std.vec;
 import platform;
 import cache;
 import record;
+import install;
 import pkg;
 import bind;
 import project;
+import publish;
 
 extern func write(fd: i32, data: *u8, size: u64) -> i64;
 extern func isatty(fd: i32) -> i32;
@@ -309,6 +311,8 @@ struct Loader {
     // what nili.pkg next to the main file lists, and where each is kept
     pkgs: Vec[pkg.Pkg],
     pkg_dirs: Vec[String],
+    // how many of them are packages, the rest are projects next to this one
+    from_outside: int,
     // the number of each file by its path
     known: Map[String, int],
     ahead: Map[String, Ready],
@@ -412,6 +416,15 @@ impl Loader {
         return false;
     }
 
+    func is_package(&self, path: str) -> bool {
+        for k in 0..self.from_outside {
+            if path.starts_with(f"{self.pkg_dirs[k]}/") {
+                return true;
+            }
+        }
+        return false;
+    }
+
     func load_import(mut self, path: str, start: int, count: int) -> int {
         mut words: Vec[String] = Vec.new();
         for i in start..start + count {
@@ -423,6 +436,11 @@ impl Loader {
             inside.push("/");
             if file.starts_with(inside) && !pkg.fetched(&self.pkgs[k]) {
                 complain(path, f"package {self.pkgs[k].name} {self.pkgs[k].tag} is not fetched yet, run nili get");
+                return -1;
+            }
+            // it would be gone as soon as the package that needs it is, or no longer needs it
+            if file.starts_with(inside) && !self.pkgs[k].direct && !self.is_package(path) {
+                complain(path, f"{self.pkgs[k].name} is only here because another package needs it\n  = help: nili add {self.pkgs[k].name} makes it one of this project");
                 return -1;
             }
         }
@@ -842,8 +860,8 @@ func neighbours(space: &project.Space) -> Result[Vec[pkg.Pkg], String] {
         if len(p.packages) > 0 {
             return Err(f"{project.join(dir, "nili.toml")}: the packages of this project belong into {project.join(space.root, "nili.toml")}\n  = help: all projects there share one version of each, move the lines");
         }
-        out.push(pkg.Pkg { name: space.names[i].clone(), url: String.new(), tag: String.new(), commit: String.new(),
-                           here: dir_of(project.join(dir, p.main)) });
+        out.push(pkg.Pkg { name: space.names[i].clone(), url: String.new(), tag: String.new(), commit: String.new(), direct: true,
+                           asked: String.new(), here: dir_of(project.join(dir, p.main)) });
     }
     return Ok(out);
 }
@@ -884,8 +902,13 @@ func load(path: str, builds: bool) -> Result[ast.Tree, int] {
     project_flags = Vec.new();
     // a nili.pkg next to the file is of an older project, that one only looks there
     if platform.exists(&f"{root}/nili.toml") || !platform.exists(&f"{root}/nili.pkg") {
-        found = project.find(root);
-        if found == "" && collecting {
+        mut found = project.find(root);
+        // a program that is installed has nothing to do with a project its directory happens to be in
+        if pkg.given_to() != "" && found != pkg.given_to() {
+            found = String.new();
+            listed = pkg.given_to();
+        }
+        if found == "" && collecting && pkg.given_to() == "" {
             root = import_root(path, &root);
             listed = root.clone();
         }
@@ -954,12 +977,21 @@ func load(path: str, builds: bool) -> Result[ast.Tree, int] {
             }
         }
     }
-    from_git = pkg_dirs.clone();
+    mut from_git: Vec[String] = Vec.new();
+    for p in pkgs {
+        if p.here == "" {
+            from_git.push(pkg.dir(p));
+        }
+    }
+    if pkg.given_to() != "" {
+        from_git.push(pkg.given_to());
+    }
+    from_outside = len(pkgs);
     for n in near {
         pkg_dirs.push(n.here.clone());
         pkgs.push(n.clone());
     }
-    mut loader = Loader { root: root, parser: parser.new(), states: Vec.new(), pkgs: pkgs, pkg_dirs: pkg_dirs,
+    mut loader = Loader { root: root, parser: parser.new(), states: Vec.new(), pkgs: pkgs, pkg_dirs: pkg_dirs, from_outside: from_outside,
                               known: Map.new(), ahead: Map.new(), count: 0, done: 0 };
     loader.parser.tree.pkg_dirs = from_git;
     // a main file that happens to be called std/x.nili is still the one on disk
@@ -1134,7 +1166,7 @@ func temp_file(suffix: str) -> String {
 
 // compiles the runtime into an object. it is always optimized, whatever the program asked for
 func build_runtime(path: &String) -> bool {
-    mut loader = Loader { root: String.new(), parser: parser.new(), states: Vec.new(), pkgs: Vec.new(), pkg_dirs: Vec.new(),
+    mut loader = Loader { root: String.new(), parser: parser.new(), states: Vec.new(), pkgs: Vec.new(), pkg_dirs: Vec.new(), from_outside: 0,
                               known: Map.new(), ahead: Map.new(), count: 0, done: 0 };
     if loader.load(RUNTIME_PATH) < 0 {
         return false;
@@ -4208,6 +4240,144 @@ func build_options(count: int, first: int, skip: int) -> bool {
     return true;
 }
 
+// the error of a command, or 0 when there is none
+func told(problem: &String) -> int {
+    if len(problem) == 0 {
+        return 0;
+    }
+    put(2, f"error: {problem}\n");
+    return 1;
+}
+
+func told_of[T](done: Result[T, String]) -> int {
+    match done {
+        Ok(d) => {
+            return 0;
+        }
+        Err(e) => {
+            return told(&e);
+        }
+    }
+}
+
+// nili get, add, remove, update and tree, and nili install and uninstall. None for another command or wrong arguments
+func package_command(count: int, mode: &String) -> Option[int] {
+    if *mode == "install" || *mode == "uninstall" {
+        mut what: Vec[String] = Vec.new();
+        mut force = false;
+        mut newest = false;
+        for i in 2..count {
+            if arg(i) == "--force" {
+                force = true;
+            } else if arg(i) == "--update" {
+                newest = true;
+            } else if arg(i).starts_with("-") {
+                return None;
+            } else {
+                what.push(arg(i));
+            }
+        }
+        if *mode == "uninstall" {
+            return if len(what) == 1 && !force && !newest { Some(told_of(install.remove(&what[0]))) } else { None };
+        }
+        if len(what) > 1 || (len(what) == 0 && force) || (len(what) == 1 && newest) {
+            return None;
+        }
+        make = install.Maker { build: install_build, reaches: install_reaches };
+        if newest {
+            return Some(told_of(install.update(&make)));
+        }
+        if len(what) == 0 {
+            put(1, install.list());
+            return Some(0);
+        }
+        return Some(told_of(install.add(&what[0], force, &make)));
+    }
+    if *mode == "publish" {
+        mut o = publish.Options { name: String.new(), about: String.new(), license: String.new(), dry: false, sure: false };
+        mut i = 2;
+        while i < count {
+            a = arg(i);
+            if a == "--dry-run" {
+                o.dry = true;
+            } else if a == "--yes" {
+                o.sure = true;
+            } else if a == "--name" && i + 1 < count {
+                i += 1;
+                o.name = arg(i);
+            } else if a == "--license" && i + 1 < count {
+                i += 1;
+                o.license = arg(i);
+            } else if !a.starts_with("-") && o.about == "" {
+                o.about = a;
+            } else {
+                return None;
+            }
+            i += 1;
+        }
+        found = project.find(".");
+        root = if found == "" { String.from(".") } else { found };
+        return Some(told_of(publish.run(&root, &o, func(path: &String) -> bool { return check(*path, "c", "") == 0; })));
+    }
+    looks = *mode == "update" && count > 2 && arg(count - 1) == "--check";
+    given = count - 2 - int(looks);
+    allowed = match *mode {
+        "get" => given <= 1,
+        "add" => given == 1,
+        "remove" => given == 1,
+        "update" => given <= 1,
+        "tree" => given == 0,
+        _ => false,
+    };
+    if !allowed {
+        return None;
+    }
+    root = packages_root(&(if *mode == "get" && given == 1 { arg(2) } else { String.from(".") }));
+    if root == "" {
+        return Some(1);
+    }
+    mut problem = String.new();
+    match *mode {
+        "get" => { problem = pkg.get(&root); }
+        "add" => { problem = pkg.add(&root, &arg(2)); }
+        "remove" => { problem = pkg.remove(&root, &arg(2)); }
+        "update" => { problem = pkg.update(&root, &(if given == 1 { arg(2) } else { String.new() }), looks); }
+        _ => {
+            match pkg.tree(&root) {
+                Ok(text) => { put(1, text); }
+                Err(e) => { problem = e; }
+            }
+        }
+    }
+    if len(problem) == 0 {
+        for q in pkg.quarrels(&root) {
+            put(2, f"warning: {q}\n");
+        }
+    }
+    return Some(told(&problem));
+}
+
+// the warnings are for whoever wrote the program, the errors come again so that they are seen
+func install_build(main: &String, out: &String) -> bool {
+    return check_kept(*main, "b", *out) == 0 || check(*main, "b", *out) == 0;
+}
+
+func install_reaches(main: &String) -> String {
+    collecting = true;
+    checked = checked_program(*main, false);
+    collecting = false;
+    mut out: Vec[String] = Vec.new();
+    if let Ok(s) = checked {
+        for c in s.caps() {
+            name = String.from(sema.cap_name(c.what));
+            if !out.contains(name.clone()) {
+                out.push(if name == "unchecked" { String.from("unchecked code") } else { name });
+            }
+        }
+    }
+    return out.join(", ");
+}
+
 func main() -> int {
     host.take_much();
     count = arg_count();
@@ -4317,35 +4487,8 @@ func main() -> int {
         print("wrote the nili skill to .agents/skills/nili and .claude/skills/nili");
         return 0;
     }
-    if (count == 2 || count == 3) && mode == "get" {
-        root = packages_root(&(if count == 3 { arg(2) } else { String.from(".") }));
-        if root == "" {
-            return 1;
-        }
-        problem = pkg.get(&root);
-        if len(problem) > 0 {
-            put(2, f"error: {problem}\n");
-            return 1;
-        }
-        for q in pkg.quarrels(&root) {
-            put(2, f"warning: {q}\n");
-        }
-        return 0;
-    }
-    if count == 3 && mode == "add" {
-        root = packages_root(".");
-        if root == "" {
-            return 1;
-        }
-        problem = pkg.add(&root, &arg(2));
-        if len(problem) > 0 {
-            put(2, f"error: {problem}\n");
-            return 1;
-        }
-        for q in pkg.quarrels(&root) {
-            put(2, f"warning: {q}\n");
-        }
-        return 0;
+    if let Some(status) = package_command(count, &mode) {
+        return status;
     }
     if (count == 2 || count == 3) && mode == "search" {
         mut word = String.new();
@@ -4483,7 +4626,14 @@ func main() -> int {
     put(2, "       nili caps [--json] [--deny network,files,...] <file>, what outside the program it can reach\n");
     put(2, "       nili add <name|url>[@version], put a package into nili.toml and fetch it, the newest without a version\n");
     put(2, "       nili search [word], the packages of github.com/nili-lang/packages\n");
+    put(2, "       nili add <../directory>, take a package from a directory here, as it is\n");
+    put(2, "       nili remove <name>, take a package out of nili.toml\n");
+    put(2, "       nili update [name] [--check], the packages of nili.toml at their newest versions, or only say which there are\n");
+    put(2, "       nili tree, which package needs which\n");
     put(2, "       nili get [dir], fetch the packages dir/nili.toml lists\n");
+    put(2, "       nili install [name|url|directory] [--force|--update], build a program and put it where the shell finds it\n");
+    put(2, "       nili uninstall <name>\n");
+    put(2, "       nili publish [\"what it is\"] [--name N] [--license MIT] [--dry-run] [--yes], put the package here on the list, or its new version\n");
     put(2, "       nili --version\n");
     return 1;
 }

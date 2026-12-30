@@ -2,7 +2,8 @@ package greet v1 is not fetched yet, run nili get
 exit 1
 greet v1 <commit>
 exit 0
-greet v1 <commit>
+# made by nili, keep it in git
+greet v1 <commit> <url> v1
 hello, nili
 exit 0
 error: greet v1 is commit <commit>, nili.lock has <commit>

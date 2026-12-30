@@ -11,7 +11,8 @@ extern func opendir(path: str) -> *u8;
 extern func readdir(dir: *u8) -> *u8;
 extern func closedir(dir: *u8) -> i32;
 
-ikwid func env(name: str) -> String {
+// a variable of the environment, empty when it is not set
+pub ikwid func env(name: str) -> String {
     return from_c(getenv(name));
 }
 

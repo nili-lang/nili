@@ -12,15 +12,13 @@ no package found
 exit 1
 > nili add shout
 shout v1 <commit>
-shout needs words
-shout v1 <commit>
-words v0.9.0 <commit>
+words v0.9.0 <commit> for shout
 exit 0
 [packages]
 shout = { url = "file://<dir>/shout", version = "v1" }
-words = { url = "file://<dir>/words", version = "v0.9.0" }
-shout v1 <commit>
-words v0.9.0 <commit>
+# made by nili, keep it in git
+shout v1 <commit> file://<dir>/shout v1
+words v0.9.0 <commit> file://<dir>/words -
 > nili run
 HI, nili!
 exit 0
@@ -37,50 +35,51 @@ exit 0
 # mine
 name = "app"
 [packages]
-shout = { url = "file://<dir>/shout", version = "v1" }
-words = { url = "file://<dir>/words", version = "v0.9.0" } # old
-shout v1 <commit>
-words v0.9.0 <commit>
+shout = { url = "file://<dir>/shout", version = "v1" } # old
+words = { url = "file://<dir>/words", version = "v0.9.0" }
+# made by nili, keep it in git
+shout v1 <commit> file://<dir>/shout v1
+words v0.9.0 <commit> file://<dir>/words v0.9.0
 > nili add nope
 error: there is no package nope
   = help: nili search lists them all. one that is not listed is added by its url
 exit 1
 > nili add bare
 error: file://<dir>/bare has no version tag like v1.0.0
-  = help: name a tag or branch yourself, nili add file://<dir>/bare@<branch>
+  = help: name a tag or branch yourself, like file://<dir>/bare@<branch>
 exit 1
 > nili add gone
 error: cannot read the versions of file://<dir>/nowhere
 exit 1
 > nili add words@v7
 error: cannot fetch words v7 from file://<dir>/words
-shout v1 <commit>
 exit 1
 > nili add words@
 error: words@ has no version after the @
 exit 1
 > nili add file://<dir>/other/words
 error: ./nili.toml has words from file://<dir>/words, not from file://<dir>/other/words
-  = help: delete its line first to take the other one
+  = help: nili remove words first to take the other one
 exit 1
 > nili add file://<dir>/Not-A-Name
 error: file://<dir>/Not-A-Name can't be a package, the last part has to be a name in a-z, 0-9 and _
 exit 1
 same
 > nili add file://<dir>/bare@<branch>
+bare <branch> <commit>
 shout v1 <commit>
 words v0.9.0 <commit>
-bare <branch> <commit>
 exit 0
 > nili add shout
-words v0.9.0 <commit>
 shout v1 <commit>
+words v0.9.0 <commit>
 exit 0
 # mine
 words file://<dir>/words v0.9.0
 shout file://<dir>/shout v1
-words v0.9.0 <commit>
-shout v1 <commit>
+# made by nili, keep it in git
+shout v1 <commit> file://<dir>/shout v1
+words v0.9.0 <commit> file://<dir>/words v0.9.0
 > nili run main.nili
 HI, nili!
 exit 0
@@ -106,8 +105,6 @@ exit 0
 > nili add shout
 error: shout v1 is commit <commit>, the list has <commit>
   = help: the tag was moved after the package was looked at. nili add file://<dir>/shout@v1 takes it anyway
-words v0.10.0 <commit>
-shout v1 <commit>
 exit 1
 [packages]
 words = { url = "file://<dir>/words", version = "v0.10.0" }
@@ -126,18 +123,18 @@ exit 0
 > nili add file://<dir>/loud
 warning: loud needs words v0.10.0, here it is v0.9.0
   = help: nili add words@v0.10.0 takes that one, if the others work with it
-words v0.9.0 <commit>
 loud v1.0.0 <commit>
+words v0.9.0 <commit>
 exit 0
 > nili get
 warning: loud needs words v0.10.0, here it is v0.9.0
   = help: nili add words@v0.10.0 takes that one, if the others work with it
-words v0.9.0 <commit>
 loud v1.0.0 <commit>
+words v0.9.0 <commit>
 exit 0
 > nili add file://<dir>/words@v0.10.0
-words v0.10.0 <commit>
 loud v1.0.0 <commit>
+words v0.10.0 <commit>
 exit 0
 exit 1 nosuchlib 0
 exit 0

@@ -9,6 +9,8 @@ pub struct Need {
     name: String,
     url: String,
     version: String,
+    // a directory to take it from instead, as it is there right now
+    path: String,
 }
 
 pub struct Project {
@@ -29,10 +31,15 @@ pub struct Space {
 }
 
 pub func join(dir: str, path: str) -> String {
-    if dir == "." || path.starts_with("/") {
+    if dir == "." || is_whole(path) {
         return String.from(path);
     }
     return f"{dir}/{path}";
+}
+
+// /a/b, or c:/a on windows
+pub func is_whole(path: str) -> bool {
+    return path.starts_with("/") || path.starts_with("\\") || (len(path) > 1 && path.slice(1, 2) == ":");
 }
 
 // the directory above, empty at the top
@@ -70,9 +77,9 @@ pub func find(dir: str) -> String {
 }
 
 // the whole path without . and .. in it, only to see whether two are the same
-func whole(path: &String) -> String {
+pub func whole(path: &String) -> String {
     mut full = path.clone();
-    if !path.starts_with("/") && !path.contains(":") {
+    if !is_whole(path) {
         full = f"{os.current_dir().unwrap_or(String.new())}/{path}";
     }
     mut out: Vec[String] = Vec.new();
@@ -95,7 +102,7 @@ pub func same(a: &String, b: &String) -> bool {
 }
 
 // the last part of a path, what the others call a project
-func last_part(dir: &String) -> String {
+pub func last_part(dir: &String) -> String {
     parts = dir.split("/");
     return parts[len(parts) - 1].clone();
 }
@@ -148,10 +155,19 @@ pub func space(root: &String) -> Result[Option[Space], String] {
 }
 
 pub func read(root: &String) -> Result[Project, String] {
+    return read_as(root, false);
+}
+
+// the nili.toml of a package. one for a newer nili can have keys that we don't know, they are not our mistake
+pub func read_package(root: &String) -> Result[Project, String] {
+    return read_as(root, true);
+}
+
+func read_as(root: &String, lenient: bool) -> Result[Project, String] {
     path = join(root, "nili.toml");
     match read_file(path) {
         Ok(text) => {
-            mut r = Reader { bytes: text.bytes(), at: 0, line: 1 };
+            mut r = Reader { bytes: text.bytes(), at: 0, line: 1, lenient: lenient };
             match r.project(&text) {
                 Ok(p) => {
                     return Ok(p);
@@ -170,7 +186,7 @@ pub func read(root: &String) -> Result[Project, String] {
 // a file with nothing but lines like key = "text"
 pub func read_texts(path: &String) -> Result[Map[String, String], String] {
     text = read_file(*path)?;
-    mut r = Reader { bytes: text.bytes(), at: 0, line: 1 };
+    mut r = Reader { bytes: text.bytes(), at: 0, line: 1, lenient: false };
     match r.texts(&text) {
         Ok(m) => {
             return Ok(m);
@@ -203,6 +219,7 @@ struct Reader {
     bytes: Vec[u8],
     at: int,
     line: int,
+    lenient: bool,
 }
 
 impl Reader {
@@ -304,22 +321,22 @@ impl Reader {
         return Ok(out);
     }
 
-    // { url = "...", version = "..." }
+    // { url = "...", version = "..." }, or with a path
     func need(mut self, text: &String, name: &String) -> Result[Need, String] {
-        why = f"a package is {name} = {{ url = \"...\", version = \"v1.0.0\" }}";
+        why = f"a package is {name} = {{ url = \"...\", version = \"v1.0.0\" }} or {{ path = \"../{name}\" }}";
         for c in name.bytes() {
             if (c >= 65 && c <= 90) || c == u8('-') {
                 return Err(f"{name} can't be the name of a package, it is in a-z, 0-9 and _");
             }
         }
-        mut out = Need { name: name.clone(), url: String.new(), version: String.new() };
+        mut out = Need { name: name.clone(), url: String.new(), version: String.new(), path: String.new() };
         if !self.take('{') {
             return Err(why);
         }
         mut more = true;
         while more {
             key = self.key(text)?;
-            if !self.take('=') || (key != "url" && key != "version") {
+            if !self.take('=') || (key != "url" && key != "version" && key != "path" && !self.lenient) {
                 return Err(why);
             }
             value = self.quoted(text)?;
@@ -327,12 +344,15 @@ impl Reader {
                 out.url = value;
             } else if key == "version" && out.version == "" {
                 out.version = value;
-            } else {
+            } else if key == "path" && out.path == "" {
+                out.path = value.replace("\\", "/");
+            } else if key == "url" || key == "version" || key == "path" {
                 return Err(f"{key} is there twice");
             }
             more = self.take(',');
         }
-        if !self.take('}') || !no_space(&out.url) || !no_space(&out.version) {
+        from_git = no_space(&out.url) && no_space(&out.version);
+        if !self.take('}') || (!from_git && (out.path == "" || out.url != "" || out.version != "")) {
             return Err(why);
         }
         return Ok(out);
@@ -409,6 +429,13 @@ impl Reader {
                         }
                         names.push(last_part(dir));
                     }
+                } else if self.lenient {
+                    self.spaces();
+                    if self.peek() == u8('[') {
+                        self.list(text)?;
+                    } else {
+                        self.quoted(text)?;
+                    }
                 } else {
                     return Err(f"there is no {key}, only name, version, main, link, projects and the section [packages]");
                 }
@@ -446,12 +473,9 @@ func quote(text: &String) -> String {
     return out;
 }
 
-// the text of a nili.toml with this package in it, in the place of the line that had it before. the rest stays
-pub func with_package(text: &String, name: &String, url: &String, version: &String) -> String {
-    line = f"{name} = {{ url = {quote(url)}, version = {quote(version)} }}";
-    lines = text.split("\n");
+// where a package is in the lines of a nili.toml, and the last line of [packages] that says something. -1 when there is none
+func package_line(lines: &Vec[String], name: &String) -> (int, int) {
     mut inside = false;
-    // the last line of the section that says something, and the line of the package itself
     mut last = -1;
     mut old = -1;
     for i in 0..len(lines) {
@@ -466,6 +490,22 @@ pub func with_package(text: &String, name: &String, url: &String, version: &Stri
             }
         }
     }
+    return (old, last);
+}
+
+// the text of a nili.toml with this package in it, in the place of the line that had it before. the rest stays
+pub func with_package(text: &String, n: &Need) -> String {
+    mut parts: Vec[String] = Vec.new();
+    if n.url != "" {
+        parts.push(f"url = {quote(&n.url)}");
+        parts.push(f"version = {quote(&n.version)}");
+    }
+    if n.path != "" {
+        parts.push(f"path = {quote(&n.path)}");
+    }
+    line = f"{n.name} = {{ {parts.join(", ")} }}";
+    lines = text.split("\n");
+    let (old, last) = package_line(&lines, &n.name);
     mut out = String.new();
     for i in 0..len(lines) {
         if i == old {
@@ -496,4 +536,14 @@ pub func with_package(text: &String, name: &String, url: &String, version: &Stri
         out.push("\n");
     }
     return out;
+}
+
+// the same without it
+pub func without_package(text: &String, name: &String) -> String {
+    mut lines = text.split("\n");
+    let (old, _) = package_line(&lines, name);
+    if old >= 0 {
+        lines.remove(old);
+    }
+    return lines.join("\n");
 }

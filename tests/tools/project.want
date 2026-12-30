@@ -79,7 +79,7 @@ exit 1
 nili.toml:2: name is there twice
 exit 1
 > nili run
-nili.toml:2: a package is a = { url = "...", version = "v1.0.0" }
+nili.toml:2: a package is a = { url = "...", version = "v1.0.0" } or { path = "../a" }
 exit 1
 > nili run
 nili.toml:2: A can't be the name of a package, it is in a-z, 0-9 and _
