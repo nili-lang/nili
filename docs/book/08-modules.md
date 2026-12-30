@@ -212,11 +212,46 @@ colors v1.2.0 3f2c9a1e...
 
 Now `import colors.palette;` is `palette.nili` of that package, and `import colors;` is its `colors.nili`.
 
-`nili add` writes the package and its version into `nili.toml`, and the exact commit of it into `nili.lock`. Keep both in git. Whoever gets your program runs `nili get` once and has the same code
-as you. Run `nili add colors` again to update it.
+`nili add` writes the package and its version into `nili.toml`, and the exact commit of it into `nili.lock`, together
+with what the package needs itself. Keep both files in git. Whoever gets your program runs `nili get` once and has the
+same code as you.
+
+```
+$ nili update
+colors v1.3.0 9b1d04c7...
+colors v1.2.0 -> v1.3.0
+$ nili remove colors
+removed colors
+```
+
+`nili update` only takes versions that are made for the same code: from `v1.2.0` to `v1.3.0`, but not to `v2.0.0`. It
+tells you about that one, and `nili add colors@v2.0.0` takes it when you are ready. `nili tree` shows which package brought
+which.
+
+Is the package yours, and you want to change it and your program together? `nili add ../colors` takes it from the
+directory next to you, as it is right now.
 
 The code of a package can do what yours can. `nili caps main.nili` shows whether your program can reach files, the
 network or other programs, and through which calls.
+
+To give a package to others, push it to a public git repo with a version tag, and say what it is:
+
+```
+$ nili publish "Named colors and palettes for the terminal"
+```
+
+## Programs of others
+
+A program can come from a git repo too. This builds a game and puts it where your shell finds it:
+
+```
+$ nili install nili-dive
+installed nili-dive v1.0.0 as /home/you/.local/bin/nili-dive
+it can reach environment, programs, unchecked code, files
+$ nili-dive
+```
+
+`nili install .` does the same with the program you are writing. `nili uninstall nili-dive` takes it away again.
 
 ## More than one project
 
