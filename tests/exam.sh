@@ -42,13 +42,7 @@ sed 's/^pub BUILD = "/&tiny/' src/codegen/runtime_text.nili > "$tmp/tiny/src/cod
 "$nili" build "$tmp/tiny/src/main.nili" -o "$tmp/tiny/nili" "$@" || fail "it cannot build the compiler with tiny parts"
 
 for level in 0 3; do
-    cat > "$tmp/tiny/O$level" <<END
-#!/bin/sh
-[ "\$1" = build ] && set -- "\$@" -O$level
-exec "$tmp/tiny/nili" "\$@"
-END
-    chmod +x "$tmp/tiny/O$level"
-    EXAM=$level sh tests/run.sh "$tmp/tiny/O$level" > "$tmp/O$level.log" 2>&1 &
+    EXAM=$level sh tests/run.sh "$tmp/tiny/nili" > "$tmp/O$level.log" 2>&1 &
 done
 wait
 for level in 0 3; do
