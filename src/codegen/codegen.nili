@@ -747,9 +747,10 @@ impl Codegen {
         }
     }
 
+    // one below zero has to say so, or llvm keeps the bits above the width and it is not equal to itself
     func const_int(&self, ty: *u8, value: u64) -> *u8 {
         ikwid {
-            return llvm.LLVMConstInt(ty, value, 0);
+            return llvm.LLVMConstInt(ty, value, i32(value >> 63));
         }
     }
 
