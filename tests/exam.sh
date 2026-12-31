@@ -12,9 +12,19 @@ fail() {
     exit 1
 }
 
+# whether the parts that were just made have a name old ld may stop at
+names() {
+    [ "$(uname -s)" = Linux ] || return 0
+    bare=$(sh tests/bare_names.sh "$tmp/cache")
+    [ -z "$bare" ] || fail "a part of $1 has a name without a type: $bare"
+}
+XDG_CACHE_HOME=$tmp/cache
+export XDG_CACHE_HOME
+
 # the next compiler is built by this one, at -O0 like in the Makefile
 for level in -O0 -O3; do
     "$nili" build src/main.nili -o "$tmp/next" $level "$@" || fail "it cannot build the compiler at $level"
+    [ $level != -O0 ] || names "the compiler"
     "$tmp/next" run examples/hello.nili > "$tmp/hello" || fail "the compiler it builds at $level does not work"
     head -1 "$tmp/hello" | grep -q '^hello' || fail "a program of the compiler it builds at $level prints something else"
 done
@@ -27,7 +37,7 @@ split=$tmp/tiny/src/codegen/split.nili
 sed 's/^SPLIT_FROM = .*/SPLIT_FROM = 0;/; s/^PART_MIN = .*/PART_MIN = 1;/; s/^PART_MAX = .*/PART_MAX = 1;/; s/^HOME_SIZE = .*/HOME_SIZE = 0;/' \
     src/codegen/split.nili > "$split"
 [ "$(diff src/codegen/split.nili "$split" | grep -c '^>')" = 4 ] || fail "the limits in split.nili have other names now"
-# with a cache of its own
+# so that it does not take the parts of the other
 sed 's/^pub BUILD = "/&tiny/' src/codegen/runtime_text.nili > "$tmp/tiny/src/codegen/runtime_text.nili"
 "$nili" build "$tmp/tiny/src/main.nili" -o "$tmp/tiny/nili" "$@" || fail "it cannot build the compiler with tiny parts"
 
@@ -58,4 +68,5 @@ for source in tests/run/*.nili; do
         fail "cc does not link $source"
     }
 done
+names "the tests"
 echo "the exam is passed"
