@@ -28,6 +28,9 @@ for source in tests/run/*.nili examples/*.nili; do
         continue
     fi
 
+    # -O0 does not turn a call at the end into a jump, tests/exam.sh runs these with it
+    [ "$name" = tail_call ] && [ "$EXAM" = 0 ] && continue
+
     PATH="$tmp/nocc:$plain"
     # write is not in the c library of windows under this name, so there it goes through clang
     [ "$name" = extern ] && [ "$OS" = Windows_NT ] && PATH=$plain

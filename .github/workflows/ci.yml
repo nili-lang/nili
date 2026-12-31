@@ -6,6 +6,9 @@ on:
     tags: ["v*"]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   linux:
     name: ${{ matrix.name }}
@@ -42,6 +45,7 @@ jobs:
           # only libraries every linux has, the release must run without llvm or z3 installed
           ldd build/nili
           ! ldd build/nili | grep -Ev 'linux-vdso|ld-linux|lib(c|m|stdc\+\+|gcc_s|z|zstd)\.so'
+          make exam LLVM_CONFIG=llvm-config-23 LLVM_LINK=--link-static
 
       - name: a system with no compiler
         run: |
@@ -69,6 +73,9 @@ jobs:
         with:
           name: ${{ matrix.name }}
           path: nili-*.tar.gz
+
+      - name: the packages on the list
+        run: python3 tests/listed.py build/nili build/boot/nili
 
   macos:
     runs-on: macos-latest
@@ -98,13 +105,15 @@ jobs:
           cmake --build lld-build -j 4 --target lldELF lldCOFF lldMachO lldCommon
           lld=$(dirname $(find $PWD/lld-build -name liblldMachO.a))
           rm -f build/nili build/nili-stage1
-          make LLVM_CONFIG=$LLVM_CONFIG LLD_DIR=$lld LLVM_LINK=--link-static ZSTD=$(brew --prefix zstd)/lib/libzstd.a
+          how="LLVM_CONFIG=$LLVM_CONFIG LLD_DIR=$lld LLVM_LINK=--link-static ZSTD=$(brew --prefix zstd)/lib/libzstd.a"
+          make $how
           sh tests/run.sh build/nili
           ./build/nili run tests/llvm_nan.nili
           ./build/nili --version
           # only what every mac has, the release must run without homebrew
           otool -L build/nili
           ! otool -L build/nili | tail -n +2 | grep -v '/usr/lib/\|/System/'
+          make exam $how
 
       - name: package
         run: |
@@ -115,6 +124,12 @@ jobs:
         with:
           name: macos
           path: nili-*.tar.gz
+
+      - name: the packages on the list
+        run: |
+          brew install sdl3 sdl3_ttf
+          export LIBRARY_PATH=$(brew --prefix)/lib
+          python3 tests/listed.py build/nili build/boot/nili
 
   windows:
     runs-on: windows-latest
@@ -150,6 +165,7 @@ jobs:
           ./build/nili.exe --version
           # only windows itself, the release must run without msys2 dlls
           ! ldd build/nili.exe | grep -iv '/c/windows/'
+          make exam LLVM_LINK=--link-static
 
       - name: a system with no compiler
         shell: pwsh
@@ -174,6 +190,11 @@ jobs:
         with:
           name: windows
           path: nili-*.zip
+
+      - name: the packages on the list
+        run: |
+          pacman -S --noconfirm --needed mingw-w64-clang-x86_64-{sdl3,sdl3-ttf,sqlite3}
+          PATH="$PATH:/c/Program Files/Git/cmd" python3 tests/listed.py build/nili.exe build/boot/nili.exe
 
   # what nili on linux built for the others runs there
   cross:

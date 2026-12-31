@@ -1,0 +1,12 @@
+// a function that takes a func goes into its callers, but not one that calls itself
+func each(f: &func(int) -> int, n: int) -> int {
+    if n == 0 {
+        return 0;
+    }
+    return f(n) + each(f, n - 1);
+}
+
+func main() {
+    k = 3;
+    print(each(func(n: int) -> int { return n * k; }, 4), each(func(n: int) -> int { return n; }, 100));
+}
