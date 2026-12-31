@@ -1,7 +1,7 @@
 #!/bin/sh
 # builds every tests/run/*.nili, runs it and compares stdout, the exit code and any stderr with the .out file.
 # an optional .in file is its stdin, an optional .args file its arguments where $tmp is a scratch directory.
-# examples/*.nili are the same, except one without a .out only has to build
+# examples/*.nili are the same, except one without a .out only has to build. EXAM is the level they are built at
 
 nili=${1:-build/nili}
 tmp=$(mktemp -d) || exit 1
@@ -34,7 +34,7 @@ for source in tests/run/*.nili examples/*.nili; do
     PATH="$tmp/nocc:$plain"
     # write is not in the c library of windows under this name, so there it goes through clang
     [ "$name" = extern ] && [ "$OS" = Windows_NT ] && PATH=$plain
-    "$nili" build "$source" -o "$exe"
+    "$nili" build "$source" -o "$exe" ${EXAM:+-O$EXAM}
     built=$?
     PATH=$plain
     if [ $built != 0 ]; then
