@@ -3,6 +3,7 @@
 # are and however many builds run at once, the same source has to give the same program.
 # usage: tests/parts.sh build/nili
 nili=$(cd "$(dirname "${1:-build/nili}")" && pwd)/$(basename "${1:-build/nili}")
+here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 failed=0
@@ -145,14 +146,8 @@ if [ "$(uname -s)" = Linux ]; then
     [ "$(./with_cc | head -1)" = 50 ] || fail "with_cc prints something else"
     build fast -O3
     [ "$(./fast)" = "$(./with_cc)" ] || fail "fast prints something else"
-    if command -v readelf > /dev/null 2>&1; then
-        cached part | while read -r f; do readelf -sW "$f" 2> /dev/null; done | awk '
-            $8 !~ /^nili\./ { next }
-            $4 == "TLS" { local[$8] = 1 }
-            $4 == "NOTYPE" { bare[$8] = 1 }
-            END { for (name in local) { some = 1; if (name in bare) print name } if (!some) print "no thread local at all" }' > bare
-        [ -s bare ] && fail "a part has a name without a type: $(cat bare)"
-    fi
+    bare=$(sh "$here/bare_names.sh" "$tmp/cache")
+    [ -z "$bare" ] || fail "a part has a name without a type: $bare"
 fi
 
 # four at once with an empty cache
