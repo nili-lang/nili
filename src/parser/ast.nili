@@ -347,6 +347,8 @@ pub struct Tree {
     impl_types: Map[int, int],
     // let (a, b): (int, int) = ..., the type by its pattern
     let_types: Map[int, int],
+    // the names in patterns that say mut, they are places in the value
+    mut_pats: Map[int, bool],
     // where a macro was used, with the token of its name
     made: Map[int, int],
     // of every func declaration in the order they were read, only for a program big enough to keep records of
@@ -433,6 +435,7 @@ pub func new_tree() -> Tree {
         trait_modules: Map.new(),
         impl_types: Map.new(),
         let_types: Map.new(),
+        mut_pats: Map.new(),
         made: Map.new(),
         keeps: false,
         bodies: Vec.new(),
@@ -859,6 +862,9 @@ impl Printer {
                 self.out.push("_");
             }
             Pat.Name(name) => {
+                if t.mut_pats.contains(at) {
+                    self.out.push("mut ");
+                }
                 self.tok(t, name);
             }
             Pat.Value(low, high, inclusive) => {

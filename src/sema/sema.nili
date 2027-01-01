@@ -3633,6 +3633,9 @@ impl Sema {
             }
             _ => {}
         }
+        if self.tree.mut_pats.contains(p) {
+            self.tree.mut_pats.insert(len(self.tree.pats), true);
+        }
         return self.add_pat(copy, self.tree.pat_at[p]);
     }
 
@@ -3659,7 +3662,7 @@ impl Sema {
 
     func hides_item(mut self, name: int) {
         if self.is_loop_item(name) {
-            self.fail_tok(name, f1("'", self.text(name), "' is already the item of the loop around it"));
+            self.fail_tok(name, f1("'", self.text(name), "' is already a place the loop or pattern around it changes"));
         } else if self.item_name >= 0 && self.same(name, self.ident_tok(self.place_root(self.item_place))) {
             self.fail_tok(name, f1("'", self.text(name), "' is what the loop around it changes, use another name"));
         }
@@ -11890,7 +11893,9 @@ impl Sema {
                     return self.help(f1("compare in a condition: `n if n == ", self.text(name), " => ...`"));
                 }
                 mut bound = t;
-                if by_ref {
+                if self.tree.mut_pats.contains(p) {
+                    bound = self.types.ref(t, true);
+                } else if by_ref {
                     bound = self.lent_type(t);
                 } else if in_box && self.types.owned(t) {
                     self.fail_tok(name, f1("cannot move '", self.text(name), "' out of a box"));
@@ -12526,6 +12531,12 @@ impl Sema {
             }
         }
         self.matched_text = -1;
+        mut changing: Vec[int] = Vec.new();
+        self.mut_names(pat, &mut changing);
+        if len(changing) > 0 {
+            self.fail_tok(changing[0], String.from("the names of a let don't change"));
+            return self.help(f1("give it to a mut variable after the let, `mut value = ", self.text(changing[0]), ";`"));
+        }
         by_ref = self.stmt_flag[s];
         if other >= 0 {
             moves = self.save_moves(scope);
@@ -12566,8 +12577,7 @@ impl Sema {
     }
 
     // the type patterns meet. through a & they only look, so nothing moves and owned parts are lent, and text that
-    // is kept somewhere is only looked at too: stmt_flag says so. shortcut: through a &mut no arm can get an owned
-    // part, it could change the value its names look into. a list is only looked at as well, a let takes one with owned
+    // is kept somewhere is only looked at too: stmt_flag says so. a list is only looked at as well, a let takes one with owned
     // items apart
     func check_matched(mut self, scope: int, s: int, value: int, is_let: bool) -> int {
         if !self.check_expr(scope, value, type.UNKNOWN) {
@@ -12643,15 +12653,96 @@ impl Sema {
         return true;
     }
 
+    // the names in a pattern that say mut
+    func mut_names(&self, p: int, names: &mut Vec[int]) {
+        match self.tree.pats[p] {
+            ast.Pat.Name(name) => {
+                if self.tree.mut_pats.contains(p) {
+                    names.push(name);
+                }
+            }
+            ast.Pat.Variant(module, enum_name, variant, start, count) => {
+                for i in 0..count {
+                    self.mut_names(self.list(start + i), &mut *names);
+                }
+            }
+            ast.Pat.Struct(module, name, start, count, rest) => {
+                for i in 0..count {
+                    self.mut_names(self.list(start + 2 * i + 1), &mut *names);
+                }
+            }
+            ast.Pat.List(start, count, split, rest) => {
+                for i in 0..count {
+                    self.mut_names(self.list(start + i), &mut *names);
+                }
+            }
+            // every side has the same names
+            ast.Pat.Or(start, count) => {
+                self.mut_names(self.list(start), &mut *names);
+            }
+            _ => {}
+        }
+    }
+
+    func no_place(mut self, value: int) -> bool {
+        self.fail_expr(value, String.from("mut in a pattern changes the value in place, this is not a place"));
+        return self.help(String.from("keep it in a mut variable first and match on that"));
+    }
+
+    // a pattern with mut is matched through a &mut, which a place gets by itself
+    func lend_mut(mut self, scope: int, value: int) -> bool {
+        if let ast.Expr.Ref(_, _) = self.tree.exprs[value] {
+            return true;
+        }
+        if !self.is_place_expr(value) {
+            return if let ast.Expr.Deref(_) = self.tree.exprs[value] { self.take_address(value) } else { true };
+        }
+        if self.is_ident(value) {
+            sym = self.lookup_ident(scope, value);
+            if sym < 0 {
+                return true;
+            }
+            // through a reference it is &mut *q, which tells an undo around it what changes
+            if self.kind(self.symbols[sym].ty) == type.Kind.Ref {
+                own = self.add_expr(self.tree.exprs[value], self.tree.expr_at[value]);
+                self.tree.exprs[value] = ast.Expr.Deref(own);
+            }
+        }
+        return self.take_address(value);
+    }
+
+    func take_address(mut self, value: int) -> bool {
+        place = self.add_expr(self.tree.exprs[value], self.tree.expr_at[value]);
+        self.notes[place] = self.notes[value];
+        self.notes[value] = note();
+        self.tree.exprs[value] = ast.Expr.Ref(true, place);
+        return true;
+    }
+
     // the arms are tried from the top. an enum or struct needs one for every value it can have, a match on numbers
     // or text goes on after it when no arm fits
     func check_match(mut self, scope: int, s: int, value: int, start: int, count: int, current: int) -> bool {
+        // the names that say mut in each arm
+        mut changing: Vec[Vec[int]] = Vec.new();
+        mut changes = false;
+        for i in 0..count {
+            mut names: Vec[int] = Vec.new();
+            self.mut_names(self.tree.arms[start + i].pat, &mut names);
+            changes = changes || len(names) > 0;
+            changing.push(names);
+        }
+        if changes && !self.lend_mut(scope, value) {
+            return false;
+        }
         t = self.check_matched(scope, s, value, false);
         if t == FAIL {
             return false;
         }
         text = self.matched_text;
         vt = self.ty(value);
+        if changes && !(self.kind(vt) == type.Kind.Ref && self.types.infos[self.at(vt)].mutable) {
+            return self.no_place(value);
+        }
         is_ref = self.kind(vt) == type.Kind.Ref;
         by_ref = self.stmt_flag[s];
 
@@ -12677,7 +12768,7 @@ impl Sema {
         mut seen: Map[String, bool] = Map.new();
         mut simple = true;
         for i in 0..count {
-            arm = self.tree.arms[start + i];
+            mut arm = self.tree.arms[start + i];
             self.restore_moves(&moves);
             arm_scope = self.new_scope(scope);
             self.matched_text = text;
@@ -12711,9 +12802,25 @@ impl Sema {
                 rows.push(row);
                 any = any || takes_all;
             }
-            owned = self.pat_binds(arm.pat, t, true);
-            if by_ref && owned && is_ref && self.types.infos[self.at(vt)].mutable {
-                return self.fail_expr(value, f1("cannot match through ", self.tname(vt), " yet, use a & reference"));
+            owned = len(changing[i]) > 0 || self.pat_binds(arm.pat, t, true);
+            // such a name is a reference, and *name wherever the arm says it
+            mut guard = arm.guard;
+            mut body = arm.body;
+            for name in changing[i] {
+                self.item_name = name;
+                self.item_place = self.add_expr(ast.Expr.Deref(self.add_expr(ast.Expr.Ident(name), name)), name);
+                guard = self.clone_opt(guard);
+                body = self.clone_stmt(body);
+                self.item_name = -1;
+                if self.had_error {
+                    return false;
+                }
+            }
+            if len(changing[i]) > 0 {
+                arm.guard = guard;
+                arm.body = body;
+                self.tree.arms[start + i].guard = guard;
+                self.tree.arms[start + i].body = body;
             }
             lends = lent.sym >= 0 && owned;
             if lends {

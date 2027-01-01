@@ -698,6 +698,9 @@ same way.
   `_`. On numbers, chars, bools or text nothing runs when no arm fits. The value is worked out once.
 - Matching an enum or struct takes it apart: each name owns its part, and what got no name is freed. Matching
   through `&` only looks, and owned parts are lent to the arm. Text that is kept in a variable is only looked at too.
+- `Some(mut n)` names the place in the value, like `for mut x in items`: `if let Some(mut n) = self.count { n += 1; }`.
+  The value has to be one that can change, a `mut` variable, a part of one or a `&mut`, and it stays where it is. In a
+  `for` too: `for (name, mut age) in people { age += 1; }`. The names of a `let` never change.
 - A pattern looks into a `Box` by itself: `Expr.Neg(Num(n))`. Owned values can't be moved out of a box this way, match
   on a reference and `clone()` them.
 - A `match` only looks at a list, so owned items are lent and the list stays. As a value and inside an enum every length

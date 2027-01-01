@@ -1717,6 +1717,9 @@ impl Parser {
         if self.eat(token.Kind.LeftBracket) {
             return self.list_pattern(at);
         }
+        if self.eat(token.Kind.KwMut) {
+            return self.mut_pattern(self.expect(token.Kind.Identifier, "expected a name after 'mut'")?);
+        }
         if self.eat(token.Kind.LeftParen) {
             first = self.pattern()?;
             if !self.check(token.Kind.Comma) {
@@ -1779,6 +1782,12 @@ impl Parser {
         return Ok(self.add_pat(ast.Pat.Variant(module, enum_name, name, self.list(inside), count), at));
     }
 
+    func mut_pattern(mut self, name: int) -> Result[int, Fail] {
+        pat = self.add_pat(ast.Pat.Name(self.pattern_name(name)), name);
+        self.tree.mut_pats.insert(pat, true);
+        return Ok(pat);
+    }
+
     // P { x, y: 0, .. }, x alone names the field and .. leaves out the rest
     func struct_pattern(mut self, module: int, name: int) -> Result[int, Fail] {
         self.advance();
@@ -1789,9 +1798,12 @@ impl Parser {
                 rest = true;
                 break;
             }
+            is_mut = self.eat(token.Kind.KwMut);
             field = self.expect(token.Kind.Identifier, "expected field name")?;
             fields.push(field);
-            if self.eat(token.Kind.Colon) {
+            if is_mut {
+                fields.push(self.mut_pattern(field)?);
+            } else if self.eat(token.Kind.Colon) {
                 fields.push(self.pattern()?);
             } else {
                 fields.push(self.add_pat(ast.Pat.Name(self.pattern_name(field)), field));
@@ -2200,6 +2212,7 @@ impl Parser {
 
     func for_stmt(mut self, start: int) -> Result[int, Fail] {
         mut is_mut = self.eat(token.Kind.KwMut);
+        muts = len(self.tree.mut_pats);
         let (from_, first_pat) = self.loop_name(start, "expected loop variable after 'for'")?;
         mut var = from_;
         mut pat = first_pat;
@@ -2213,6 +2226,8 @@ impl Parser {
         if is_mut && pat >= 0 {
             return Err(Fail { at: self.tree.pat_at[pat], message: "for mut has one name for the item, take it apart in the loop" });
         }
+        // for (a, mut b) changes the items too
+        is_mut = is_mut || len(self.tree.mut_pats) > muts;
         self.expect(token.Kind.KwIn, "expected 'in' after loop variable")?;
         from = self.header()?;
         var = self.declared(var, true);

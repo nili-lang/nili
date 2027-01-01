@@ -1,0 +1,39 @@
+tests/errors/mut_patterns.nili:3:23: error: cannot change anything through 's', it is not a &mut reference
+ 3 | func a(s: &S) { match s.n { Some(mut x) => { x = 1; } None => {} } }
+   |                       ^
+tests/errors/mut_patterns.nili:4:37: error: mut in a pattern changes the value in place, this is not a place
+ 4 | func b() { if let Some(mut x) = make() { x = 1; } }
+   |                                     ^
+   = help: keep it in a mut variable first and match on that
+tests/errors/mut_patterns.nili:5:46: error: cannot borrow immutable 'n' as mutable
+ 5 | func c() { n = Some(1); if let Some(mut x) = n { x = 1; } }
+   |                                              ^
+   = help: declare it as `mut n = ...` to change it
+tests/errors/mut_patterns.nili:6:69: error: cannot change this, the match around it lends a part of 'n'
+ 6 | func d() { mut n = Some(String.from("a")); if let Some(mut x) = n { n = None; x.push("b"); } }
+   |                                                                     ^
+   = help: note what to change and do it after the match
+tests/errors/mut_patterns.nili:7:73: error: cannot move String out of here, it owns memory
+ 7 | func e() { mut n = Some(String.from("a")); if let Some(mut x) = n { y = x; print(y); } }
+   |                                                                         ^
+   = help: only a whole variable can be moved, keep a copy with .clone() instead
+tests/errors/mut_patterns.nili:8:21: error: the names of a let don't change
+ 8 | func f() { let (mut left, right) = (1, 2); print(left, right); }
+   |                     ^
+   = help: give it to a mut variable after the let, `mut value = left;`
+tests/errors/mut_patterns.nili:9:51: error: cannot change this, the match around it lends a part of 's'
+ 9 | func g(s: &mut S) { match s.o { Some(mut x) => { s.o = None; x.push("b"); } None => {} } }
+   |                                                   ^
+   = help: note what to change and do it after the match
+tests/errors/mut_patterns.nili:10:57: error: cannot change this, the match around it lends a part of 'q'
+ 10 | func h(q: &mut Option[String]) { match q { Some(x) => { *q = None; print(x); } None => {} } }
+    |                                                         ^
+    = help: note what to change and do it after the match
+tests/errors/mut_patterns.nili:12:59: error: cannot borrow 'n' as mutable while it is also borrowed
+ 12 | func i() { mut n = Some(1); if let Some(mut x) = n { both(&mut x, &n); } }
+    |                                                           ^
+    = help: one call can change 'n' or look at it, not both, copy what it reads into a variable first
+tests/errors/mut_patterns.nili:13:58: error: 'x' is already a place the loop or pattern around it changes
+ 13 | func j() { mut n = Some(1); if let Some(mut x) = n { mut x = 2; print(x); } }
+    |                                                          ^
+exit 1

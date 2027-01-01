@@ -5265,7 +5265,11 @@ impl Lowerer {
         }
         match self.s.tree.pats[p] {
             ast.Pat.Name(name) => {
-                if v < 0 && !drops {
+                if v < 0 && !drops && self.s.tree.mut_pats.contains(p) {
+                    mut place = self.part_at(&part);
+                    place.ty = self.s.types.ref(t, true);
+                    self.bind_value(name, place, mark);
+                } else if v < 0 && !drops {
                     self.bind_part(name, t, &part, mark);
                 }
             }

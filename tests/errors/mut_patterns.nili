@@ -1,0 +1,14 @@
+struct S { o: Option[String], n: Option[int] }
+func make() -> Option[int] { return Some(1); }
+func a(s: &S) { match s.n { Some(mut x) => { x = 1; } None => {} } }
+func b() { if let Some(mut x) = make() { x = 1; } }
+func c() { n = Some(1); if let Some(mut x) = n { x = 1; } }
+func d() { mut n = Some(String.from("a")); if let Some(mut x) = n { n = None; x.push("b"); } }
+func e() { mut n = Some(String.from("a")); if let Some(mut x) = n { y = x; print(y); } }
+func f() { let (mut left, right) = (1, 2); print(left, right); }
+func g(s: &mut S) { match s.o { Some(mut x) => { s.o = None; x.push("b"); } None => {} } }
+func h(q: &mut Option[String]) { match q { Some(x) => { *q = None; print(x); } None => {} } }
+func both(a: &mut int, b: &Option[int]) { *a += 1; print(b); }
+func i() { mut n = Some(1); if let Some(mut x) = n { both(&mut x, &n); } }
+func j() { mut n = Some(1); if let Some(mut x) = n { mut x = 2; print(x); } }
+func main() {}
