@@ -321,6 +321,8 @@ For a program with windows use the package `sealkit` (SDL3): `nili add sealkit`.
   r.fraction() r.coin()`. Not for secrets.
 - `std.term`: `term.size() -> Option[Size]` (`columns`, `rows`), `mut keys = term.keys(true)?;` for a full screen program, then
   `match keys.next() { Char(c) => {} Up => {} Ctrl(c) => {} _ => {} }` or `keys.within(ms) -> Option[Key]`; `term.read_secret(text)`.
+  `keys.shift`, `keys.ctrl`, `keys.alt` say what was held with it. `term.keys(true, mouse: true, paste: true, resize: true)` also
+  gives `Mouse(m)` (`m.button`, `m.action`, `m.column`, `m.row`), `Paste` (the text is in `keys.pasted`) and `Resized(size)`.
 - `std.signal`: ctrl c and `kill` without ending at once: `signal.catch()`, `signal.asked() -> bool`, `signal.wait()`. A server
   finishes its requests with `server.stop_on_signal();` before `for req in server`.
 - `std.secret`, for keys and ids: `token() -> String` (hex), `bytes(n)`, `below(n)`, `uuid()`, `same(a, b)` to compare two.

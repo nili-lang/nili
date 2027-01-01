@@ -374,7 +374,7 @@ ikwid func term_size(out: *int) -> bool {
     return false;
 }
 
-ikwid func term_take() -> bool {
+ikwid func term_take(how: int) -> bool {
     return false;
 }
 

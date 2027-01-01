@@ -69,4 +69,49 @@ with tempfile.TemporaryDirectory() as room:
     after[3] &= ~getattr(termios, "PENDIN", 0)
     before[3] &= ~getattr(termios, "PENDIN", 0)
     assert after == before, (after, before)
+
+    # all there is to ask for: what is held, the mouse, pasted text and a new size
+    run = subprocess.Popen([program, "all"], stdin=theirs, stdout=theirs, stderr=theirs, start_new_session=True,
+                           preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
+    seen = until(ours, b"\x1b[?2004h", b"")
+    assert seen.endswith(b"\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H\x1b[?1002h\x1b[?1006h\x1b[?2004h"), seen
+    long = "seal \u015f " * 2000
+    for typed, key in [
+        ("\x1b[A", "Up"), ("\x1b[1;2A", "Up shift"), ("\x1b[1;5C", "Right ctrl"), ("\x1b[1;8D", "Left shift alt ctrl"),
+        ("\x1b[3;5~", "Delete ctrl"), ("\x1b[1;2P", "F(1) shift"), ("\x1b[Z", "BackTab shift"), ("\x01", "Ctrl('a') ctrl"),
+        ("\x1b\x01", "Ctrl('a') alt ctrl"), ("\x1b\u015f", "Alt('\u015f') alt"), ("a", "Char('a')"), ("\x1b[[B", "F(2)"),
+        ("\x1b[<0;1;1M", "Mouse(term.Mouse { button: Left, action: Press, column: 0, row: 0 })"),
+        ("\x1b[<2;300;40m", "Mouse(term.Mouse { button: Right, action: Release, column: 299, row: 39 })"),
+        ("\x1b[<48;5;6M", "Mouse(term.Mouse { button: Left, action: Drag, column: 4, row: 5 }) ctrl"),
+        ("\x1b[<69;5;6M", "Mouse(term.Mouse { button: WheelDown, action: Press, column: 4, row: 5 }) shift"),
+        ("\x1b[200~a\r\x1b[A\x03\u015f\x1b[201~", 'Paste ["a|^[A\x03\u015f"]'),
+        ("\x1b[200~\x1b[201~", 'Paste [""]'), (f"\x1b[200~{long}\x1b[201~", f'Paste ["{long}"]'),
+    ]:
+        # a terminal takes only some of a long text at once
+        left = typed.encode()
+        while left:
+            left = left[os.write(ours, left[:512]):]
+            time.sleep(0.002)
+        seen = until(ours, b"\r\n", b"")
+        assert seen == key.encode() + b"\r\n", (typed, key, seen)
+    # the end of a paste may be cut anywhere
+    for part in ["\x1b[20", "0~on", "e\x1b[2", "01", "~x"]:
+        os.write(ours, part.encode())
+        time.sleep(0.005)
+    seen = until(ours, b"'x')\r\n", b"")
+    assert seen == b'Paste ["one"]\r\nChar(\'x\')\r\n', seen
+    # the signal ends the waiting, without it that takes up to a second. a busy machine gets a few tries
+    for columns in range(70, 90):
+        start = time.monotonic()
+        fcntl.ioctl(ours, termios.TIOCSWINSZ, struct.pack("HHHH", 20, columns, 0, 0))
+        seen = until(ours, b"\r\n", b"")
+        assert seen == b"Resized(term.Size { columns: %d, rows: 20 })\r\n" % columns, seen
+        fast = time.monotonic() - start < 0.3
+        if fast:
+            break
+    assert fast, "the signal did not end the waiting"
+    os.write(ours, b"\x03")
+    seen = until(ours, b"\x1b[?1049l", b"")
+    assert seen == b"None None\r\n\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[0m\x1b[?25h\x1b[?1049l", seen
+    assert run.wait(20) == 0
     print("terminal tests passed")
