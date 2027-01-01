@@ -637,6 +637,7 @@ for c in text { ... }           // the chars of a str or String
 for item in items { ... }       // an array, slice, Vec or &Vec, owned items are lent
 for i, item in items { ... }    // with its index, anything a for goes over but numbers
 for key, value in map { ... }   // in no order, owned keys and values are lent
+for (name, age) in pairs { ... } // takes each item apart, with any pattern that fits every item. for i, (a, b) in pairs too
 for mut item in items { ... }   // item is the place in items: item = x; item.n += 1; item.push(y);
 match shape {
     Shape.Circle(r) => { ... }

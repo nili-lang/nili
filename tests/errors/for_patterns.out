@@ -1,0 +1,19 @@
+tests/errors/for_patterns.nili:1:16: error: not every item fits this pattern
+ 1 | func a() { for (1, b) in [(1, 2)] { print(b); } }
+   |                ^
+   = help: give the item a name, and use `if let` in the loop
+tests/errors/for_patterns.nili:2:16: error: expected a (int, int) pattern, found a tuple of 3
+ 2 | func c() { for (a, b, c) in [(1, 2)] { print(a, b, c); } }
+   |                ^
+tests/errors/for_patterns.nili:3:16: error: expected a int pattern, found a tuple
+ 3 | func d() { for (a, b) in [1, 2] { print(a, b); } }
+   |                ^
+tests/errors/for_patterns.nili:4:73: error: cannot change or move 'v' while a for loop goes over its items
+ 4 | func e() { mut v = Vec.from([(String.from("x"), 2)]); for (a, n) in v { v.clear(); print(a, n); } }
+   |                                                                         ^
+   = help: the loop lends each item, note what to change and do it after the loop
+tests/errors/for_patterns.nili:5:19: error: not every item fits this pattern
+ 5 | func g() { for i, Some(x) in [Some(1), None] { print(i, x); } }
+   |                   ^
+   = help: give the item a name, and use `if let` in the loop
+exit 1

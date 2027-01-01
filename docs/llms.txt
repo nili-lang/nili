@@ -81,7 +81,7 @@ It prints `tea, cake cost 75`. `main` returns nothing or an `int` exit code from
   `Ok(1 | 2) =>`, `other =>`. A name is always a new one, compare with a variable in the condition.
 - `if let Some(n) = parse_int(s) { } else { }` and `while let Some(x) = stack.pop() { }`.
   `let Some(n) = parse_int(s) else { return; }` keeps `n` after it, the else has to leave. `let` is only for patterns.
-- `for i, x in items` gives the index too. `for mut x in items { x += 1; }` changes the items in place, `for k, mut v in m`
+- `for (a, b) in pairs` takes each item apart. `for i, x in items` gives the index too. `for mut x in items { x += 1; }` changes the items in place, `for k, mut v in m`
   the values of a map.
 - `outer: for ... { ... break outer; }`, `continue outer;` too.
 - f strings: `f"{name} is {age}"`, `{x:.2}`, `{n:5}`, `{n:05}`, `{s:<8}`, `{n:x}`, `{n:#x}` (0xff), `{n:+}`, `{s:{width}}`,

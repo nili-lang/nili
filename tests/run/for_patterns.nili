@@ -1,0 +1,74 @@
+struct Point { x: int, y: int }
+
+func pairs() -> Vec[(String, int)] {
+    return Vec.from([(String.from("a"), 1), (String.from("b"), 2)]);
+}
+
+func total(v: [](int, int)) -> int {
+    mut t = 0;
+    for (a, b) in v {
+        if a == 2 {
+            continue;
+        }
+        t += a * b;
+    }
+    return t;
+}
+
+func first_big(v: &Vec[(String, int)]) -> Option[String] {
+    for (name, n) in v {
+        if n > 1 {
+            return Some(name.clone());
+        }
+    }
+    return None;
+}
+
+struct Count { at: int }
+impl Iter for Count {
+    func next(mut self) -> Option[(int, String)] {
+        self.at += 1;
+        return if self.at > 3 { None } else { Some((self.at, f"n{self.at}")) };
+    }
+}
+
+func main() {
+    for (n, s) in [(1, "a"), (2, "b")] {
+        print(f"{n} {s}");
+    }
+    names = pairs();
+    for (name, n) in names {
+        print(f"{name}={n}");
+    }
+    for i, (name, _) in names {
+        print(f"{i} {name}");
+    }
+    print(len(names));
+    for (name, n) in pairs() {
+        print(f"{name}-{n}");
+    }
+    print(total([(1, 2), (2, 9), (3, 4)][..]));
+    print(first_big(&names));
+    for Point { x, y } in [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }] {
+        print(x + y);
+    }
+    mut m: Map[str, (int, int)] = Map.new();
+    m.insert("k", (4, 5));
+    for key, (a, b) in m {
+        print(f"{key} {a} {b}");
+    }
+    for ((a, b), c) in [((1, 2), 3)] {
+        print(a + b + c);
+    }
+    outer: for (a, _) in [(1, 0), (2, 0)] {
+        for [x, y] in [[1, 2], [3, 4]] {
+            if x == 3 {
+                continue outer;
+            }
+            print(a * 10 + y);
+        }
+    }
+    for (a, b) in Vec.from([1, 2, 3]).zip(&Vec.from([4, 5, 6])) {
+        print(a * b);
+    }
+}

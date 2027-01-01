@@ -2162,13 +2162,34 @@ impl Parser {
         return Ok(self.add_stmt(ast.Stmt.While(condition, body), start));
     }
 
+    // the name of an item, and the pattern that takes it apart or -1
+    func loop_name(mut self, start: int, wanted: str) -> Result[(int, int), Fail] {
+        if self.check(token.Kind.Identifier) && (self.next_kind() == token.Kind.KwIn || self.next_kind() == token.Kind.Comma) {
+            self.advance();
+            return Ok((self.pos - 1, -1));
+        }
+        if !self.check(token.Kind.LeftParen) && !self.check(token.Kind.LeftBracket) && !self.check(token.Kind.Identifier) {
+            return Err(self.fail(wanted));
+        }
+        pat = self.pattern()?;
+        name = self.extra_token(token.Kind.Identifier, f"for.item{pat}", self.tree.toks[start].line, self.tree.toks[start].column);
+        return Ok((name, pat));
+    }
+
     func for_stmt(mut self, start: int) -> Result[int, Fail] {
         mut is_mut = self.eat(token.Kind.KwMut);
-        mut var = self.expect(token.Kind.Identifier, "expected loop variable after 'for'")?;
+        let (from_, first_pat) = self.loop_name(start, "expected loop variable after 'for'")?;
+        mut var = from_;
+        mut pat = first_pat;
         mut second = -1;
-        if !is_mut && self.eat(token.Kind.Comma) {
+        if !is_mut && pat < 0 && self.eat(token.Kind.Comma) {
             is_mut = self.eat(token.Kind.KwMut);
-            second = self.expect(token.Kind.Identifier, "expected a second name after ','")?;
+            let (also, second_pat) = self.loop_name(start, "expected a second name after ','")?;
+            second = also;
+            pat = second_pat;
+        }
+        if is_mut && pat >= 0 {
+            return Err(Fail { at: self.tree.pat_at[pat], message: "for mut has one name for the item, take it apart in the loop" });
         }
         self.expect(token.Kind.KwIn, "expected 'in' after loop variable")?;
         from = self.header()?;
@@ -2182,7 +2203,7 @@ impl Parser {
         mut end = -1;
         mut step = -1;
         if self.eat(token.Kind.DotDot) || self.eat(token.Kind.DotDotEqual) {
-            if is_mut || second >= 0 {
+            if is_mut || second >= 0 || pat >= 0 {
                 return Err(Fail { at: start, message: "a loop over numbers has one name, without mut" });
             }
             end = self.header()?;
@@ -2192,7 +2213,14 @@ impl Parser {
             }
         }
         self.expect(token.Kind.LeftBrace, "expected '{' after for header")?;
-        body = self.block()?;
+        mut body = self.block()?;
+        if pat >= 0 {
+            // the item gets a name nobody can write, and the body is the only arm of a match on it
+            item = if second >= 0 { second } else { var };
+            arm = len(self.tree.arms);
+            self.tree.arms.push(ast.Arm { pat: pat, guard: -1, body: body });
+            body = self.add_stmt(ast.Stmt.Match(self.add_expr(ast.Expr.Ident(item), item)?, arm, 1), self.tree.pat_at[pat]);
+        }
         return Ok(self.add_stmt(ast.Stmt.For(var, second, is_mut, from, end, step, inclusive, body), start));
     }
 
