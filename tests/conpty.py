@@ -69,6 +69,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as room:
     # PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE
     fine(k.UpdateProcThreadAttribute(attributes, 0, 0x20016, console, ctypes.sizeof(HANDLE), None, None))
     startup = Startup(cb=ctypes.sizeof(Startup), attributes=ctypes.addressof(attributes))
+    # STARTF_USESTDHANDLES and none given, or the program gets the files of this script and not the console
+    startup.sizes[7] = 0x100
     run = Process()
     show = ctypes.create_unicode_buffer(f'"{program}" all')
     fine(k.CreateProcessW(None, show, None, None, False, 0x80000, None, None, ctypes.byref(startup), ctypes.byref(run)))
