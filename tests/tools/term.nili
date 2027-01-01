@@ -5,7 +5,26 @@ func boom(v: &Vec[int]) -> int {
     return v[3];
 }
 
+// everything a program can ask for, and what was held
+func all() {
+    mut keys = term.keys(true, mouse: true, paste: true, resize: true).unwrap();
+    while true {
+        k = keys.next();
+        held = f"{if keys.shift { " shift" } else { "" }}{if keys.alt { " alt" } else { "" }}{if keys.ctrl { " ctrl" } else { "" }}";
+        match k {
+            Paste => { print(f"Paste {[keys.pasted.replace("\n", "|").replace("\x1b", "^")]}{held}"); }
+            Ctrl('c') => { break; }
+            _ => { print(f"{k}{held}"); }
+        }
+    }
+    print(keys.within(50), keys.within(0));
+}
+
 func main() {
+    if len(args()) > 0 {
+        all();
+        return;
+    }
     size = term.size().unwrap();
     print(size.columns, size.rows, term.is_shown(), term.is_typed());
     print("got", term.read_secret("password: "));

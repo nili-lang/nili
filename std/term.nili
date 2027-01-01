@@ -51,25 +51,73 @@ pub enum Key {
     Delete,
     // F1 is F(1)
     F(int),
+    // these three only when keys was asked for them
+    Mouse(Mouse),
+    // text that came in one piece, it is in pasted
+    Paste,
+    // the window has another size now
+    Resized(Size),
     // stdin ended, no key comes any more
     Closed,
 }
 
+pub enum Button {
+    Left,
+    Middle,
+    Right,
+    WheelUp,
+    WheelDown,
+}
+
+pub enum Action {
+    Press,
+    Release,
+    // moved while the button is down
+    Drag,
+}
+
+// where the mouse is, 0 and 0 in the corner at the top left
+pub struct Mouse {
+    button: Button,
+    action: Action,
+    column: int,
+    row: int,
+}
+
 // gives keys until it goes away, then the terminal is as before. a program that ends or panics gives it back too
 pub struct Keys {
+    // what was held with the last key or click, as far as the terminal says so
+    shift: bool,
+    ctrl: bool,
+    alt: bool,
+    // the text of the last Paste, its lines end with \n
+    pasted: String,
     private rest: Vec[u8],
     private over: bool,
+    private size: Option[Size],
+    // between the start and the end of a paste: what came of it so far
+    private paste: Option[Vec[u8]],
 }
 
 // takes the terminal: a key comes as soon as it is pressed and is not shown, and ctrl c is a key like the others. with
-// screen the program also gets an empty screen without a cursor, and what was there before comes back at the end
-pub func keys(screen: bool = false) -> Result[Keys, String] {
+// screen the program also gets an empty screen without a cursor, and what was there before comes back at the end.
+// mouse, paste and resize are for Key.Mouse, Key.Paste and Key.Resized
+pub func keys(screen: bool = false, mouse: bool = false, paste: bool = false, resize: bool = false) -> Result[Keys, String] {
     ikwid {
-        if !c.nili_term_raw(screen) {
+        if !c.nili_term_raw(int(screen) + 2 * int(mouse) + 4 * int(paste) + 8 * int(resize)) {
             return Err(String.from(if is_typed() { "the terminal is taken already" } else { "stdin is not a terminal" }));
         }
     }
-    return Ok(Keys { rest: Vec.new(), over: false });
+    return Ok(Keys {
+        shift: false,
+        ctrl: false,
+        alt: false,
+        pasted: String.new(),
+        rest: Vec.new(),
+        over: false,
+        size: if resize { size() } else { None },
+        paste: None,
+    });
 }
 
 impl Drop for Keys {
@@ -80,6 +128,9 @@ impl Drop for Keys {
 
 // how long the rest of a key may take, then an escape is just that key
 GAP = 40;
+// a new size ends the waiting, but another thread may get that signal, so it is looked at this often too
+LOOK = 1000;
+PASTE_END = "\x1b[201~";
 
 impl Keys {
     // waits for the next key
@@ -93,6 +144,7 @@ impl Keys {
 
     // the next key when one comes in ms, 0 for one that is there already
     func within(mut self, ms: int) -> Option[Key] {
+        end = ticks() + ms * 1000000;
         while true {
             part = self.take(self.over);
             if part.is_some() {
@@ -101,9 +153,28 @@ impl Keys {
             if self.over {
                 return Some(Key.Closed);
             }
-            half = len(self.rest) > 0;
-            if !self.more(if half { GAP } else { ms }) {
-                return self.take(true);
+            if self.size.is_some() {
+                if let Some(now) = size() {
+                    if self.size != Some(now) {
+                        self.size = Some(now);
+                        self.held(0);
+                        return Some(Key.Resized(now));
+                    }
+                }
+            }
+            if len(self.rest) > 0 {
+                if !self.more(GAP) {
+                    return self.take(true);
+                }
+                continue;
+            }
+            mut wait = ms;
+            if self.size.is_some() {
+                left = (end - ticks() + 999999) / 1000000;
+                wait = if ms < 0 { LOOK } else { min(max(left, 0), LOOK) };
+            }
+            if !self.more(wait) && (self.size.is_none() || (ms >= 0 && ticks() >= end)) {
+                return None;
             }
         }
     }
@@ -121,47 +192,179 @@ impl Keys {
         return self.over || typed != "";
     }
 
+    // shift is 1, alt 2 and ctrl 4
+    func held(mut self, bits: int) {
+        self.shift = bits & 1 != 0;
+        self.alt = bits & 2 != 0;
+        self.ctrl = bits & 4 != 0;
+    }
+
     // a key out of what is there. all: nothing more of it comes
     func take(mut self, all: bool) -> Option[Key] {
-        while len(self.rest) > 0 {
-            let (used, key) = first_key(&self.rest, all);
+        while len(self.rest) > 0 || (all && self.paste.is_some()) {
+            if self.paste.is_some() {
+                return self.take_paste();
+            }
+            let (used, key) = self.first(&self.rest.clone(), all);
             if used == 0 {
                 return None;
             }
-            mut left: Vec[u8] = Vec.new();
-            for i in used..len(self.rest) {
-                left.push(self.rest[i]);
-            }
-            self.rest = left;
+            self.rest = Vec.from(self.rest[used..]);
             if key.is_some() {
                 return key;
             }
         }
         return None;
     }
+
+    // everything up to the end of the paste, or to the end of stdin
+    func take_paste(mut self) -> Option[Key] {
+        mut done = self.over;
+        if let Some(mut got) = self.paste {
+            from = max(len(got) - len(PASTE_END), 0);
+            got.extend(self.rest.clone());
+            self.rest.clear();
+            end = PASTE_END.bytes();
+            for at in from..len(got) - len(end) + 1 {
+                if got[at..at + len(end)] == end[..] {
+                    self.rest = Vec.from(got[at + len(end)..]);
+                    got.truncate(at);
+                    done = true;
+                    break;
+                }
+            }
+            if done {
+                self.pasted = lines(&got);
+            }
+        }
+        if !done {
+            return None;
+        }
+        self.paste = None;
+        self.held(0);
+        return Some(Key.Paste);
+    }
+
+    // the first key in b and how many bytes it is, 0 while there may be more of it. None for bytes that are no key
+    func first(mut self, b: &Vec[u8], all: bool) -> (int, Option[Key]) {
+        self.held(0);
+        if b[0] == 27 {
+            return self.escaped(b, all);
+        }
+        if b[0] >= 128 {
+            size = letter_size(b[0]);
+            if size > len(b) {
+                return (if all { len(b) } else { 0 }, None);
+            }
+            if let Ok(s) = text.from_bytes(&Vec.from(b[..size])) {
+                return (size, Some(Key.Char(s.chars()[0])));
+            }
+            return (1, None);
+        }
+        key = plain(b[0]);
+        if let Some(Key.Ctrl(_)) = key {
+            self.ctrl = true;
+        }
+        return (1, key);
+    }
+
+    // what starts with an escape: a key that is no letter, one with alt held, or the escape key itself
+    func escaped(mut self, b: &Vec[u8], all: bool) -> (int, Option[Key]) {
+        if len(b) == 1 || b[1] == 27 {
+            return if len(b) == 1 && !all { (0, None) } else { (1, Some(Key.Escape)) };
+        }
+        if b[1] != u8('[') && b[1] != u8('O') {
+            let (used, key) = self.first(&Vec.from(b[1..]), all);
+            self.alt = true;
+            if used == 0 {
+                return (0, None);
+            }
+            return (used + 1, if let Some(Key.Char(ch)) = key { Some(Key.Alt(ch)) } else { key });
+        }
+        // numbers with ; between them and what it is at the end. the mouse has a < in front
+        mut numbers = Vec.from([0]);
+        mut is_mouse = false;
+        for at in 2..len(b) {
+            c = b[at];
+            if c >= 48 && c <= 57 {
+                last = len(numbers) - 1;
+                numbers[last] = min(numbers[last] * 10 + int(c) - 48, 100000);
+            } else if c == u8(';') {
+                numbers.push(0);
+            } else if c == u8('<') && at == 2 {
+                is_mouse = true;
+            } else if c == u8('[') && at == 2 {
+                // the console of linux says F1 to F5 as [A to [E
+                if len(b) == 3 {
+                    break;
+                }
+                return (4, if b[3] >= 65 && b[3] <= 69 { Some(Key.F(int(b[3]) - 64)) } else { None });
+            } else if c >= 64 && c <= 126 {
+                if is_mouse {
+                    return (at + 1, self.click(&numbers, c == u8('m')));
+                }
+                if c == u8('~') && numbers[0] == 200 {
+                    self.paste = Some(Vec.new());
+                    return (at + 1, None);
+                }
+                self.held(if len(numbers) > 1 { max(numbers[1] - 1, 0) } else { int(c == u8('Z')) });
+                return (at + 1, named(char(c), numbers[0]));
+            } else if c < 32 || c > 126 {
+                return (at, None);
+            }
+        }
+        if all {
+            self.alt = len(b) == 2;
+            return (len(b), if len(b) == 2 { Some(Key.Alt(char(b[1]))) } else { None });
+        }
+        return (0, None);
+    }
+
+    // the first number has the button, 4 shift, 8 alt, 16 ctrl, 32 when it moved and 64 for the wheel
+    func click(mut self, numbers: &Vec[int], up: bool) -> Option[Key] {
+        if len(numbers) != 3 {
+            return None;
+        }
+        n = numbers[0];
+        self.held(n >> 2 & 7);
+        button = match n & ~60 {
+            0 => Button.Left,
+            1 => Button.Middle,
+            2 => Button.Right,
+            64 => Button.WheelUp,
+            65 => Button.WheelDown,
+            _ => { return None; }
+        };
+        action = if up { Action.Release } else if n & 32 != 0 { Action.Drag } else { Action.Press };
+        return Some(Key.Mouse(Mouse { button: button, action: action, column: numbers[1] - 1, row: numbers[2] - 1 }));
+    }
 }
 
-// the first key in b and how many bytes it is, 0 while there may be more of it. None for bytes that are no key
-func first_key(b: &Vec[u8], all: bool) -> (int, Option[Key]) {
-    first = b[0];
-    if first == 27 {
-        return escaped(b, all);
+func ticks() -> int {
+    ikwid { return c.nili_ticks(); }
+}
+
+func letter_size(first: u8) -> int {
+    return if first >= 240 { 4 } else if first >= 224 { 3 } else { 2 };
+}
+
+// pasted bytes as text. a line ends with \r when it is pasted, and bytes that are no text are left out
+func lines(b: &Vec[u8]) -> String {
+    mut out = String.new();
+    mut i = 0;
+    while i < len(b) {
+        size = if b[i] < 128 { 1 } else { min(letter_size(b[i]), len(b) - i) };
+        if b[i] == 13 {
+            out.push("\n");
+            i += if i + 1 < len(b) && b[i + 1] == 10 { 2 } else { 1 };
+        } else if let Ok(s) = text.from_bytes(&Vec.from(b[i..i + size])) {
+            out.push(s);
+            i += size;
+        } else {
+            i += 1;
+        }
     }
-    if first >= 128 {
-        size = if first >= 240 { 4 } else if first >= 224 { 3 } else { 2 };
-        if size > len(b) {
-            return (if all { len(b) } else { 0 }, None);
-        }
-        mut letter: Vec[u8] = Vec.new();
-        for i in 0..size {
-            letter.push(b[i]);
-        }
-        if let Ok(s) = text.from_bytes(&letter) {
-            return (size, Some(Key.Char(s.chars()[0])));
-        }
-        return (1, None);
-    }
-    return (1, plain(first));
+    return out;
 }
 
 func plain(b: u8) -> Option[Key] {
@@ -178,41 +381,6 @@ func plain(b: u8) -> Option[Key] {
     return if b < 32 { None } else { Some(Key.Char(char(b))) };
 }
 
-// what starts with an escape: a key that is no letter, one with alt held, or the escape key itself
-func escaped(b: &Vec[u8], all: bool) -> (int, Option[Key]) {
-    if len(b) == 1 || b[1] == 27 {
-        return if len(b) == 1 && !all { (0, None) } else { (1, Some(Key.Escape)) };
-    }
-    if b[1] != u8('[') && b[1] != u8('O') {
-        if let Some(Key.Char(ch)) = plain(b[1]) {
-            return (2, Some(Key.Alt(ch)));
-        }
-        return (1, Some(Key.Escape));
-    }
-    // numbers with ; between them and what it is at the end
-    mut number = 0;
-    mut counts = true;
-    for at in 2..len(b) {
-        c = b[at];
-        if c >= 48 && c <= 57 {
-            if counts {
-                number = min(number * 10 + int(c) - 48, 1000);
-            }
-        } else if c >= 64 && c <= 126 {
-            return (at + 1, named(char(c), number));
-        } else if c < 32 || c > 126 {
-            return (at, None);
-        } else {
-            counts = false;
-        }
-    }
-    if all {
-        return (len(b), if len(b) == 2 { Some(Key.Alt(char(b[1]))) } else { None });
-    }
-    return (0, None);
-}
-
-// shortcut: shift, ctrl and alt together with one of these keys are not told
 func named(last: char, number: int) -> Option[Key] {
     match last {
         'A' => { return Some(Key.Up); }

@@ -1215,6 +1215,13 @@ own imports can use.
     long. A `Key` is `Char(char)`, `Ctrl(char)`, `Alt(char)`, `F(int)`, `Closed` when stdin ended, or one of `Enter Tab BackTab
     Backspace Escape Up Down Left Right Home End PageUp PageDown Insert Delete`. `term.keys(true)` also gives an empty screen
     without a cursor. Ctrl c is a key like the others then
+  - After a key `keys.shift`, `keys.ctrl` and `keys.alt` say what was held, as far as the terminal tells: `Right` with
+    `keys.ctrl` goes a word on. Shift with a letter is only the big letter
+  - What else may come has to be asked for, all three work together: `term.keys(true, mouse: true, paste: true, resize: true)`
+    - `mouse`: `Mouse(m)` with `m.button` (`Left Middle Right WheelUp WheelDown`), `m.action` (`Press Release Drag`), and
+      `m.column` and `m.row` from 0
+    - `paste`: `Paste` for text that came in one piece, it is in `keys.pasted`. Without it a pasted text is many keys
+    - `resize`: `Resized(size)` when the window has another size
   - The terminal is as before when `keys` goes away or the program ends, also with a panic, but not when it is killed
   - `term.read_secret("password: ") -> Option[String]`, a line that is not shown
 - `std.signal`, being asked to stop by ctrl c, `kill` or a service manager, on Windows also by closing the window:

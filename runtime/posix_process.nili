@@ -382,7 +382,14 @@ ikwid func term_size(out: *int) -> bool {
     return false;
 }
 
-ikwid func term_take() -> bool {
+mut term_resized: *u8 = ptr_from(0);
+mut term_watches = false;
+
+// nothing to do, that it came ends the select in term_read
+extern func nili_term_resized(number: i32) {
+}
+
+ikwid func term_take(how: int) -> bool {
     before: *u8 = ptr_from(uint(ptr_to(term_before[0])));
     if tcgetattr(0, before) != 0 {
         return false;
@@ -393,10 +400,21 @@ ikwid func term_take() -> bool {
     // OPOST, a line that is printed still starts at the left
     flags = settings.offset(OUTPUT_FLAGS);
     flags.write(flags.read() | 1);
-    return tcsetattr(0, 0, settings) == 0;
+    if tcsetattr(0, 0, settings) != 0 {
+        return false;
+    }
+    // SIGWINCH
+    term_watches = how & 8 != 0;
+    if term_watches {
+        term_resized = signal(28, ptr_from(uint(nili_term_resized)));
+    }
+    return true;
 }
 
 ikwid func term_give() {
+    if term_watches {
+        signal(28, term_resized);
+    }
     tcsetattr(0, 0, ptr_from(uint(ptr_to(term_before[0]))));
 }
 

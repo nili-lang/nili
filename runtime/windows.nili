@@ -1039,12 +1039,24 @@ ikwid func term_size(out: *int) -> bool {
     return true;
 }
 
-ikwid func term_take() -> bool {
+// the first half of a letter of two, when the other one comes with the next read
+mut term_half: u16 = 0;
+
+ikwid func term_take(how: int) -> bool {
     if GetConsoleMode(term_in(), ptr_to(term_in_mode)) == 0 {
         return false;
     }
     // no lines, no echo and ctrl c is a key. keys like the arrows come as the same sequences as elsewhere
-    if SetConsoleMode(term_in(), (term_in_mode & ~u32(7)) | 0x200) == 0 {
+    mut mode = (term_in_mode & ~u32(7)) | 0x200;
+    // the mouse goes to the program and doesn't select text
+    if how & 2 != 0 {
+        mode = (mode & ~u32(0x40)) | 0x90;
+    }
+    // a new size is an event
+    if how & 8 != 0 {
+        mode |= 8;
+    }
+    if SetConsoleMode(term_in(), mode) == 0 {
         return false;
     }
     if GetConsoleMode(term_out(), ptr_to(term_out_mode)) != 0 {
@@ -1054,7 +1066,7 @@ ikwid func term_take() -> bool {
 }
 
 ikwid func term_give() {
-    SetConsoleMode(term_in(), term_in_mode);
+    SetConsoleMode(term_in(), term_in_mode | 0x80);
     if term_out_mode != 0 {
         SetConsoleMode(term_out(), term_out_mode);
     }
@@ -1063,22 +1075,33 @@ ikwid func term_give() {
 ikwid func term_read(ms: int, bytes: *u8, room: int) -> int {
     // INPUT_RECORDs of ten u16: what it is, then for a key whether it went down, how often, its codes and its letter
     mut events: [u16; 160] = [0; 160];
-    mut letters: [u16; 16] = [0; 16];
+    mut letters: [u16; 17] = [0; 17];
     mut count = 0;
+    mut resized = false;
     mut waited = WaitForSingleObject(term_in(), if ms < 0 { 0xffffffff } else { u32(ms) });
-    while waited == 0 && count == 0 {
+    while waited == 0 && count == 0 && !resized {
         mut got: u32 = 0;
         if ReadConsoleInputW(term_in(), ptr_to(events[0]), 16, ptr_to(got)) == 0 {
             return -1;
         }
+        if term_half != 0 {
+            letters[0] = term_half;
+            count = 1;
+            term_half = 0;
+        }
         for i in 0..int(got) {
+            resized = resized || events[i * 10] == 4;
             if events[i * 10] == 1 && events[i * 10 + 2] != 0 && events[i * 10 + 7] != 0 {
                 letters[count] = events[i * 10 + 7];
                 count += 1;
             }
         }
+        if count > 0 && letters[count - 1] & 0xfc00 == 0xd800 {
+            count -= 1;
+            term_half = letters[count];
+        }
         // a key that went up or the mouse is nothing, what is behind it was typed already
-        waited = if ms < 0 && count == 0 { WaitForSingleObject(term_in(), 0xffffffff) } else { WaitForSingleObject(term_in(), 0) };
+        waited = if ms < 0 && count == 0 && !resized { WaitForSingleObject(term_in(), 0xffffffff) } else { WaitForSingleObject(term_in(), 0) };
     }
     if count == 0 {
         return 0;
