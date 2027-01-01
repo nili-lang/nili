@@ -248,6 +248,27 @@ func main() {
 ada 39
 ```
 
+A pattern in place of the name takes each item apart:
+
+```nili
+func main() {
+    ages = [("ada", 36), ("linus", 21)];
+    for (name, age) in ages {
+        print(f"{name} is {age}");
+    }
+    for i, (name, _) in ages {
+        print(i, name);
+    }
+}
+```
+
+```output
+ada is 36
+linus is 21
+0 ada
+1 linus
+```
+
 When only the keys matter, `std.set` has a `Set`:
 
 ```nili
