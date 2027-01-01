@@ -344,14 +344,21 @@ everything around it: globals, the variables and parameters of the function it i
 function's type parameters.
 
 One that uses variables from around it is a closure. It reads and changes those variables in place, so it
-borrows them, and like a reference it only goes into a call, for a `&func(...)` parameter:
+borrows them, and like a reference it goes into a call, for a `&func(...)` parameter, or stays in a variable:
 
 ```
 func each(n: int, f: &func(int)) { for i in 0..n { f(i); } }
 
 mut total = 0;
 each(5, func(i: int) { total += i; });     // total is 10
+
+add = func(x: int) { total += x; };
+add(1);
+each(3, add);                              // total is 14
 ```
+
+Such a variable has no `mut` and is good as long as what the func uses stays as it is: after `total` is read or changed
+somewhere else, `add` can't be called anymore. One that only reads can be called while others read too.
 
 A `&func` parameter also takes a plain function or func value, so the callee doesn't care which it gets.
 A closure can't move what it uses away, and a call can't also lend a variable it changes with `&mut`.

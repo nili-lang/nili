@@ -1,0 +1,41 @@
+tests/errors/kept_funcs.nili:5:81: error: 'add' looks into 'k', which changed or moved on line 5
+ 5 | func a() { mut k = 1; add = func(x: int) -> int { return x + k; }; k = 2; print(add(1)); }
+   |                                                                                 ^
+   = help: use 'add' before that, or make a new reference after it
+tests/errors/kept_funcs.nili:6:58: error: 'up' looks into 'n', which changed or moved on line 6
+ 6 | func b() { mut n = 1; up = func() { n += 1; }; print(n); up(); }
+   |                                                          ^
+   = help: use 'up' before that, or make a new reference after it
+tests/errors/kept_funcs.nili:7:68: error: 'f' looks into 's', which changed or moved on line 7
+ 7 | func c() { s = String.from("a"); f = func() { print(s); }; eat(s); f(); }
+   |                                                                    ^
+   = help: use 'f' before that, or make a new reference after it
+tests/errors/kept_funcs.nili:8:92: error: cannot keep &func(int) -> int here
+ 8 | func d() -> &func(int) -> int { k = 1; add = func(x: int) -> int { return x + k; }; return add; }
+   |                                                                                            ^
+   = help: a reference goes to a function or stays in a variable, keep the value itself or where to find it
+tests/errors/kept_funcs.nili:9:29: error: cannot keep &func(int) -> int here
+ 9 | func e() { k = 1; mut add = func(x: int) -> int { return x + k; }; print(add(1)); }
+   |                             ^
+   = help: this func uses 'k' from around it, so it is lent like a reference. keep it in a variable without mut, or pass it to a &func parameter
+tests/errors/kept_funcs.nili:10:77: error: cannot keep [&func(int) -> int; 1] here
+ 10 | func f() { k = 1; add = func(x: int) -> int { return x + k; }; v = Vec.from([add]); }
+    |                                                                             ^
+    = help: a reference goes to a function or stays in a variable, keep the value itself or where to find it
+tests/errors/kept_funcs.nili:11:87: error: cannot borrow 'n' as mutable while it is also borrowed
+ 11 | func g() { mut n = 1; up = func(x: int) -> int { n += x; return n; }; print(apply(up, &n)); }
+    |                                                                                       ^
+    = help: one call can change 'n' or look at it, not both, copy what it reads into a variable first
+tests/errors/kept_funcs.nili:12:70: error: cannot borrow 'n' as mutable while it is also borrowed
+ 12 | func h() { mut n = 1; get = func() -> int { return n; }; change(get, &mut n); }
+    |                                                                      ^
+    = help: one call can change 'n' or look at it, not both, copy what it reads into a variable first
+tests/errors/kept_funcs.nili:13:84: error: this changes 'n', but thread.each runs the function on several threads at once
+ 13 | func i() { mut n = 1; up = func(x: int) { n += x; }; thread.each(2, func(x: int) { up(x); }); }
+    |                                                                                    ^
+    = help: give back what each one works out with thread.map instead, and put it together after
+tests/errors/kept_funcs.nili:15:64: error: 'up' looks into 'v', which changed or moved on line 15
+ 15 | func k() { mut v = [1]; up = func() { v = [2]; }; for x in v { up(); print(x); } }
+    |                                                                ^
+    = help: use 'up' before that, or make a new reference after it
+exit 1

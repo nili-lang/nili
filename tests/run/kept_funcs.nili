@@ -1,0 +1,75 @@
+struct S { x: int, name: String }
+impl S {
+    func sum(mut self, by: int) -> int {
+        plus = func(a: int) -> int { return a + self.x + by; };
+        r = plus(1) + plus(2);
+        self.x = r;
+        return r;
+    }
+}
+
+func twice(f: &func(int) -> int, x: int) -> int { return f(f(x)); }
+func each(v: []int, f: &func(int)) { for x in v { f(x); } }
+
+func count(n: int) -> int {
+    low = func(a: int) -> bool { return a < n; };
+    return if low(3) { count(n - 1) + int(low(1)) } else { 0 };
+}
+
+func main() {
+    k = 10;
+    add = func(x: int) -> int { return x + k; };
+    print(add(1), twice(add, 1), twice(&*add, 2));
+    mut total = 0;
+    {
+        bump = func(x: int) { total += x; };
+        bump(1);
+        bump(2);
+        each([3, 4], bump);
+        again = func() { bump(10); bump(10); };
+        again();
+    }
+    print(total);
+    name = String.from("seal");
+    greet = func(to: str) -> String { return f"{name} says hi to {to}"; };
+    print(greet("ada"), greet(name), name);
+    for i in 0..3 {
+        times = func(x: int) -> int { return x * i; };
+        print(times(2), add(times(1)));
+    }
+    mut s = S { x: 5, name: String.from("s") };
+    print(s.sum(1), s.x);
+    mut words: Vec[String] = Vec.new();
+    keep = func(w: str) { words.push(String.from(w)); };
+    for w in "a b c".split(" ") { keep(w); }
+    keep(f"made {k}");
+    print(words, len(words));
+    print(count(5));
+    typed: &func(int) -> int = func(x: int) -> int { return x - k; };
+    print(typed(3));
+    big = func(x: &int) -> bool { return *x > k; };
+    print(Vec.from([5, 15, 25]).filter(big));
+    defer print(add(100));
+    mut n = Some(1);
+    if let Some(mut v) = n {
+        up = func() { v += 1; };
+        up();
+        up();
+    }
+    print(n);
+    print(pass(func(x: int) -> int { return x + k; }));
+    mut back = 1;
+    _ = go(&mut back);
+    print(back);
+}
+
+func pass(f: &func(int) -> int) -> int { return twice(&*f, 1); }
+
+func go(n: &mut int) -> Result[int, String] {
+    undo {
+        up = func(x: int) { *n += x; };
+        up(5);
+        if *n > 3 { return Err(String.from("big")); }
+    }
+    return Ok(1);
+}

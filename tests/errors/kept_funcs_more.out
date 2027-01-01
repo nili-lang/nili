@@ -1,0 +1,9 @@
+tests/errors/kept_funcs_more.nili:1:82: error: 'f' looks into 'n', which changed or moved on line 1
+ 1 | func l() { mut n = 1; f = func() -> int { return n; }; r = &mut n; *r = 3; print(f()); }
+   |                                                                                  ^
+   = help: use 'f' before that, or make a new reference after it
+tests/errors/kept_funcs_more.nili:2:74: error: cannot use 'n' for this here, 'f' still looks into it
+ 2 | func m() { mut n = 1; f = func() -> int { return n; }; defer print(f()); n = 2; }
+   |                                                                          ^
+   = help: do it where 'f' is not used anymore
+exit 1

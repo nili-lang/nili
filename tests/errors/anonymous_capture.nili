@@ -1,5 +1,5 @@
 // a func value that uses the variables around it is lent, it cannot be kept
 func main() {
     n = 5;
-    f = func() -> int { return n; };
+    mut f = func() -> int { return n; };
 }

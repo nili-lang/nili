@@ -1,0 +1,18 @@
+import std.thread;
+func eat(s: String) {}
+func apply(f: &func(int) -> int, x: &int) -> int { return f(*x); }
+func change(f: &func() -> int, x: &mut int) { *x = f(); }
+func a() { mut k = 1; add = func(x: int) -> int { return x + k; }; k = 2; print(add(1)); }
+func b() { mut n = 1; up = func() { n += 1; }; print(n); up(); }
+func c() { s = String.from("a"); f = func() { print(s); }; eat(s); f(); }
+func d() -> &func(int) -> int { k = 1; add = func(x: int) -> int { return x + k; }; return add; }
+func e() { k = 1; mut add = func(x: int) -> int { return x + k; }; print(add(1)); }
+func f() { k = 1; add = func(x: int) -> int { return x + k; }; v = Vec.from([add]); }
+func g() { mut n = 1; up = func(x: int) -> int { n += x; return n; }; print(apply(up, &n)); }
+func h() { mut n = 1; get = func() -> int { return n; }; change(get, &mut n); }
+func i() { mut n = 1; up = func(x: int) { n += x; }; thread.each(2, func(x: int) { up(x); }); }
+func j() { mut n = 1; up = func(x: int) { n += x; }; up(n); }
+func k() { mut v = [1]; up = func() { v = [2]; }; for x in v { up(); print(x); } }
+func l() { mut n = 1; f = func() -> int { return n; }; r = &mut n; *r = 3; print(f()); }
+func m() { mut n = 1; f = func() -> int { return n; }; defer print(f()); n = 2; }
+func main() {}

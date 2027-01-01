@@ -1,1 +1,1 @@
-func f(s: []int) -> bool { return s == s; }
+func f(s: []int) -> bool { return s < s; }
