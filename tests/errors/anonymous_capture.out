@@ -1,5 +1,5 @@
-tests/errors/anonymous_capture.nili:4:9: error: cannot keep &func() -> int here
- 4 |     f = func() -> int { return n; };
-   |         ^
-   = help: this func uses 'n' from around it, so it is lent like a reference. pass it straight to a &func parameter
+tests/errors/anonymous_capture.nili:4:13: error: cannot keep &func() -> int here
+ 4 |     mut f = func() -> int { return n; };
+   |             ^
+   = help: this func uses 'n' from around it, so it is lent like a reference. keep it in a variable without mut, or pass it to a &func parameter
 exit 1

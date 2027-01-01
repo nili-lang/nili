@@ -2468,6 +2468,11 @@ impl Lowerer {
             self.jmp(done);
         }
         self.block = done;
+        for i in 0..self.s.types.field_count(plain) {
+            if self.s.types.field_type(plain, i) == type.STR {
+                self.drop_lent(self.call_arg(e, i), args[i]);
+            }
+        }
         if returns {
             return self.load(result, self.ty(e));
         }
@@ -4088,6 +4093,12 @@ impl Lowerer {
                             lent.ty = t;
                             return lent;
                         }
+                    }
+                }
+                // &*f is f again
+                if let ast.Expr.Deref(inner) = self.s.tree.exprs[operand] {
+                    if self.s.is_func_ref(self.ty(inner)) {
+                        return self.lower_expr(inner);
                     }
                 }
                 // a plain function lent as a &func goes in an object a closure call can read

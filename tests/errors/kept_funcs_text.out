@@ -1,0 +1,5 @@
+tests/errors/kept_funcs_text.nili:5:10: error: 'w' is kept by the function, pass a str or make it take String
+ 5 |     keep(s);
+   |          ^
+   = help: the function keeps the str after it returns, a lent String would be freed under it
+exit 1

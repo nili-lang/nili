@@ -802,6 +802,8 @@ pub struct Sema {
     // the item of a for mut loop while its body is cloned: its name, and the place that goes where the name is
     item_name: int,
     item_place: int,
+    // the variables that hold a func value which uses what is around it, and that value in lambdas
+    kept_funcs: Map[int, int],
     // where the copies of clone_expr are, -1 for where the expression they are made from is
     clone_at: int,
     in_default: bool,
@@ -951,6 +953,7 @@ pub func new(tree: ast.Tree) -> Sema {
         pieces: Vec.new(),
         item_name: -1,
         item_place: -1,
+        kept_funcs: Map.new(),
         clone_at: -1,
         in_default: false,
         gives: Vec.new(),
@@ -4819,8 +4822,17 @@ impl Sema {
         if len(args) != count {
             return self.fail_expr(e, f2("expected ", to_string(count), " arguments, got ", to_string(len(args)), ""));
         }
+        // the func value in a variable is known, so text is lent to it like to any function
+        held = self.held_func(callee);
         for i in 0..count {
             pt = self.types.field_type(t, i);
+            if held >= 0 && pt == type.STR {
+                if !self.check_text(scope, args[i], pt) ||
+                   !self.lend(scope, args[i], self.tree.funcs[self.func_of(self.lambdas[held].decl)].params + 2 * i) {
+                    return false;
+                }
+                continue;
+            }
             if !self.check_value(scope, args[i], pt) {
                 if pt == type.STR && self.ty(args[i]) == type.STRING {
                     return self.help(String.from("a function value may keep its str, so give it a str, or a String it can own"));
@@ -5022,9 +5034,12 @@ impl Sema {
     // a func value that changes a variable from around it notes that, std.thread needs to know
     func lambda_changes(mut self, scope: int, root: int, target: int) {
         sym = self.lookup_ident(scope, root);
-        if sym < 0 || self.symbols[sym].is_global {
-            return;
+        if sym >= 0 && !self.symbols[sym].is_global {
+            self.changed_inside(sym, target);
         }
+    }
+
+    func changed_inside(mut self, sym: int, target: int) {
         for i in 0..len(self.lambda_stack) {
             l = self.lambda_stack[i];
             if sym < self.lambdas[l].mark {
@@ -6802,20 +6817,9 @@ impl Sema {
                 use.root = self.loan(scope, args[i], false).sym;
             }
             uses.push(use);
-            // a closure borrows what it uses for the whole call
-            l = self.notes[args[i]].lambda;
-            if l >= 0 && self.lambdas[l].closure && self.lambdas[l].kept == type.UNKNOWN {
-                for k in 0..len(self.lambdas[l].syms) {
-                    sym = self.lambdas[l].syms[k];
-                    mut kind = USE_SHARED;
-                    t = self.symbols[sym].ty;
-                    if self.symbols[sym].is_mutable || (self.kind(t) == type.Kind.Ref && self.types.infos[self.at(t)].mutable) {
-                        kind = USE_MUT;
-                    }
-                    uses.push(Use { root: sym, kind: kind, at: args[i] });
-                }
-            }
+            self.func_uses(args[i], &mut uses);
         }
+        self.func_uses(callee, &mut uses);
         // whoever gets a reference from a variable gets into what that one looks at too
         for i in 0..len(uses) {
             base = self.place_base(self.lent_place(uses[i].at));
@@ -6902,6 +6906,37 @@ impl Sema {
             }
         }
         return true;
+    }
+
+    // the func value the variable e keeps, -1 for anything else
+    func held_func(&self, e: int) -> int {
+        mut inner = e;
+        if let ast.Expr.Deref(operand) = self.tree.exprs[e] {
+            inner = operand;
+        }
+        return if self.is_ident(inner) { self.kept_funcs.get(self.notes[inner].sym).unwrap_or(-1) } else { -1 };
+    }
+
+    // a closure borrows what it uses for the whole call, one kept in a variable too
+    func func_uses(&self, e: int, uses: &mut Vec[Use]) {
+        mut l = self.held_func(e);
+        held = l >= 0;
+        if !held {
+            l = self.notes[e].lambda;
+        }
+        if l < 0 || !self.lambdas[l].closure || self.lambdas[l].kept != type.UNKNOWN {
+            return;
+        }
+        for sym in self.lambdas[l].syms {
+            mut kind = USE_SHARED;
+            t = self.symbols[sym].ty;
+            if held {
+                kind = if self.lambdas[l].changes.contains(sym) { USE_MUT } else { USE_SHARED };
+            } else if self.symbols[sym].is_mutable || (self.kind(t) == type.Kind.Ref && self.types.infos[self.at(t)].mutable) {
+                kind = USE_MUT;
+            }
+            uses.push(Use { root: sym, kind: kind, at: e });
+        }
     }
 
     // the place a & or a slice is of
@@ -9417,6 +9452,16 @@ impl Sema {
             self.symbols[sym].deferred = true;
         }
         self.notes[e].ty = self.symbols[sym].ty;
+        // a func value that uses a kept one uses and changes what that one does
+        if len(self.lambda_stack) > 0 && self.kept_funcs.contains(sym) {
+            l = self.kept_funcs[sym];
+            for i in 0..len(self.lambdas[l].syms) {
+                self.capture(self.lambdas[l].syms[i], e);
+            }
+            for i in 0..len(self.lambdas[l].changes) {
+                self.changed_inside(self.lambdas[l].changes[i], e);
+            }
+        }
         // a &func from the caller may change globals a loop or a match here lends
         if self.kind(self.symbols[sym].ty) == type.Kind.Ref && self.is_func(e) {
             self.runs_in_body(-1, e);
@@ -9879,7 +9924,7 @@ impl Sema {
         if l >= 0 && len(self.lambdas[l].syms) > 0 {
             name = self.symbols[self.lambdas[l].syms[0]].name;
             return self.help(f1("this func uses '", self.text(name),
-                                "' from around it, so it is lent like a reference. pass it straight to a &func parameter"));
+                                "' from around it, so it is lent like a reference. keep it in a variable without mut, or pass it to a &func parameter"));
         }
         return self.help(String.from("a reference goes to a function or stays in a variable, keep the value itself or where to find it"));
     }
@@ -10314,7 +10359,14 @@ impl Sema {
             self.fail_tok(name, f1("'", self.text(name), "' is a &mut reference, it can't be mut"));
             return self.help(String.from("it looks at the same thing all its life, only a & one can look at something else later"));
         }
-        if !lends && !looks && !self.not_kept_ref(value) {
+        // a func value that uses what is around it stays in a variable like a reference into all of that
+        mut held = -1;
+        if let ast.Expr.Lambda(_) = self.tree.exprs[value] {
+            if !is_mut && self.is_func_ref(self.ty(value)) {
+                held = self.notes[value].lambda;
+            }
+        }
+        if !lends && !looks && held < 0 && !self.not_kept_ref(value) {
             return false;
         }
         if type_at < 0 {
@@ -10327,7 +10379,7 @@ impl Sema {
         self.stmt_ty[s] = t;
         mut sym = symbol(name, t);
         sym.is_mutable = is_mut;
-        sym.is_param = lends || looks;
+        sym.is_param = lends || looks || held >= 0;
         sym.is_extern = self.tree.extern_vars.contains(s);
         sym.hides = self.lookup(scope, name) >= 0;
         added = self.scope_add_symbol(scope, sym);
@@ -10342,6 +10394,14 @@ impl Sema {
             self.symbols[added].constant = if is_mut || self.symbols[added].is_extern { -1 } else { value };
         }
         self.symbols[added].is_pub = global && is_pub;
+        if held >= 0 {
+            self.kept_funcs.insert(added, held);
+            for i in 0..len(self.lambdas[held].syms) {
+                root = self.lambdas[held].syms[i];
+                self.looks.push(Look { by: added, root: root, place: self.lambdas[held].places[i], fields: Vec.new(),
+                                       is_mut: self.lambdas[held].changes.contains(root), own: true, guarded: false });
+            }
+        }
         if (looks || lends) && !self.keep_look(scope, added, value, lends) {
             return self.gone_soon(value);
         }

@@ -1,0 +1,8 @@
+func main() {
+    mut all: Vec[str] = Vec.new();
+    keep = func(w: str) { all.push(w); };
+    s = f"made {1}";
+    keep(s);
+    keep("lit");
+    print(all);
+}

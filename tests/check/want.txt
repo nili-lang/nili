@@ -896,7 +896,7 @@ tests/check/error_243.nili:1:20: error: cannot assign to immutable 's'
 exit 1
 == tests/check/error_244.nili
 tests/check/error_244.nili:1:37: error: operator not supported for []int
- 1 | func f(s: []int) -> bool { return s == s; }
+ 1 | func f(s: []int) -> bool { return s < s; }
    |                                     ^
 exit 1
 == tests/check/error_245.nili

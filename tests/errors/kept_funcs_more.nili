@@ -1,0 +1,3 @@
+func l() { mut n = 1; f = func() -> int { return n; }; r = &mut n; *r = 3; print(f()); }
+func m() { mut n = 1; f = func() -> int { return n; }; defer print(f()); n = 2; }
+func main() {}
