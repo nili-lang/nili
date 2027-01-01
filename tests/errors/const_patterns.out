@@ -1,0 +1,22 @@
+tests/errors/const_patterns.nili:4:33: error: a pattern takes a constant here, this can change
+ 4 | func a(n: int) { match n { keys.level => {} _ => {} } }
+   |                                 ^
+   = help: compare in a condition: `n if n == limit => ...`
+tests/errors/const_patterns.nili:5:33: error: 'HIDDEN' is not pub in keys
+ 5 | func b(n: int) { match n { keys.HIDDEN => {} _ => {} } }
+   |                                 ^
+tests/errors/const_patterns.nili:6:33: error: no 'NOPE' in keys
+ 6 | func c(n: int) { match n { keys.NOPE => {} _ => {} } }
+   |                                 ^
+tests/errors/const_patterns.nili:8:33: error: expected int, found str
+ 8 | func e(n: int) { match n { keys.QUIT => {} _ => {} } }
+   |                                 ^
+tests/errors/const_patterns.nili:9:28: error: 'NOPE' is no constant, and a new name starts with a small letter
+ 9 | func f(n: int) { match n { NOPE => {} _ => {} } }
+   |                            ^
+   = help: compare in a condition: `n if n == NOPE => ...`
+tests/errors/const_patterns.nili:10:38: error: a pattern takes a constant here, this can change
+ 10 | func g(n: int) { m = 3; match n { 0..m => {} _ => {} } }
+    |                                      ^
+    = help: compare in a condition: `n if n == limit => ...`
+exit 1

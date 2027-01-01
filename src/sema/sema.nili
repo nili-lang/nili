@@ -96,6 +96,8 @@ pub struct Symbol {
     changed: bool,
     // mut x = ... hides an x from outside, without the mut it would assign that one
     hides: bool,
+    // a global without mut: the value it was given, so patterns can name it. -1 for the rest
+    constant: int,
 }
 
 func symbol(name: int, ty: int) -> Symbol {
@@ -137,6 +139,7 @@ func symbol(name: int, ty: int) -> Symbol {
         used: false,
         changed: false,
         hides: false,
+        constant: -1,
     };
 }
 
@@ -5179,7 +5182,7 @@ impl Sema {
         if self.is_boxed_func(t) {
             return false;
         }
-        if k == type.Kind.Array || k == type.Kind.Vec || k == type.Kind.Box || k == type.Kind.Map {
+        if k == type.Kind.Array || k == type.Kind.Slice || k == type.Kind.Vec || k == type.Kind.Box || k == type.Kind.Map {
             return self.equatable_in(self.elem(t), seen);
         }
         if k == type.Kind.Struct || k == type.Kind.Enum {
@@ -6296,6 +6299,9 @@ impl Sema {
             file = "std/basic.nili";
             words = MAP_HELPERS;
             called = f"map_{called}";
+        } else if called == "contains" && self.is_sequence(t) {
+            elem = self.elem(t);
+            called = String.from(if elem == type.STRING { "has_string" } else if elem == type.STR { "has_str" } else { "has" });
         } else {
             plain = self.plain_helpers(t);
             if plain == "" || !self.is_one_of(name, &plain) {
@@ -6382,7 +6388,15 @@ impl Sema {
             given.push(zero);
         }
         for a in args {
-            given.push(a);
+            // a small item is searched by its value, like in a Vec
+            by_value = called == "has" && self.kind(self.elem(t)) == type.Kind.Basic;
+            if by_value {
+                if !self.check_value(scope, a, self.elem(t)) {
+                    return Some(false);
+                }
+                self.notes[a].checked = true;
+            }
+            given.push(if by_value { self.add_expr(ast.Expr.Ref(false, a), self.tree.expr_at[a]) } else { a });
         }
         if origin == VEC_ORIGIN && called == "sort" && self.elem(self.ty(base)) == type.STRING {
             called = String.from("sort_texts");
@@ -10275,6 +10289,7 @@ impl Sema {
         self.symbols[added].is_global = global;
         if global {
             self.global_syms.push(added);
+            self.symbols[added].constant = if is_mut || self.symbols[added].is_extern { -1 } else { value };
         }
         self.symbols[added].is_pub = global && is_pub;
         if (looks || lends) && !self.keep_look(scope, added, value, lends) {
@@ -11758,6 +11773,47 @@ impl Sema {
         return true;
     }
 
+    // literals and constants, so the value is the same each time
+    func check_pat_value(mut self, scope: int, e: int, want: int) -> bool {
+        if !self.check_value(scope, e, want) {
+            return false;
+        }
+        if let ast.Expr.Literal(tok) = self.tree.exprs[e] {
+            return true;
+        }
+        if let ast.Expr.Unary(op, inside) = self.tree.exprs[e] {
+            return true;
+        }
+        sym = self.notes[e].sym;
+        if sym >= 0 && self.symbols[sym].constant >= 0 {
+            return true;
+        }
+        self.fail_expr(e, String.from("a pattern takes a constant here, this can change"));
+        return self.help(String.from("compare in a condition: `n if n == limit => ...`"));
+    }
+
+    // the literal a constant was given, so the arms can be looked at for what they leave out. itself when it is more than that
+    func constant_value(mut self, e: int) -> int {
+        sym = self.notes[e].sym;
+        if sym < 0 || self.symbols[sym].constant < 0 {
+            return e;
+        }
+        value = self.symbols[sym].constant;
+        mut inside = value;
+        if let ast.Expr.Unary(op, operand) = self.tree.exprs[value] {
+            inside = operand;
+        }
+        if let ast.Expr.Literal(tok) = self.tree.exprs[inside] {
+            copy = self.clone_expr(value);
+            if let ast.Expr.Unary(op, operand) = self.tree.exprs[copy] {
+                self.notes[operand].ty = self.ty(e);
+            }
+            self.notes[copy].ty = self.ty(e);
+            return copy;
+        }
+        return e;
+    }
+
     // checks a pattern and puts its names into scope. in_box is for a value that is taken out of the match, not lent
     func check_pat(mut self, scope: int, p: int, whole: int, by_ref: bool, in_box: bool) -> bool {
         t = self.pat_type(p, whole);
@@ -11777,7 +11833,13 @@ impl Sema {
                     if self.kind(t) == type.Kind.Enum {
                         return self.check_variant_name(t, name) >= 0;
                     }
-                    self.fail_tok(name, f1("'", self.text(name), "' would be a new name here, a pattern does not look one up"));
+                    sym = self.lookup(scope, name);
+                    if sym >= 0 && self.symbols[sym].constant >= 0 {
+                        value = self.add_expr(ast.Expr.Ident(name), name);
+                        self.tree.pats[p] = ast.Pat.Value(value, -1, false);
+                        return self.check_pat(scope, p, whole, by_ref, in_box);
+                    }
+                    self.fail_tok(name, f1("'", self.text(name), "' is no constant, and a new name starts with a small letter"));
                     return self.help(f1("compare in a condition: `n if n == ", self.text(name), " => ...`"));
                 }
                 mut bound = t;
@@ -11800,10 +11862,21 @@ impl Sema {
                 if self.types.is_compound(want) || want == type.VOID {
                     return self.fail_tok(at, f1("expected a ", self.tname(t), " pattern, found a value"));
                 }
-                return self.check_value(scope, low, want) && (high < 0 || self.check_value(scope, high, want));
+                if !self.check_pat_value(scope, low, want) || (high >= 0 && !self.check_pat_value(scope, high, want)) {
+                    return false;
+                }
+                self.tree.pats[p] = ast.Pat.Value(self.constant_value(low), if high < 0 { high } else { self.constant_value(high) }, inclusive);
+                return true;
             }
             ast.Pat.Variant(module, enum_name, variant, start, count) => {
                 if self.kind(t) != type.Kind.Enum {
+                    // module.NAME
+                    if enum_name >= 0 && module < 0 && count == 0 && self.find_import(enum_name) >= 0 {
+                        base = self.add_expr(ast.Expr.Ident(enum_name), enum_name);
+                        value = self.add_expr(ast.Expr.Field(base, variant), variant);
+                        self.tree.pats[p] = ast.Pat.Value(value, -1, false);
+                        return self.check_pat(scope, p, whole, by_ref, in_box);
+                    }
                     return self.fail_tok(at, f2("expected a ", self.tname(t), " pattern, found '", self.text(variant), "'"));
                 }
                 if enum_name >= 0 && !self.check_pat_type(scope, module, enum_name, t) {

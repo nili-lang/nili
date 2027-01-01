@@ -2862,7 +2862,7 @@ impl Lowerer {
             self.emit(rb);
             return self.equal_at(e, ra.dst, rb.dst, self.s.types.elem(t));
         }
-        if k == type.Kind.Vec {
+        if k == type.Kind.Vec || k == type.Kind.Slice {
             return self.equal_vecs(e, a, b, t);
         }
         if k == type.Kind.Map {
@@ -3288,6 +3288,7 @@ impl Lowerer {
     // the same length and the same items
     func equal_vecs(mut self, e: int, a: ir.Operand, b: ir.Operand, t: int) -> ir.Operand {
         elem = self.s.types.elem(t);
+        is_slice = self.kind(t) == type.Kind.Slice;
         mut ra = ir.instr(ir.Op.Read);
         ra.a = a;
         ra.dst = self.temp(t);
@@ -3323,12 +3324,12 @@ impl Lowerer {
         self.br(go, body, done);
         self.block = body;
         mut ia = self.at_expr(ir.Op.Index, e);
-        ia.a = a;
+        ia.a = if is_slice { ra.dst } else { a };
         ia.b = i;
         ia.dst = self.temp(self.ptr(elem));
         self.emit(ia);
         mut ib = self.at_expr(ir.Op.Index, e);
-        ib.a = b;
+        ib.a = if is_slice { rb.dst } else { b };
         ib.b = i;
         ib.dst = self.temp(self.ptr(elem));
         self.emit(ib);
@@ -3968,7 +3969,8 @@ impl Lowerer {
                 }
                 lk = self.kind(self.ty(left));
                 if (op == token.Kind.EqualEqual || op == token.Kind.BangEqual) &&
-                   (lk == type.Kind.Struct || lk == type.Kind.Array || lk == type.Kind.Vec || lk == type.Kind.Map || lk == type.Kind.Box ||
+                   (lk == type.Kind.Struct || lk == type.Kind.Array || lk == type.Kind.Slice || lk == type.Kind.Vec ||
+                    lk == type.Kind.Map || lk == type.Kind.Box ||
                     (lk == type.Kind.Enum && self.s.types.field_count(self.ty(left)) > 0)) {
                     return self.lower_equal_parts(op == token.Kind.EqualEqual, e, left, right);
                 }
