@@ -1,0 +1,2 @@
+func b() { mut v = [(1, 2)]; for mut (a, b) in v { print(a, b); } }
+func main() {}

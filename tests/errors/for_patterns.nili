@@ -1,0 +1,6 @@
+func a() { for (1, b) in [(1, 2)] { print(b); } }
+func c() { for (a, b, c) in [(1, 2)] { print(a, b, c); } }
+func d() { for (a, b) in [1, 2] { print(a, b); } }
+func e() { mut v = Vec.from([(String.from("x"), 2)]); for (a, n) in v { v.clear(); print(a, n); } }
+func g() { for i, Some(x) in [Some(1), None] { print(i, x); } }
+func main() {}

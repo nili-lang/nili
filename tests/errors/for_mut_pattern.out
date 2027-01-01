@@ -1,0 +1,4 @@
+tests/errors/for_mut_pattern.nili:1:38: error: for mut has one name for the item, take it apart in the loop
+ 1 | func b() { mut v = [(1, 2)]; for mut (a, b) in v { print(a, b); } }
+   |                                      ^
+exit 1

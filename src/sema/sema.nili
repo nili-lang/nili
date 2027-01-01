@@ -12619,6 +12619,10 @@ impl Sema {
             left = self.left_over(&rows, &every, &types);
         }
         if let Some(found) = left {
+            if self.is_ident(value) && self.text(self.ident_tok(value)).starts_with("for.item") {
+                self.fail_tok(self.tree.pat_at[self.tree.arms[start].pat], String.from("not every item fits this pattern"));
+                return self.help(String.from("give the item a name, and use `if let` in the loop"));
+            }
             if self.case_count(t) >= 0 && t != type.BOOL {
                 if found[0] == "_" {
                     self.fail_stmt(s, String.from("some values fit no arm of this match"));
