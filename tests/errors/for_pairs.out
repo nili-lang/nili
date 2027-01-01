@@ -14,7 +14,7 @@ tests/errors/for_pairs.nili:5:62: error: cannot change or move 'm' while a for l
  5 | func d() { mut m: Map[int, int] = Map.new(); for k, v in m { m.insert(k, v); } }
    |                                                              ^
    = help: the loop lends each item, note what to change and do it after the loop
-tests/errors/for_pairs.nili:6:46: error: 'x' is already the item of the loop around it
+tests/errors/for_pairs.nili:6:46: error: 'x' is already a place the loop or pattern around it changes
  6 | func f() { mut v = [1]; for mut x in v { mut x = 2; print(x); } }
    |                                              ^
 tests/errors/for_pairs.nili:7:71: error: cannot move String out of here, it owns memory

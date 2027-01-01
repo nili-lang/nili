@@ -249,6 +249,24 @@ adding milk
 what is dance
 ```
 
+A name with `mut` is the place in the value, so changing it changes what was matched:
+
+```nili
+struct Seal { name: String, fish: Option[int] }
+
+func main() {
+    mut ada = Seal { name: String.from("ada"), fish: Some(3) };
+    if let Some(mut fish) = ada.fish {
+        fish -= 1;
+    }
+    print(ada);
+}
+```
+
+```output
+Seal { name: "ada", fish: Some(2) }
+```
+
 A `match` is also a value. Each arm gives what comes after its `=>`, or the last thing in its block when that has
 no `;`. The same goes for `if` and `if let`. A side may also leave with `return` instead of giving a value:
 

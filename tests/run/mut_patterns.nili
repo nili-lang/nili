@@ -1,0 +1,122 @@
+struct Seal { name: String, age: int }
+
+enum Shape { Circle(int), Rect(int, int), Named(String, Seal), Empty }
+
+struct P { n: Option[int], s: Option[Seal], all: Vec[Shape] }
+
+func grow(s: &mut Shape) {
+    match s {
+        Shape.Circle(mut r) => { r += 1; }
+        Shape.Rect(mut w, mut h) if w < h => {
+            wide = h;
+            h = w;
+            w = wide;
+        }
+        Shape.Rect(w, mut h) => { h = w; }
+        Shape.Named(mut name, mut seal) => {
+            name.push("!");
+            seal.age += 1;
+            seal = Seal { name: f"{seal.name}{name}", age: seal.age * 2 };
+        }
+        Shape.Empty => {}
+    }
+}
+
+func look(q: &mut Option[String]) -> int {
+    return match q { Some(s) => len(s), None => 0 };
+}
+
+func add(n: &mut int) { *n += 10; }
+
+func main() {
+    mut p = P { n: Some(1), s: None, all: Vec.from([Shape.Circle(1), Shape.Rect(1, 5), Shape.Rect(3, 2), Shape.Empty]) };
+    p.all.push(Shape.Named(String.from("x"), Seal { name: String.from("nil"), age: 3 }));
+    if let Some(mut n) = p.n {
+        n += 1;
+        add(&mut n);
+        print(n);
+    }
+    print(p.n);
+    q = &mut p.n;
+    match q { Some(mut x) => { x *= 2; } None => {} }
+    print(p.n);
+    p.s = Some(Seal { name: String.from("a"), age: 1 });
+    if let Some(Seal { mut name, .. }) = p.s { name = f"{name}b"; }
+    if let Some(Seal { age: mut years, .. }) = p.s { years = 9; }
+    print(p.s);
+    for i in 0..len(p.all) { grow(&mut p.all[i]); }
+    print(p.all);
+    mut text = Some(String.from("four"));
+    print(look(&mut text));
+    while let Some(mut t) = text {
+        t.push(".");
+        if len(t) > 6 { break; }
+    }
+    print(text);
+    mut pairs = [(1, 2), (3, 4)];
+    for (a, mut b) in pairs { b += a; }
+    for i, (mut a, b) in pairs { a = i + b; }
+    print(pairs);
+    mut ages: Map[str, (int, int)] = Map.new();
+    ages.insert("ada", (1, 2));
+    for name, (mut a, b) in ages { a += b + len(name); }
+    print(ages);
+    mut list = [1, 2, 3];
+    match list { [mut first, .., mut last] => { first += last; last = first; } }
+    print(list);
+    mut b = Some(box(5));
+    if let Some(mut x) = b { *x += 1; x = box(*x + 1); }
+    print(b);
+    mut either = Shape.Rect(1, 2);
+    match either { Shape.Circle(mut r) | Shape.Rect(mut r, _) => { r = 7; } _ => {} }
+    print(either);
+    mut deep = Some(Some(3));
+    if let Some(Some(mut d)) = deep { d += 1; }
+    print(deep);
+    more();
+    undone();
+}
+
+struct T { o: Option[Vec[int]], c: int }
+impl T {
+    func go(mut self) { if let Some(mut v) = self.o { v.push(1); v.push(len(v)); self.c += 1; } }
+}
+func apply(f: &func(int) -> int) -> int { return f(1); }
+func more() {
+    mut t = T { o: Some(Vec.new()), c: 0 };
+    t.go(); t.go();
+    print(t.o, t.c);
+    mut n = Some(1);
+    if let Some(mut x) = n {
+        print(apply(func(a: int) -> int { return a + x; }), f"{x} {x + 1}");
+        for i in 0..3 { x += i; }
+        mut k = 0;
+        while x < 10 { x += 1; k += 1; }
+        print(k, x);
+    }
+    print(n);
+}
+
+func step(mut_n: &mut Option[int], bad: bool) -> Result[int, String] {
+    undo {
+        if let Some(mut x) = mut_n { x += 1; }
+        if bad { return Err(String.from("no")); }
+    }
+    return Ok(1);
+}
+func undone() {
+    mut n = Some(1);
+    _ = step(&mut n, true); print(n);
+    _ = step(&mut n, false); print(n);
+    print(own(true), own(false));
+}
+func own(bad: bool) -> Option[int] {
+    mut m = Some(1);
+    r = inner(&mut m, bad);
+    if r.is_err() { return m; }
+    return m;
+}
+func inner(m: &mut Option[int], bad: bool) -> Result[int, String] {
+    undo { if let Some(mut x) = m { x = 50; if bad { return Err(String.from("e")); } } }
+    return Ok(0);
+}
