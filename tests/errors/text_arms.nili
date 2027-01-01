@@ -1,0 +1,7 @@
+func a(n: int) { s: String = if n > 1 { "a" } else { "b" }; print(s); }
+func b(n: int) { s: str = if n > 1 { f"a{n}" } else { "b" }; print(s); }
+func c(n: int) { s = if n > 1 { "a" } else { 3 }; print(s); }
+func d(n: int) { s = if n > 1 { f"a" } else { 3 }; print(s); }
+func e(n: int) { t = f"{n}"; s = if n > 1 { t } else { "b" }; print(s, t); }
+func f(n: int) -> str { t = f"{n}"; return if n > 1 { t } else { "b" }; }
+func main() {}
