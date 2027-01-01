@@ -704,6 +704,8 @@ same way.
 - Every side of a `|` gives the same names with the same types. A condition after `if` can't move anything or use `?`,
   and an arm with one doesn't count as covering its pattern.
 - A lowercase name in a pattern is always a new name. To compare with a variable write `n if n == limit`.
+- A name that starts with a capital letter is a variant or a constant, a global without `mut`: `LIMIT =>`. One of
+  another module says so, `keys.UP =>`, and a range takes them too, `0..=LIMIT =>`.
 - A `defer` can't return, break or use `?`, and can't move a value from outside of it.
 
 `undo { ... }` takes back what its block changed when the block fails, so nothing is left half done:
@@ -924,7 +926,7 @@ Methods of the builtin types:
 - **`Vec[T]`.**
   - `Vec.new()`, `Vec.from([...])`, and just `[...]` where a `Vec` is expected, like `v: Vec[int] = [1, 2, 3];`
   - `push(x)`, `pop() -> Option[T]`, `insert(i, x)`, `remove(i) -> T`, `clear()`, `swap(i, j)`
-  - `contains(x)`
+  - `contains(x)`, a slice and an array have it too. `contains(&x)` when the items are structs
   - `reserve(extra)`, room for `extra` more items, the length does not change
   - `shrink()`, gives back the memory after the last item, for one that is done growing. A `Map` and a `String` have it too
   - `as_ptr() -> *T`, needs `ikwid`

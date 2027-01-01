@@ -334,6 +334,34 @@ pub func contains[T: Eq](v: &Vec[T], x: &T) -> bool {
     return false;
 }
 
+// contains of a slice or an array
+pub func has[T: Eq](v: []T, x: &T) -> bool {
+    for i in 0..len(v) {
+        if v[i] == x {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub func has_str(v: []str, x: str) -> bool {
+    for s in v {
+        if s == x {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub func has_string(v: []String, x: str) -> bool {
+    for s in v {
+        if s == x {
+            return true;
+        }
+    }
+    return false;
+}
+
 // the position of the first item equal to x
 pub func index_of[T: Eq](v: &Vec[T], x: &T) -> Option[int] {
     for i in 0..len(v) {

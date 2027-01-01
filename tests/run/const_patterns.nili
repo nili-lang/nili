@@ -1,0 +1,27 @@
+import lib.keys;
+LOW = 10;
+HIGH = 20;
+func name(n: int) -> str {
+    return match n {
+        keys.UP => "up",
+        keys.DOWN => "down",
+        keys.SUM => "sum",
+        LOW..=HIGH => "middle",
+        0 | 5 => "small",
+        100..keys.SUM => "never",
+        _ => "other",
+    };
+}
+func main() {
+    for n in [1, -2, 30, 15, 20, 5, 7] { print(name(n)); }
+    b: u8 = 200;
+    match b { keys.LAST => { print("last"); } _ => {} }
+    for s in ["quit", "go"] { match s { keys.QUIT => { print("bye"); } _ => { print("stay"); } } }
+    t = String.from("quit");
+    match t { keys.QUIT => { print("bye"); } _ => {} }
+    match '€' { keys.EURO => { print("euro"); } _ => {} }
+    match 0.5 { keys.HALF => { print("half"); } _ => {} }
+    match Some(1) { Some(keys.UP) => { print("some up"); } _ => {} }
+    match (1, 20) { (keys.UP, HIGH) => { print("both"); } _ => {} }
+    keys.is_up!(1); keys.is_up!(4); keys.is_up!(8);
+}

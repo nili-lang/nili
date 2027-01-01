@@ -1,0 +1,11 @@
+import lib.keys;
+LIMIT = 4;
+WIDE: i64 = 4;
+func a(n: int) { match n { keys.level => {} _ => {} } }
+func b(n: int) { match n { keys.HIDDEN => {} _ => {} } }
+func c(n: int) { match n { keys.NOPE => {} _ => {} } }
+func d(n: int) { match n { LIMIT => {} 4 => {} _ => {} } }
+func e(n: int) { match n { keys.QUIT => {} _ => {} } }
+func f(n: int) { match n { NOPE => {} _ => {} } }
+func g(n: int) { m = 3; match n { 0..m => {} _ => {} } }
+func main() {}

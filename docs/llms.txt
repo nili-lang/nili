@@ -78,11 +78,12 @@ It prints `tea, cake cost 75`. `main` returns nothing or an `int` exit code from
   slice. `let [name, age] = line.split(",") else { return; }` gives Strings. A `match` only lends the items, `clone()` to keep.
 - `match x { 1 | 2 => { } 'a'..='z' => { } _ => { } }`. `1 => f(),` works without braces. On an enum, cover every variant or
   end with `_`. Patterns nest and take names and conditions: `Some(Some(n)) if n > 2 =>`, `Point { x: 0, .. } =>`,
-  `Ok(1 | 2) =>`, `other =>`. A name is always a new one, compare with a variable in the condition.
+  `Ok(1 | 2) =>`, `other =>`. A lowercase name is always a new one,
+  compare with a variable in the condition. `LIMIT =>`, `keys.UP =>` and `0..=LIMIT =>` compare with a constant.
 - `if let Some(n) = parse_int(s) { } else { }` and `while let Some(x) = stack.pop() { }`.
   `let Some(n) = parse_int(s) else { return; }` keeps `n` after it, the else has to leave. `let` is only for patterns.
-- `for (a, b) in pairs` takes each item apart. `for i, x in items` gives the index too. `for mut x in items { x += 1; }` changes the items in place, `for k, mut v in m`
-  the values of a map.
+- `for (a, b) in pairs` takes each item apart. `for i, x in items` gives the index too. `for mut x in items { x += 1; }`
+  changes the items in place, `for k, mut v in m` the values of a map.
 - `outer: for ... { ... break outer; }`, `continue outer;` too.
 - f strings: `f"{name} is {age}"`, `{x:.2}`, `{n:5}`, `{n:05}`, `{s:<8}`, `{n:x}`, `{n:#x}` (0xff), `{n:+}`, `{s:{width}}`,
   `{x:.{digits}}`. They make a `String`.

@@ -1712,13 +1712,7 @@ impl Parser {
     func one_pattern(mut self) -> Result[int, Fail] {
         at = self.pos;
         if self.is_value_pattern() {
-            low = self.pattern_value()?;
-            mut high = -1;
-            inclusive = self.check(token.Kind.DotDotEqual);
-            if self.eat(token.Kind.DotDotEqual) || self.eat(token.Kind.DotDot) {
-                high = self.pattern_value()?;
-            }
-            return Ok(self.add_pat(ast.Pat.Value(low, high, inclusive), at));
+            return self.value_pattern();
         }
         if self.eat(token.Kind.LeftBracket) {
             return self.list_pattern(at);
@@ -1759,8 +1753,18 @@ impl Parser {
             }
             return self.struct_pattern(self.own_name(enum_name), name);
         }
+        // LOW..=HIGH
+        if module < 0 && (self.check(token.Kind.DotDot) || self.check(token.Kind.DotDotEqual)) {
+            self.pos = at;
+            return self.value_pattern();
+        }
         if !self.eat(token.Kind.LeftParen) {
             if enum_name < 0 {
+                // a macro says a constant of its own file
+                home = self.module_for(name);
+                if home >= 0 {
+                    return Ok(self.add_pat(ast.Pat.Variant(-1, home, name, 0, 0), at));
+                }
                 return Ok(self.add_pat(ast.Pat.Name(self.pattern_name(name)), at));
             }
             return Ok(self.add_pat(ast.Pat.Variant(module, enum_name, name, 0, 0), at));
@@ -1890,6 +1894,17 @@ impl Parser {
                k == token.Kind.KwTrue || k == token.Kind.KwFalse || k == token.Kind.Minus;
     }
 
+    func value_pattern(mut self) -> Result[int, Fail] {
+        at = self.pos;
+        low = self.pattern_value()?;
+        mut high = -1;
+        inclusive = self.check(token.Kind.DotDotEqual);
+        if self.eat(token.Kind.DotDotEqual) || self.eat(token.Kind.DotDot) {
+            high = self.pattern_value()?;
+        }
+        return Ok(self.add_pat(ast.Pat.Value(low, high, inclusive), at));
+    }
+
     func pattern_value(mut self) -> Result[int, Fail] {
         at = self.pos;
         if self.eat(token.Kind.Minus) {
@@ -1899,6 +1914,13 @@ impl Parser {
             self.advance();
             number = self.add_expr(ast.Expr.Literal(at + 1), at + 1)?;
             return self.add_expr(ast.Expr.Unary(token.Kind.Minus, number), at);
+        }
+        if self.eat(token.Kind.Identifier) {
+            name = self.name_expr(at)?;
+            if !self.eat(token.Kind.Dot) {
+                return Ok(name);
+            }
+            return self.add_expr(ast.Expr.Field(name, self.expect(token.Kind.Identifier, "expected a name after '.'")?), at);
         }
         if !self.is_value_pattern() {
             return Err(self.fail("expected a value in the pattern"));

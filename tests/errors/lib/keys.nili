@@ -1,0 +1,12 @@
+pub UP = 1;
+pub DOWN = -2;
+pub LAST: u8 = 200;
+pub QUIT = "quit";
+pub EURO = '€';
+pub HALF = 0.5;
+pub SUM = 10 + 20;
+HIDDEN = 9;
+pub mut level = 3;
+pub macro is_up(x) {
+    match x { UP => { print("up"); } UP..=5 => { print("near"); } _ => { print("no"); } }
+}

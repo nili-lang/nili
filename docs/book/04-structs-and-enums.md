@@ -193,6 +193,36 @@ nowhere
 `match` still makes sure that every value has an arm, also deep inside. An arm with a condition doesn't count,
 since the condition may be false.
 
+A name with a capital letter is never new: it is a variant, or a constant to compare with. `keys.UP` is one of another
+module:
+
+```nili
+FREEZING = 0;
+BOILING = 100;
+
+func water(degrees: int) -> str {
+    return match degrees {
+        FREEZING => "about to freeze",
+        1..BOILING => "wet",
+        BOILING => "about to boil",
+        _ => "not water",
+    };
+}
+
+func main() {
+    for degrees in [0, 20, 100, 140] {
+        print(water(degrees));
+    }
+}
+```
+
+```output
+about to freeze
+wet
+about to boil
+not water
+```
+
 Lists have patterns too. `[a, b]` fits a list of just two items, and `..` stands for any number of them. A name right
 after it is a slice of what is there:
 

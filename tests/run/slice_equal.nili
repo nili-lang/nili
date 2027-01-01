@@ -1,0 +1,25 @@
+struct P { x: int, s: String }
+func same(a: []int, b: []int) -> bool { return a == b; }
+func main() {
+    v = Vec.from([1, 2, 3, 1, 2]);
+    print(v[0..2] == v[3..5], v[0..2] != v[1..3], v[0..2] == v[0..3], same(v[..], v[..]), v[0..0] == v[1..1]);
+    w = ["a", "b"];
+    print(w[..] == ["a", "b"][..], w[..].contains("b"), w.contains("z"));
+    words = Vec.from([String.from("sea"), String.from("ice")]);
+    print(words[..].contains("ice"), words[1..].contains("sea"), words[..] == words[0..2]);
+    name = String.from("sea");
+    print(words[..].contains(name), w[..].contains(name), words[..].contains(&name));
+    print(v[..].contains(3), v[0..2].contains(3), [1, 2].contains(2));
+    small: [u8; 3] = [1, 2, 3];
+    print(small[..].contains(3), small[1..].contains(1), small[..] == small[..]);
+    print([1.5, 2.0].contains(2.0), ['a'].contains('b'), [true].contains(false));
+    ps = [P { x: 1, s: String.from("q") }, P { x: 2, s: String.from("r") }];
+    print(ps[..].contains(&ps[1]), ps[1..].contains(&ps[0]), ps[..] == ps[..], ps[1..] == ps[..1]);
+    o = Some(v[0..2]);
+    print(o == Some(v[3..5]), name);
+    for x in v { if [2, 3].contains(x) { print(x); } }
+    more();
+}
+
+func more() { s = [Vec.from([1]), Vec.from([2])]; print(s.contains(&Vec.from([2]))); o = [Some(1), None]; print(has_it(o[..], None)); print([[1, 2], [3, 4]].contains(&[3, 4])); }
+func has_it[T: Eq](a: []T, x: T) -> bool { return a.contains(&x); }

@@ -26,10 +26,10 @@ tests/errors/patterns.nili:9:46: error: the condition of an arm cannot move 'nam
  9 | func g(p: P) { match p { P { x, name } if eat(name) => {} _ => {} } }
    |                                              ^
    = help: the next arm may still need it, lend it with & or clone it
-tests/errors/patterns.nili:10:28: error: 'MAX' would be a new name here, a pattern does not look one up
- 10 | func h(n: int) { match n { MAX => {} _ => {} } }
+tests/errors/patterns.nili:10:28: error: 'TOP' is no constant, and a new name starts with a small letter
+ 10 | func h(n: int) { match n { TOP => {} _ => {} } }
     |                            ^
-    = help: compare in a condition: `n if n == MAX => ...`
+    = help: compare in a condition: `n if n == TOP => ...`
 tests/errors/patterns.nili:11:41: error: expected int, found str
  11 | func i(n: Option[int]) { match n { Some("a") => {} _ => {} } }
     |                                         ^

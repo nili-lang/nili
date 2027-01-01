@@ -7,7 +7,7 @@ func d(p: P) { match p { P { x } => print(x) } }
 func e(p: P) { match p { P { x, nam: y, .. } => print(x) } }
 func f(p: P) { match p { P { x: 1, .. } => {} } }
 func g(p: P) { match p { P { x, name } if eat(name) => {} _ => {} } }
-func h(n: int) { match n { MAX => {} _ => {} } }
+func h(n: int) { match n { TOP => {} _ => {} } }
 func i(n: Option[int]) { match n { Some("a") => {} _ => {} } }
 func j(n: Option[int]) { match n { Some(_) => {} Some(1) => {} _ => {} } }
 func eat(s: String) -> bool { return true; }
