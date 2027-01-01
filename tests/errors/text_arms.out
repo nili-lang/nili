@@ -1,0 +1,23 @@
+tests/errors/text_arms.nili:1:41: error: expected String, found str
+ 1 | func a(n: int) { s: String = if n > 1 { "a" } else { "b" }; print(s); }
+   |                                         ^
+   = help: make a String of it with String.from(...)
+tests/errors/text_arms.nili:2:27: error: expected str, found String
+ 2 | func b(n: int) { s: str = if n > 1 { f"a{n}" } else { "b" }; print(s); }
+   |                           ^
+tests/errors/text_arms.nili:3:46: error: expected str, found int
+ 3 | func c(n: int) { s = if n > 1 { "a" } else { 3 }; print(s); }
+   |                                              ^
+   = help: to_string(...) turns it into a String
+tests/errors/text_arms.nili:4:47: error: expected String, found int
+ 4 | func d(n: int) { s = if n > 1 { f"a" } else { 3 }; print(s); }
+   |                                               ^
+   = help: to_string(...) turns it into a String
+tests/errors/text_arms.nili:5:72: error: use of moved value 't'
+ 5 | func e(n: int) { t = f"{n}"; s = if n > 1 { t } else { "b" }; print(s, t); }
+   |                                                                        ^
+   = help: it was moved away before, give it a new value first or lend it with & where it moved
+tests/errors/text_arms.nili:6:44: error: expected str, found String
+ 6 | func f(n: int) -> str { t = f"{n}"; return if n > 1 { t } else { "b" }; }
+   |                                            ^
+exit 1

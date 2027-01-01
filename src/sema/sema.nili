@@ -403,6 +403,11 @@ func is_anonymous(name: &String) -> bool {
 struct Given {
     ty: int,
     any: bool,
+    wanted: int,
+    // the sides that give text which is not theirs to give away, each with its scope. they are copied when another
+    // side makes a String
+    texts: Vec[(int, int)],
+    makes: bool,
 }
 
 func note() -> Note {
@@ -4482,12 +4487,27 @@ impl Sema {
         if self.notes[e].ty != type.UNKNOWN {
             return true;
         }
-        self.gives.push(Given { ty: expected, any: false });
+        self.gives.push(Given { ty: expected, any: false, wanted: expected, texts: Vec.new(), makes: false });
         ok = self.check_stmt(scope, s, self.return_type);
-        given = self.gives[len(self.gives) - 1];
-        self.gives.pop();
+        given = self.gives.pop().unwrap();
         if !ok {
             return false;
+        }
+        for side in given.texts {
+            text = side.0;
+            inside = side.1;
+            if given.makes {
+                own = self.add_expr(self.tree.exprs[text], self.tree.expr_at[text]);
+                self.notes[own] = self.notes[text];
+                self.notes[own].checked = true;
+                self.tree.exprs[text] = ast.Expr.Format(self.add_list(&Vec.from([own])), 1);
+                self.notes[text] = note();
+                if !self.check_expr(inside, text, type.STRING) {
+                    return false;
+                }
+            } else if !self.fits(inside, text, expected) {
+                return false;
+            }
         }
         without = self.without_value(s);
         if without >= 0 {
@@ -4499,6 +4519,10 @@ impl Sema {
             self.notes[e].ty = given.ty;
         }
         return true;
+    }
+
+    func is_text(&self, t: int) -> bool {
+        return t == type.STR || t == type.STRING;
     }
 
     // each side goes where the whole thing goes, so an owned value moves in from whichever side runs
@@ -4514,10 +4538,33 @@ impl Sema {
         if self.ty(value) == type.VOID {
             return self.fail_expr(value, String.from("this gives no value, an if or match value needs one on every side"));
         }
+        // a str and a String make a String together. where a str is wanted a String somebody else has is only read
+        wanted = self.gives[at].wanted;
+        if wanted == type.STR && self.kind(self.ty(value)) == type.Kind.Ref && self.is_text(self.elem(self.ty(value))) &&
+           !self.auto_deref(value) {
+            return false;
+        }
+        t = self.ty(value);
+        if self.is_text(t) && (self.is_text(want) || want == type.UNKNOWN) {
+            mut reads = t == type.STR || (wanted == type.STR && self.is_place_expr(value));
+            if let ast.Expr.Deref(_) = self.tree.exprs[value] {
+                reads = reads || wanted == type.STR;
+            }
+            if reads {
+                self.gives[at].texts.push((value, scope));
+            } else if !self.take(scope, value) {
+                return false;
+            }
+            self.gives[at].makes = self.gives[at].makes || t == type.STRING;
+            self.gives[at].any = true;
+            self.gives[at].ty = if self.gives[at].makes { type.STRING } else { type.STR };
+            return true;
+        }
         if !self.fits(scope, value, want) || !self.not_kept_ref(value) {
             return false;
         }
-        self.gives[at] = Given { ty: self.ty(value), any: true };
+        self.gives[at].ty = t;
+        self.gives[at].any = true;
         return true;
     }
 
@@ -15863,6 +15910,11 @@ impl Sema {
     func wrap_show(mut self, arg: int) {
         moved = self.add_expr(self.tree.exprs[arg], self.tree.expr_at[arg]);
         self.tree.exprs[arg] = ast.Expr.Show(moved);
+        // what was checked already is the value, not the show around it
+        if self.notes[arg].checked {
+            self.notes[moved] = self.notes[arg];
+            self.notes[arg] = note();
+        }
     }
 
     func check_show(mut self, scope: int, e: int, value: int) -> bool {

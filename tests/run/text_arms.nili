@@ -1,0 +1,52 @@
+struct Seal { name: String }
+
+func greet(s: str) { print(f"<{s}>"); }
+
+func word(n: int) -> String {
+    return match n {
+        1 => "one",
+        2 => "two",
+        _ => f"{n}",
+    };
+}
+
+func keep(s: str, n: int) -> String {
+    t = if n > 0 { s } else { f"no {s}" };
+    return t;
+}
+
+func plain(s: str, n: int) -> str {
+    return if n > 0 { s } else { "none" };
+}
+
+func maybe(n: int) -> Option[int] { return if n > 1 { Some(n) } else { None }; }
+
+func early(n: int) -> Option[String] {
+    t = if n > 0 { f"got {maybe(n)?}" } else { "zero" };
+    return Some(t);
+}
+
+func main() {
+    for n in 1..4 { print(word(n)); }
+    name = String.from("seal");
+    for n in 0..3 {
+        greet(match n { 0 => name, 1 => "lit", _ => f"made {n}" });
+        greet(if n == 0 { name } else { "plain" });
+        greet(if n == 0 { name } else { name });
+    }
+    print(name);
+    o = Some(String.from("lent"));
+    greet(match &o { Some(s) => s, None => "x" });
+    none: Option[String] = None;
+    greet(match &none { Some(s) => s, None => "x" });
+    s = Seal { name: String.from("nil") };
+    greet(if len(name) > 1 { s.name } else { "?" });
+    print(s.name);
+    greet(if len(name) > 1 { inside = f"in {name}"; inside } else { "?" });
+    mut t: String = if len(name) > 9 { "a" } else { if len(name) > 2 { "nested" } else { f"b{name}" } };
+    t.push("!");
+    print(t, keep("s", 1), keep("s", 0), plain("p", 1), plain("p", 0), early(0), early(1), early(2));
+    print(if t == "x" { "x" } else { f"[{t}]" }, len(if name == "seal" { "four" } else { name.clone() }));
+    moved = if len(t) > 2 { name } else { "never" };
+    print(moved);
+}

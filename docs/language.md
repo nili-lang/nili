@@ -685,7 +685,8 @@ size = match shape {
 ```
 
 Every side gives the same type or leaves with `return`, `break`, `continue` or a panic. So `else` can't be left
-out, and a `match` on numbers or text needs a `_`. A reference or slice can't be given.
+out, and a `match` on numbers or text needs a `_`. A reference or slice can't be given. A `str` on one side and a
+`String` on another make a `String`, the `str` is copied: `name = if n == 1 { "one" } else { f"{n}" };`.
 
 `if let` and `while let` are a `match` with one pattern and `_`, so they take, lend and drop the value the
 same way.

@@ -1,0 +1,22 @@
+one
+two
+3
+<seal>
+<seal>
+<seal>
+<lit>
+<plain>
+<seal>
+<made 2>
+<plain>
+<seal>
+seal
+<lent>
+<x>
+<nil>
+nil
+<in seal>
+nested! s no s p none Some("zero") None Some("got 2")
+[nested!] 4
+seal
+exit 0
