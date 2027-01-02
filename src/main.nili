@@ -1836,21 +1836,70 @@ func part_of(count: int, all: int) -> String {
 // how gdb and lldb show the values of a nili program
 VIEWS = include_str("debug/views.py");
 
-// nili debug: the program built for a debugger, in gdb or lldb, stopped at the first line of main
-func debug(path: &String, first: int) -> int {
+// gdb talks to editors from version 14 on, when it was built with python
+func has_dap() -> bool {
+    ask = "gdb|-nx|-batch|-ex|python import importlib.util as u; gdb.execute('quit %d' % (0 if u.find_spec('gdb.dap') else 1))";
+    return platform.run_status(&ask.split("|")) == 0;
+}
+
+// what to start: gdb or lldb, or for an editor what speaks the debug adapter protocol. gdb does that itself from version 14 on
+func debugger(for_editor: bool) -> Vec[String] {
+    named = platform.env("NILI_DEBUGGER");
+    if named != "" {
+        return Vec.from([named]);
+    }
     is_mac = dest.triple().contains("apple");
-    mut tool = platform.env("NILI_DEBUGGER");
-    if tool == "" {
-        for name in if is_mac { ["lldb", "gdb"] } else { ["gdb", "lldb"] } {
-            if tool == "" && platform.finds(name) {
-                tool = String.from(name);
-            }
+    lldb = if for_editor { "lldb-dap" } else { "lldb" };
+    for name in if is_mac { [lldb, "gdb"] } else { ["gdb", lldb] } {
+        if platform.finds(name) && !(for_editor && name == "gdb" && !has_dap()) {
+            return Vec.from([String.from(name)]);
         }
     }
-    if tool == "" {
-        put(2, "error: there is no gdb and no lldb here\n  = help: install one of them, or name yours in NILI_DEBUGGER\n");
+    // the tools of xcode are not in PATH
+    return if for_editor && is_mac { Vec.from([String.from("xcrun"), String.from("lldb-dap")]) } else { Vec.new() };
+}
+
+// where every panic comes by after it was said, see emit_guards_func in codegen
+PANICKED = "nili_panicked";
+
+// nili debug --json: builds the program for a debugger and says how an editor talks to one about it in the debug adapter
+// protocol. the editor deletes the files when it is done
+func debug_plan(tool: &Vec[String], exe: &String, views: &String) -> String {
+    quoted = func(all: &Vec[String]) -> String { return vec.map(all, func(one: &String) -> String { return lsp.quote(one); }).join(","); };
+    mut adapter = tool.clone();
+    mut launch = String.new();
+    mut tty = String.new();
+    if adapter[len(adapter) - 1].contains("lldb") {
+        launch = f"\"initCommands\":[{lsp.quote(&f"command script import {views}")}],\"preRunCommands\":[\"breakpoint set -n {PANICKED}\"],\"runInTerminal\":true";
+    } else {
+        adapter.extend("-q|-i=dap|-iex|set debuginfod enabled off|-iex|set breakpoint pending on".split("|"));
+        for command in [f"source {views}", f"break {PANICKED}"] {
+            adapter.push(String.from("-iex"));
+            adapter.push(command.clone());
+        }
+        if dest.is_windows() {
+            adapter.extend("-iex|set new-console on".split("|"));
+        } else {
+            tty = String.from(",\"tty\":[\"-iex\",\"set inferior-tty \"]");
+        }
+    }
+    mut files = Vec.from([exe.clone(), views.clone()]);
+    if dest.triple().contains("apple") {
+        files.push(f"{exe}.o");
+    }
+    return f"{{\"program\":{lsp.quote(exe)},\"adapter\":[{quoted(&adapter)}],\"launch\":{{{launch}}}{tty},\"files\":[{quoted(&files)}]}}\n";
+}
+
+// nili debug: the program built for a debugger, in gdb or lldb, stopped at the first line of main
+func debug(path: &String, first: int, for_editor: bool) -> int {
+    is_mac = dest.triple().contains("apple");
+    tools = debugger(for_editor);
+    if len(tools) == 0 {
+        put(2, if for_editor { "error: there is no gdb 14 or newer and no lldb-dap here\n" } else { "error: there is no gdb and no lldb here\n" });
+        put(2, "  = help: install one of them, or name yours in NILI_DEBUGGER\n");
         return 1;
     }
+    tool = tools[0].clone();
     dir = platform.temp_dir();
     exe = platform.create_new(&dir, platform.exe_suffix());
     // python wants no - in the name of a module
@@ -1862,10 +1911,14 @@ func debug(path: &String, first: int) -> int {
     debug_info = true;
     opt_level = 0;
     mut status = check(path, "b", exe.clone());
+    if status == 0 && for_editor {
+        put(1, debug_plan(&tools, &exe, &views));
+        return 0;
+    }
     if status == 0 {
         mut argv = Vec.from([tool.clone()]);
         // main is what the c one is called too
-        load = if tool.contains("lldb") { f"-O|command script import {views}|-o|breakpoint set -n nili.main|-o|run|--" } else { f"-q|-iex|set debuginfod enabled off|-ex|source {views}|-ex|break nili.main|-ex|run|--args" };
+        load = if tool.contains("lldb") { f"-O|command script import {views}|-o|breakpoint set -n nili.main|-o|breakpoint set -n {PANICKED}|-o|run|--" } else { f"-q|-iex|set debuginfod enabled off|-ex|source {views}|-ex|break nili.main|-ex|break {PANICKED}|-ex|run|--args" };
         argv.extend(load.split("|"));
         argv.push(exe.clone());
         for i in first..arg_count() {
@@ -5138,8 +5191,12 @@ func main() -> int {
         put(1, VIEWS);
         return 0;
     }
-    if count >= 3 && mode == "debug" && arg(2) != "--" {
-        return debug(&arg(2), 3);
+    for_editor = mode == "debug" && count > 2 && arg(2) == "--json";
+    if for_editor {
+        first = 3;
+    }
+    if count > first && mode == "debug" && arg(first) != "--" {
+        return debug(&arg(first), first + 1, for_editor);
     }
     if mode == "profile" {
         mut as_json = false;
@@ -5180,7 +5237,7 @@ func main() -> int {
             if mode == "run" || mode == "debug" {
                 match project_main() {
                     Ok(path) => {
-                        return if mode == "run" { run(&path, first + 1) } else { debug(&path, 3) };
+                        return if mode == "run" { run(&path, first + 1) } else { debug(&path, first + 1, for_editor) };
                     }
                     Err(e) => {
                         put(2, f"error: {e}\n");
@@ -5422,7 +5479,7 @@ func main() -> int {
     put(2, "       nili run [--trace] <file> [args...], with --trace a panic says where the calls came from\n");
     put(2, "       nili run|build|test|check, without a file they work on the project: main in nili.toml, or main.nili\n");
     put(2, "       nili run -- <args...>, the project with arguments. nili build puts it into build/, or -o <out>\n");
-    put(2, "       nili debug [file] [args...], in gdb or lldb, stopped at the first line of main. --views prints how they show the values\n");
+    put(2, "       nili debug [file] [args...], in gdb or lldb, stopped at the first line of main. --views prints how they show the values, --json how an editor starts one\n");
     put(2, "       nili fmt [--check] <file>...\n       nili bind <header.h>... [-o out.nili] [-Idir] [-Dname], a module that calls a c library, needs clang\n");
     put(2, "       nili lsp, a language server on stdin and stdout\n");
     put(2, "       nili mcp, a model context protocol server on stdin and stdout, for coding agents\n");

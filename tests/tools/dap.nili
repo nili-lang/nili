@@ -1,0 +1,17 @@
+// what tests/dap.py stops in
+struct Seal { name: String, fish: Vec[int] }
+
+func eat(s: &mut Seal, n: int) -> int {
+    s.fish.push(n);
+    return len(s.fish);
+}
+
+func main() {
+    name = read_line().unwrap_or(String.from("nobody"));
+    mut s = Seal { name, fish: Vec.new() };
+    for i in 0..3 {
+        many = eat(&mut s, i * 2);
+        print(s.name, many);
+    }
+    print(s.fish[7]);
+}

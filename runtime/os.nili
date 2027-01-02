@@ -176,6 +176,8 @@ ikwid func path_of(file: *u8) -> *u8 {
 // four words of the running thread: its guards, the nili_try it is in, whether end_panic is at work, and its newest Frame.
 // the program has them
 extern func nili_guards() -> *uint;
+// the program has this too: nothing, for a debugger to stop at
+extern func nili_panicked();
 // assembly: runs run(arg) and gives 0. nili_jump(at) goes back to there from anywhere below it, and then it gives 1
 extern func nili_try_at(at: *Catch, run: *u8, arg: *u8) -> i32;
 extern func nili_jump(at: *Catch);
@@ -238,6 +240,7 @@ extern func nili_panic(file: *u8, line: u32, column: u32, message: *u8, length: 
         fwrite(message, 1, uint(length), standard_error());
         say("\n");
         say_frames();
+        nili_panicked();
         end_panic();
     }
 }
@@ -251,6 +254,7 @@ extern func nili_panic_index(file: *u8, line: u32, column: u32, index: u64, is_s
         say_number(length, false);
         say("\n");
         say_frames();
+        nili_panicked();
         end_panic();
     }
 }
@@ -267,6 +271,7 @@ extern func nili_panic_slice(file: *u8, line: u32, column: u32, start: u64, star
         say_number(length, false);
         say("\n");
         say_frames();
+        nili_panicked();
         end_panic();
     }
 }
