@@ -92,6 +92,8 @@ pub struct Keys {
     alt: bool,
     // the text of the last Paste, its lines end with \n
     pasted: String,
+    // what the terminal sent for the last key
+    bytes: Vec[u8],
     private rest: Vec[u8],
     private over: bool,
     private size: Option[Size],
@@ -113,6 +115,7 @@ pub func keys(screen: bool = false, mouse: bool = false, paste: bool = false, re
         ctrl: false,
         alt: false,
         pasted: String.new(),
+        bytes: Vec.new(),
         rest: Vec.new(),
         over: false,
         size: if resize { size() } else { None },
@@ -158,6 +161,7 @@ impl Keys {
                     if self.size != Some(now) {
                         self.size = Some(now);
                         self.held(0);
+                        self.bytes.clear();
                         return Some(Key.Resized(now));
                     }
                 }
@@ -209,6 +213,7 @@ impl Keys {
             if used == 0 {
                 return None;
             }
+            self.bytes = Vec.from(self.rest[..used]);
             self.rest = Vec.from(self.rest[used..]);
             if key.is_some() {
                 return key;
@@ -242,6 +247,7 @@ impl Keys {
         }
         self.paste = None;
         self.held(0);
+        self.bytes.clear();
         return Some(Key.Paste);
     }
 
@@ -261,11 +267,9 @@ impl Keys {
             }
             return (1, None);
         }
-        key = plain(b[0]);
-        if let Some(Key.Ctrl(_)) = key {
-            self.ctrl = true;
-        }
-        return (1, key);
+        // enter is 13 and backspace 127, so 10 and 8 are the same with ctrl, or ctrl j and ctrl h
+        self.ctrl = b[0] < 32 && b[0] != 9 && b[0] != 13;
+        return (1, Some(plain(b[0])));
     }
 
     // what starts with an escape: a key that is no letter, one with alt held, or the escape key itself
@@ -367,18 +371,19 @@ func lines(b: &Vec[u8]) -> String {
     return out;
 }
 
-func plain(b: u8) -> Option[Key] {
-    match b {
-        10 | 13 => { return Some(Key.Enter); }
-        9 => { return Some(Key.Tab); }
-        8 | 127 => { return Some(Key.Backspace); }
-        0 => { return Some(Key.Ctrl(' ')); }
-        _ => {}
-    }
-    if b < 27 {
-        return Some(Key.Ctrl(char(b + 96)));
-    }
-    return if b < 32 { None } else { Some(Key.Char(char(b))) };
+func plain(b: u8) -> Key {
+    return match b {
+        10 | 13 => Key.Enter,
+        9 => Key.Tab,
+        8 | 127 => Key.Backspace,
+        0 => Key.Ctrl(' '),
+        // these share a key with a sign
+        28 => Key.Ctrl('\\'),
+        29 => Key.Ctrl(']'),
+        30 => Key.Ctrl('6'),
+        31 => Key.Ctrl('/'),
+        _ => if b < 27 { Key.Ctrl(char(b + 96)) } else { Key.Char(char(b)) },
+    };
 }
 
 func named(last: char, number: int) -> Option[Key] {
@@ -403,13 +408,16 @@ func named(last: char, number: int) -> Option[Key] {
         6 => { return Some(Key.PageDown); }
         _ => {}
     }
-    if number >= 11 && number <= 15 {
-        return Some(Key.F(number - 10));
-    }
-    if number >= 17 && number <= 21 {
-        return Some(Key.F(number - 11));
-    }
-    return if number == 23 || number == 24 { Some(Key.F(number - 12)) } else { None };
+    // the numbers have gaps
+    f = match number {
+        11..=15 => number - 10,
+        17..=21 => number - 11,
+        23..=26 => number - 12,
+        28 | 29 => number - 13,
+        31..=34 => number - 14,
+        _ => return None,
+    };
+    return Some(Key.F(f));
 }
 
 // a line that is not shown while it is typed, for passwords. None with ctrl c, or when nothing is typed any more

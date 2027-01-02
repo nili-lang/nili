@@ -80,6 +80,8 @@ with tempfile.TemporaryDirectory() as room:
         ("\x1b[A", "Up"), ("\x1b[1;2A", "Up shift"), ("\x1b[1;5C", "Right ctrl"), ("\x1b[1;8D", "Left shift alt ctrl"),
         ("\x1b[3;5~", "Delete ctrl"), ("\x1b[1;2P", "F(1) shift"), ("\x1b[Z", "BackTab shift"), ("\x01", "Ctrl('a') ctrl"),
         ("\x1b\x01", "Ctrl('a') alt ctrl"), ("\x1b\u015f", "Alt('\u015f') alt"), ("a", "Char('a')"), ("\x1b[[B", "F(2)"),
+        ("\r", "Enter"), ("\n", "Enter ctrl"), ("\x08", "Backspace ctrl"), ("\x7f", "Backspace"), ("\x1f", "Ctrl('/') ctrl"),
+        ("\x1b\r", "Enter alt"), ("\x1b[25~", "F(13)"), ("\x1b[34;5~", "F(20) ctrl"),
         ("\x1b[<0;1;1M", "Mouse(term.Mouse { button: Left, action: Press, column: 0, row: 0 })"),
         ("\x1b[<2;300;40m", "Mouse(term.Mouse { button: Right, action: Release, column: 299, row: 39 })"),
         ("\x1b[<48;5;6M", "Mouse(term.Mouse { button: Left, action: Drag, column: 4, row: 5 }) ctrl"),
