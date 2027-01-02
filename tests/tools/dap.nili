@@ -10,9 +10,10 @@ func main() {
     given = args();
     name = if len(given) > 0 { given[0].clone() } else { read_line().unwrap_or(String.from("nobody")) };
     mut s = Seal { name, fish: Vec.new() };
+    mark = 'ç';
     for i in 0..3 {
         many = eat(&mut s, i * 2);
         print(s.name, many);
     }
-    print(s.fish[7]);
+    print(mark, s.fish[7]);
 }

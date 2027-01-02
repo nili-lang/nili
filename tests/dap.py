@@ -113,14 +113,14 @@ try:
         os.write(ours, b"ann\n")
     for i in range(3):
         thread, frames = stopped()
-        assert [f["line"] for f in frames[:2]] == [6, 14], frames
+        assert [f["line"] for f in frames[:2]] == [6, 15], frames
         assert values(frames[0])["n"].endswith(str(i * 2)), values(frames[0])
         up = values(frames[1])
         fish = ", ".join(str(n * 2) for n in range(i + 1))
-        assert up["i"] == str(i) and up["s"].endswith(f'fish: [{fish}] }}'), up
+        assert up["i"] == str(i) and up["s"].endswith(f'fish: [{fish}] }}') and "ç" in up["mark"], up
         ask("continue", threadId=thread)
     thread, frames = stopped()
-    assert frames[0]["line"] == 17, frames
+    assert frames[0]["line"] == 18, frames
     if terminal is not None:
         time.sleep(0.3)
         text = shown.decode().replace("\r", "")
