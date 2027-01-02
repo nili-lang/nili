@@ -261,15 +261,16 @@ func quote_windows(arg: &String) -> String {
     return out;
 }
 
-// whether the shell would find a program of this name
-pub func finds(program: str) -> bool {
+// the file the shell would take for a program of this name, "" when there is none
+pub func finds(program: str) -> String {
     windows = is_windows();
     for dir in env("PATH").split(if windows { ";" } else { ":" }) {
-        if dir != "" && exists(&f"{dir}/{program}{exe_suffix()}") {
-            return true;
+        file = f"{dir}/{program}{exe_suffix()}";
+        if dir != "" && exists(&file) {
+            return file;
         }
     }
-    return false;
+    return String.new();
 }
 
 // runs a program and waits for it, 0 when it worked.

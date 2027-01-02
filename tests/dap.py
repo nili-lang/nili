@@ -88,7 +88,9 @@ def stopped():
     thread = m["body"]["threadId"]
     frames = ask("stackTrace", threadId=thread)["stackFrames"]
     # an editor shows the first one that has a file
-    return thread, [f for f in frames if (f.get("source") or {}).get("path", "").endswith("dap.nili")]
+    ours_only = [f for f in frames if (f.get("source") or {}).get("path", "").endswith("dap.nili")]
+    assert ours_only, (m, frames)
+    return thread, ours_only
 
 
 def values(frame):

@@ -27,7 +27,9 @@ jobs:
         run: |
           wget -qO llvm.sh https://apt.llvm.org/llvm.sh
           sudo bash llvm.sh 23
-          sudo apt-get install -y llvm-23-dev liblld-23-dev
+          # the gdb of this ubuntu can't talk to editors yet
+          sudo apt-get install -y llvm-23-dev liblld-23-dev lldb-23
+          sudo ln -s /usr/bin/lldb-dap-23 /usr/local/bin/lldb-dap
 
       - name: test
         run: make test LLVM_CONFIG=llvm-config-23
@@ -151,6 +153,7 @@ jobs:
             mingw-w64-clang-x86_64-llvm
             mingw-w64-clang-x86_64-llvm-tools
             mingw-w64-clang-x86_64-python
+            mingw-w64-clang-x86_64-gdb
 
       # git is the one people have on windows, not the one of msys2
       - name: test

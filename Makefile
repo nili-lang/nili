@@ -122,10 +122,10 @@ test: $(TARGET)
 	sh tests/fuzz.sh $(TARGET)
 ifneq ($(LINK_OS),windows)
 	python3 tests/term.py $(TARGET)
-	python3 tests/dap.py $(TARGET)
 else
 	python3 tests/conpty.py $(TARGET)
 endif
+	python3 tests/dap.py $(TARGET)
 ifeq ($(LINK_OS),linux)
 	sh tests/fuzz_watchdog.sh $(TARGET)
 	python3 tests/grammar.py $(TARGET)

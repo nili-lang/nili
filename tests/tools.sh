@@ -86,7 +86,7 @@ case_ project sh -c 'NO_COLOR=1 sh project.sh "$1" "$2" 2>&1 | sed "s#> $1#> nil
 case_ replay sh replay.sh "$nili" "$tmp/replay.d"
 case_ trace sh trace.sh "$nili" "$tmp/trace.d"
 case_ debug sh debug.sh "$nili" "$tmp/dbg_d"
-# shortcut: only where they are, the macos runner has lldb and the windows one neither
+# shortcut: only where they are, the macos runner has lldb and the others gdb
 command -v gdb > /dev/null && case_ debug_gdb sh debug.sh "$nili" "$tmp/dbg_d" gdb
 command -v lldb > /dev/null && [ "$(uname)" = Darwin ] && case_ debug_lldb sh debug.sh "$nili" "$tmp/dbg_d" lldb
 case_ hook_bad sh -c 'echo "{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"bad.nili\"}}" | NO_COLOR=1 "$1" hook' x "$nili"

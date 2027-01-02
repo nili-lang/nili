@@ -1846,13 +1846,16 @@ func has_dap() -> bool {
 func debugger(for_editor: bool) -> Vec[String] {
     named = platform.env("NILI_DEBUGGER");
     if named != "" {
-        return Vec.from([named]);
+        file = platform.finds(&named);
+        return Vec.from([if file != "" { file } else { named }]);
     }
     is_mac = dest.triple().contains("apple");
     lldb = if for_editor { "lldb-dap" } else { "lldb" };
     for name in if is_mac { [lldb, "gdb"] } else { ["gdb", lldb] } {
-        if platform.finds(name) && !(for_editor && name == "gdb" && !has_dap()) {
-            return Vec.from([String.from(name)]);
+        // the whole path, lldb-dap starts itself once more with it
+        file = platform.finds(name);
+        if file != "" && !(for_editor && name == "gdb" && !has_dap()) {
+            return Vec.from([file]);
         }
     }
     // the tools of xcode are not in PATH
