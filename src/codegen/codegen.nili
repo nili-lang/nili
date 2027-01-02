@@ -2965,6 +2965,10 @@ impl Codegen {
             self.cur = f;
             llvm.LLVMPositionBuilderAtEnd(self.builder, self.new_block(""));
             llvm.LLVMBuildRet(self.builder, self.guard_list());
+            g = llvm.LLVMAddFunction(self.module, "nili_panicked", llvm.LLVMFunctionType(self.void_type(), none.as_ptr(), 0, 0));
+            self.cur = g;
+            llvm.LLVMPositionBuilderAtEnd(self.builder, self.new_block(""));
+            llvm.LLVMBuildRetVoid(self.builder);
         }
     }
 

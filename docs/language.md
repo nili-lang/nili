@@ -1719,6 +1719,7 @@ nili install [name|url|directory]          build a program and put it where the 
 nili uninstall <name>                      take it away
 nili publish ["what it is"]                put the package here on the list, or its new version
 nili debug app.nili [args]                 run it in gdb or lldb, stopped at the first line of main
+nili debug --json app.nili                 build it for the debugger of an editor and say how to start that
 nili replay crash.rec app.nili             run it again on what NILI_RECORD kept, see Panics
 nili caps [--json] [--deny list] app.nili  what outside the program it can reach, see below
 nili --version
@@ -1811,6 +1812,17 @@ boss = Some(Person { name: "ann", tags: ["a", "b"] })
 
 For an editor or a debugger you start yourself, `nili debug --views > views.py` gives the file that does this. gdb loads it
 with `source views.py`, lldb with `command script import views.py`, and both can do so from their init file.
+
+A panic stops in the debugger after its message, in `nili_panicked`, and a few frames further up is the line it is about.
+
+In VS Code, F5 does all this with the [extension](https://marketplace.visualstudio.com/items?itemName=nili-lang.nili). Another
+editor that speaks the debug adapter protocol asks `nili debug --json app.nili`, which builds the program and prints
+
+- `adapter`, the command to start and talk to: gdb from version 14 on, or `lldb-dap`
+- `program`, and `launch` with what else belongs into the `launch` request
+- `tty`, only for gdb: two more arguments of `adapter`, the last one with the name of a terminal behind it, like `/dev/pts/3`.
+  The program reads and prints there
+- `files`, to delete when the program has ended
 
 Errors show the line with a caret under the problem. Most of them also have a `help:` line that says how to fix
 it. A syntax error doesn't hide the next ones: the parser goes on at the next line that starts at column 1.
