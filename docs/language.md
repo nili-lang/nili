@@ -1344,6 +1344,20 @@ These stop the program with exit code 101, and print a message with the place it
 panic at app.nili:12:9: integer overflow
 ```
 
+It can also say how the program got there, each line with the place of a call:
+
+```
+panic at app.nili:3:16: index 7 out of bounds for length 2
+  in Items.get
+  from app.nili:8:19 in total
+  from app.nili:14:5 in main
+```
+
+`nili test`, `nili debug`, `nili replay` and builds with `-g` or `-O0` do that, and `--trace` turns it on for `nili run` and
+`nili build`. It isn't always on because a program that mostly calls very small functions gets slower, one that mostly
+loops doesn't. Calls that repeat are one line with how many there were. The lines are about the thread that
+panicked, up to where it started.
+
 A panic on a thread of `thread.start`, `thread.spawn` or `async` ends only that thread, with the same message. What it held
 of files, connections, locks, channels and everything else with a `drop` is let go, so nobody waits for it forever. Its other memory
 is not given back, and a `defer` or `undo` on the way doesn't run. `await t` and `t.join()` go on with the panic,
@@ -1670,13 +1684,13 @@ without `ikwid` is an error.
 ## The compiler
 
 ```
-nili build app.nili -o app [-O0..-O3] [-g] [--march=native] [-Ldir -lname -Wl,opt -static lib.a...]
+nili build app.nili -o app [-O0..-O3] [-g] [--trace] [--march=native] [-Ldir -lname -Wl,opt -static lib.a...]
                                            build a program
 nili build app.nili -o app --target windows  build it for another system, see below
 nili build seal.nili -o libseal.so --lib       a library for C, Python and others, see [Talking to C](#talking-to-c)
 nili build k.nili -o k.o --freestanding [--target cpu]
                                            build an object for a kernel
-nili run app.nili [args...]                build it, run it with the args and give back its exit code
+nili run [--trace] app.nili [args...]      build it, run it with the args and give back its exit code
 nili check [--json] app.nili               only check it, -c does the same
 nili test [--json] app.nili [name]         run every func test_name() in it, or those with name in theirs
 nili test --coverage[=lcov.info] app.nili  and say which lines no test ran

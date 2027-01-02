@@ -1,0 +1,100 @@
+== method
+exit 101
+panic at trace.nili:8:22: index 2 out of bounds for length 2
+  in Items.third
+  from trace.nili:23:19 in sum
+  from trace.nili:61:27 in main
+== deep
+exit 101
+panic at trace.nili:29:38: called unwrap on None
+  in deep
+  from trace.nili:29:57 in deep, 40 times
+  from trace.nili:62:25 in main
+== long
+exit 101
+panic at trace.nili:33:30: index 1 out of bounds for length 1
+  in even
+  from trace.nili:37:39 in odd
+  from trace.nili:33:47 in even
+  from trace.nili:37:39 in odd
+  from trace.nili:33:47 in even
+  from trace.nili:37:39 in odd
+  from trace.nili:33:47 in even
+  from trace.nili:37:39 in odd
+  from trace.nili:33:47 in even
+  from trace.nili:37:39 in odd
+  from trace.nili:33:47 in even
+  from trace.nili:37:39 in odd
+  from trace.nili:33:47 in even
+  from trace.nili:37:39 in odd
+  from trace.nili:33:47 in even
+  from trace.nili:37:39 in odd
+  from trace.nili:33:47 in even
+  from trace.nili:37:39 in odd
+  from trace.nili:33:47 in even
+  from trace.nili:37:39 in odd
+  ... 37 more
+  from trace.nili:37:39 in odd
+  from trace.nili:33:47 in even
+  from trace.nili:37:39 in odd
+  from trace.nili:33:47 in even
+  from trace.nili:63:25 in main
+== func
+exit 101
+10
+panic at trace.nili:66:50: division by zero
+  in main.func
+  from trace.nili:42:10 in each
+  from trace.nili:66:13 in main
+== generic
+exit 101
+panic at trace.nili:47:14: index 4 out of bounds for length 1
+  in pair
+  from trace.nili:70:20 in main
+== drop
+exit 101
+1
+panic at trace.nili:16:21: index 9 out of bounds for length 1
+  in Loud.drop
+  from trace.nili:50:14 in drops
+  from trace.nili:72:19 in main
+== await
+exit 101
+panic at trace.nili:8:22: index 1 out of bounds for length 1
+  in Items.third
+  from trace.nili:23:19 in sum
+  from trace.nili:56:12 in part
+  from trace.nili:74:38 in main.func
+== after
+exit 101
+panic at trace.nili:8:22: index 1 out of bounds for length 1
+  in Items.third
+  from trace.nili:23:19 in sum
+  from trace.nili:77:62 in main.func
+None
+panic at trace.nili:8:22: index 0 out of bounds for length 0
+  in Items.third
+  from trace.nili:23:19 in sum
+  from trace.nili:79:19 in main
+== none
+exit 101
+panic at trace.nili:81:26: index 7 out of bounds for length 1
+panic at trace.nili:28:6: stack overflow, this function calls itself too deep
+  in deep, many times
+  from trace.nili:73:28 in main
+panic at trace.nili:8:22: index 2 out of bounds for length 2
+  = help: nili run --trace also shows where the calls came from
+exit 101
+panic at big.nili:2:13: index 3 out of bounds for length 3
+  in at
+  from big.nili:14:16 in f0
+  from big.nili:26:16 in f1
+  from big.nili:38:16 in f2
+  from big.nili:4805:11 in main
+panic at big.nili:2:13: index 3 out of bounds for length 3
+  in at
+  from big.nili:14:16 in f0
+  from big.nili:26:16 in f1
+  from big.nili:38:16 in f2
+  from big.nili:4805:11 in main
+exit 0

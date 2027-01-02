@@ -54,6 +54,8 @@ mut opt_level = 3;
 mut debug_info = false;
 // nili profile: every function notes that it runs
 mut profiling = false;
+// whether a panic says from where the calls came
+mut tracing = false;
 // nili test --coverage: the files it is about with their lines, and what the lowerer needs to know of them
 mut covering = false;
 mut cover_files: Vec[Covered] = Vec.new();
@@ -1258,6 +1260,10 @@ func cached_runtime() -> String {
     return path;
 }
 
+func is_traced() -> bool {
+    return tracing || debug_info || opt_level == 0;
+}
+
 // all that an object depends on beside the program: the compiler and the flags
 func flags_hash() -> u64 {
     mut h = cache.text_hash(runtime_text.BUILD, cache.text_hash(dest.triple(), cache.HASH_START));
@@ -1266,7 +1272,7 @@ func flags_hash() -> u64 {
         h = cache.text_hash(codegen.host_cpu(), h);
         h = cache.text_hash(codegen.host_cpu_features(), h);
     }
-    return cache.text_hash(f"{opt_level} {march_native} {debug_info} {covering} {profiling} {dest.is_library()}", h);
+    return cache.text_hash(f"{opt_level} {march_native} {debug_info} {covering} {profiling} {is_traced()} {dest.is_library()}", h);
 }
 
 // what this program's object is named after in the cache. it has every file the program is made of with its path, so a
@@ -1625,6 +1631,7 @@ func check_entry(path: str, mode: str, out_path: str, entry: str) -> int {
             g.level = opt_level;
             g.debug = debug_info;
             g.profile = profiling;
+            g.trace = is_traced() && !freestanding;
             g.march_native = march_native;
             if entry != "main" {
                 g.entry_name = String.from(entry);
@@ -1685,6 +1692,7 @@ func packages_root(dir: str) -> String {
 
 // nili replay rec app.nili: builds the program and runs it on the inputs NILI_RECORD kept, the arguments too
 func replay(recording: &String, path: &String) -> int {
+    tracing = true;
     dir = platform.temp_dir();
     exe = platform.create_new(&dir, platform.exe_suffix());
     if exe == "" {
@@ -1722,6 +1730,9 @@ func run(path: &String, first: int) -> int {
     }
     status = platform.run_status(&argv);
     platform.delete(&exe);
+    if status == 101 && !is_traced() {
+        put(2, "  = help: nili run --trace also shows where the calls came from\n");
+    }
     return status;
 }
 
@@ -3495,6 +3506,7 @@ func cover_lcov(known: &Vec[Covered]) -> String {
 // is {"ok":..,"errors":[..],"tests":[{"name":..,"ok":..,"code":..,"stdout":..,"stderr":..}]}, else it is for people.
 // only is a part of the names of the tests to run, empty for all
 func run_tests(paths: &Vec[String], only: str, as_json: bool) -> Report {
+    tracing = true;
     many = len(paths) > 1;
     mut items = String.new();
     mut human = String.new();
@@ -4920,6 +4932,7 @@ func build_options(count: int, first: int, skip: int) -> bool {
         match flag {
             "-g" => { debug_info = true; }
             "--march=native" => { march_native = true; }
+            "--trace" => { tracing = true; }
             "--lib" => { dest.make_library(); }
             "-O0" => { opt_level = 0; }
             "-O1" => { opt_level = 1; }
@@ -5113,8 +5126,13 @@ func main() -> int {
         leaves = true;
         return check(arg(2), "b", arg(4));
     }
-    if count >= 3 && mode == "run" && arg(2) != "--" {
-        return run(&arg(2), 3);
+    mut first = 2;
+    if count >= 3 && mode == "run" && arg(2) == "--trace" {
+        tracing = true;
+        first = 3;
+    }
+    if count > first && mode == "run" && arg(first) != "--" {
+        return run(&arg(first), first + 1);
     }
     if mode == "debug" && count == 3 && arg(2) == "--views" {
         put(1, VIEWS);
@@ -5162,7 +5180,7 @@ func main() -> int {
             if mode == "run" || mode == "debug" {
                 match project_main() {
                     Ok(path) => {
-                        return if mode == "run" { run(&path, 3) } else { debug(&path, 3) };
+                        return if mode == "run" { run(&path, first + 1) } else { debug(&path, 3) };
                     }
                     Err(e) => {
                         put(2, f"error: {e}\n");
@@ -5397,11 +5415,11 @@ func main() -> int {
     put(2, "       nili bench [--json] [--against=old.json] <file> [name], how long every func bench_name() takes, next to an earlier --json\n");
     put(2, "       nili profile [--json] [--stacks=out.txt] [file] [args...], where the time goes: runs it and says how long it was in which function\n");
     put(2, "       nili -t|-p|-c|-i|-l <file>\n");
-    put(2, "       nili build <file> -o <out> [-O0..-O3] [-g] [--march=native] [-Ldir -lname -Wl,opt -static lib.a part.c...]\n");
+    put(2, "       nili build <file> -o <out> [-O0..-O3] [-g] [--trace] [--march=native] [-Ldir -lname -Wl,opt -static lib.a part.c...]\n");
     put(2, "       nili build <file> -o <out> --target linux|linux-arm|macos|windows, a program for another system\n");
     put(2, "       nili build <file> -o <out> --lib, a library with its extern funcs for c, python and others, and a .h next to it\n");
     put(2, "       nili build <file> -o <out.o> --freestanding [--target x86_64|aarch64|riscv64]\n");
-    put(2, "       nili run <file> [args...]\n");
+    put(2, "       nili run [--trace] <file> [args...], with --trace a panic says where the calls came from\n");
     put(2, "       nili run|build|test|check, without a file they work on the project: main in nili.toml, or main.nili\n");
     put(2, "       nili run -- <args...>, the project with arguments. nili build puts it into build/, or -o <out>\n");
     put(2, "       nili debug [file] [args...], in gdb or lldb, stopped at the first line of main. --views prints how they show the values\n");

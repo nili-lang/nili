@@ -43,6 +43,17 @@ func main() {
 panic at main.nili:3:9: percent of nothing
 ```
 
+In a big program the place alone doesn't say who asked for it. `nili run --trace main.nili` also shows the calls that led
+there:
+
+```
+panic at main.nili:3:9: percent of nothing
+  in percent
+  from main.nili:10:11 in main
+```
+
+`nili test` always does that. `nili run` does it only when asked, since it costs a bit of speed.
+
 ## Option
 
 `Option[T]` is either `Some(value)` or `None`. Functions that may have no answer return one, and `match` takes

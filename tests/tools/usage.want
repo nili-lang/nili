@@ -3,11 +3,11 @@ usage: nili check [--json] <file>, the errors without building
        nili bench [--json] [--against=old.json] <file> [name], how long every func bench_name() takes, next to an earlier --json
        nili profile [--json] [--stacks=out.txt] [file] [args...], where the time goes: runs it and says how long it was in which function
        nili -t|-p|-c|-i|-l <file>
-       nili build <file> -o <out> [-O0..-O3] [-g] [--march=native] [-Ldir -lname -Wl,opt -static lib.a part.c...]
+       nili build <file> -o <out> [-O0..-O3] [-g] [--trace] [--march=native] [-Ldir -lname -Wl,opt -static lib.a part.c...]
        nili build <file> -o <out> --target linux|linux-arm|macos|windows, a program for another system
        nili build <file> -o <out> --lib, a library with its extern funcs for c, python and others, and a .h next to it
        nili build <file> -o <out.o> --freestanding [--target x86_64|aarch64|riscv64]
-       nili run <file> [args...]
+       nili run [--trace] <file> [args...], with --trace a panic says where the calls came from
        nili run|build|test|check, without a file they work on the project: main in nili.toml, or main.nili
        nili run -- <args...>, the project with arguments. nili build puts it into build/, or -o <out>
        nili debug [file] [args...], in gdb or lldb, stopped at the first line of main. --views prints how they show the values

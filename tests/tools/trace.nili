@@ -1,0 +1,83 @@
+// what tests/tools/trace.sh lets panic in many ways
+import std.thread;
+
+struct Items { v: Vec[int] }
+
+impl Items {
+    func third(&self, i: int) -> int {
+        return self.v[i];
+    }
+}
+
+struct Loud { v: Vec[int] }
+
+impl Drop for Loud {
+    func drop(mut self) {
+        print(self.v[9]);
+    }
+}
+
+func sum(items: &Items, n: int) -> int {
+    mut t = 0;
+    for i in 0..n {
+        t += items.third(i);
+    }
+    return t;
+}
+
+func deep(n: int) -> int {
+    return if n == 0 { parse_int("x").unwrap() } else { deep(n - 1) + 1 };
+}
+
+func even(n: int) -> bool {
+    return if n == 0 { [true][n + 1] } else { odd(n - 1) };
+}
+
+func odd(n: int) -> bool {
+    return if n == 0 { false } else { even(n - 1) };
+}
+
+func each(v: []int, f: &func(int)) {
+    for x in v {
+        f(x);
+    }
+}
+
+func pair[T](v: &Vec[T], i: int) -> &T {
+    return &v[i];
+}
+
+func drops() {
+    l = Loud { v: Vec.from([1]) };
+    print(len(l.v));
+}
+
+func part(n: int) -> int {
+    return sum(&Items { v: Vec.from([n]) }, n);
+}
+
+func main() {
+    match args()[0] {
+        "method" => print(sum(&Items { v: Vec.from([1, 2]) }, 3)),
+        "deep" => print(deep(40)),
+        "long" => print(even(60)),
+        "func" => {
+            k = 2;
+            each([3, 2], func(x: int) { print(10 / (x - k)); });
+        }
+        "generic" => {
+            v = Vec.from(["a"]);
+            print(*pair(&v, 4));
+        }
+        "drop" => drops(),
+        "forever" => print(deep(-1)),
+        "await" => print(await async part(3)),
+        // the panic of the thread is over, this one is only about main
+        "after" => {
+            t = thread.spawn(2, func(n: int) -> int { return sum(&Items { v: Vec.from([1]) }, n); });
+            print(t.try_join());
+            print(sum(&Items { v: Vec.new() }, 1));
+        }
+        _ => print(args()[7]),
+    }
+}
