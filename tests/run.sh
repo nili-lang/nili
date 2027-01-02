@@ -52,6 +52,11 @@ for source in tests/run/*.nili examples/*.nili; do
     "$exe" "$@" < "$input" > "$exe.actual" 2> "$exe.stderr"
     echo "exit $?" >> "$exe.actual"
 
+    # a panic says where its calls came from at -O0, tests/tools/trace.sh looks at that
+    if [ "$EXAM" = 0 ]; then
+        sed '/^  in /d; /^  from .*:[0-9]*:[0-9]* in /d; /^  \.\.\. [0-9]* more$/d' "$exe.stderr" > "$exe.own"
+        mv "$exe.own" "$exe.stderr"
+    fi
     if [ -s "$exe.stderr" ]; then
         echo "stderr:" >> "$exe.actual"
         cat "$exe.stderr" >> "$exe.actual"

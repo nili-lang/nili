@@ -4,7 +4,7 @@ dir=$2
 mkdir "$dir" || exit 1
 "$nili" build trace.nili -o "$dir/fast" --trace || exit 1
 "$nili" build trace.nili -o "$dir/slow" -O0 || exit 1
-for what in method deep long func generic drop await after none; do
+for what in method deep long func generic show drop await after none; do
     echo "== $what"
     "$dir/fast" $what > "$dir/a" 2>&1
     echo "exit $?"
