@@ -504,8 +504,14 @@ ikwid func cores() -> int {
 // a mutex of kernel32 itself, the srw locks are only forwarded there from ntdll, which nili does not link
 mut print_lock: *u8 = ptr_from(0);
 
+extern func nili_flush_all() {
+    ikwid { fflush(ptr_from(0)); }
+}
+
 ikwid func make_print_lock() {
     print_lock = CreateMutexW(ptr_from(0), 0, ptr_from(0));
+    // windows stops the other threads before the c library writes out what was printed, and one of them may hold its lock
+    _crt_atexit(ptr_from(uint(nili_flush_all)));
 }
 
 ikwid func lock_print() {
