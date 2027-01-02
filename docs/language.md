@@ -760,6 +760,8 @@ These are the rules from [why.md](why.md) in short:
   statement ends, so what `&mut` changes in it is gone after that.
 - A slice `a[i..j]` follows the same rules, it can't outlive the array or `Vec` it looks at.
 - In one call, a variable can be lent as `&mut` once, or as `&` any number of times, but not both.
+  Different fields of one variable are apart: `self.cars.step(&self.town)` is fine. Two items of a `Vec`, two fields
+  behind one `Box` and the fields of a global are not.
 - While a part of an expression is still looked at, the parts after it can't free it: `print(v[0], clear(&mut v))` is
   an error, and so is `v[0].push(grow(&mut v))`. Work the second part out first and keep it in a variable.
 - A function that a global that owns memory, or a part of one, is lent to can't change that global on its own, and

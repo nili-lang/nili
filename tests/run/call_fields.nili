@@ -1,0 +1,58 @@
+// one call changes a field and looks at another one
+struct Town {
+    names: Vec[String],
+}
+
+struct Cars {
+    at: Vec[int],
+}
+
+struct Deep {
+    town: Town,
+    extra: Box[Cars],
+}
+
+struct Game {
+    town: Town,
+    cars: Cars,
+    deep: Deep,
+    count: int,
+}
+
+impl Cars {
+    func step(mut self, town: &Town, by: int) {
+        for i in 0..len(town.names) {
+            self.at.push(len(town.names[i]) + by);
+        }
+    }
+}
+
+func both(a: &mut Vec[int], b: &mut Vec[String], name: str) {
+    a.push(len(b));
+    b.push(String.from(name));
+}
+
+impl Game {
+    func run(mut self) {
+        self.cars.step(&self.town, self.count);
+        town = &self.town;
+        self.cars.step(town, 1);
+        cars = &mut self.cars;
+        cars.step(&self.deep.town, 2);
+        self.deep.extra.step(&self.deep.town, 3);
+        both(&mut self.cars.at, &mut self.town.names, self.deep.town.names[0]);
+    }
+}
+
+func main() {
+    mut g = Game {
+        town: Town { names: [String.from("ab"), String.from("c")] },
+        cars: Cars { at: Vec.new() },
+        deep: Deep { town: Town { names: [String.from("long")] }, extra: box(Cars { at: Vec.new() }) },
+        count: 10,
+    };
+    g.run();
+    g.cars.step(&g.town, 0);
+    both(&mut g.deep.extra.at, &mut g.deep.town.names, g.town.names[2]);
+    print(g.cars.at, g.town.names, g.deep.extra.at, g.deep.town.names);
+}

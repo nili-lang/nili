@@ -1,0 +1,29 @@
+struct In { a: Vec[int], b: Vec[int] }
+struct P { a: Vec[int], b: Vec[int], list: Vec[In], held: Box[In], name: String }
+struct U union { a: int, b: int }
+struct Q { u: U, n: int }
+
+func two(a: &mut Vec[int], b: &Vec[int]) { a.push(len(b)); }
+func whole(p: &P, a: &mut Vec[int]) { a.push(len(p.a)); }
+func ints(a: &mut int, b: &int) { *a += *b; }
+func with(a: &mut Vec[int], f: &func()) { a.push(1); f(); }
+func first(p: &mut P) -> &mut Vec[int] { return &mut p.a; }
+
+impl P {
+    func all(mut self, a: &Vec[int]) { self.a.push(len(a)); }
+}
+
+func same(p: &mut P) { two(&mut p.a, &p.a); }
+func inside(p: &mut P) { whole(p, &mut p.a); }
+func self_too(p: &mut P) { p.all(&p.b); }
+func items(p: &mut P) { two(&mut p.list[0].a, &p.list[1].b); }
+func boxed(p: &mut P) { two(&mut p.held.a, &p.held.b); }
+func unions(q: &mut Q) { ikwid { ints(&mut q.u.a, &q.u.b); } }
+func closures(p: &mut P) { with(&mut p.a, func() { print(len(p.b)); }); }
+func kept(p: &mut P) { a = &mut p.a; whole(p, a); }
+func given(p: &mut P) { two(first(p), &p.b); }
+
+mut g: P = P { a: Vec.new(), b: Vec.new(), list: Vec.new(), held: box(In { a: Vec.new(), b: Vec.new() }), name: String.new() };
+func globals() { two(&mut g.a, &g.b); }
+
+func main() {}
