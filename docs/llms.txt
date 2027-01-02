@@ -267,7 +267,7 @@ func main() {
 `read_line() -> Option[String]` (stdin without the newline, None at the end), `read_file(path) ->
 Result[String, String]`, `write_file(path, text) -> Result[int, String]`, `arg_count()`, `arg(i)` (`arg(0)` is
 the program), `args() -> Vec[String]` (without it), `eprint(...)`, `eprint_inline(...)`, `dbg(x)` (shows x on stderr and gives
-it back), `todo()`, `unreachable()`, `include_str("file.txt")` (read while building), `wrapping_add wrapping_sub wrapping_mul`.
+it back), `todo()`, `unreachable()`, `include_str("file.txt")` and `include_bytes("file.png")` (a `[]u8`), read while building, `wrapping_add wrapping_sub wrapping_mul`.
 Numbers: `int.MAX u8.MIN float.INFINITY float.NAN float.EPSILON`, `x.clamp(lo, hi) sign()`, integers `pow(n) checked_add(b)
 checked_sub checked_mul -> Option`, `saturating_add(b) saturating_sub saturating_mul`.
 Integers have `x.count_ones() leading_zeros() trailing_zeros() rotate_left(n) rotate_right(n) swap_bytes()`.

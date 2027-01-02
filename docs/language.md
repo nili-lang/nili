@@ -886,6 +886,7 @@ There is nothing you have to annotate, the rule is always the same:
 | `read_file(path)` | `Result[String, String]` |
 | `write_file(path, text)` | `Result[int, String]`, the bytes written |
 | `include_str(path)` | the text of a file as a `str`, read while the program is built. `path` is in quotes and starts from the source file |
+| `include_bytes(path)` | the same for any file, like a picture or a sound, as a `[]u8` |
 | `args()` | the arguments of the program as a `Vec[String]`, without its name |
 | `arg_count()`, `arg(i)` | the command line, `arg(0)` is the program |
 | `is_null(p)` | whether a raw pointer is null |
@@ -899,8 +900,8 @@ There is nothing you have to annotate, the rule is always the same:
 | `owns_memory(T)` | whether a `T` owns memory, like `String` or a struct holding a `Vec`. `if owns_memory(T)` in a generic function is decided per type, so only the side that is taken has to make sense for it |
 | `asm("code", "constraints", ...)` | inline assembly, see [Inline assembly](#inline-assembly) |
 
-A program that has a function or variable called `args`, `eprint`, `dbg`, `todo`, `unreachable` or `include_str` gets
-its own.
+A program that has a function or variable called `args`, `eprint`, `dbg`, `todo`, `unreachable`, `include_str` or
+`include_bytes` gets its own.
 
 Every number type has `MAX` and `MIN`, like `int.MAX` or `u8.MIN`, and `float` and `f32` have `EPSILON`, `INFINITY` and
 `NAN` too.

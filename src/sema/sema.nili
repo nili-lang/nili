@@ -195,7 +195,7 @@ CHAR_HELPERS = "is_digit is_space is_upper is_lower to_upper to_lower to_digit";
 NUMBER_HELPERS = "clamp sign";
 INTEGER_HELPERS = "pow checked_add checked_sub checked_mul saturating_add saturating_sub saturating_mul";
 // functions that are no builtins, so a program can use the names for something else
-STD_CALLS = "args eprint eprint_inline todo unreachable dbg include_str";
+STD_CALLS = "args eprint eprint_inline todo unreachable dbg include_str include_bytes";
 
 func add_needs(needs: &mut Map[String, String], words: str, file: str) {
     for word in words.split(" ") {
@@ -830,6 +830,8 @@ pub struct Sema {
     copy_names: Map[int, int],
     // the function being checked reads a file, so its text alone does not say what it is
     reads_file: bool,
+    // the calls of include_bytes
+    included: Vec[int],
 }
 
 // what a statement that fails part way may leave changed, put back before the next one is checked
@@ -971,6 +973,7 @@ pub func new(tree: ast.Tree) -> Sema {
         copy_rounds: Vec.new(),
         copy_names: Map.new(),
         reads_file: false,
+        included: Vec.new(),
     };
     s.tree.runs.push(len(s.tree.toks));
     s.tree.runs.push(-1);
@@ -7865,8 +7868,8 @@ impl Sema {
         if word == "args" {
             return self.std_call(scope, e, "std/basic.nili", "args", args, expected);
         }
-        if word == "include_str" {
-            return self.include_text(e, args);
+        if word == "include_str" || word == "include_bytes" {
+            return self.include_file(scope, e, word, args, expected);
         }
         if word == "eprint" || word == "eprint_inline" {
             mut parts: Vec[int] = Vec.new();
@@ -7940,8 +7943,8 @@ impl Sema {
         return match self.tree.exprs[e] { ast.Expr.Ref(is_mut, of) => true, _ => false };
     }
 
-    // the text of a file next to the source, put into the program
-    func include_text(mut self, e: int, args: &Vec[int]) -> bool {
+    // the text or the bytes of a file next to the source, put into the program
+    func include_file(mut self, scope: int, e: int, word: str, args: &Vec[int], expected: int) -> bool {
         self.reads_file = true;
         mut path = String.new();
         if len(args) == 1 {
@@ -7952,7 +7955,7 @@ impl Sema {
             }
         }
         if path == "" {
-            return self.fail_expr(e, String.from("include_str takes the path of a file in quotes, it is read while the program is built"));
+            return self.fail_expr(e, f"{word} takes the path of a file in quotes, it is read while the program is built");
         }
         if path.contains("\\") {
             return self.fail_expr(args[0], String.from("write the path with /, windows takes it too"));
@@ -7978,9 +7981,14 @@ impl Sema {
         }
         match read_file(full) {
             Ok(text) => {
+                if word == "include_bytes" {
+                    bytes = self.made_text(text, self.tree.expr_at[e]);
+                    self.included.push(e);
+                    return self.std_call(scope, e, "std/basic.nili", "text_bytes", &[bytes], expected);
+                }
                 let (line, _) = lexer.not_utf8(text);
                 if line > 0 {
-                    return self.fail_expr(args[0], f"{full} is not utf-8, include_str is for text");
+                    return self.fail_expr(args[0], f"{full} is not utf-8, include_bytes takes any file");
                 }
                 self.tree.exprs[e] = ast.Expr.Literal(self.add_tok(token.Kind.String, quoted(text), self.tok_line(self.tree.expr_at[e]),
                                                                    self.tok_column(self.tree.expr_at[e])));
@@ -10381,7 +10389,8 @@ impl Sema {
                 held = self.notes[value].lambda;
             }
         }
-        if !lends && !looks && held < 0 && !self.not_kept_ref(value) {
+        // the bytes of include_bytes are in the program itself, they are never gone
+        if !lends && !looks && held < 0 && !self.included.contains(value) && !self.not_kept_ref(value) {
             return false;
         }
         if type_at < 0 {
