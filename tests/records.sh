@@ -261,8 +261,12 @@ printf one > said.txt
 { echo 'import pad;'; echo 'func said() -> str {'; echo '    return include_str("said.txt");'; echo '}'; echo 'func main() { print(said(), pad.pad1(1)); }'; } > main.nili
 says file one
 printf two > said.txt
-echo '// more' >> main.nili
 says "file again" two
+sed -e 's/include_str("said.txt")/len(include_bytes("said.txt"))/' -e 's/said() -> str/said() -> int/' main.nili > next
+mv next main.nili
+says bytes "3 "
+printf three > said.txt
+says "bytes again" "5 "
 
 # records that are cut off, changed or gone only cost time
 find warm -name 'nili-record-*' | grep -q . || fail "no records were kept"
@@ -272,7 +276,7 @@ for harm in 'head -c 5000' "tr 'a' 'b'" 'head -c 0'; do
         cp hurt "$f"
     done
     echo '// more' >> main.nili
-    says "after $harm" two
+    says "after $harm" "5 "
 done
 
 # a program that is no longer big enough has nothing to do with them
