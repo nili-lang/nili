@@ -12803,7 +12803,6 @@ impl Sema {
         if changes && !(self.kind(vt) == type.Kind.Ref && self.types.infos[self.at(vt)].mutable) {
             return self.no_place(value);
         }
-        is_ref = self.kind(vt) == type.Kind.Ref;
         by_ref = self.stmt_flag[s];
 
         mut lent = Loan { sym: -1, place: value, loose: false };

@@ -1838,7 +1838,7 @@ VIEWS = include_str("debug/views.py");
 
 // gdb talks to editors from version 14 on, when it was built with python
 func has_dap() -> bool {
-    ask = "gdb|-nx|-batch|-ex|python import importlib.util as u; gdb.execute('quit %d' % (0 if u.find_spec('gdb.dap') else 1))";
+    ask = "gdb|-nx|-batch|-ex|python import importlib.util as u; gdb.execute('quit ' + ('0' if u.find_spec('gdb.dap') else '1'))";
     return platform.run_status(&ask.split("|")) == 0;
 }
 
