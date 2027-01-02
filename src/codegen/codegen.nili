@@ -1670,11 +1670,23 @@ impl Codegen {
         }
     }
 
+    // after a call that doesn't come back. lldb takes the line of such a call from the instruction behind it, so with -g
+    // there is one of the same line
+    func never_here(mut self) {
+        ikwid {
+            if self.debug {
+                none: Vec[*u8] = Vec.new();
+                self.call_intrinsic("llvm.trap", &none, &none);
+            }
+            llvm.LLVMBuildUnreachable(self.builder);
+        }
+    }
+
     func call_panic(mut self, ty: *u8, f: *u8, args: &Vec[*u8]) {
         ikwid {
             self.trace_panic();
             llvm.LLVMBuildCall2(self.builder, ty, f, args.as_ptr(), u32(len(args)), "");
-            llvm.LLVMBuildUnreachable(self.builder);
+            self.never_here();
         }
     }
 
@@ -2252,7 +2264,7 @@ impl Codegen {
             args.push(self.const_cstr(message));
             args.push(self.i64_const(len(message)));
             llvm.LLVMBuildCall2(bu, self.panic_type, self.panic_func, args.as_ptr(), 5, "");
-            llvm.LLVMBuildUnreachable(bu);
+            self.never_here();
             llvm.LLVMPositionBuilderAtEnd(bu, some);
             self.copy_value(t, made, from);
             return made;
@@ -4493,7 +4505,7 @@ impl Codegen {
             llvm.LLVMPositionBuilderAtEnd(self.builder, panic_block);
             length = self.i64_const(len(message));
             self.emit_panic(at, self.const_cstr(message), length);
-            llvm.LLVMBuildUnreachable(self.builder);
+            self.never_here();
 
             llvm.LLVMPositionBuilderAtEnd(self.builder, ok_block);
         }
@@ -5176,7 +5188,7 @@ impl Codegen {
             } else if op == ir.Op.Br {
                 llvm.LLVMBuildCondBr(bu, a, self.blocks[at.then_block], self.blocks[at.else_block]);
             } else if op == ir.Op.Unreachable {
-                llvm.LLVMBuildUnreachable(bu);
+                self.never_here();
             }
 
             if at.dst.kind == ir.OperandKind.Temp {
