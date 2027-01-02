@@ -147,11 +147,12 @@ ikwid func say_frames() {
     }
 }
 
-// how std.thread gets to what a thread does, which is not what anybody looks for. the newest one is always said
+// how std.thread gets to what a thread does, and what the compiler made to show or compare a value, which has no lines.
+// nobody looks for those. the newest one is always said
 ikwid func is_ours(at: *Frame) -> bool {
     one = at.read();
     return begins(one.name, "nili_") ||
-           (uint(at) != nili_guards().offset(3).read() && !is_null(one.file) && begins(path_of(one.file), "std/thread.nili"));
+           (uint(at) != nili_guards().offset(3).read() && (is_null(one.file) || begins(path_of(one.file), "std/thread.nili")));
 }
 
 ikwid func begins(text: *u8, start: str) -> bool {

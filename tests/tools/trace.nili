@@ -17,6 +17,14 @@ impl Drop for Loud {
     }
 }
 
+struct Shy { v: Vec[int] }
+
+impl Show for Shy {
+    func show(&self) -> String {
+        return f"{self.v[4]}";
+    }
+}
+
 func sum(items: &Items, n: int) -> int {
     mut t = 0;
     for i in 0..n {
@@ -69,6 +77,7 @@ func main() {
             v = Vec.from(["a"]);
             print(*pair(&v, 4));
         }
+        "show" => print(Some([Shy { v: Vec.new() }])),
         "drop" => drops(),
         "forever" => print(deep(-1)),
         "await" => print(await async part(3)),
