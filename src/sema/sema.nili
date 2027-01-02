@@ -466,6 +466,8 @@ struct Use {
     root: int,
     kind: int,
     at: int,
+    // the fields from root to what is used, see fields_to
+    fields: Vec[int] = Vec.new(),
 }
 
 // a func value written in a function body. syms are the variables from around it that it uses, places are
@@ -1539,9 +1541,13 @@ impl Sema {
         if !self.is_ident(base) || self.ident_tok(base) != name {
             return false;
         }
-        used = self.fields_to(self.within);
-        for i in 0..min(len(used), len(self.looks[look].fields)) {
-            if self.text(used[i]) != self.text(self.looks[look].fields[i]) {
+        return self.ways_part(&self.fields_to(self.within), &self.looks[look].fields);
+    }
+
+    // whether two places in one variable are in different fields of it
+    func ways_part(&self, a: &Vec[int], b: &Vec[int]) -> bool {
+        for i in 0..min(len(a), len(b)) {
+            if self.text(a[i]) != self.text(b[i]) {
                 return true;
             }
         }
@@ -6790,11 +6796,10 @@ impl Sema {
                 kind = USE_MUT;
             }
         }
-        mut sym = -1;
-        if root >= 0 {
-            sym = self.lookup(scope, self.ident_tok(root));
+        if root < 0 {
+            return Use { root: -1, kind: kind, at: arg };
         }
-        return Use { root: sym, kind: kind, at: arg };
+        return Use { root: self.lookup(scope, self.ident_tok(root)), kind: kind, at: arg, fields: self.fields_to(self.lent_place(arg)) };
     }
 
     // references live for one call, so two uses of the same variable in it are the only way they can clash
@@ -6815,6 +6820,7 @@ impl Sema {
             // a String lent as a str to a function of the program, the ones built in can take their own text
             if use.root < 0 && self.notes[e].target >= 0 {
                 use.root = self.loan(scope, args[i], false).sym;
+                use.fields = self.fields_to(args[i]);
             }
             uses.push(use);
             self.func_uses(args[i], &mut uses);
@@ -6826,7 +6832,7 @@ impl Sema {
             if !self.is_ident(base) && self.is_look(self.ty(base)) {
                 kind = if uses[i].kind == USE_MUT || self.look_mut(self.ty(uses[i].at)) { USE_MUT } else { USE_SHARED };
                 for l in self.behind(scope, uses[i].at, true) {
-                    uses.push(Use { root: l.sym, kind: kind, at: uses[i].at });
+                    uses.push(Use { root: l.sym, kind: kind, at: uses[i].at, fields: self.fields_to(l.place) });
                 }
             }
         }
@@ -6835,15 +6841,17 @@ impl Sema {
                 mut found: Vec[Loan] = Vec.new();
                 self.behind_sym(uses[i].root, &mut found);
                 for l in found {
-                    uses.push(Use { root: l.sym, kind: if uses[i].kind == USE_MUT { USE_MUT } else { USE_SHARED }, at: uses[i].at });
+                    kind = if uses[i].kind == USE_MUT { USE_MUT } else { USE_SHARED };
+                    uses.push(Use { root: l.sym, kind: kind, at: uses[i].at, fields: self.fields_to(l.place) });
                 }
             }
         }
         for i in 0..len(uses) {
             for j in i + 1..len(uses) {
-                a = uses[i];
-                b = uses[j];
-                if a.at != b.at && a.root >= 0 && a.root == b.root && !(a.kind == USE_SHARED && b.kind == USE_SHARED) {
+                a = &uses[i];
+                b = &uses[j];
+                if a.at != b.at && a.root >= 0 && a.root == b.root && !(a.kind == USE_SHARED && b.kind == USE_SHARED) &&
+                   (self.symbols[a.root].is_global || !self.ways_part(&a.fields, &b.fields)) {
                     name = self.text(self.symbols[a.root].name);
                     if a.kind == USE_MOVE || b.kind == USE_MOVE {
                         self.fail_expr(b.at, f1("cannot move '", name, "' while it is borrowed"));
@@ -13372,14 +13380,7 @@ impl Sema {
 
     // whether they go different ways at some field
     func part_apart(&self, a: int, b: int) -> bool {
-        first = self.part_path(a);
-        second = self.part_path(b);
-        for i in 0..min(len(first), len(second)) {
-            if self.text(first[i]) != self.text(second[i]) {
-                return true;
-            }
-        }
-        return false;
+        return self.ways_part(&self.part_path(a), &self.part_path(b));
     }
 
     func part_inside(&self, a: int, b: int) -> bool {

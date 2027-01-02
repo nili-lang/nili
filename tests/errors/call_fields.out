@@ -1,0 +1,41 @@
+tests/errors/call_fields.nili:16:38: error: cannot borrow 'p' as mutable while it is also borrowed
+ 16 | func same(p: &mut P) { two(&mut p.a, &p.a); }
+    |                                      ^
+    = help: one call can change 'p' or look at it, not both, copy what it reads into a variable first
+tests/errors/call_fields.nili:17:35: error: cannot borrow 'p' as mutable while it is also borrowed
+ 17 | func inside(p: &mut P) { whole(p, &mut p.a); }
+    |                                   ^
+    = help: one call can change 'p' or look at it, not both, copy what it reads into a variable first
+tests/errors/call_fields.nili:18:34: error: cannot borrow 'p' as mutable while it is also borrowed
+ 18 | func self_too(p: &mut P) { p.all(&p.b); }
+    |                                  ^
+    = help: one call can change 'p' or look at it, not both, copy what it reads into a variable first
+tests/errors/call_fields.nili:19:47: error: cannot borrow 'p' as mutable while it is also borrowed
+ 19 | func items(p: &mut P) { two(&mut p.list[0].a, &p.list[1].b); }
+    |                                               ^
+    = help: one call can change 'p' or look at it, not both, copy what it reads into a variable first
+tests/errors/call_fields.nili:20:44: error: cannot borrow 'p' as mutable while it is also borrowed
+ 20 | func boxed(p: &mut P) { two(&mut p.held.a, &p.held.b); }
+    |                                            ^
+    = help: one call can change 'p' or look at it, not both, copy what it reads into a variable first
+tests/errors/call_fields.nili:21:51: error: cannot borrow 'q' as mutable while it is also borrowed
+ 21 | func unions(q: &mut Q) { ikwid { ints(&mut q.u.a, &q.u.b); } }
+    |                                                   ^
+    = help: one call can change 'q' or look at it, not both, copy what it reads into a variable first
+tests/errors/call_fields.nili:22:43: error: cannot borrow 'p' as mutable more than once in a call
+ 22 | func closures(p: &mut P) { with(&mut p.a, func() { print(len(p.b)); }); }
+    |                                           ^
+    = help: one call can change 'p' or look at it, not both, copy what it reads into a variable first
+tests/errors/call_fields.nili:23:47: error: 'a' looks into 'p', which was used on line 23
+ 23 | func kept(p: &mut P) { a = &mut p.a; whole(p, a); }
+    |                                               ^
+    = help: use 'a' before that, or make a new reference after it
+tests/errors/call_fields.nili:24:34: error: cannot borrow 'p' as mutable while it is also borrowed
+ 24 | func given(p: &mut P) { two(first(p), &p.b); }
+    |                                  ^
+    = help: one call can change 'p' or look at it, not both, copy what it reads into a variable first
+tests/errors/call_fields.nili:27:32: error: cannot borrow 'g' as mutable while it is also borrowed
+ 27 | func globals() { two(&mut g.a, &g.b); }
+    |                                ^
+    = help: one call can change 'g' or look at it, not both, copy what it reads into a variable first
+exit 1
