@@ -1,0 +1,2 @@
+pub PRICES = [25, 15];
+pub NAMES: Vec[String] = Vec.from([String.from("tam"), String.from("student")]);

@@ -1,0 +1,14 @@
+import lib.lists;
+
+// a loop over the items of another module
+func main() {
+    for p in lists.PRICES {
+        print(p);
+    }
+    for i, p in lists.PRICES {
+        print(i, p);
+    }
+    for i, name in lists.NAMES {
+        print(i, name, lists.PRICES[i]);
+    }
+}
