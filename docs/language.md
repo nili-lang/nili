@@ -1216,7 +1216,7 @@ own imports can use.
     Backspace Escape Up Down Left Right Home End PageUp PageDown Insert Delete`. `term.keys(true)` also gives an empty screen
     without a cursor. Ctrl c is a key like the others then
   - After a key `keys.shift`, `keys.ctrl` and `keys.alt` say what was held, as far as the terminal tells: `Right` with
-    `keys.ctrl` goes a word on. Shift with a letter is only the big letter
+    `keys.ctrl` goes a word on. Shift with a letter is only the big letter. `keys.bytes` is what the terminal sent for the key
   - What else may come has to be asked for, all three work together: `term.keys(true, mouse: true, paste: true, resize: true)`
     - `mouse`: `Mouse(m)` with `m.button` (`Left Middle Right WheelUp WheelDown`), `m.action` (`Press Release Drag`), and
       `m.column` and `m.row` from 0
