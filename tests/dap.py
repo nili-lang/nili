@@ -102,7 +102,7 @@ def values(frame):
 
 try:
     ask("initialize", adapterID="nili", linesStartAt1=True, columnsStartAt1=True, pathFormat="path", supportsRunInTerminalRequest=True)
-    launch = send(type="request", command="launch", arguments={**plan["launch"], "program": plan["program"], "args": [], "cwd": os.getcwd()})
+    launch = send(type="request", command="launch", arguments={**plan["launch"], "program": plan["program"], "args": [] if terminal is not None else ["ann"], "cwd": os.getcwd()})
     until(lambda m: m.get("event") == "initialized", "initialized")
     ask("setBreakpoints", source={"path": source}, breakpoints=[{"line": 6}])
     send(type="request", command="configurationDone", arguments={})
@@ -111,14 +111,14 @@ try:
         os.write(ours, b"ann\n")
     for i in range(3):
         thread, frames = stopped()
-        assert [f["line"] for f in frames[:2]] == [6, 13], frames
+        assert [f["line"] for f in frames[:2]] == [6, 14], frames
         assert values(frames[0])["n"].endswith(str(i * 2)), values(frames[0])
         up = values(frames[1])
         fish = ", ".join(str(n * 2) for n in range(i + 1))
         assert up["i"] == str(i) and up["s"].endswith(f'fish: [{fish}] }}'), up
         ask("continue", threadId=thread)
     thread, frames = stopped()
-    assert frames[0]["line"] == 16, frames
+    assert frames[0]["line"] == 17, frames
     if terminal is not None:
         time.sleep(0.3)
         text = shown.decode().replace("\r", "")

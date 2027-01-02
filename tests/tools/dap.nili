@@ -7,7 +7,8 @@ func eat(s: &mut Seal, n: int) -> int {
 }
 
 func main() {
-    name = read_line().unwrap_or(String.from("nobody"));
+    given = args();
+    name = if len(given) > 0 { given[0].clone() } else { read_line().unwrap_or(String.from("nobody")) };
     mut s = Seal { name, fish: Vec.new() };
     for i in 0..3 {
         many = eat(&mut s, i * 2);
