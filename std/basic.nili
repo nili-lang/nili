@@ -165,6 +165,9 @@ pub func args() -> Vec[String] {
     return out;
 }
 
+// include_bytes(path) is a text that need not be one
+pub func text_bytes(text: str) -> []u8 { ikwid { return slice_from(text.as_ptr(), len(text)); } }
+
 // eprint(a, b) puts its values into one text first
 pub func eprint(text: str) {
     ikwid { c.nili_eprint_text(text.as_ptr(), len(text)); }

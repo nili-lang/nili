@@ -3,4 +3,7 @@ func main() {
     print(include_str("no_such_file.txt"));
     print(include_str(name));
     print(include_str());
+    print(include_bytes("no_such_file.bin"), include_bytes(name));
+    mut data = include_bytes("include_missing.nili");
+    data[0] = 1;
 }

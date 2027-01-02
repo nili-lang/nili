@@ -195,16 +195,18 @@ func hex_value(d: char) -> int {
 
 // the bytes of a string literal with its escapes read
 pub func decode(raw: &String) -> String {
-    cs = raw.chars();
+    cs = raw.bytes();
     mut out = String.new();
     mut i = 0;
     while i < len(cs) {
-        c = cs[i];
-        if c != '\\' {
-            out.push_char(c);
+        // what has no escape is copied as it is, the bytes of a file need not be text
+        from = i;
+        while i < len(cs) && cs[i] != u8('\\') {
             i += 1;
-        } else {
-            e = cs[i + 1];
+        }
+        out.push(raw.slice(from, i));
+        if i < len(cs) {
+            e = char(u32(cs[i + 1]));
             i += 2;
             if e == 'n' {
                 out.push_char('\n');
@@ -215,14 +217,14 @@ pub func decode(raw: &String) -> String {
             } else if e == '0' {
                 out.push_char('\0');
             } else if e == 'x' {
-                out.push_char(char(u32(hex_value(cs[i]) * 16 + hex_value(cs[i + 1]))));
+                out.push_char(char(u32(hex_value(char(u32(cs[i]))) * 16 + hex_value(char(u32(cs[i + 1]))))));
                 i += 2;
             } else if e == 'u' {
                 // \u{1f600}
                 mut value: u32 = 0;
                 i += 1;
-                while cs[i] != '}' {
-                    d = cs[i];
+                while cs[i] != u8('}') {
+                    d = char(u32(cs[i]));
                     mut digit = u32(d) - 48;
                     if d >= 'a' && d <= 'f' {
                         digit = u32(d) - 87;

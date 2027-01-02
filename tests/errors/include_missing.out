@@ -7,4 +7,11 @@ tests/errors/include_missing.nili:4:22: error: include_str takes the path of a f
 tests/errors/include_missing.nili:5:22: error: include_str takes the path of a file in quotes, it is read while the program is built
  5 |     print(include_str());
    |                      ^
+tests/errors/include_missing.nili:6:25: error: cannot open tests/errors/no_such_file.bin: No such file or directory
+ 6 |     print(include_bytes("no_such_file.bin"), include_bytes(name));
+   |                         ^
+tests/errors/include_missing.nili:8:5: error: cannot assign to immutable 'data'
+ 8 |     data[0] = 1;
+   |     ^
+   = help: it cannot change, copy it into a mut variable first
 exit 1

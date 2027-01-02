@@ -1,0 +1,24 @@
+// any file can be put into a program, also one that is not text
+ODD = include_bytes("lib/odd.bin");
+TYPED: []u8 = include_bytes("lib/odd.bin");
+
+func sum(bytes: []u8) -> int {
+    mut out = 0;
+    for b in bytes {
+        out += int(b);
+    }
+    return out;
+}
+
+func main() {
+    data = include_bytes("lib/odd.bin");
+    print(len(data), data[0], data[1], data[len(data) - 1], sum(data));
+    print(sum(include_bytes("lib/odd.bin")) == sum(data[..]));
+    // a constant keeps them
+    print(len(ODD), ODD[255], sum(TYPED), len(ODD[250..]));
+    print("\x41\u{e7}\u{1f600}\\ \"ş\" \0".bytes());
+    // the same bytes every time
+    for _ in 0..2 {
+        print(include_bytes("lib/words.txt")[0]);
+    }
+}
