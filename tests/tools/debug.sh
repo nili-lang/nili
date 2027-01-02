@@ -8,10 +8,12 @@ out=$2
 views=$(cygpath -m "$out.py" 2> /dev/null || echo "$out.py")
 case $3 in
 gdb)
-    gdb -nx -batch -iex "set host-charset UTF-8" -ex "break dbg.nili:3" -ex "break dbg.nili:21" -ex "break dbg.nili:29" -ex "break dbg.nili:32" -ex "break dbg.nili:62" \
+    gdb -nx -batch -ex "break dbg.nili:3" -ex "break dbg.nili:21" -ex "break dbg.nili:29" -ex "break dbg.nili:32" -ex "break dbg.nili:62" \
         -ex run -ex "info locals" -ex up -ex "info locals" -ex "print *name.ptr@name.len" -ex "source $views" -ex "clear dbg.nili:3" \
         -ex c -ex "info args" -ex c -ex "info args" -ex "info locals" -ex c -ex "info locals" -ex c -ex "info locals" -ex "print LIMIT" \
         "$out" > "$out.gdb" 2>&1
+    # and it writes letters in the code page there
+    [ "$views" = "$out.py" ] || { iconv -f CP1252 -t UTF-8 "$out.gdb" > "$out.utf8" && mv "$out.utf8" "$out.gdb"; }
     LC_ALL=C grep -E '^[0-9]+	|^[a-z]+ = |^\$[0-9]+ = ' "$out.gdb" | grep -v 0x | sed "s/	<dbg.*//"
     ;;
 lldb)
