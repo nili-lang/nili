@@ -3685,6 +3685,13 @@ impl Sema {
                 if self.is_loop_item(name) {
                     return self.loop_item_at(at);
                 }
+                // module.name is only a name by now
+                if self.notes[e].module_tok != -1 {
+                    made = self.add_expr(copy, at);
+                    self.notes[made].module_tok = self.notes[e].module_tok;
+                    self.notes[made].module_index = self.notes[e].module_index;
+                    return made;
+                }
             }
             ast.Expr.Unary(op, operand) => {
                 copy = ast.Expr.Unary(op, self.clone_expr(operand));
