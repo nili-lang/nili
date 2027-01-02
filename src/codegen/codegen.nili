@@ -282,6 +282,13 @@ pub struct Codegen {
     calls: *u8,
     call_words: *u8,
     call_depth: *u8,
+    // a panic says from where to where the calls went: every function puts where it is into a list, see enter_trace. traced
+    // is the function whose own frame trace_frame is, and is_entered whether that is in the list from its start on
+    trace: bool,
+    traced: *u8,
+    trace_frame: *u8,
+    trace_before: *u8,
+    is_entered: bool,
     // see guard_list, and the newest guard from before the function being emitted
     guard_words: *u8,
     guarded_before: *u8,
@@ -421,6 +428,20 @@ ikwid func unfolded_globals(ctors: *u8) -> String {
         block = llvm.LLVMGetNextBasicBlock(block);
     }
     return names;
+}
+
+// whether an instruction never gets into another function of the program, but for a panic
+func is_alone(at: ir.Instr) -> bool {
+    return match at.op {
+        Load | Store | Neg | Not | Convert | Add | Sub | Mul | Div | Rem | And | Or | Xor | Shl | Shr | WrapAdd | WrapSub | WrapMul |
+            Addr | Index | Read | Write | Field | Array | Struct | Fill | Slice | Len | VecPtr | StrFrom | PtrRead | PtrWrite | PtrOffset |
+            PtrCopy | SliceFrom | CountOnes | LeadingZeros | TrailingZeros | RotateLeft | RotateRight | SwapBytes | FuncAddr | SizeOf |
+            AlignOf | Ret | Jmp | Br | Unreachable | VecSwap | DropAddr => true,
+        Call => at.is_builtin && at.builtin == ir.Builtin.Panic,
+        // two structs or enums are compared item by item
+        Eq | Ne | Lt | Le | Gt | Ge => type.is_integer(at.a.ty) || at.a.ty == type.BOOL || at.a.ty == type.CHAR,
+        _ => false,
+    };
 }
 
 // past this many items a constant [v; n] is filled by a loop, so huge tables do not blow up the module
@@ -621,6 +642,11 @@ pub func new(l: lower.Lowerer, source: str, freestanding: bool) -> Codegen {
         deep: Vec.new(),
         stack_limit: nothing,
         profile: false,
+        trace: false,
+        traced: nothing,
+        trace_frame: nothing,
+        trace_before: nothing,
+        is_entered: false,
         calls: nothing,
         call_words: nothing,
         call_depth: nothing,
@@ -1549,8 +1575,66 @@ impl Codegen {
             return slot;
         }
     }
+    func trace_word(mut self, base: *u8, word: int) -> *u8 {
+        ikwid {
+            at = one(self.i64_const(word));
+            return llvm.LLVMBuildGEP2(self.builder, self.i64_type(), base, at.as_ptr(), 1, "");
+        }
+    }
+
+    // the frame of a function goes into the list. one that only works with numbers and memory calls nobody, so it does that
+    // on its way into a panic and costs nothing until then
+    func enter_trace(mut self, index: int) {
+        ikwid {
+            bu = self.builder;
+            self.traced = self.cur;
+            self.trace_frame = llvm.LLVMBuildAlloca(bu, llvm.LLVMArrayType2(self.i64_type(), 4), "");
+            mut calls = false;
+            for block in self.body.blocks {
+                for at in block {
+                    calls = calls || !is_alone(at);
+                }
+            }
+            self.is_entered = calls;
+            if self.is_entered {
+                self.push_trace(index);
+            }
+        }
+    }
+
+    func push_trace(mut self, index: int) {
+        ikwid {
+            bu = self.builder;
+            newest = self.trace_word(self.guard_list(), 3);
+            self.trace_before = llvm.LLVMBuildLoad2(bu, self.ptr_type(), newest, "");
+            llvm.LLVMBuildStore(bu, self.trace_before, self.trace_frame);
+            llvm.LLVMBuildStore(bu, self.const_cstr(self.l.m.funcs[index].name.clone()), self.trace_word(self.trace_frame, 1));
+            llvm.LLVMBuildStore(bu, llvm.LLVMConstNull(self.ptr_type()), self.trace_word(self.trace_frame, 2));
+            llvm.LLVMBuildStore(bu, self.trace_frame, newest);
+        }
+    }
+
+    // what is called now is called from here
+    func trace_place(mut self, at: ir.Instr) {
+        ikwid {
+            llvm.LLVMBuildStore(self.builder, self.source_name, self.trace_word(self.trace_frame, 2));
+            llvm.LLVMBuildStore(self.builder, self.line_const(at.line), self.trace_word(self.trace_frame, 3));
+            half = one(self.i64_const(7));
+            column = llvm.LLVMBuildGEP2(self.builder, self.i32_type(), self.trace_frame, half.as_ptr(), 1, "");
+            llvm.LLVMBuildStore(self.builder, self.i32_const(at.column), column);
+        }
+    }
+
+    // right before a panic of the function itself
+    func trace_panic(mut self) {
+        if self.trace && self.traced == self.cur && !self.is_entered {
+            self.push_trace(self.in_func);
+        }
+    }
+
     func emit_panic(mut self, at: ir.Instr, message: *u8, length: *u8) {
         ikwid {
+            self.trace_panic();
             mut args = three(self.source_name, self.line_const(at.line), self.i32_const(at.column));
             args.push(message);
             args.push(length);
@@ -1588,6 +1672,7 @@ impl Codegen {
 
     func call_panic(mut self, ty: *u8, f: *u8, args: &Vec[*u8]) {
         ikwid {
+            self.trace_panic();
             llvm.LLVMBuildCall2(self.builder, ty, f, args.as_ptr(), u32(len(args)), "");
             llvm.LLVMBuildUnreachable(self.builder);
         }
@@ -2861,11 +2946,12 @@ impl Codegen {
         }
     }
 
-    // three words of each thread: the newest guard, the innermost nili_try and whether a panic is letting go of things
+    // four words of each thread: the newest guard, the innermost nili_try, whether a panic is letting go of things, and the
+    // newest Frame of runtime/os.nili
     func guard_list(mut self) -> *u8 {
         ikwid {
             if is_null(self.guard_words) {
-                self.guard_words = self.thread_global(llvm.LLVMArrayType2(self.i64_type(), 3), "nili.guards");
+                self.guard_words = self.thread_global(llvm.LLVMArrayType2(self.i64_type(), 4), "nili.guards");
             }
             return self.guard_words;
         }
@@ -4870,6 +4956,9 @@ impl Codegen {
                 self.locate(at.line, at.column);
             }
             self.copy_line = at.line;
+            if self.trace && self.is_entered && at.line > 0 && !is_alone(at) {
+                self.trace_place(at);
+            }
             if at.line > 0 {
                 self.in_file(at.file);
             }
@@ -5055,6 +5144,9 @@ impl Codegen {
             } else if op == ir.Op.Ret {
                 if !is_null(self.guarded_before) {
                     llvm.LLVMBuildStore(bu, self.guarded_before, self.guard_words);
+                }
+                if self.trace && self.is_entered {
+                    llvm.LLVMBuildStore(bu, self.trace_before, self.trace_word(self.guard_list(), 3));
                 }
                 if self.profile {
                     llvm.LLVMBuildStore(bu, self.call_depth, self.call_words);
@@ -5338,6 +5430,9 @@ impl Codegen {
                 }
                 if self.profile {
                     self.note_call(index, starts_thread);
+                }
+                if self.trace {
+                    self.enter_trace(index);
                 }
             }
 
@@ -6985,7 +7080,7 @@ impl Codegen {
         p = plan.make(&self.l, &entry, self.deep.clone(), self.seen_raw.clone(), !is_null(self.stack_limit),
                       !is_null(self.glue_left), level, self.parts_seed);
         how = split.Plan { triple: target.triple.clone(), cpu: target.cpu.clone(), features: target.features.clone(),
-                           level: level, profile: self.profile, seed: self.parts_seed, on_diagnostic: self.diagnostics() };
+                           level: level, profile: self.profile, trace: self.trace, seed: self.parts_seed, on_diagnostic: self.diagnostics() };
         count = len(p.keys);
         mut order: Vec[int] = Vec.new();
         mut parts: Vec[split.Part] = Vec.new();
@@ -7081,6 +7176,7 @@ ikwid func make_part(l: *u8, facts: *u8, entry: &String, p: &plan.Plan, i: int, 
     g.seen_raw = p.facts.raw.clone();
     g.level = how.level;
     g.profile = how.profile;
+    g.trace = how.trace;
     g.pools_boxes = how.level > 0;
     g.steady_lines = true;
     g.has_globals = i == len(p.own) - 1;

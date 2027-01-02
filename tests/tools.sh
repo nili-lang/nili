@@ -84,6 +84,7 @@ if command -v git > /dev/null; then
 fi
 case_ project sh -c 'NO_COLOR=1 sh project.sh "$1" "$2" 2>&1 | sed "s#> $1#> nili#"' x "$nili" "$tmp/project.d"
 case_ replay sh replay.sh "$nili" "$tmp/replay.d"
+case_ trace sh trace.sh "$nili" "$tmp/trace.d"
 case_ debug sh debug.sh "$nili" "$tmp/dbg_d"
 # shortcut: only where they are, the macos runner has lldb and the windows one neither
 command -v gdb > /dev/null && case_ debug_gdb sh debug.sh "$nili" "$tmp/dbg_d" gdb

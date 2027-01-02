@@ -56,26 +56,125 @@ ikwid func panic_start(file: *u8, line: u32, column: u32) {
     if nili_guards().offset(1).read() == 0 {
         nili_term_back();
     }
-    mut path = file;
-    mut at = line;
-    // in a big program the line counts from where its function starts: a 1, that line and then the path. see line_start in
-    // codegen.nili
-    if file.read() == 1 && file.offset(1).read() == 0 {
-        words: *u32 = ptr_from(uint(file));
-        at = wrapping_add(line, words.offset(1).read());
-        path = file.offset(8);
-    }
     fflush(standard_output());
     say("panic at ");
+    say_place(file, line, column);
+    say(": ");
+}
+
+ikwid func say_place(file: *u8, line: u32, column: u32) {
+    mut at = line;
+    if is_counted(file) {
+        words: *u32 = ptr_from(uint(file));
+        at = wrapping_add(line, words.offset(1).read());
+    }
+    path = path_of(file);
     fwrite(path, 1, uint(c_length(path)), standard_error());
     say(":");
     say_number(u64(at), false);
     say(":");
     say_number(u64(column), false);
-    say(": ");
 }
 
-// three words of the running thread: its guards, the nili_try it is in, and whether end_panic is at work. the program has them
+// where a function that runs now is, or called the next one: its name, the file and the place in it. what it is called from
+// is up. a program has them when it was built to say that in a panic, see enter_trace in codegen
+struct Frame { up: *Frame, name: *u8, file: *u8, line: u32, column: u32 }
+
+// this many of the newest and of the oldest are said
+FRAMES_NEW = 20;
+FRAMES_OLD = 5;
+
+// one frame, those right above it that say the same, and what is above all of them
+struct Calls { frame: Frame, times: int, up: *Frame }
+
+ikwid func calls_at(from: *Frame) -> Calls {
+    mut at = from;
+    while !is_null(at) && is_ours(at) {
+        at = at.read().up;
+    }
+    mut calls = Calls { frame: Frame { up: at, name: ptr_from(0), file: ptr_from(0), line: 0, column: 0 }, times: 0, up: at };
+    while !is_null(calls.up) {
+        one = calls.up.read();
+        if calls.times == 0 {
+            calls.frame = one;
+        } else if one.name != calls.frame.name || one.file != calls.frame.file || one.line != calls.frame.line ||
+                  one.column != calls.frame.column {
+            break;
+        }
+        calls.times += 1;
+        calls.up = one.up;
+    }
+    return calls;
+}
+
+// the lines under the message
+ikwid func say_frames() {
+    first: *Frame = ptr_from(nili_guards().offset(3).read());
+    mut count = 0;
+    mut calls = calls_at(first);
+    while calls.times > 0 {
+        count += 1;
+        calls = calls_at(calls.up);
+    }
+    // that it is main says nothing
+    if count < 2 {
+        return;
+    }
+    calls = calls_at(first);
+    for i in 0..count {
+        if i == FRAMES_NEW && count > FRAMES_NEW + FRAMES_OLD {
+            say("  ... ");
+            say_number(u64(count - FRAMES_NEW - FRAMES_OLD), false);
+            say(" more\n");
+        }
+        if i < FRAMES_NEW || i >= count - FRAMES_OLD {
+            say("  ");
+            if i > 0 {
+                say("from ");
+                say_place(calls.frame.file, calls.frame.line, calls.frame.column);
+                say(" ");
+            }
+            say("in ");
+            fwrite(calls.frame.name, 1, uint(c_length(calls.frame.name)), standard_error());
+            if calls.times > 1 {
+                say(", ");
+                say_number(u64(calls.times), false);
+                say(" times");
+            }
+            say("\n");
+        }
+        calls = calls_at(calls.up);
+    }
+}
+
+// how std.thread gets to what a thread does, which is not what anybody looks for. the newest one is always said
+ikwid func is_ours(at: *Frame) -> bool {
+    one = at.read();
+    return begins(one.name, "nili_") ||
+           (uint(at) != nili_guards().offset(3).read() && !is_null(one.file) && begins(path_of(one.file), "std/thread.nili"));
+}
+
+ikwid func begins(text: *u8, start: str) -> bool {
+    for i in 0..len(start) {
+        if byte_at(text, i) != byte_at(start.as_ptr(), i) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// in a big program the line counts from where its function starts: a 1, that line and then the path. see line_start in
+// codegen.nili
+ikwid func is_counted(file: *u8) -> bool {
+    return file.read() == 1 && file.offset(1).read() == 0;
+}
+
+ikwid func path_of(file: *u8) -> *u8 {
+    return if is_counted(file) { file.offset(8) } else { file };
+}
+
+// four words of the running thread: its guards, the nili_try it is in, whether end_panic is at work, and its newest Frame.
+// the program has them
 extern func nili_guards() -> *uint;
 // assembly: runs run(arg) and gives 0. nili_jump(at) goes back to there from anywhere below it, and then it gives 1
 extern func nili_try_at(at: *Catch, run: *u8, arg: *u8) -> i32;
@@ -94,8 +193,10 @@ extern func nili_try(run: *u8, arg: *u8) -> bool {
         words = nili_guards();
         mut here = Catch { stack: 0, guards: ptr_from(words.read()), outer: ptr_from(words.offset(1).read()) };
         words.offset(1).write(uint(ptr_to(here)));
+        frame = words.offset(3).read();
         fine = nili_try_at(ptr_to(here), run, arg) == 0;
         words.offset(1).write(uint(here.outer));
+        words.offset(3).write(frame);
         return fine;
     }
 }
@@ -136,6 +237,7 @@ extern func nili_panic(file: *u8, line: u32, column: u32, message: *u8, length: 
         panic_start(file, line, column);
         fwrite(message, 1, uint(length), standard_error());
         say("\n");
+        say_frames();
         end_panic();
     }
 }
@@ -148,6 +250,7 @@ extern func nili_panic_index(file: *u8, line: u32, column: u32, index: u64, is_s
         say(" out of bounds for length ");
         say_number(length, false);
         say("\n");
+        say_frames();
         end_panic();
     }
 }
@@ -163,6 +266,7 @@ extern func nili_panic_slice(file: *u8, line: u32, column: u32, start: u64, star
         say(" out of bounds for length ");
         say_number(length, false);
         say("\n");
+        say_frames();
         end_panic();
     }
 }

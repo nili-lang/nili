@@ -49,10 +49,14 @@ FAIL test_ref
       age of ann
       left:  4
       right: 3
+      in twice
+      from asserts.nili:26:19 in test_ref
 FAIL test_gen
     panic at asserts.nili:11:40: assert failed: a == b
       left:  <1>
       right: <2>
+      in gen
+      from asserts.nili:27:19 in test_gen
 FAIL test_bool
     panic at asserts.nili:28:31: assert failed: x
 FAIL test_and
