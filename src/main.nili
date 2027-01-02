@@ -1285,6 +1285,11 @@ func program_key(tree: &ast.Tree, entry: str) -> u64 {
             h = cache.bytes_hash(tree.files[i].source.as_ptr(), len(tree.files[i].source), h);
         }
     }
+    for path in ast.included(tree) {
+        // what can't be read is an error later
+        text = read_file(path.clone()).unwrap_or(String.new());
+        ikwid { h = cache.bytes_hash(text.as_ptr(), len(text), cache.text_hash(path, h)); }
+    }
     return cache.text_hash(entry, h);
 }
 

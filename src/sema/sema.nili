@@ -7961,16 +7961,7 @@ impl Sema {
             return self.fail_expr(args[0], String.from("write the path with /, windows takes it too"));
         }
         here = self.tree.files[self.module].path.clone();
-        mut full = path.clone();
-        if !path.starts_with("/") {
-            mut cut = 0;
-            for i, b in here.bytes() {
-                if b == u8('/') || b == u8('\\') {
-                    cut = i + 1;
-                }
-            }
-            full = f"{here.slice(0, cut)}{path}";
-        }
+        full = ast.next_to(here, path);
         // what a package puts into programs has to come with it
         mut in_package = false;
         for dir in self.tree.pkg_dirs {
